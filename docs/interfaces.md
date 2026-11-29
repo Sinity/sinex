@@ -860,6 +860,8 @@ null lifts the budget. The CLI and standalone `sinexd admin` spelling is
 `--deadline MS|none`, before the query text. MCP advertises the same typed argument.
 Status/read defaults are 100 ms, completion 50 ms, search/recall 250 ms, and programmable
 queries, SQL and grouped/analysis reads 400 ms. Local commands have a 15 ms budget.
+The shared picker, write and brief classes hold no Sinex operation; their defaults are
+those of the nearest class, 100 ms for picker and write and 400 ms for brief.
 These are execution defaults, not bounds on valid questions or page sizes.
 
 The daemon resolves one read budget when it accepts a call. Pool acquisition and

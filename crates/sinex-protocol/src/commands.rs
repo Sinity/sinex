@@ -71,10 +71,12 @@ impl Command {
         use command_surface::LatencyClass::*;
         std::time::Duration::from_millis(match self.latency() {
             Local => 15,
-            Status | Read => 100,
+            // No Sinex operation is a picker, a write or a brief of the
+            // shared kind; each gets the default of the class nearest to it.
+            Status | Read | Picker | Write => 100,
             Completion => 50,
             Search => 250,
-            Aggregate => 400,
+            Aggregate | Brief => 400,
         })
     }
 }
