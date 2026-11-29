@@ -321,13 +321,13 @@ async fn run_inner(
     }
     let grants = current_grants(&mut tx).await?;
     let question_form = continuation::query_identity(text, &ctx)?;
-    let question_id = continuation::identity("query", &question_form, &grants)?;
+    let query_id = continuation::identity("query", &question_form, &grants)?;
     let seal = continuation::seal_key(&mut tx).await?;
     let pinned = if let Some(raw) = page.cursor.as_deref() {
         let authenticated = continuation::authenticate(&seal, raw)?;
         Some(cursor::Cursor::decode_authenticated(
             authenticated,
-            question_id,
+            query_id,
             &ctx,
         )?)
     } else {
@@ -479,7 +479,7 @@ async fn run_inner(
         size,
         prior,
         seal,
-        question_id,
+        query_id,
         availability,
         accepted_count: population.map(|(_, count)| count),
     };
@@ -667,7 +667,7 @@ async fn availability(conn: &mut PgConnection, query: &Query) -> Result<Json> {
 /// One authenticated question and immutable read position.
 struct ReadPage {
     question: String,
-    question_id: query_language::identity::QuestionId,
+    query_id: query_language::identity::QueryId,
     seal: query_language::cursor::CursorSeal,
     ctx: Context,
     seq: i64,
@@ -706,7 +706,7 @@ impl ReadPage {
                 last.ok_or_else(|| Error::Invalid("query page did not advance".into()))?;
             Some(cursor::Cursor::encode(
                 &self.seal,
-                self.question_id,
+                self.query_id,
                 &self.question,
                 &self.ctx,
                 self.seq,

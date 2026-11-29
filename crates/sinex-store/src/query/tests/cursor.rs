@@ -225,7 +225,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
         .await
         .unwrap_err()
         .to_string()
-        .contains("different question")
+        .contains("different query")
     );
 }
 

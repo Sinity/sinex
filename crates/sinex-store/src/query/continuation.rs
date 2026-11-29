@@ -4,7 +4,7 @@ pub use query_language::cursor::OrderPosition as Position;
 pub use query_language::cursor::{Direction, compare_positions};
 use query_language::{
     cursor::{Continuation, CursorContext, CursorSeal, OrderPosition, SealedCursor},
-    identity::QuestionId,
+    identity::QueryId,
 };
 use std::collections::BTreeMap;
 
@@ -16,10 +16,10 @@ pub async fn seal_key(conn: &mut PgConnection) -> Result<CursorSeal> {
         Error::Invalid("invalid query cursor key".into())
     })?))
 }
-pub fn identity(surface: &str, question: &Json, grants: &str) -> Result<QuestionId> {
+pub fn identity(surface: &str, question: &Json, grants: &str) -> Result<QueryId> {
     let bytes = serde_json::to_vec(&(surface, question, grants))
         .map_err(|e| Error::Invalid(e.to_string()))?;
-    Ok(QuestionId(*blake3::hash(&bytes).as_bytes()))
+    Ok(QueryId(*blake3::hash(&bytes).as_bytes()))
 }
 pub fn query_identity(text: &str, ctx: &Context) -> Result<Json> {
     if sinex_query::template::is_command(text) {
@@ -34,10 +34,10 @@ pub fn query_identity(text: &str, ctx: &Context) -> Result<Json> {
 pub fn open(
     seal: &CursorSeal,
     raw: &str,
-    question: QuestionId,
+    query_id: QueryId,
     ctx: &Context,
 ) -> Result<Continuation> {
-    bind_authenticated(authenticate(seal, raw)?, question, ctx)
+    bind_authenticated(authenticate(seal, raw)?, query_id, ctx)
 }
 
 pub fn authenticate(
@@ -50,12 +50,12 @@ pub fn authenticate(
 
 pub fn bind_authenticated(
     authenticated: query_language::cursor::AuthenticatedCursor,
-    question: QuestionId,
+    query_id: QueryId,
     ctx: &Context,
 ) -> Result<Continuation> {
     authenticated
         .bind(
-            question,
+            query_id,
             |name| {
                 if ctx.zone.iana_name() == Some(name) {
                     Ok(ctx.zone.clone())
@@ -73,14 +73,14 @@ pub fn bind_authenticated(
 }
 pub fn encode(
     seal: &CursorSeal,
-    question: QuestionId,
+    query_id: QueryId,
     ctx: &Context,
     positions: BTreeMap<String, String>,
     versions: BTreeMap<String, String>,
     after: OrderPosition,
 ) -> Result<String> {
     let context = CursorContext {
-        question,
+        query: query_id,
         clock: ctx.clock()?,
         resolved_times: vec![],
         random_seed: 0,

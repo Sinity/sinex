@@ -2,7 +2,7 @@
 use super::*;
 use query_language::{
     cursor::{CursorSeal, OrderPosition},
-    identity::QuestionId,
+    identity::QueryId,
 };
 use std::collections::BTreeMap;
 
@@ -33,17 +33,17 @@ impl Cursor {
     pub(super) fn decode(
         seal: &CursorSeal,
         raw: &str,
-        question: QuestionId,
+        query_id: QueryId,
         ctx: &Context,
     ) -> Result<Self> {
-        Self::decode_authenticated(continuation::authenticate(seal, raw)?, question, ctx)
+        Self::decode_authenticated(continuation::authenticate(seal, raw)?, query_id, ctx)
     }
     pub(super) fn decode_authenticated(
         authenticated: query_language::cursor::AuthenticatedCursor,
-        question: QuestionId,
+        query_id: QueryId,
         ctx: &Context,
     ) -> Result<Self> {
-        let c = continuation::bind_authenticated(authenticated, question, ctx)?;
+        let c = continuation::bind_authenticated(authenticated, query_id, ctx)?;
         let m: Metadata =
             serde_json::from_str(c.context.versions.get("sinex.query").ok_or_else(invalid)?)
                 .map_err(|_| invalid())?;
@@ -76,7 +76,7 @@ impl Cursor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode(
         seal: &CursorSeal,
-        question: QuestionId,
+        query_id: QueryId,
         bound: &str,
         ctx: &Context,
         seq: i64,
@@ -99,7 +99,7 @@ impl Cursor {
         };
         continuation::encode(
             seal,
-            question,
+            query_id,
             ctx,
             BTreeMap::from([("events".into(), seq.to_string())]),
             BTreeMap::from([(
@@ -127,13 +127,13 @@ pub async fn context_for_page(
         ));
     }
     let grants = current_grants(conn).await?;
-    let question =
+    let query_id =
         continuation::identity("query", &continuation::query_identity(text, &ctx)?, &grants)?;
     let seal = continuation::seal_key(conn).await?;
     Ok(Cursor::decode(
         &seal,
         page.cursor.as_deref().expect("cursor present"),
-        question,
+        query_id,
         &ctx,
     )?
     .ctx)
