@@ -8,6 +8,7 @@ struct Seed {
     material: Option<Uuid>,
     record_offset: Option<i64>,
     output: Option<i64>,
+    needs_counter: bool,
 }
 
 pub(super) async fn assign(
@@ -64,12 +65,14 @@ pub(super) async fn assign(
             ),
             _ => (None, None, None),
         };
-        seeds.entry(key.clone()).or_insert_with(|| Seed {
+        let seed = seeds.entry(key.clone()).or_insert_with(|| Seed {
             equivalence: event.equivalence_key.as_ref().map(|key| key.0.clone()),
             material,
             record_offset,
             output,
+            needs_counter: false,
         });
+        seed.needs_counter |= assigned.contains(&event.id);
         offered.push(key);
     }
     let sources = seeds.keys().map(|key| key.0.clone()).collect::<Vec<_>>();
@@ -85,10 +88,14 @@ pub(super) async fn assign(
         .map(|seed| seed.record_offset)
         .collect::<Vec<_>>();
     let outputs = seeds.values().map(|seed| seed.output).collect::<Vec<_>>();
+    let needs_counters = seeds
+        .values()
+        .map(|seed| seed.needs_counter)
+        .collect::<Vec<_>>();
     // The session writer claim serializes this seed and upsert with every other admission.
-    // A key without a counter is new unless its source and kind has no counters
-    // yet; only then are its maxima read from stored history, archived and
-    // replaced readings included.
+    // An explicitly ordered key can just raise the counter in the upsert.
+    // A source and kind's first counter-bearing frame still seeds from
+    // stored history, including archived and replaced readings.
     let rows = sqlx::query_file!(
         "src/admission/orders/seed.sql",
         &sources,
@@ -97,7 +104,8 @@ pub(super) async fn assign(
         &equivalence as &[Option<String>],
         &materials as &[Option<Uuid>],
         &record_offsets as &[Option<i64>],
-        &outputs as &[Option<i64>]
+        &outputs as &[Option<i64>],
+        &needs_counters,
     )
     .fetch_all(&mut *conn)
     .await?;
@@ -128,9 +136,18 @@ pub(super) async fn assign(
         .values()
         .map(|order| order.expect("every distinct key was offered"))
         .collect::<Vec<_>>();
-    sqlx::query!(r#"INSERT INTO core.producer_orders(source,event_type,key_hash,reading_order)
+    sqlx::query!(
+        r#"INSERT INTO core.producer_orders(source,event_type,key_hash,reading_order)
       SELECT * FROM unnest($1::text[],$2::text[],$3::bytea[],$4::bigint[]) WHERE true
-      ON CONFLICT(source,event_type,key_hash) DO UPDATE SET reading_order=greatest(core.producer_orders.reading_order,EXCLUDED.reading_order)"#,&sources,&kinds,&hashes,&orders).execute(conn).await?;
+      ON CONFLICT(source,event_type,key_hash) DO UPDATE SET reading_order=EXCLUDED.reading_order
+      WHERE core.producer_orders.reading_order < EXCLUDED.reading_order"#,
+        &sources,
+        &kinds,
+        &hashes,
+        &orders
+    )
+    .execute(conn)
+    .await?;
     Ok(())
 }
 

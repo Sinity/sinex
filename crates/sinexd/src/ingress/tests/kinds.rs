@@ -744,7 +744,7 @@ async fn readings_outside_the_selected_kind_do_not_invalidate_replay(db: devkit:
 }
 
 #[devkit::test]
-async fn writer_assigned_orders_preserve_a_b_a_and_exact_frame_retries(
+async fn explicit_and_writer_assigned_orders_share_a_counter_across_retries(
     db: devkit::pg::TestDatabase,
 ) {
     let mut d = declaration("example.assigned");
@@ -780,16 +780,35 @@ async fn writer_assigned_orders_preserve_a_b_a_and_exact_frame_retries(
         assert_eq!(again.admitted(), first.admitted());
         assert_eq!(again.commit_seq(), first.commit_seq());
     }
+    let mut assigned = event(&d, material, "C", 0);
+    assigned.reading_order = None;
+    for (name, events) in [
+        ("explicit", vec![event(&d, material, "B", 40)]),
+        ("lower-explicit", vec![event(&d, material, "lower", 1)]),
+        ("mixed", vec![event(&d, material, "late", 2), assigned]),
+    ] {
+        let frame = Ingress::Events {
+            source: Some(test_source("example")),
+            frame: name.into(),
+            events,
+            failures: vec![],
+        };
+        let first = h.send("example", &frame).await;
+        assert_eq!(first.refusal(), None, "{first:?}");
+        let again = h.send("example", &frame).await;
+        assert_eq!(again.admitted(), first.admitted());
+        assert_eq!(again.commit_seq(), first.commit_seq());
+    }
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     let orders=sqlx::query_scalar!("SELECT reading_order FROM core.events WHERE event_type='example.assigned' ORDER BY commit_seq").fetch_all(&mut conn).await.unwrap();
-    assert_eq!(orders, vec![0, 1, 2]);
+    assert_eq!(orders, vec![0, 1, 2, 40, 41]);
     let live=sqlx::query_scalar!("SELECT payload->>'text' FROM core.events e WHERE event_type='example.assigned' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)").fetch_one(&mut conn).await.unwrap();
-    assert_eq!(live.as_deref(), Some("A"));
+    assert_eq!(live.as_deref(), Some("C"));
     let counter = sqlx::query_scalar!(
         "SELECT reading_order FROM core.producer_orders WHERE event_type='example.assigned'"
     )
     .fetch_one(&mut conn)
     .await
     .unwrap();
-    assert_eq!(counter, 2);
+    assert_eq!(counter, 41);
 }
