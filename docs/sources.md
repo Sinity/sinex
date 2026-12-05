@@ -4,7 +4,7 @@ How Sinex captures: what a source is, how it is declared, which inputs it reads 
 
 ## Purpose
 
-Sinex keeps the operator's digital exhaust as source-shaped material, at the finest record grain the input carries, so the operator and agents can recover what happened and derive better interpretations later. A source captures every field and every record its input carries. Volume is handled by readers, admission and storage, never by choosing a smaller product. Missing data is visible as missing, never shown as "nothing happened".
+Sinex keeps selected digital activity as source-shaped material so the operator and agents can recover what happened and derive better interpretations later. The operator chooses capture scope: sources, inputs, filesystem roots and exclusions, and accepted historical ranges. Within that scope, retained records keep the fields their input carries. Retaining original material, interpreting its records as events, and indexing those events for text search are separate choices. Uncaptured scope and missing data must not be presented as "nothing happened".
 
 Scope is every input that is not an AI session: shell and terminal, desktop state, browsers, account archives, mail, calendars and contacts, finance, health, wearables and phone, location, social and chat, media and reading, code and work records, notes, documents and files, filesystem, audit and network, journal and machine records, audio and screen, and the operator's own acts and self-reports. [Source families](source-families.md) state each at full fidelity. Polylogue acquires and parses AI sessions, including AI members inside account archives, and sends its materials and `polylogue.*` events through the ingress ([producers](producers.md)); Sinex has no AI-session parser.
 
@@ -36,7 +36,7 @@ Discovery gives every input one availability before any record is read: **captur
 
 **Exclusion narrows capture scope:** `exclude.<source> = { reason = "…"; }`,
 optionally narrowed to one input. Status lists each exclusion and its reason.
-Typed source settings supply facts such as accounts, devices and declared roots.
+Typed source settings supply accounts, devices, declared roots and the source's explicit acquisition or interpretation choices.
 [Privacy](privacy.md) controls what can be read from captured evidence.
 
 **Unavailable is a state, never zero.** An unavailable credential, an unreadable path, a missing device or an inapplicable provider is shown as "awaiting credentials", "permission denied" (with the grant it needs), "not present" or "not applicable". None of these is out of scope, and none reads as an empty source.
@@ -72,7 +72,7 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 | origin | an input of one of the [input shapes](#input-shapes), or requests through the API (records the operator or an agent writes, stored as the request's bytes); a producer is a transport, not an origin |
 | change model | one of the [change models](#change-models), carried by the shape's driver settings; a shape's typed change-model settings (for example the SQLite `deletion_check` cadence) are source options |
 | canonical locations and discovery rule | where the input lives and how its roots expand ([capture by default](#capture-by-default)) |
-| material-only records | a source can declare records it stores without emitting a reading |
+| material-only records | a source can declare records it stores without emitting a reading; capture-lake bindings can select this for their ordinary records through an explicit source setting |
 | source record key and reading-order rule | per event kind; the key kinds are defined in [events](events.md#identity) |
 | time quality | per event kind: which clock each time comes from, and its precision |
 | field hints | per payload field, from the [hint vocabulary](privacy.md#field-hints) |
@@ -82,10 +82,10 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 | `coverage_note` | which periods, accounts or products a material can and cannot contain, beyond `expect` |
 | `required_fields`, `probe`, `runaway_bytes_per_day` | fields every record must carry; an optional probe that checks the input is reachable; the volume above which a day is reported as a runaway |
 | search | bundled kinds opt in with `index_text` and may name the fields to index. Outside declarations default to `none` and may request `words` or `words_and_trigram` |
-| settings | a typed struct of what a deployment varies: accounts, capture devices and regions, poll intervals; never where the input is |
+| settings | a typed struct of what a deployment varies: accounts, capture devices and regions, poll intervals, and supported capture or interpretation scope; canonical provider locations remain discovery facts |
 | acceptance query | at least one question the source answers, written in the [query language](query.md); it is the source's acceptance test |
 
-Decided target (2026-11-01): `expect` and `expires_after` replace the separate health-expectation and coverage rows, because both answer one question, when this source should have something. The current `SourceSpec` fields `excisable` (excision is gone; the [lifecycle](lifecycle.md) is the one way to remove data) and the per-source privacy `class` (privacy is field hints plus the operator's output rules) are removed. Nothing in a declaration subsets capture: no filter, cap, debounce, MIME choice or field subset.
+Decided target (2026-11-01): `expect` and `expires_after` replace the separate health-expectation and coverage rows, because both answer one question, when this source should have something. The current `SourceSpec` fields `excisable` (excision is gone; the [lifecycle](lifecycle.md) is the one way to remove data) and the per-source privacy `class` (privacy is field hints plus the operator's output rules) are removed. Capture scope is explicit deployment configuration, not a parser's guess about valuable content. Sources do not invent host-specific path lists or journal message filters. Sampling, debouncing and changing event granularity require their own design; they are not implied by capture-scope selection.
 
 - **Settings are what a deployment varies.** Per-process plumbing (resource limits, instance counts, batch sizes, bind mounts) is not a setting; it is fixed in the code or the module. Source options are typed and reject unknown fields at start.
 - **Per-user facts are configuration; vendor facts are declaration.** Account names and personal paths come from the deployment's configuration, never from source code. How a vendor writes its data belongs to the declaration: Wykop's timestamps are Warsaw local time because that is how Wykop writes them. Machine-independent setup (units, the access bridge, spool layout, journal capture, device rules) lives in Sinex's own module ([operations](operations.md#deployment)); a deployment supplies only host values.
@@ -108,6 +108,27 @@ spool through the separate `journald` format. The finite export source is
 `machine.journald-export`; the continuous `machine.journald` source retains
 its live freshness expectation.
 
+### Filesystem capture scope
+
+Live file watching uses configured absolute `roots`, directory basenames in
+`skip`, and absolute subtrees in `excluded_roots`. Excluded subtrees take
+precedence over roots. The same scope applies while installing watches and
+before writing notifications, including directory moves across its boundary.
+A move with one selected endpoint records that endpoint as moved in or moved
+out; an excluded endpoint does not enter the spool.
+
+Omitting `skip` selects the documented defaults `.git`, `target`,
+`node_modules`, `.direnv` and `__pycache__`. An explicit empty list disables
+those basename exclusions. An explicitly selected root is not excluded merely
+because its own basename is in that list. The capture's own spool is always
+excluded by its actual location, preventing output from feeding back into
+capture. Other generated directories and application state are deployment
+choices expressed through `excluded_roots`, not names learned from one host.
+Unknown options, malformed lists and non-absolute paths fail validation.
+
+These options govern live acquisition. They do not remove records from an
+already stored material or rewrite historical file-watch spools.
+
 ### Network flows
 
 The Sinnix lake's `network.netflow` parser stores each JSONL record in its
@@ -120,8 +141,25 @@ not identify which interfaces the host owned when it recorded the flow.
 Missing or invalid addresses also keep their observations. The parser still
 tracks every record's sequence for capture gap reporting.
 
-The operator can apply the same rule to [earlier readings](lifecycle.md#material-only-readings).
-The original flow bytes remain readable in their material.
+Each capture-lake binding also accepts `material_only = true`. It retains
+the original JSONL material without producing ordinary per-record events,
+including `lake.observed` flow rows. Envelope validation and sequence tracking
+still read every record, and genuine sequence gaps still produce
+`capture.gap`. This option works for any capture-lake source, allowing a
+deployment to select interpretation separately from original material
+retention. It defaults to false and is stored in binding settings for replay.
+
+For example, a NixOS deployment can retain flow material without per-flow
+events:
+
+```nix
+services.sinex.sources."network.netflow".options.material_only = true;
+```
+
+This changes how selected bindings are read; it does not delete existing
+events. The source's default local-flow rule can still be applied to
+[earlier readings](lifecycle.md#material-only-readings). The original flow
+bytes remain readable in their material.
 
 ### Window managers and terminals
 
@@ -332,7 +370,7 @@ Decided target (2026-11-01). Three questions always have an exact answer: what d
 
 **Nothing is deleted by time.** Not materials, spools, self-observation, gaps or the confirmed stream. There is no garbage collection of source materials; only crash-left unreferenced files are removed. Removing data is the operator's act through the [lifecycle](lifecycle.md), and disk space is the operator's concern. (ruling 2026-05-03, cc-queued:71f182b0-73fb-4faf-81e3-31d6b40d2bb2@2026-05-03T22:00:23Z). (ruling 2026-09-02, cc-queued:0704fd51-a688-4dc7-8b55-8e389e0703c5@2026-09-02T18:55:04Z). (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:d716993a-f5d6-4422-aa5e-97d91e430d93).
 
-**Noise is fixed where it starts.** Log spam and self-capture loops are fixed at the noisy unit or the feedback path, never by retention caps or capture filters.
+**Capture scope is chosen deliberately.** Self-capture loops are prevented at the feedback path. Known unwanted historical periods can be omitted from the acquisition selection before import; generated filesystem subtrees can be excluded through source settings. Journal messages are not discarded through substring lists or heuristics fitted to one machine's logs. These choices do not impose automatic retention on already stored material.
 
 **Redundancy is by design.** The same fact seen by several sources stays several records; [fusion](derivations.md#fusion) relates them where a family is defined. Only double import of the same content is prevented. (ruling 2025-06-12, cc:979c375c-989d-4b8a-8891-1541aaafe1d0:32f70e17-ab5f-4687-a6a3-ccff649985ae).
 
@@ -344,7 +382,7 @@ Google Assistant exports name recordings with local clock values but supply no z
 
 Every source follows these.
 
-- **Every natural record yields an event** (generic or typed) or a record failure citing its bytes. A list item or time-series sample is a record even when the vendor wraps many in one JSON array, bin or file. Media segments are records of a continuous signal whose frames and samples stay addressable by relative time. Administrative headers are accounted as metadata, not activity. No parser combines records to keep the count down; coarser figures are derivations.
+- **Every retained record is accounted for.** A record selected for interpretation yields an event (generic or typed), a declared material-only outcome, or a record failure citing its bytes. An explicit material-only binding retains its original records without ordinary event rows; validation and sequence-gap accounting still apply. A list item or time-series sample is a record even when the vendor wraps many in one JSON array, bin or file. Media segments retain frames and samples addressable by relative time. Administrative headers are metadata, not activity. No parser silently combines records to reduce the count; coarser figures remain derivations.
 - **Nothing plausible hides a gap.** Unknown categories stay queryable raw records marked untyped; a malformed known field becomes a record failure with its bytes kept. No parser returns a plausible zero, empty string or current timestamp in place of missing evidence.
 - **Identity.** Provider IDs scoped to the account, device and database generation; never a display name, mutable title or file position when a provider ID exists. Repeated equal commands, messages, plays and samples stay distinct unless evidence shows they are the same record. File offsets are byte offsets, never array indices or line numbers. The key model itself is in [events](events.md#identity).
 - **Time.** Event time, acquisition time and processing time are separate. Source precision, zone text, uncertainty, boot and monotonic clocks and device clock samples are kept. Civil dates stay dates, not midnight UTC. Ambiguous daylight-saving times stay ambiguous unless the source resolves them. A vendor's daily total is a legitimate source record, distinct from a Sinex daily derivation. The time model is in [events](events.md#time).

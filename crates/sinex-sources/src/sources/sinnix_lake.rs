@@ -3,6 +3,8 @@
 //! relative to the lake root and the accepted envelope lanes. An unbound lane
 //! is a record failure. Stream-owned lanes keep `lake.observed`; the other
 //! lanes produce domain events, one per observed record or listed device.
+//! A binding can retain records as material only; envelope validation and
+//! sequence-gap reporting still cover every record.
 use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -241,6 +243,19 @@ const LAKE_SOURCES: &[LakeSource] = &[
 
 pub struct EnvelopeParser {
     lake_source: &'static LakeSource,
+    material_only: bool,
+}
+
+fn material_only(settings: &binding::Settings) -> Result<bool, String> {
+    if !settings.options.is_null() && !settings.options.is_object() {
+        return Err("sinnix-lake: options must be an object".into());
+    }
+    // Source options are shared with its native formats. Each format validates
+    // the settings it owns; capture defaults are not an accepted-options schema.
+    settings
+        .boolean("material_only")
+        .map(|value| value.unwrap_or(false))
+        .map_err(|error| format!("sinnix-lake: {error}"))
 }
 
 /// The `sinnix-capture-v1` envelope around every record.
@@ -332,10 +347,11 @@ impl Parser for EnvelopeParser {
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<(Vec<lanes::LakeEvent>, sequence::Carry), RecordError> {
         let envelope = envelope(record, self.lake_source)?;
-        let mut events = if self
-            .lake_source
-            .material_only
-            .is_some_and(|rule| (rule.matches)(&envelope.payload))
+        let mut events = if self.material_only
+            || self
+                .lake_source
+                .material_only
+                .is_some_and(|rule| (rule.matches)(&envelope.payload))
         {
             Vec::new()
         } else {
@@ -408,11 +424,15 @@ input_format! {
         let lake_source = lake_source_of(b)?;
         Ok(Box::new(DeclaredSource {
             spec: lake_source.spec.clone(),
-            parser: EnvelopeParser { lake_source },
+            parser: EnvelopeParser {
+                lake_source,
+                material_only: material_only(&b.settings)?,
+            },
         }))
     },
     discovery: DiscoverySpec::system(&[Location::new("declared", "realm")]),
     plan: |input, settings| {
+        material_only(settings)?;
         std::fs::read_dir(input).map_err(|error| format!("{}: {error}", input.display()))?;
         let mut bindings = Vec::new();
         for source in LAKE_SOURCES {

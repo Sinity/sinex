@@ -33,6 +33,17 @@ let
   };
   plan = builtins.fromJSON config.environment.etc."sinex/sources.json".text;
   sessionPlan = builtins.fromJSON config.environment.etc."sinex/session-sources.json".text;
+  systemPlan = builtins.fromJSON config.environment.etc."sinex/system-sources.json".text;
+  finiteJournal = evaluate {
+    services.sinex.sources."machine.journald".options = {
+      directory = "/archives/journal";
+      since = "2026-01-01 00:00:00 UTC";
+      until = "2026-01-02 00:00:00 UTC";
+      follow = false;
+    };
+  };
+  finiteJournalPlan = builtins.fromJSON finiteJournal.environment.etc."sinex/system-sources.json".text;
+
   capture = evaluate {
     services.sinex.captureNode = {
       enable = true;
@@ -102,6 +113,17 @@ let
     (plan.staging_roots == [ "/staging/allowed" ])
     (builtins.attrNames sessionPlan == [ "discovery" "exclude" "sources" ])
     (sessionPlan.sources == plan.sources && sessionPlan.exclude == plan.exclude)
+    (systemPlan.sources == plan.sources && systemPlan.exclude == plan.exclude)
+    (systemPlan.sources."machine.journald".options == { since = "-1d"; follow = true; })
+    (finiteJournalPlan.sources."machine.journald".options == {
+      directory = "/archives/journal";
+      since = "2026-01-01 00:00:00 UTC";
+      until = "2026-01-02 00:00:00 UTC";
+      follow = false;
+    })
+    (lib.hasInfix "--sources /etc/sinex/system-sources.json" config.systemd.services.sinex-capture-journald.script)
+    (builtins.elem config.environment.etc."sinex/system-sources.json".source
+      config.systemd.services.sinex-capture-journald.restartTriggers)
     (sessionPlan.discovery.watch == [ "/watch/session" ])
     (sessionPlan.discovery.spool == "/realm/state/sinex-session/alice/spool")
     (sessionPlan.discovery.inputs == plan.discovery.inputs)

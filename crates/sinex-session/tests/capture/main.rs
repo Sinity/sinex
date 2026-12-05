@@ -662,3 +662,5 @@ async fn capture_stops_its_child_when_only_the_command_receives_sigterm() {
         "journal reader was not reaped"
     );
 }
+
+mod journal;

@@ -20,6 +20,11 @@ let
   zone = if cfg.zone != null then cfg.zone else config.time.timeZone;
   node = config.services.sinex.captureNode;
   catalog = lib.importJSON ./catalog.json;
+  journalSource = lib.findFirst (source: source.name == "machine.journald")
+    (throw "Sinex catalog has no machine.journald source") catalog.sources;
+  journalDiscovery = lib.findFirst (entry: entry.format == "journald")
+    (throw "Sinex catalog has no journald format") journalSource.discovery;
+  journalCaptureDefaults = builtins.listToAttrs (builtins.head journalDiscovery.description.streams).options;
   postgresDefaults = lib.importJSON ./postgres.json;
   system = pkgs.stdenv.hostPlatform.system;
   defaultPackage = self.packages.${system}.default;
@@ -41,7 +46,12 @@ let
 
   # Capture producers receive discovery inputs, not access to the daemon's staging.
   sourceConfiguration = { spool, watch }: {
-    inherit (cfg) sources exclude;
+    inherit (cfg) exclude;
+    sources = cfg.sources // lib.optionalAttrs cfg.enable {
+      "machine.journald" = cfg.sources."machine.journald" // {
+        options = journalCaptureDefaults // { since = "-1d"; } // cfg.sources."machine.journald".options;
+      };
+    };
     discovery = cfg.discovery // { inherit spool watch; };
   };
 
@@ -93,7 +103,7 @@ in
     stateDir = mkOption {
       type = types.path;
       default = "/var/lib/sinex";
-      description = "Tokens, NATS storage, spools and dumps. On the operator's machine a /realm subvolume.";
+      description = "Persistent tokens, NATS storage, capture spools and database dumps.";
     };
     storeDir = mkOption {
       type = types.path;
@@ -351,7 +361,7 @@ in
       stateDir = mkOption {
         type = types.path;
         default = if cfg.discovery.home == null then "${cfg.stateDir}/sinex-session/${cfg.session.user}" else "${cfg.discovery.home}/.local/state/sinex-session";
-        description = "Session spools and positions. Preserve the existing input spelling; Sinnix supplies /realm storage with the producer's binding and cursor mapping.";
+        description = "Persistent session capture spools and producer positions. Moving existing state requires preserving its binding and cursor identities.";
       };
       watch = mkOption {
         type = types.listOf types.str;
@@ -494,6 +504,10 @@ in
         derivations = mapAttrs (_: d: d.enable) cfg.derivations;
         staging_roots = cfg.stagingRoots;
         inherit (cfg) tags activity project_attribution rhythm;
+      });
+      environment.etc."sinex/system-sources.json".text = builtins.toJSON (sourceConfiguration {
+        spool = "${cfg.stateDir}/spool";
+        watch = [ ];
       });
       environment.etc."sinex/session-sources.json".text = builtins.toJSON (sourceConfiguration {
         spool = "${cfg.session.stateDir}/spool";
@@ -698,6 +712,7 @@ in
       };
 
       systemd.services.sinex-capture-journald = mkIf (cfg.exclude."machine.journald" == null) {
+        restartTriggers = [ config.environment.etc."sinex/system-sources.json".source ];
         description = "Sinex journald capture into its spool";
         after = [ "systemd-journald.service" ];
         wantedBy = [ "multi-user.target" ];
@@ -710,7 +725,7 @@ in
         path = [ config.systemd.package ];
         script = ''
           exec ${cfg.package}/bin/sinex-session capture journald \
-            --spool ${cfg.stateDir}/spool/journald --option since=-1d --option follow=true
+            --spool ${cfg.stateDir}/spool/journald --sources /etc/sinex/system-sources.json
         '';
       };
 

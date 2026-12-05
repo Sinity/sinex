@@ -19,6 +19,7 @@ fn text_copy() -> Value {
 fn parse(source: &str, record: &Map<String, Value>) -> Result<Vec<LakeEvent>, RecordError> {
     let parser = EnvelopeParser {
         lake_source: lake_source(source).unwrap(),
+        material_only: false,
     };
     parser
         .parse(
@@ -376,6 +377,182 @@ fn no_host_coupling_in_any_lake_lane_directory() {
                     "{dir} names a machine instead of the binding's host"
                 );
             }
+        }
+    }
+}
+
+#[devkit::test]
+fn material_only_bindings_keep_bytes_and_real_gaps() {
+    use sinex_model::{Batch, RecordOutcome, RunId};
+    use sinex_source_core::discovery::{DiscoveryContext, SourceConfig};
+    use sinex_source_core::{MaterialSink, Settings};
+    use std::collections::BTreeMap;
+
+    #[derive(Default)]
+    struct Sink(std::sync::Mutex<BTreeMap<String, Vec<u8>>>);
+    impl MaterialSink for Sink {
+        fn put_file(&self, path: &Path) -> Result<String, String> {
+            self.put(&std::fs::read(path).map_err(|error| error.to_string())?)
+        }
+        fn put(&self, bytes: &[u8]) -> Result<String, String> {
+            let hash = format!("blake3:{}", blake3::hash(bytes).to_hex());
+            self.0.lock().unwrap().insert(hash.clone(), bytes.to_vec());
+            Ok(hash)
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let mut originals = BTreeMap::new();
+    for (name, lane) in [
+        ("network.netflow", "netflow"),
+        ("desktop.clipboard", "clipboard"),
+    ] {
+        let source = lake_source(name).unwrap();
+        let dir = root
+            .path()
+            .join(source.dirs[0].replace("{host}", "synthetic-host"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut bytes = Vec::new();
+        for seq in [1, 2, 5, 8, 9, 11] {
+            let mut record = envelope_line(lane, seq, json!({"original": seq}));
+            if seq == 8 {
+                record.remove("host");
+            }
+            serde_json::to_writer(&mut bytes, &record).unwrap();
+            bytes.push(b'\n');
+        }
+        std::fs::write(dir.join(format!("{lane}-20261001.jsonl")), &bytes).unwrap();
+        originals.insert(name, bytes);
+    }
+
+    // Discovery must apply the setting only to its selected source, including
+    // when one input format plans several sources from the same root.
+    for selected in originals.keys() {
+        let context = DiscoveryContext {
+            host: "synthetic-host".into(),
+            inputs: BTreeMap::from([("sinnix-lake".into(), vec![root.path().to_owned()])]),
+            sources: BTreeMap::from([(
+                (*selected).into(),
+                SourceConfig {
+                    options: if *selected == "desktop.clipboard" {
+                        json!({"material_only": true, "selection": "primary"})
+                    } else {
+                        json!({"material_only": true})
+                    },
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        };
+        let inputs = crate::discovery::discover_format(&FORMAT, &context);
+        let bindings: Vec<_> = inputs
+            .into_iter()
+            .flat_map(|input| input.bindings)
+            .collect();
+        assert_eq!(bindings.len(), 2);
+        for binding in bindings {
+            // The same saved binding settings must drive a later replay.
+            let binding: binding::Binding =
+                serde_json::from_value(serde_json::to_value(binding).unwrap()).unwrap();
+            let source = (FORMAT.source)(&binding).unwrap();
+            let mut reader = (FORMAT.reader.unwrap())(&binding)
+                .unwrap()
+                .into_polled()
+                .unwrap();
+            let acquired = reader.poll(&Value::Null).unwrap();
+            let sink = Sink::default();
+            let batches = sinex_source_core::drivers::batches(
+                source.as_ref(),
+                &binding.name,
+                RunId::new(),
+                acquired,
+                Value::Null,
+                &sink,
+                sinex_source_core::Limits {
+                    max_events: 1,
+                    max_bytes: usize::MAX,
+                },
+            )
+            .unwrap();
+            let original = &originals[binding.source.as_str()];
+            let hash = format!("blake3:{}", blake3::hash(original).to_hex());
+            assert_eq!(sink.0.lock().unwrap().get(&hash), Some(original));
+            assert!(
+                batches
+                    .iter()
+                    .flat_map(Batch::stored_bytes)
+                    .any(|blob| blob == hash)
+            );
+            let events: Vec<_> = batches.iter().flat_map(Batch::events).collect();
+            let ordinary = events
+                .iter()
+                .filter(|event| event.event_type == "lake.observed")
+                .count();
+            assert_eq!(ordinary, if binding.source == *selected { 0 } else { 5 });
+            let gaps: Vec<_> = events
+                .iter()
+                .filter(|event| event.event_type == "capture.gap")
+                .map(|event| event.payload["sequence"].clone())
+                .collect();
+            assert_eq!(
+                gaps,
+                [
+                    json!({"first_missing": 3, "last_missing": 4}),
+                    json!({"first_missing": 10, "last_missing": 10}),
+                ],
+                "material-only records count for continuity; a failed envelope makes its interval unknown"
+            );
+            assert_eq!(
+                batches
+                    .iter()
+                    .flat_map(|batch| &batch.records)
+                    .filter(|record| matches!(record, RecordOutcome::Failure { .. }))
+                    .count(),
+                1
+            );
+        }
+    }
+
+    // The command-line form uses the existing declared boolean conversion.
+    for option in [json!(false), json!("false"), json!(true), json!("true")] {
+        let settings = Settings {
+            options: json!({"material_only": option}),
+            ..Settings::new("synthetic-host")
+        };
+        let bindings = (FORMAT.plan.unwrap())(root.path(), &settings).unwrap();
+        assert!(
+            bindings
+                .iter()
+                .all(|binding| (FORMAT.source)(binding).is_ok())
+        );
+    }
+}
+
+#[devkit::test]
+fn invalid_lake_options_fail_planning_and_source_construction() {
+    let root = tempfile::tempdir().unwrap();
+    for options in [
+        json!({"material_only": "sometimes"}),
+        json!({"material_only": 1}),
+        json!({"material_only": null}),
+        json!([]),
+        json!(true),
+    ] {
+        let settings = binding::Settings {
+            options: options.clone(),
+            ..binding::Settings::new("synthetic-host")
+        };
+        assert!(
+            (FORMAT.plan.unwrap())(root.path(), &settings).is_err(),
+            "{options}"
+        );
+        for source in ["network.netflow", "desktop.clipboard"] {
+            let binding = binding::Binding::of(
+                &lake_source(source).unwrap().spec,
+                &root.path().join("capture-20261001.jsonl"),
+                settings.clone(),
+            );
+            assert!((FORMAT.source)(&binding).is_err(), "{source}: {options}");
         }
     }
 }

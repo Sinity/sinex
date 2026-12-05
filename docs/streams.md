@@ -53,7 +53,7 @@ One segment spool driver in `sinex-source-core` writes every spool, binary or te
 
 ### The spool holds the raw format
 
-The spool format is the raw format. There is no deduplication, debounce, MIME selection, size ceiling or re-encoding at capture. Wrapping lines in a JSON envelope or re-encoding D-Bus as JSON is a lossy transform and is not done. Noise is fixed at its source, never by a capture filter ([retention and redundancy](sources.md#retention-and-redundancy)).
+The spool format is the raw format. There is no deduplication, debounce, MIME selection, size ceiling or re-encoding at capture. Wrapping lines in a JSON envelope or re-encoding D-Bus as JSON is a lossy transform and is not done. Capture follows the operator's explicit source scope; it does not infer unwanted records from message text ([retention and redundancy](sources.md#retention-and-redundancy)).
 
 ### Placement and modes
 
@@ -334,7 +334,25 @@ Socket overflow is an `overflow` gap. The full requirements are in [source famil
 
 ## journald
 
-Journald is stored in journal export format: every entry with repeated and binary fields, cursor, realtime, monotonic, boot and source times, namespace and all trusted and user fields, one `journal.entry` per entry. Reading resumes by the journal's cursor; vacuum and rotation gaps are reported. The full requirements are in [source families](source-families.md).
+Journald retains the entries in the selected acquisition scope with their
+fields and cursor; reading resumes by that cursor. The full-fidelity export
+format is the target in [source families](source-families.md). The current
+capture reads `journalctl -o json --all` into its timestamped spool and shares
+entry interpretation with the finite `journal-json` import format.
+
+The capture settings `directory`, `since`, `until` and `follow` reach
+`journalctl`. A saved cursor takes precedence over `since` when resuming.
+`until` selects finite capture and requires `follow = false`; unknown keys
+and invalid option types fail before starting the child process. The NixOS
+module supplies the continuous-capture defaults in source configuration, so
+configured values and the running capture agree.
+
+Known unwanted historical periods are excluded by selecting the intervals
+to acquire. Existing JSON exports can be produced with explicit complementary
+`journalctl --since ... --until ... -o json --all` ranges and staged as
+`journal-json`. Staging an existing whole export retains the whole file;
+suppressing parsed events would not remove its bytes. There is no automatic
+flood classifier, journal substring filter or learned list of noisy units.
 
 ## Hyprland
 

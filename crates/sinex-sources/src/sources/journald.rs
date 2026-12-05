@@ -497,26 +497,50 @@ fn entry_cursor(line: &[u8]) -> Option<String> {
         .filter(|c| !c.is_empty())
 }
 
-/// What one capture reads.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct CaptureSettings<'a> {
+/// What one capture reads. Dates use journalctl's own timestamp syntax.
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct CaptureSettings {
     /// Archived journal files in this directory, instead of the live journal.
-    pub directory: Option<&'a str>,
-    /// Where a first capture (with no cursor to resume after) starts: a
-    /// `journalctl --since` expression such as `-1d`; the whole journal when
-    /// `None`.
-    pub since: Option<&'a str>,
-    /// Keep following new entries; otherwise stop at the end of the journal.
+    pub directory: Option<String>,
+    /// Where a first capture (with no cursor to resume after) starts. None
+    /// reads the available journal; a saved cursor always takes precedence.
+    pub since: Option<String>,
+    /// The final timestamp of a finite capture, including after a restart.
+    pub until: Option<String>,
+    /// Keep following new entries; incompatible with a finite `until`.
     pub follow: bool,
 }
 
-impl<'a> CaptureSettings<'a> {
-    fn of(settings: &'a sinex_source_core::binding::Settings) -> Self {
-        Self {
-            directory: settings.option("directory"),
-            since: settings.option("since"),
-            follow: settings.options.bool("follow").unwrap_or(false),
+impl CaptureSettings {
+    fn of(settings: &sinex_source_core::binding::Settings) -> Result<Self, String> {
+        let options = if settings.options.is_null() {
+            Self::default()
+        } else {
+            serde_json::from_value(settings.options.clone())
+                .map_err(|error| format!("journald options: {error}"))?
+        };
+        options.validate()?;
+        Ok(options)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.until.is_some() && self.follow {
+            return Err("journald until requires follow=false for a finite capture".into());
         }
+        if self
+            .directory
+            .as_ref()
+            .is_some_and(|path| !Path::new(path).is_absolute())
+        {
+            return Err("journald directory must be an absolute path".into());
+        }
+        for (name, value) in [("since", &self.since), ("until", &self.until)] {
+            if value.as_ref().is_some_and(|value| value.trim().is_empty()) {
+                return Err(format!("journald {name} must not be empty"));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -524,12 +548,13 @@ impl<'a> CaptureSettings<'a> {
 /// the number of entries captured.
 pub fn capture(
     spool: &Path,
-    settings: CaptureSettings<'_>,
+    settings: CaptureSettings,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
+    settings.validate().map_err(std::io::Error::other)?;
     let mut command = Command::new("journalctl");
     command.args(["--output=json", "--all", "--no-pager", "--quiet"]);
-    if let Some(directory) = settings.directory {
+    if let Some(directory) = &settings.directory {
         command.arg(format!("--directory={directory}"));
     }
     match resume_cursor(spool)? {
@@ -537,10 +562,13 @@ pub fn capture(
             command.arg(format!("--after-cursor={cursor}"));
         }
         None => {
-            if let Some(since) = settings.since {
+            if let Some(since) = &settings.since {
                 command.arg(format!("--since={since}"));
             }
         }
+    }
+    if let Some(until) = &settings.until {
+        command.arg(format!("--until={until}"));
     }
     if settings.follow {
         command.args(["--follow", "--lines=all"]);
@@ -613,10 +641,14 @@ super::input_format! {
     /// `stage --parser journald SPOOL`: the journal, captured into SPOOL. Options:
     /// `directory` (archived journal files to read instead of the live journal),
     /// `since` (where a first capture starts, a `journalctl --since` expression;
-    /// the whole journal otherwise) and `follow`.
+    /// the whole journal otherwise), `until` (the final journal timestamp of
+    /// a finite capture) and `follow` (must be false with `until`).
     pub FORMAT = "journald" {
     specs: [SPEC],
-    parser: |_b| Stateless(JournaldParser),
+    parser: |b| {
+        CaptureSettings::of(&b.settings)?;
+        Stateless(JournaldParser)
+    },
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "journald")],
@@ -628,16 +660,20 @@ super::input_format! {
         }],
         ..DiscoverySpec::DEFAULT
     },
-    plan: single,
+    plan: |input, settings| {
+        CaptureSettings::of(settings)?;
+        Ok(sinex_source_core::binding::single(&SPEC, input, settings))
+    },
     reader: |b| {
+        let settings = CaptureSettings::of(&b.settings)?;
         Ok(sinex_source_core::binding::polled(driver(
             b.input.clone(),
             b.settings.host.clone(),
-            b.settings.option("directory"),
+            settings.directory.as_deref(),
         )))
     },
     capture: |b, _context, stop| {
-        capture(&b.input, CaptureSettings::of(&b.settings), stop).map_err(|e| e.to_string())
+        capture(&b.input, CaptureSettings::of(&b.settings)?, stop).map_err(|e| e.to_string())
     },
 } }
 

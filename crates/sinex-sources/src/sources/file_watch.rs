@@ -2,12 +2,11 @@
 //! (inotify through `notify`), on `LiveStream`. The kernel keeps no history of
 //! these, so capture spools each change as it arrives.
 //!
-//! Capture watches each directory under the roots, except directories with a
-//! declared name (`.git`, `target`, `node_modules`: churn nobody reads), and
-//! watches directories created later as they appear. Symlinks are not
-//! followed. A directory the kernel refuses to watch, because the host's
-//! inotify watch limit is reached, is recorded as `unwatched` with the limit
-//! named, so the gap shows instead of looking like silence.
+//! Capture watches configured roots, excluding configured directory names and
+//! subtrees before walking or spooling. It also excludes its own spool. New
+//! directories are watched as they appear, and moved-out trees are unwatched.
+//! Symlinks are not followed. Refused watches are recorded as unwatched, so
+//! a capture gap does not look like silence.
 //!
 //! This records that a file changed, not what it contains; reading contents is
 //! the directory-snapshot driver's job (it must also check that a symlink
@@ -16,6 +15,7 @@ use notify::event::{
     AccessKind, AccessMode, CreateKind, EventKind, ModifyKind, RemoveKind, RenameMode,
 };
 use notify::{RecursiveMode, Watcher};
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::machine::FileChanged;
 use sinex_model::json::JsonExt;
@@ -26,9 +26,10 @@ use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
+use std::collections::BTreeSet;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -46,13 +47,106 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::DEFAULT
 };
 
-/// Directory names skipped by default.
-const SKIP: &[&str] = &[".git", "target", "node_modules", ".direnv", "__pycache__"];
+/// Defaults applied when capture options omit the skip list.
+fn default_skip() -> Vec<String> {
+    [".git", "target", "node_modules", ".direnv", "__pycache__"]
+        .map(str::to_owned)
+        .into()
+}
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Roots {
+    #[serde(default)]
     pub roots: Vec<PathBuf>,
-    /// Directory names not watched (at any depth).
+    /// Directory names not watched below a root (at any depth).
+    #[serde(default = "default_skip")]
     pub skip: Vec<String>,
+    /// Paths and their descendants excluded even when also listed as roots.
+    #[serde(default)]
+    pub excluded_roots: Vec<PathBuf>,
+}
+
+impl Roots {
+    fn from_settings(settings: &sinex_source_core::Settings) -> Result<Self, String> {
+        let options = if settings.options.is_null() {
+            json!({})
+        } else {
+            settings.options.clone()
+        };
+        let roots: Self = serde_json::from_value(options)
+            .map_err(|error| format!("file-watch options: {error}"))?;
+        roots.validate_options()?;
+        Ok(roots)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if self.roots.is_empty() {
+            return Err("file-watch: no roots to watch".into());
+        }
+        self.validate_options()
+    }
+
+    fn validate_options(&self) -> Result<(), String> {
+        for (name, paths) in [
+            ("roots", &self.roots),
+            ("excluded_roots", &self.excluded_roots),
+        ] {
+            for path in paths {
+                if !path.is_absolute() || path.components().any(|part| part == Component::ParentDir)
+                {
+                    return Err(format!(
+                        "file-watch {name}: {} must be absolute without '..'",
+                        path.display()
+                    ));
+                }
+            }
+        }
+        for name in &self.skip {
+            if name.is_empty()
+                || name.contains('/')
+                || Path::new(name).components().count() != 1
+                || !matches!(
+                    Path::new(name).components().next(),
+                    Some(Component::Normal(_))
+                )
+            {
+                return Err(format!(
+                    "file-watch skip: {name:?} must be a directory name"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Names are compared as path components, never as substrings. An explicit
+    /// root can itself have a skipped name; an excluded subtree always wins.
+    fn includes(&self, path: &Path, is_dir: bool) -> bool {
+        if self
+            .excluded_roots
+            .iter()
+            .any(|root| path.starts_with(root))
+        {
+            return false;
+        }
+        self.roots.iter().any(|root| {
+            let Ok(relative) = path.strip_prefix(root) else {
+                return false;
+            };
+            let mut parts = relative.components().peekable();
+            while let Some(part) = parts.next() {
+                if (is_dir || parts.peek().is_some())
+                    && self
+                        .skip
+                        .iter()
+                        .any(|skip| skip.as_bytes() == part.as_os_str().as_bytes())
+                {
+                    return false;
+                }
+            }
+            true
+        })
+    }
 }
 
 fn path_json(path: &Path) -> Value {
@@ -67,13 +161,13 @@ fn path_json(path: &Path) -> Value {
 /// The directories to watch under `dir`, skipping declared names and not
 /// following symlinks. Directories that cannot be read are returned
 /// separately, so capture can record them.
-pub fn directories(dir: &Path, skip: &[String]) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
-    directories_until(dir, skip, || false)
+pub fn directories(dir: &Path, roots: &Roots) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
+    directories_until(dir, roots, || false)
 }
 
 fn directories_until(
     dir: &Path,
-    skip: &[String],
+    roots: &Roots,
     mut stopped: impl FnMut() -> bool,
 ) -> (Vec<PathBuf>, Vec<(PathBuf, String)>) {
     let mut out = Vec::new();
@@ -83,26 +177,43 @@ fn directories_until(
         if stopped() {
             break;
         }
-        let entries = match std::fs::read_dir(&d) {
-            Ok(e) => e,
-            Err(e) => {
-                unreadable.push((d, e.to_string()));
+        if !roots.includes(&d, true) {
+            continue;
+        }
+        let metadata = match std::fs::symlink_metadata(&d) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                unreadable.push((d, error.to_string()));
                 continue;
             }
         };
-        out.push(d);
-        for entry in entries.flatten() {
+        if metadata.is_symlink() {
+            unreadable.push((d, "symbolic links are not watched".into()));
+            continue;
+        }
+        let entries = match std::fs::read_dir(&d) {
+            Ok(entries) => entries,
+            Err(error) => {
+                unreadable.push((d, error.to_string()));
+                continue;
+            }
+        };
+        out.push(d.clone());
+        for entry in entries {
             if stopped() {
                 break;
             }
-            let Ok(kind) = entry.file_type() else {
-                continue;
-            };
-            if kind.is_dir() && !kind.is_symlink() {
-                let name = entry.file_name();
-                if !skip.iter().any(|s| s.as_bytes() == name.as_bytes()) {
-                    stack.push(entry.path());
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    unreadable.push((d.clone(), error.to_string()));
+                    continue;
                 }
+            };
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() && !kind.is_symlink() => stack.push(entry.path()),
+                Ok(_) => {}
+                Err(error) => unreadable.push((entry.path(), error.to_string())),
             }
         }
     }
@@ -177,46 +288,78 @@ fn capture_until(
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
+    roots.validate().map_err(std::io::Error::other)?;
+    let mut roots = roots.clone();
+    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
+    // Capturing the output of capture creates an unbounded feedback loop.
+    roots.excluded_roots.push(std::path::absolute(spool)?);
+    roots.excluded_roots.push(std::fs::canonicalize(spool)?);
     let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
     let mut watcher = notify::recommended_watcher(tx).map_err(std::io::Error::other)?;
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
     let mut count = 0u64;
     let limit = std::fs::read_to_string("/proc/sys/fs/inotify/max_user_watches")
         .ok()
         .map(|s| s.trim().to_owned());
-    let mut watch_tree =
-        |dir: &Path, writer: &mut SpoolWriter, count: &mut u64| -> std::io::Result<()> {
-            let (dirs, unreadable) = directories_until(dir, &roots.skip, || stop.stopped());
-            for d in dirs {
-                if stop.stopped() {
-                    return Ok(());
-                }
-                if let Err(e) = watcher.watch(&d, RecursiveMode::NonRecursive) {
-                    let note = match e.kind {
-                        notify::ErrorKind::MaxFilesWatch => format!(
-                            "inotify watch limit reached (fs.inotify.max_user_watches = {})",
-                            limit.as_deref().unwrap_or("unknown")
-                        ),
-                        _ => e.to_string(),
-                    };
+    let mut watched = BTreeSet::<PathBuf>::new();
+    let mut watch_tree = |change: WatchChange,
+                          dir: &Path,
+                          writer: &mut SpoolWriter,
+                          count: &mut u64|
+     -> std::io::Result<()> {
+        if matches!(change, WatchChange::Remove) {
+            let paths: Vec<_> = watched
+                .range(dir.to_path_buf()..)
+                .take_while(|path| path.starts_with(dir))
+                .cloned()
+                .collect();
+            for path in paths {
+                watched.remove(&path);
+                // notify may already have removed a moved or deleted watch.
+                if let Err(error) = watcher.unwatch(&path)
+                    && !matches!(error.kind, notify::ErrorKind::WatchNotFound)
+                {
                     spool_line(
                         writer,
-                        &json!({"kind": "unwatched", "paths": [path_json(&d)], "note": note}),
+                        &json!({"kind": "unwatched", "paths": [path_json(&path)], "note": error.to_string()}),
                     )?;
                     *count += 1;
                 }
             }
-            for (d, why) in unreadable {
+            return Ok(());
+        }
+        let (dirs, unreadable) = directories_until(dir, &roots, || stop.stopped());
+        for d in dirs {
+            if stop.stopped() {
+                return Ok(());
+            }
+            if let Err(e) = watcher.watch(&d, RecursiveMode::NonRecursive) {
+                let note = match e.kind {
+                    notify::ErrorKind::MaxFilesWatch => format!(
+                        "inotify watch limit reached (fs.inotify.max_user_watches = {})",
+                        limit.as_deref().unwrap_or("unknown")
+                    ),
+                    _ => e.to_string(),
+                };
                 spool_line(
                     writer,
-                    &json!({"kind": "unwatched", "paths": [path_json(&d)], "note": why}),
+                    &json!({"kind": "unwatched", "paths": [path_json(&d)], "note": note}),
                 )?;
                 *count += 1;
+            } else {
+                watched.insert(d);
             }
-            Ok(())
-        };
+        }
+        for (d, why) in unreadable {
+            spool_line(
+                writer,
+                &json!({"kind": "unwatched", "paths": [path_json(&d)], "note": why}),
+            )?;
+            *count += 1;
+        }
+        Ok(())
+    };
     for root in &roots.roots {
-        watch_tree(root, &mut writer, &mut count)?;
+        watch_tree(WatchChange::Add, root, &mut writer, &mut count)?;
     }
     writer.sync()?;
     let mut last_sync = Instant::now();
@@ -227,7 +370,7 @@ fn capture_until(
         let wait = Duration::from_millis(100);
         match rx.recv_timeout(wait) {
             Ok(Ok(event)) => {
-                capture_event(&event, roots, &mut writer, &mut count, &mut watch_tree)?;
+                capture_event(&event, &roots, &mut writer, &mut count, &mut watch_tree)?;
             }
             Ok(Err(e)) => {
                 spool_line(
@@ -248,50 +391,93 @@ fn capture_until(
     Ok(count)
 }
 
+#[derive(Clone, Copy)]
+enum WatchChange {
+    Add,
+    Remove,
+}
+
 fn capture_event(
     event: &notify::Event,
     roots: &Roots,
     writer: &mut SpoolWriter,
     count: &mut u64,
-    watch_tree: &mut impl FnMut(&Path, &mut SpoolWriter, &mut u64) -> std::io::Result<()>,
+    watch_tree: &mut impl FnMut(WatchChange, &Path, &mut SpoolWriter, &mut u64) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     if event.need_rescan() {
         let paths: Vec<Value> = roots.roots.iter().map(|path| path_json(path)).collect();
         spool_line(writer, &json!({"kind": "overflow", "paths": paths}))?;
         *count += 1;
         for root in &roots.roots {
-            watch_tree(root, writer, count)?;
+            watch_tree(WatchChange::Remove, root, writer, count)?;
+            watch_tree(WatchChange::Add, root, writer, count)?;
         }
         return Ok(());
     }
-    let Some((change, is_dir)) = change_of(&event.kind) else {
+    let Some((mut change, is_dir)) = change_of(&event.kind) else {
         return Ok(());
     };
+    let paired_rename = change == "renamed" && event.paths.len() == 2;
+    if matches!(change, "removed" | "moved_from") || paired_rename {
+        for path in event
+            .paths
+            .iter()
+            .take(if paired_rename { 1 } else { event.paths.len() })
+        {
+            watch_tree(WatchChange::Remove, path, writer, count)?;
+        }
+    }
+    let rename_is_dir = paired_rename
+        && event
+            .paths
+            .iter()
+            .any(|path| path.is_dir() && !path.is_symlink());
+    let paths: Vec<_> = event
+        .paths
+        .iter()
+        .filter(|path| {
+            let directory = is_dir.unwrap_or_else(|| {
+                rename_is_dir
+                    || path.file_name().is_some_and(|name| {
+                        roots
+                            .skip
+                            .iter()
+                            .any(|skip| skip.as_bytes() == name.as_bytes())
+                    }) && path.is_dir()
+                        && !path.is_symlink()
+            });
+            roots.includes(path, directory)
+        })
+        .collect();
+    if !event.paths.is_empty() && paths.is_empty() {
+        return Ok(());
+    }
+    if paired_rename && paths.len() == 1 {
+        change = if paths[0] == &event.paths[0] {
+            "moved_from"
+        } else {
+            "moved_to"
+        };
+    }
     if matches!(change, "created" | "modified" | "attributes" | "written")
         && is_dir != Some(true)
-        && let [path] = event.paths.as_slice()
+        && let [path] = paths.as_slice()
         && sqlite_shared_memory(path)
     {
         return Ok(());
     }
-    let paths: Vec<Value> = event.paths.iter().map(|path| path_json(path)).collect();
+    let captured_paths: Vec<Value> = paths.iter().map(|path| path_json(path)).collect();
     spool_line(
         writer,
-        &json!({"kind": change, "paths": paths, "is_dir": is_dir}),
+        &json!({"kind": change, "paths": captured_paths, "is_dir": is_dir}),
     )?;
     *count += 1;
     if matches!(change, "created" | "moved_to" | "renamed")
-        && let Some(path) = event.paths.last()
+        && let Some(path) = paths.last()
         && path.is_dir()
         && !path.is_symlink()
-        && !path.file_name().is_some_and(|name| {
-            roots
-                .skip
-                .iter()
-                .any(|skip| skip.as_bytes() == name.as_bytes())
-        })
     {
-        watch_tree(path, writer, count)?;
+        watch_tree(WatchChange::Add, path, writer, count)?;
     }
     Ok(())
 }
@@ -381,10 +567,14 @@ pub fn driver(spool: PathBuf, host: String) -> LiveStream {
 
 super::input_format! {
     /// `stage --parser file-watch SPOOL`: changes under the directories in the
-    /// `roots` option (and not under `skip` names), captured into SPOOL.
+    /// `roots` option, outside `skip` directory names, `excluded_roots` and
+    /// the capture's own SPOOL.
     pub FORMAT = "file-watch" {
     specs: [SPEC],
-    parser: |_b| Stateless(FileWatchParser),
+    parser: |b| {
+        Roots::from_settings(&b.settings)?;
+        Stateless(FileWatchParser)
+    },
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         streams: &[CaptureStream { spool: "files", options: &[], capabilities: &["watch"] }],
@@ -393,25 +583,7 @@ super::input_format! {
     plan: single,
     reader: polled(driver),
     capture: |b, _context, stop| {
-        let list = |key: &str| -> Vec<String> {
-            b.settings
-                .options
-                .array(key)
-                .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-                .unwrap_or_default()
-        };
-        let skip = list("skip");
-        let roots = Roots {
-            roots: list("roots").into_iter().map(PathBuf::from).collect(),
-            skip: if skip.is_empty() {
-                SKIP.iter().map(|s| (*s).to_owned()).collect()
-            } else {
-                skip
-            },
-        };
-        if roots.roots.is_empty() {
-            return Err("file-watch: no `roots` to watch".into());
-        }
+        let roots = Roots::from_settings(&b.settings)?;
         capture_until(&roots, &b.input, stop).map_err(|e| e.to_string())
     },
 } }
