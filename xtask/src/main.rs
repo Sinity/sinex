@@ -223,7 +223,7 @@ fn test(run: &mut Run, selection: &TestRun) -> Result {
             Ok(())
         })?;
     }
-    result
+    result.map_err(Into::into)
 }
 
 fn test_options(selection: &TestRun) -> Nextest {
