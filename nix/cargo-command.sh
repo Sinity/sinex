@@ -9,11 +9,10 @@ shift
 if command -v sinnix-cargo-target >/dev/null 2>&1 &&
   [ -n "${SINEX_CARGO_TARGET:-}" ] &&
   [ "${CARGO_TARGET_DIR:-}" = "$SINEX_CARGO_TARGET" ]; then
-  selected="$(
+  if selected="$(
     unset CARGO_TARGET_DIR
-    sinnix-cargo-target --select-only
-  )"
-  if [ "$selected" = "$CARGO_TARGET_DIR" ]; then
+    sinnix-cargo-target --select-only 2>/dev/null
+  )" && [ "$selected" = "$CARGO_TARGET_DIR" ]; then
     prepared="$(
       unset CARGO_TARGET_DIR
       sinnix-cargo-target --cargo "$@"
