@@ -41,7 +41,6 @@ use sinex_model::event_types::machine::JournalEntry;
 use sinex_model::event_types::system::{
     BootStarted, ShutdownStarted, SleepEnded, SleepStarted, UnitReloaded, UnitStarted, UnitStopped,
 };
-use sinex_model::json::JsonExt;
 use sinex_model::{Class, InputRef, Timestamp};
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
