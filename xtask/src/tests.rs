@@ -23,10 +23,7 @@ fn selection_of(args: &[&str]) -> TestRun {
 }
 
 fn options(args: &[&str]) -> Nextest {
-    test_options(
-        &selection_of(args),
-        vec![("synthetic".into(), "kept".into())],
-    )
+    test_options(&selection_of(args))
 }
 
 fn compilation(args: &[&str]) -> Compilation {
@@ -46,7 +43,6 @@ fn test_selection_defaults_to_the_full_workspace() {
     // Cargo selects every member of this virtual workspace without a flag.
     assert_eq!(got.args, ["--locked"]);
     assert!(got.tmpfs);
-    assert_eq!(got.env, [("synthetic".into(), "kept".into())]);
     assert!(!got.allow_no_tests);
 }
 
