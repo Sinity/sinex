@@ -1,43 +1,5 @@
 use super::*;
-use std::{env, fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
-
-#[devkit::test]
-fn the_cargo_wrapper_preserves_an_inherited_target_outside_git() {
-    let fixture = tempfile::tempdir().unwrap();
-    let root = fixture.path();
-    let target = root.join("parent-target");
-    let selector = root.join("sinnix-cargo-target");
-    fs::write(
-        &selector,
-        "#!/bin/sh\necho 'no enclosing checkout' >&2\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(&selector, fs::Permissions::from_mode(0o755)).unwrap();
-    let path = env::join_paths(
-        std::iter::once(root.to_owned()).chain(env::split_paths(&env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
-    let wrapper = Path::new(env!("CARGO_MANIFEST_DIR")).join("../nix/cargo-command.sh");
-    let result = Command::new("bash")
-        .arg(wrapper)
-        .args(["bash", "-c", "printf '%s' \"$CARGO_TARGET_DIR\""])
-        .current_dir(root)
-        .env("PATH", path)
-        .env("SINEX_CARGO_TARGET", &target)
-        .env("CARGO_TARGET_DIR", &target)
-        .output()
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        String::from_utf8(result.stdout).unwrap(),
-        target.display().to_string()
-    );
-    assert!(result.stderr.is_empty());
-}
+use std::{fs, path::Path};
 
 fn package(root: &Path, directory: &str, name: &str, manifest: &str, source: &str, bin: bool) {
     let path = root.join(directory);

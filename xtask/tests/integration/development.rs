@@ -63,7 +63,10 @@ fn cargo_entry_preserves_direct_arguments_targets_and_status() {
         r#"#!/usr/bin/env bash
 set -eu
 printf '%s\0' "$@" >> "$PROBE_SELECTION"
-[ "${PROBE_FAIL:-0}" = 0 ] || exit 7
+if [ "${PROBE_FAIL:-}" = "$1" ]; then
+  printf 'selector rejected %s\n' "$1" >&2
+  exit 7
+fi
 printf '%s\n' "$PROBE_TARGET"
 "#,
     )
@@ -96,11 +99,12 @@ exit 23
         "--format-version",
         "1",
     ];
-    for (automatic, elsewhere, failed) in [
-        (false, false, false),
-        (true, false, false),
-        (true, true, false),
-        (true, false, true),
+    for (automatic, elsewhere, failure) in [
+        (false, false, None),
+        (true, false, None),
+        (true, true, None),
+        (true, false, Some("--select-only")),
+        (true, false, Some("--cargo")),
     ] {
         let _ = std::fs::remove_file(&output);
         let _ = std::fs::remove_file(&selections);
@@ -121,24 +125,28 @@ exit 23
             )
             .env("PROBE_OUTPUT", &output)
             .env("PROBE_SELECTION", &selections)
-            .env("PROBE_FAIL", if failed { "1" } else { "0" })
+            .env("PROBE_FAIL", failure.unwrap_or_default())
+            .current_dir(dir.path())
             .env_remove("SINEX_CARGO_TARGET");
         if automatic {
             command.env("SINEX_CARGO_TARGET", &selected);
         }
         let result = command.output().unwrap();
+        let failed_to_prepare = failure == Some("--cargo");
         assert_eq!(
             result.status.code(),
-            Some(if failed { 7 } else { 23 }),
+            Some(if failed_to_prepare { 7 } else { 23 }),
             "{}",
             String::from_utf8_lossy(&result.stderr)
         );
         assert!(result.stdout.is_empty());
         assert!(!selected.exists());
-        if failed {
+        if failed_to_prepare {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("--cargo"));
             assert!(!output.exists());
             continue;
         }
+        assert!(result.stderr.is_empty());
         let mut expected = selected.as_os_str().as_encoded_bytes().to_vec();
         expected.push(0);
         for arg in args {
@@ -148,7 +156,7 @@ exit 23
         assert_eq!(std::fs::read(&output).unwrap(), expected);
         if !automatic {
             assert!(!selections.exists());
-        } else if elsewhere {
+        } else if elsewhere || failure == Some("--select-only") {
             assert_eq!(std::fs::read(&selections).unwrap(), b"--select-only\0");
         } else {
             let mut expected = b"--select-only\0--cargo\0".to_vec();
