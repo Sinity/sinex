@@ -23,6 +23,7 @@ base64.workspace = true
 blake3.workspace = true
 time.workspace = true
 rusqlite = { workspace = true, optional = true }
+rustix = { version = "1", features = ["fs"] }
 notify.workspace = true
 uuid.workspace = true
 gix = { workspace = true, optional = true }

@@ -4611,6 +4611,7 @@ dependencies = [
  "query-language",
  "regex",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde",
  "serde-saphyr",
