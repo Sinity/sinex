@@ -102,6 +102,10 @@ feature flags (`-F`/`--features`, `--all-features`, `--no-default-features`).
 Other arguments, such as `--release`, pass to `cargo check` as written after
 those.
 
+Database setup builds the schema tool once. It uses that executable to
+identify the declarations and to initialize the database when the version
+is absent.
+
 Cargo's selected packages, default features and explicit feature flags own
 feature resolution. `sinex-sources` defaults to its full source set, and
 `sinexd` explicitly enables that set, archive/SQLite readers and CLI

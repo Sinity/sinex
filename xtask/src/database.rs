@@ -3,7 +3,7 @@
 //! checks and tests read.
 use crate::Result;
 use devkit::pg::{ClusterOptions, Schema, SchemaDatabases, Server};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub const ROLES: &[&str] = &["sinex_writer", "sinex_reader"];
@@ -24,7 +24,7 @@ pub fn cluster_options() -> ClusterOptions {
 /// The schema is declared in `crates/sinex-schema`, with its CHECK lists and
 /// typed views generated from `crates/sinex-model`; the server version is part
 /// of its identity because it decides the catalog.
-pub fn schema_hash(root: &Path) -> Result<String> {
+fn schema_hash(root: &Path, tool: &Path) -> Result<String> {
     let version = Command::new("postgres")
         .arg("--version")
         .output()
@@ -33,16 +33,14 @@ pub fn schema_hash(root: &Path) -> Result<String> {
         return Err(format!("postgres --version failed: {}", version.status));
     }
     let version = String::from_utf8(version.stdout).map_err(|e| e.to_string())?;
-    let output = schema_tool(root, &["hash"])?;
+    let output = run_schema_tool(root, tool, &["hash"])?;
     let declarations = String::from_utf8(output.stdout).map_err(|e| e.to_string())?;
     devkit::pg::schema_hash(&[], &[version.trim(), declarations.trim()])
 }
 
-/// Run the query-free schema tool from this checkout. It is built with the
-/// whole workspace's feature resolution, so its units (sinex-model and every
-/// dependency below it) are the ones the test build reuses; `cargo run -p`
-/// would resolve a second graph and compile them again.
-fn schema_tool(root: &Path, args: &[&str]) -> Result<std::process::Output> {
+/// Build the query-free schema tool with the workspace's feature resolution.
+/// The test build can reuse its dependency units, including sinex-model.
+fn build_schema_tool(root: &Path) -> Result<PathBuf> {
     let build = devkit::cargo_command()
         .args([
             "build",
@@ -62,12 +60,15 @@ fn schema_tool(root: &Path, args: &[&str]) -> Result<std::process::Output> {
             String::from_utf8_lossy(&build.stderr)
         ));
     }
-    let binary = root.join(crate::target_dir()).join("debug/sinex-schema");
-    let output = Command::new(&binary)
+    Ok(root.join(crate::target_dir()).join("debug/sinex-schema"))
+}
+
+fn run_schema_tool(root: &Path, tool: &Path, args: &[&str]) -> Result<std::process::Output> {
+    let output = Command::new(tool)
         .args(args)
         .current_dir(root)
         .output()
-        .map_err(|e| format!("{}: {e}", binary.display()))?;
+        .map_err(|e| format!("{}: {e}", tool.display()))?;
     if !output.status.success() {
         return Err(format!(
             "sinex-schema failed: {}\n{}",
@@ -79,11 +80,12 @@ fn schema_tool(root: &Path, args: &[&str]) -> Result<std::process::Output> {
 }
 
 pub fn schema(root: &Path) -> Result<(String, impl Fn(&Server, &str) -> devkit::pg::Result)> {
-    let hash = schema_hash(root)?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
+    let tool = build_schema_tool(&root)?;
+    let hash = schema_hash(&root, &tool)?;
     Ok((hash, move |server: &Server, database: &str| {
         server.ensure_roles(ROLES)?;
-        schema_tool(&root, &["apply", &server.url(database, None)])?;
+        run_schema_tool(&root, &tool, &["apply", &server.url(database, None)])?;
         Ok(())
     }))
 }
