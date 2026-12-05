@@ -101,6 +101,15 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::status_readings::upgrade,
     },
     Step::SearchText,
+    Step::Sql {
+        name: "pending_blob_deletion_indexes",
+        statements: || {
+            vec![
+                crate::tables::BLOB_EXTENTS_DELETING.into(),
+                crate::tables::BLOBS_DELETING.into(),
+            ]
+        },
+    },
 ];
 
 /// A derivation's selection is its version. The build that ran it is on each

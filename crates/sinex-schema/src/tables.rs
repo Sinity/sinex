@@ -390,6 +390,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         PRODUCER_ORDERS.into(),
         BLOB_SEGMENTS.into(),
         BLOB_EXTENTS.into(),
+        BLOB_EXTENTS_DELETING.into(),
         "CREATE TABLE core.blobs (
   hash text PRIMARY KEY CHECK (hash ~ '^blake3:[0-9a-f]{64}$'),
   size bigint NOT NULL CHECK (size >= 0),
@@ -400,6 +401,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   status text NOT NULL CHECK (status IN ('present', 'deleting', 'removed')),
   registered_at timestamptz NOT NULL DEFAULT now()
 )".into(),
+        BLOBS_DELETING.into(),
         // Stored bytes an event owns beyond its material (a library file
         // kept by the scan): tombstoning the event removes them once nothing
         // else refers to them. No foreign key into the events hypertable.
@@ -824,6 +826,10 @@ const BLOB_EXTENTS: &str = "CREATE TABLE core.blob_extents (
   descriptor bytea NOT NULL,
   deleting boolean NOT NULL DEFAULT false
 )";
+pub(crate) const BLOB_EXTENTS_DELETING: &str =
+    "CREATE INDEX IF NOT EXISTS blob_extents_deleting ON core.blob_extents (hash) WHERE deleting";
+pub(crate) const BLOBS_DELETING: &str =
+    "CREATE INDEX IF NOT EXISTS blobs_deleting ON core.blobs (hash) WHERE status = 'deleting'";
 
 /// The writer's order counters keep digests rather than source record keys.
 const PRODUCER_ORDERS: &str = "CREATE TABLE core.producer_orders (

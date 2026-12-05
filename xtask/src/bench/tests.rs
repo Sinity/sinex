@@ -154,7 +154,7 @@ fn socket_paths_remain_one_connection_parameter() {
 }
 
 #[devkit::test]
-fn disposable_postgres_stops_after_measurement_and_startup_errors() {
+fn disposable_postgres_releases_data_and_keeps_logs() {
     let root = env::temp_dir().join(format!("bc-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let settings = ["shared_buffers=16MB".into()];
@@ -169,15 +169,12 @@ fn disposable_postgres_stops_after_measurement_and_startup_errors() {
         &["unknown_benchmark_setting=invalid".into()],
     );
     assert!(started.is_err());
-    for name in ["measurement", "startup"] {
-        let status = Command::new("pg_ctl")
-            .arg("-D")
-            .arg(root.join(name).join("data"))
-            .arg("status")
-            .stdout(std::process::Stdio::null())
-            .status()
-            .unwrap();
-        assert_eq!(status.code(), Some(3), "{name} server still runs");
+    let mut completed = Cluster::start(&root.join("completed"), true, &settings).unwrap();
+    completed.stop().unwrap();
+    for name in ["measurement", "startup", "completed"] {
+        let directory = root.join(name);
+        assert!(!directory.join("data").exists(), "{name} kept its database");
+        assert!(directory.join("log").is_file(), "{name} lost its log");
     }
     fs::remove_dir_all(root).unwrap();
 }
