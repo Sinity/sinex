@@ -76,12 +76,16 @@ fn every_source_resolves_its_parser_from_a_binding() {
             settings: Settings {
                 class: None,
                 zone: Some("UTC".into()),
-                options: serde_json::json!({"kind": "screen"}),
                 ..binding.settings
             },
             ..binding
         };
-        let source = source_for(&binding).expect("source builds");
+        let source = source_for(&binding).unwrap_or_else(|error| {
+            panic!(
+                "{} with {}: source failed to build: {error}",
+                spec.name, spec.parser
+            )
+        });
         assert_eq!(source.spec().parser, spec.parser, "{}", spec.name);
     }
     assert!(binding_for_parser("no-such-parser", "h").is_none());
