@@ -41,7 +41,8 @@ The shell's Cargo entry point asks that same helper to prepare dependency
 artifacts immediately before a build, including aliases and `xtask`. Known
 Cargo metadata, project-location, package/tree inspection, version and help
 commands leave an empty target unpopulated. An explicit environment or
-`--target-dir` override keeps Cargo's ordinary behavior. Other hosts run the
+`--target-dir` override keeps Cargo's ordinary behavior. Commands in scratch
+workspaces also keep their inherited Cargo environment. Other hosts run the
 selected toolchain's Cargo directly through the same entry point. The host
 selector must support `--select-only` and `--cargo`; update it before adopting
 this shell on a host that uses managed targets.
