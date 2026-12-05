@@ -109,8 +109,10 @@ fn daemon_and_session_arguments_preserve_explicit_capture_selection() {
 fn session_exclusions_cover_every_unselected_catalog_capture() {
     let catalog: serde_json::Value =
         serde_json::from_str(include_str!("../../../nix/catalog.json")).unwrap();
-    let generated = session_configuration(
-        serde_json::json!({"exclude":{"desktop.clipboard":{"reason":"operator exclusion"}}}),
+    let mut generated =
+        serde_json::json!({"exclude":{"desktop.clipboard":{"reason":"operator exclusion"}}});
+    let grants = session_configuration(
+        &mut generated,
         &catalog,
         &["clipboard".into(), "integrations".into()],
     )
@@ -120,6 +122,10 @@ fn session_exclusions_cover_every_unselected_catalog_capture() {
         "operator exclusion"
     );
     assert!(generated["exclude"].get("session.integrations").is_none());
+    assert_eq!(
+        grants[SESSION_PRODUCER]["write"]["source_prefixes"],
+        serde_json::json!(["session.integrations"])
+    );
     for source in [
         "desktop.hyprland",
         "desktop.notifications",
@@ -132,6 +138,22 @@ fn session_exclusions_cover_every_unselected_catalog_capture() {
             "{source}"
         );
     }
-    let none = session_configuration(serde_json::json!({}), &catalog, &[]).unwrap();
+    let mut none = serde_json::json!({});
+    let grants = session_configuration(&mut none, &catalog, &[]).unwrap();
+    assert_eq!(grants, serde_json::json!({}));
     assert!(none["exclude"]["desktop.clipboard"]["reason"].is_string());
+}
+
+#[test]
+fn development_sources_use_catalog_derivation_defaults_and_keep_overrides() {
+    let catalog: serde_json::Value =
+        serde_json::from_str(include_str!("../../../nix/catalog.json")).unwrap();
+    let mut configuration = serde_json::json!({"derivations": {"command.fusion": false}});
+    fill_derivation_defaults(&mut configuration, &catalog).unwrap();
+    assert_eq!(configuration["derivations"]["command.fusion"], false);
+    assert_eq!(configuration["derivations"]["input.coverage"], true);
+    assert_eq!(
+        configuration["derivations"].as_object().unwrap().len(),
+        catalog["derivations"].as_array().unwrap().len()
+    );
 }
