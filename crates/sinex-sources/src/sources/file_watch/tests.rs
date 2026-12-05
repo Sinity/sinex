@@ -119,6 +119,71 @@ fn capture_sees_changes_including_in_new_directories() {
 }
 
 #[devkit::test]
+fn capture_ignores_only_confirmed_sqlite_shared_memory_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    let roots = Roots {
+        roots: vec![dir.path().into()],
+        skip: vec![],
+    };
+    let sidecar = dir.path().join("fixture.db-shm");
+    let ordinary = dir.path().join("ordinary-shm");
+    let wal = dir.path().join("fixture.db-wal");
+    let renamed = dir.path().join("moved");
+    let mut wal_index = [0; 32_768];
+    let version = 3_007_000_u32.to_ne_bytes();
+    wal_index[..4].copy_from_slice(&version);
+    std::fs::write(&ordinary, wal_index).unwrap();
+    wal_index[48..52].copy_from_slice(&version);
+    std::fs::write(&sidecar, wal_index).unwrap();
+    std::fs::write(&wal, wal_index).unwrap();
+
+    let modified = EventKind::Modify(ModifyKind::Data(notify::event::DataChange::Content));
+    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    let mut count = 0;
+    for event in [
+        notify::Event::new(modified).add_path(sidecar.clone()),
+        notify::Event::new(modified).add_path(ordinary.clone()),
+        notify::Event::new(modified).add_path(wal.clone()),
+        notify::Event::new(EventKind::Remove(RemoveKind::File)).add_path(sidecar.clone()),
+        notify::Event::new(EventKind::Modify(ModifyKind::Name(RenameMode::Both)))
+            .add_path(sidecar.clone())
+            .add_path(renamed.clone()),
+    ] {
+        capture_event(&event, &roots, &mut writer, &mut count, &mut |_, _, _| {
+            Ok(())
+        })
+        .unwrap();
+    }
+    writer.sync().unwrap();
+
+    let material = driver(spool, "host".into())
+        .poll(&Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
+    let changes: Vec<_> = material
+        .records
+        .iter()
+        .map(|&(start, end)| {
+            let record: Map<String, Value> =
+                serde_json::from_slice(&crate::test_support::body(&material)[start..end]).unwrap();
+            let line: Value = serde_json::from_str(record["line"].as_str().unwrap()).unwrap();
+            (line["kind"].clone(), line["paths"].clone())
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            (json!("modified"), json!([ordinary])),
+            (json!("modified"), json!([wal])),
+            (json!("removed"), json!([sidecar])),
+            (json!("renamed"), json!([sidecar, renamed])),
+        ]
+    );
+}
+
+#[devkit::test]
 fn inotify_overflow_records_unknown_gap_and_rescans_each_root() {
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");

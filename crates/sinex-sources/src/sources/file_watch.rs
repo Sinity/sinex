@@ -26,6 +26,7 @@ use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -134,7 +135,34 @@ fn spool_line(spool: &mut SpoolWriter, line: &Value) -> std::io::Result<()> {
     spool.append(Timestamp::now(), line.to_string().as_bytes())
 }
 
-/// Watch `roots` and spool every change until `duration` elapses (forever when
+/// SQLite's transient WAL index has two native-endian version fields and
+/// occupies whole 32 KiB pages. The suffix alone does not identify it.
+/// https://www.sqlite.org/walformat.html#the_wal_index_file_format
+fn sqlite_shared_memory(path: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags, open};
+    if !path
+        .file_name()
+        .is_some_and(|name| name.as_bytes().ends_with(b"-shm"))
+    {
+        return false;
+    }
+    let flags = OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NOFOLLOW | OFlags::NONBLOCK;
+    let Ok(fd) = open(path, flags, Mode::empty()) else {
+        return false;
+    };
+    let mut file = std::fs::File::from(fd);
+    let Ok(metadata) = file.metadata() else {
+        return false;
+    };
+    if !metadata.is_file() || !metadata.len().is_multiple_of(32_768) {
+        return false;
+    }
+    let mut header = [0; 52];
+    let version = 3_007_000_u32.to_ne_bytes();
+    file.read_exact(&mut header).is_ok() && header[..4] == version && header[48..] == version
+}
+
+/// Watch `roots` and spool file changes until `duration` elapses (forever when
 /// `None`). Returns the number of records spooled.
 pub fn capture(roots: &Roots, spool: &Path, duration: Option<Duration>) -> std::io::Result<u64> {
     capture_until(
@@ -239,6 +267,13 @@ fn capture_event(
     let Some((change, is_dir)) = change_of(&event.kind) else {
         return Ok(());
     };
+    if matches!(change, "created" | "modified" | "attributes" | "written")
+        && is_dir != Some(true)
+        && let [path] = event.paths.as_slice()
+        && sqlite_shared_memory(path)
+    {
+        return Ok(());
+    }
     let paths: Vec<Value> = event.paths.iter().map(|path| path_json(path)).collect();
     spool_line(
         writer,

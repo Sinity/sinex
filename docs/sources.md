@@ -354,6 +354,11 @@ Every source follows these.
 
 ## Performance of capture
 
+Live file watching skips create, write and metadata notifications for
+recognized SQLite shared-memory indexes (`-shm`). SQLite can change this
+transient index during reads. Recognition checks the file itself, and file
+watching still records write-ahead log changes, moves, renames and deletions.
+
 Targets are stated per event and per byte so any host can check them: raw records per second, raw bytes per day per source, admitted events per second, database and index bytes per event, WAL per event, peak memory, oldest backlog and derivation lag. Absolute rates are reported together with the host that produced them. The admission throughput target is in [admission](admission.md#performance); capture's own targets are:
 
 - **Freshness.** Discrete live records are visible within 5 s at p95; media within one closed segment plus 5 s; polling sources within their declared interval plus 5 s. A catch-up drains at a net positive rate while live capture continues.
