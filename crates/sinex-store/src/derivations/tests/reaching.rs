@@ -11,6 +11,7 @@ use sinex_model::event_types::derived::{
 use sinex_model::event_types::work::WorkAct;
 use sinex_model::lifecycle::Act;
 use sinex_model::{Batch, BatchKind, EventPayload, RecordOutcome, RunId, TimeQuality};
+use sqlx::Connection;
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_unix_secs(1_800_000_000 + second).unwrap()
