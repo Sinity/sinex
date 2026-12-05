@@ -415,10 +415,17 @@ pub const COMMANDS: &[Command] = &[
         args: &[],
     },
     Command {
-        examples: &["sinexctl sources-discover"],
+        examples: &[
+            "sinexctl sources-discover",
+            "sinexctl sources-discover --last-plan",
+        ],
         name: "sources-discover",
         summary: "Which inputs this machine has, whether each is captured, and why any input is unavailable or excluded.",
-        args: &[],
+        args: &[opt(
+            "last-plan",
+            ArgKind::Bool,
+            "show the binding runner's most recent discovery plan",
+        )],
         access: Access::Read,
         mcp: true,
     },

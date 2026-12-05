@@ -9,8 +9,13 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
     }}))
     .unwrap();
     let world = world_with_api(db, config, PgPoolOptions::new(), |api| {
-        let discovery =
+        let mut discovery =
             sinex_sources::discovery::status(&api.source_config.context(&api.host)).unwrap();
+        discovery
+            .iter_mut()
+            .find(|input| input.source == "desktop.hyprland")
+            .unwrap()
+            .reason = Some("synthetic cached marker".into());
         api.source_status.lock().unwrap().discovery = Some(discovery.into());
     })
     .await;
@@ -22,13 +27,25 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
         "synthetic operator choice"
     );
     assert_eq!(result["exclusions"].as_object().unwrap().len(), 2);
-    assert!(result["discovery"].as_array().unwrap().iter().any(|input| {
-        input["source"] == "desktop.hyprland" && input["availability"] == "producer_reported"
+    assert!(result["sources"].is_array());
+    assert!(result["read_failures"].is_array());
+    assert!(result.get("discovery").is_none());
+
+    let (status, body) = call_unbounded(
+        &world,
+        Some(READ),
+        json!({"method":"sources-discover","last-plan":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let inputs = body["result"]["inputs"].as_array().unwrap();
+    assert!(inputs.iter().any(|input| {
+        input["source"] == "desktop.hyprland"
+            && input["availability"] == "producer_reported"
+            && input["reason"] == "synthetic cached marker"
     }));
     assert!(
-        result["discovery"]
-            .as_array()
-            .unwrap()
+        inputs
             .iter()
             .any(|source| source["source"] == "desktop.clipboard"
                 && source["availability"] == "excluded"
@@ -45,6 +62,15 @@ async fn sources_discover_dry_run_lists_states_reasons_and_the_census(
     }}))
     .unwrap();
     let world = world_with_config(db, config).await;
+    let (status, body) = call_unbounded(
+        &world,
+        Some(READ),
+        json!({"method":"sources-discover","last-plan":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["result"].get("inputs"), Some(&Value::Null));
+
     let (status, body) =
         call_unbounded(&world, Some(READ), json!({"method":"sources-discover"})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
