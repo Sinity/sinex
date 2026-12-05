@@ -159,13 +159,21 @@ fn compile(run: &mut Run, compilation: &Compilation) -> Result {
     Ok(())
 }
 
-fn services(
-    run: &mut Run,
-) -> Result<(
-    devkit::pg::Server,
-    devkit::pg::SchemaDatabases,
-    devkit::nats::Server,
-)> {
+struct TestServices {
+    nats: devkit::nats::Server,
+    server: devkit::pg::Server,
+    databases: devkit::pg::SchemaDatabases,
+}
+
+impl TestServices {
+    fn env(&self) -> Vec<(String, String)> {
+        let mut env = database::env(&self.server, &self.databases);
+        env.extend(self.nats.test_env());
+        env
+    }
+}
+
+fn services(run: &mut Run) -> Result<TestServices> {
     let mut prepared = None;
     run.step("database", |run| {
         prepared = Some(database::prepare(&run.root)?);
@@ -177,19 +185,21 @@ fn services(
         nats = Some(devkit::nats::Server::start()?);
         Ok(())
     })?;
-    Ok((server, databases, nats.ok_or("NATS not started")?))
+    Ok(TestServices {
+        server,
+        databases,
+        nats: nats.ok_or("NATS not started")?,
+    })
 }
 
 fn with_services(
     run: &mut Run,
     command: impl FnOnce(&mut Run, &[(String, String)]) -> Result,
 ) -> Result {
-    let (server, databases, nats) = services(run)?;
-    let mut env = database::env(&server, &databases);
-    env.extend(nats.test_env());
-    let result = command(run, &env);
+    let services = services(run)?;
+    let result = command(run, &services.env());
     run.step("cleanup", |_| {
-        drop((nats, server));
+        drop(services);
         Ok(())
     })?;
     result
@@ -199,16 +209,27 @@ fn with_services(
 /// bound execution inside those targets. With no package selection, test the
 /// workspace.
 fn test(run: &mut Run, selection: &TestRun) -> Result {
-    with_services(run, |run, env| {
-        run.nextest("test", &test_options(selection, env.to_vec()))?;
-        Ok(())
-    })
+    let mut running = None;
+    let result = run.nextest_with_setup("test", &test_options(selection), |run| {
+        let services = services(run)?;
+        services.server.prepare_test_run();
+        let env = services.env();
+        running = Some(services);
+        Ok(env)
+    });
+    if let Some(services) = running {
+        run.step("cleanup", |_| {
+            drop(services);
+            Ok(())
+        })?;
+    }
+    result.map_err(Into::into)
 }
 
-fn test_options(selection: &TestRun, env: Vec<(String, String)>) -> Nextest {
+fn test_options(selection: &TestRun) -> Nextest {
     Nextest {
         args: selection.nextest_arguments(),
-        env,
+        env: Vec::new(),
         // A single name that matches no test stays a pass; every other
         // selector keeps devkit's refusal when no tests match.
         allow_no_tests: selection.names_one_test(),

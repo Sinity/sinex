@@ -70,7 +70,8 @@ filtersets, test names, `--partition`, `--base`, and options with values such
 as `--build-jobs 1` or `--profile fuzz`. A value belongs to the option before
 it, never to a test name. Without package selection Cargo selects every
 workspace member. `-E` and test names narrow execution after compilation; they
-do not remove unrelated build targets from a selected package. Target flags
+do not remove unrelated build targets from a selected package. An empty
+affected selection skips PostgreSQL, NATS and the test build. Target flags
 can limit that compilation:
 
 ```sh
