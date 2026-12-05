@@ -371,7 +371,7 @@ fn sinexd_binary_measured(out: &Path) -> Result<(PathBuf, Value), String> {
     ))
 }
 
-/// A throwaway PostgreSQL cluster for one bench run, stopped when dropped.
+/// A throwaway PostgreSQL cluster for one bench run. Keep its log after shutdown.
 struct Cluster {
     data: PathBuf,
     socket: PathBuf,
@@ -459,20 +459,23 @@ impl Cluster {
                 .args(["-m", mode, "-w", "-t", wait, "stop"])
                 .output()
                 .map_err(|e| e.to_string())?;
-            if output.status.success() {
+            let stopped = output.status.success()
+                || Command::new("pg_ctl")
+                    .arg("-D")
+                    .arg(&self.data)
+                    .arg("status")
+                    .stdout(std::process::Stdio::null())
+                    .status()
+                    .map_err(|e| e.to_string())?
+                    .code()
+                    == Some(3);
+            if stopped {
                 self.stopped = true;
-                return Ok(started.elapsed().as_secs_f64());
-            }
-            let status = Command::new("pg_ctl")
-                .arg("-D")
-                .arg(&self.data)
-                .arg("status")
-                .stdout(std::process::Stdio::null())
-                .status()
-                .map_err(|e| e.to_string())?;
-            if status.code() == Some(3) {
-                self.stopped = true;
-                return Ok(started.elapsed().as_secs_f64());
+                let shutdown_s = started.elapsed().as_secs_f64();
+                fs::remove_dir_all(&self.data).map_err(|error| {
+                    format!("remove benchmark database {}: {error}", self.data.display())
+                })?;
+                return Ok(shutdown_s);
             }
             eprintln!(
                 "benchmark PostgreSQL {mode} shutdown: {}",

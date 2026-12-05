@@ -226,6 +226,8 @@ performance is measured, never asserted: no test checks elapsed time.
   lookup of stored outputs an input's range touches over generated ranges of
   one derivation at 10,000, 100,000 and 1,000,000 stored outputs, and
   records the rows each read from its plan.
+- Benchmark PostgreSQL directories are released after shutdown. The
+  PostgreSQL logs and benchmark results stay with the run.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

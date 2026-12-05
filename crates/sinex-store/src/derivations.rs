@@ -671,15 +671,30 @@ async fn nearest(
     let mut out = Vec::new();
     match n.per {
         None => {
+            // A generic plan can use the (event_type, ts_orig) order when each
+            // seek has one kind and a fixed direction. Only the limited
+            // results from each kind need sorting together.
             let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM core.events e
-                   WHERE e.event_type = ANY($1)
-                     AND (($2 AND e.ts_orig >= $3) OR (NOT $2 AND e.ts_orig < $3))
-                     AND EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains)
-                     AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-                   ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
-                   LIMIT $5"#,
+           FROM (
+             SELECT k.event_type, array_agg(k.contains) AS filters
+             FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
+             GROUP BY k.event_type
+           ) wanted
+           CROSS JOIN LATERAL (
+             (SELECT e.* FROM core.events e
+              WHERE $2 AND e.event_type = wanted.event_type AND e.ts_orig >= $3
+                AND e.payload @> ANY(wanted.filters)
+                AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+              ORDER BY e.ts_orig ASC LIMIT $5)
+             UNION ALL
+             (SELECT e.* FROM core.events e
+              WHERE NOT $2 AND e.event_type = wanted.event_type AND e.ts_orig < $3
+                AND e.payload @> ANY(wanted.filters)
+                AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+              ORDER BY e.ts_orig DESC LIMIT $5)
+           ) e
+           ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
+           LIMIT $5"#,
                 &types,
                 after,
                 edge,

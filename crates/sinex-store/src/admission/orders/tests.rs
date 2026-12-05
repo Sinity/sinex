@@ -14,6 +14,7 @@ struct Offers {
     materials: Vec<Option<Uuid>>,
     record_offsets: Vec<Option<i64>>,
     outputs: Vec<Option<i64>>,
+    needs_counters: Vec<bool>,
     expected: Bases,
 }
 fn material(n: usize) -> Uuid {
@@ -42,6 +43,7 @@ impl Offers {
         self.materials.push(mat);
         self.record_offsets.push(record_offset);
         self.outputs.push(output);
+        self.needs_counters.push(true);
         self.expected
             .insert((SOURCE.into(), KIND.into(), hash), expected);
     }
@@ -56,7 +58,8 @@ async fn seed(conn: &mut PgConnection, offers: &Offers) -> Bases {
         &offers.equivalence as &[Option<String>],
         &offers.materials as &[Option<Uuid>],
         &offers.record_offsets as &[Option<i64>],
-        &offers.outputs as &[Option<i64>]
+        &offers.outputs as &[Option<i64>],
+        &offers.needs_counters,
     )
     .fetch_all(conn)
     .await
@@ -94,6 +97,8 @@ async fn missing_order_seed_takes_maxima_from_history_and_stored_counters(
     let mut small = Offers::default();
     small.push(0, false, Some((1_i64 << 62) + 7));
     small.push(0, true, Some((1_i64 << 62) + 17));
+    // An explicit first-frame key still seeds its archived history.
+    small.needs_counters[1] = false;
     let mut many = Offers::default();
     for n in 0..64 {
         many.push(
@@ -139,6 +144,9 @@ async fn missing_order_seed_takes_maxima_from_history_and_stored_counters(
     sqlx::query("INSERT INTO core.producer_orders(source,event_type,key_hash,reading_order) VALUES($1,$2,$3,$4)")
         .bind(SOURCE).bind(KIND).bind(cached.hashes.last().unwrap()).bind(i64::MAX-8)
         .execute(&mut conn).await.unwrap();
+    assert_eq!(seed(&mut conn, &cached).await, cached.expected);
+    cached.needs_counters[0] = false;
+    *cached.expected.values_mut().next().unwrap() = None;
     assert_eq!(seed(&mut conn, &cached).await, cached.expected);
     // Once the source and kind has a counter, a key without one is new: its
     // stored history is not read again.

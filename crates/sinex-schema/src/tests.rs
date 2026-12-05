@@ -204,6 +204,7 @@ async fn plain_names_step_reaches_the_described_schema_and_keeps_compressed_rows
         "ALTER TABLE core.library_shown RENAME COLUMN supporting_records TO supporters",
         "ALTER TRIGGER keep_declaring_producer ON registry.kind_prefixes RENAME TO keep_owner",
         "CREATE OR REPLACE FUNCTION registry.keep_definition() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kind definitions and owners are immutable'; END $$",
+        "DROP INDEX core.blob_extents_deleting, core.blobs_deleting",
         "DELETE FROM sinex_schema.applied",
         "INSERT INTO sinex_schema.applied (version) VALUES (40)",
     ] {

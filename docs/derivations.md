@@ -90,6 +90,13 @@ A keyed derivation reads outward until its semantic stop: a genuine gap, a match
 - Before clearing a key, the runner checks for changes since the read in the key's newly computed ranges, not only its former ones. A dirty mark raised during a computation survives that computation's commit.
 - There is no fixed lookback, neighbour count, day edge, event count or maximum duration. A polling horizon may stop periodic refresh, but it never makes a later closer irrelevant: a closer arriving a month late still changes the key.
 
+Some queries ask for a specified number of neighbouring events. A lookup
+without a per-value limit reads each named kind in time order, backward
+strictly before the start or forward from the end, including the end. It
+applies the kind's payload filters and skips archived events before taking
+the requested count. Only the results from each kind compete for the final
+limit. The lookup has no fixed time horizon.
+
 ### Intervals that reach a window
 
 An event of an interval kind lasts from its event time to an end its payload records. A window that reads such a kind by overlap gets the events that start inside it and the earlier ones that still reach its start, however long ago they began.
