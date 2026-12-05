@@ -55,7 +55,8 @@ workflow again to move Polylogue to this master. The shared
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository)
 describes the route.
 
-A host may queue these commands through its own job runner.
+AgentCTL reuses the evaluated Nix shell between jobs in each checkout. Each
+job still runs the shell hook to select its Cargo target.
 
 Compile-time staging queries use `core,public` as their database search path, resolving the declared staging template. The admission writer uses `pg_temp,core,public`, resolving its private clone of that same declaration. The xtask environment, benchmark compiler and package build set the compile-time path together.
 
