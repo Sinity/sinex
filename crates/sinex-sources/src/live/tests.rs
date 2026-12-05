@@ -564,8 +564,7 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|health| {
-                health["spools"][0]["unpublished"]["records"] == captured as u64
-                    && health["spools"][0]["unpublished"]["bytes"] == captured_bytes
+                health["spools"][0]["unpublished"]["bytes"] == captured_bytes
                     && health["spools"][0]["unpublished"]["frames"]
                         .as_u64()
                         .is_some_and(|frames| frames > 0)
@@ -575,7 +574,7 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
     available.send(true).unwrap();
     wait_for(&mut running, || {
         let health: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-        health["spools"][0]["unpublished"]["records"] == 0
+        health["spools"][0]["unpublished"]["bytes"] == 0
             && health["spools"][0]["unpublished"]["frames"] == 0
     })
     .await;
@@ -1027,9 +1026,9 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|health| {
-                health["spools"][0]["unpublished"]["records"]
+                health["spools"][0]["unpublished"]["bytes"]
                     .as_u64()
-                    .is_some_and(|records| records > 0)
+                    .is_some_and(|bytes| bytes > 0)
             })
     };
     if let Some((_, _, daemon)) = &mut responder {
@@ -1093,7 +1092,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|health| {
-                health["spools"][0]["unpublished"]["records"] == 0
+                health["spools"][0]["unpublished"]["bytes"] == 0
                     && health["spools"][0]["unpublished"]["frames"] == 0
             })
     })
@@ -1194,10 +1193,9 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|health| {
                 health["spools"][0]["state"] == "error: producer bytes cannot be stored sealed"
-                    && health["spools"][0]["unpublished"]["records"]
-                        .as_u64()
-                        .is_some_and(|records| records >= 10)
             })
+            && std::fs::read_to_string(spool.join("000000000000.ndjson"))
+                .is_ok_and(|contents| contents.lines().count() >= 10)
     })
     .await;
     std::fs::write(spool.join("finished"), b"").unwrap();
@@ -1211,8 +1209,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
     assert!(captured >= 10);
     wait_for_daemon(&mut running, &mut responder, || {
         let health: Value = serde_json::from_slice(&std::fs::read(&report).unwrap()).unwrap();
-        health["spools"][0]["unpublished"]["records"] == captured
-            && health["spools"][0]["unpublished"]["bytes"] == bytes
+        health["spools"][0]["unpublished"]["bytes"] == bytes
     })
     .await;
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -1221,12 +1218,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
         report["spools"][0]["state"],
         "error: producer bytes cannot be stored sealed"
     );
-    assert!(
-        report["spools"][0]["unpublished"]["records"]
-            .as_u64()
-            .unwrap()
-            >= 10
-    );
+    assert_eq!(report["spools"][0]["unpublished"]["bytes"], bytes);
     running.0.abort();
     assert!((&mut running.0).await.unwrap_err().is_cancelled());
     responder.abort();
@@ -1325,7 +1317,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
             .is_some_and(|health| {
-                health["spools"][0]["unpublished"]["records"] == 0
+                health["spools"][0]["unpublished"]["bytes"] == 0
                     && health["spools"][0]["unpublished"]["frames"] == 0
             })
     })

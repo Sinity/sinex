@@ -5,140 +5,66 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Counts {
-    pub bytes: u64,
-    pub records: u64,
-}
-
 #[derive(Default)]
 pub struct Backlog {
-    pub counts: Counts,
+    pub bytes: u64,
     pub frames: usize,
     pub error: Option<String>,
     pub capture_failures: usize,
     pub last_capture_failure: Option<String>,
     pub cursor: Value,
-    pub recovery: Counts,
     pub media: BTreeMap<String, u64>,
-    pub segments: BTreeMap<u64, Counts>,
+    pub segments: BTreeMap<u64, u64>,
 }
 
 impl Backlog {
-    pub fn captured(&mut self, bytes: u64, records: u64) {
-        self.counts.bytes += bytes;
-        self.counts.records += records;
-    }
-
     pub fn captured_line(&mut self, segment: u64, bytes: u64) {
-        let counts = self.segments.entry(segment).or_default();
-        counts.bytes += bytes;
-        counts.records += 1;
-        self.captured(bytes, 1);
+        *self.segments.entry(segment).or_default() += bytes;
+        self.bytes += bytes;
     }
 
     pub fn captured_media(&mut self, stem: String, bytes: u64) {
-        self.media.insert(stem, bytes);
-        self.captured(bytes, 1);
+        let previous = self.media.insert(stem, bytes).unwrap_or(0);
+        self.bytes = self.bytes - previous + bytes;
     }
 
-    fn subtract(&mut self, counts: Counts) {
-        self.counts.bytes = self.counts.bytes.saturating_sub(counts.bytes);
-        self.counts.records = self.counts.records.saturating_sub(counts.records);
-    }
-
-    pub fn recovered(&mut self, cursor: &Value) {
-        self.subtract(self.recovery);
+    pub fn acknowledged(&mut self, cursor: &Value) {
         if let Some(segment) = cursor.u64("segment") {
-            let passed_records: u64 = self
-                .segments
-                .range(..segment)
-                .map(|(_, counts)| counts.records)
-                .sum();
             while self
                 .segments
                 .first_key_value()
-                .is_some_and(|(index, _)| *index < segment)
+                .is_some_and(|(&index, _)| index < segment)
             {
-                let _ = self.segments.pop_first();
+                self.bytes -= self.segments.pop_first().unwrap().1;
             }
-            if let Some(counts) = self.segments.get_mut(&segment) {
-                let offset = cursor
-                    .pointer("/inner/offset")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let previous = if self.cursor.get("segment") == cursor.get("segment") {
-                    self.cursor
-                        .pointer("/inner/offset")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0)
+            if let Some(bytes) = self.segments.get_mut(&segment) {
+                let prior_offset = if self.cursor.u64("segment") == Some(segment) {
+                    line_offset(&self.cursor)
                 } else {
                     0
                 };
-                counts.bytes = counts.bytes.saturating_sub(offset.saturating_sub(previous));
-                // Earlier segments have already been removed from the map.
-                counts.records = counts
-                    .records
-                    .saturating_sub(self.recovery.records.saturating_sub(passed_records));
+                let consumed = line_offset(cursor).saturating_sub(prior_offset).min(*bytes);
+                *bytes -= consumed;
+                self.bytes -= consumed;
             }
-        }
-        self.recovery = Counts::default();
-        self.cursor = cursor.clone();
-        if let Some(last) = cursor.str("last") {
+        } else if let Some(last) = cursor.str("last") {
             while self
                 .media
                 .first_key_value()
                 .is_some_and(|(stem, _)| stem.as_str() <= last)
             {
-                let _ = self.media.pop_first();
+                self.bytes -= self.media.pop_first().unwrap().1;
             }
         }
+        self.cursor = cursor.clone();
     }
+}
 
-    pub fn prepare(&mut self, cursor: &Value, records: u64) {
-        let segment = cursor.u64("segment");
-        let passed = segment
-            .map(|segment| {
-                self.segments
-                    .range(..segment)
-                    .fold(Counts::default(), |mut total, (_, counts)| {
-                        total.bytes += counts.bytes;
-                        total.records += counts.records;
-                        total
-                    })
-            })
-            .unwrap_or_default();
-        let bytes = if let Some(last) = cursor.str("last") {
-            self.media
-                .range(..=last.to_owned())
-                .map(|(_, size)| *size)
-                .sum()
-        } else {
-            let offset = cursor
-                .pointer("/inner/offset")
-                .and_then(Value::as_u64)
-                .unwrap_or(0);
-            let previous = if self.cursor.get("segment") == cursor.get("segment") {
-                self.cursor
-                    .pointer("/inner/offset")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0)
-            } else {
-                0
-            };
-            offset.saturating_sub(previous)
-        };
-        // A completed media file is one captured record, including an empty file.
-        let records = if let Some(last) = cursor.str("last") {
-            self.media.range(..=last.to_owned()).count() as u64
-        } else {
-            records + passed.records
-        };
-        self.recovery = Counts {
-            bytes: bytes + passed.bytes,
-            records,
-        };
-    }
+pub fn line_offset(cursor: &Value) -> u64 {
+    cursor
+        .pointer("/inner/offset")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
 }
 
 pub type Counter = Arc<Mutex<Backlog>>;
@@ -149,7 +75,7 @@ fn registry() -> &'static Mutex<Registry> {
     REGISTRY.get_or_init(Mutex::default)
 }
 
-/// Install before capture starts, with the counts read once from existing files.
+/// Install before capture starts, with lengths from the existing files.
 pub fn register(path: &Path, backlog: Backlog) -> Counter {
     let counter = Arc::new(Mutex::new(backlog));
     let mut registry = registry().lock().unwrap();

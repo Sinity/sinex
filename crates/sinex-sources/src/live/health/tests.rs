@@ -26,8 +26,7 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
         .unwrap()
         .len();
     let cursor = json!({"segment":0,"inner":{"offset":first_bytes}});
-    counter.lock().unwrap().prepare(&cursor, 1);
-    counter.lock().unwrap().recovered(&cursor);
+    counter.lock().unwrap().acknowledged(&cursor);
     // Health reads only counters, even if the spool cannot be opened.
     std::fs::rename(&spool, dir.path().join("moved-spool")).unwrap();
     snapshot(&positions, &[(binding, counter)]).unwrap();
@@ -35,7 +34,7 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
         serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap()).unwrap();
     assert_eq!(
         report["spools"][0]["unpublished"],
-        json!({"bytes":total_bytes-first_bytes,"records":1,"frames":0})
+        json!({"bytes":total_bytes-first_bytes,"frames":0})
     );
     assert!(report["observed_at"].is_string());
 }
@@ -67,23 +66,27 @@ fn media_counters_include_empty_files_and_sidecars_and_exclude_acknowledged_segm
     }
     let cursor = json!({"last":"1-2.screen"});
     let mut counter = counter.lock().unwrap();
-    counter.prepare(&cursor, 0);
-    counter.recovered(&cursor);
-    assert_eq!(counter.counts.bytes, 17);
-    assert_eq!(counter.counts.records, 1);
+    counter.acknowledged(&cursor);
+    assert_eq!(counter.bytes, 17);
 }
 
 #[devkit::test]
-fn startup_counts_existing_bytes_and_rejects_corrupt_positions() {
+fn startup_counts_existing_bytes_without_opening_the_spool_and_rejects_corrupt_positions() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
     let positions = dir.path().join("positions");
     let (_, binding) = super::super::binding("players", &spool, "synthetic", Value::Null).unwrap();
     std::fs::create_dir(&spool).unwrap();
-    std::fs::write(spool.join("000000000000.ndjson"), b"synthetic\n").unwrap();
+    let segment = spool.join("000000000000.ndjson");
+    let bytes = 8 * 1024 * 1024 * 1024;
+    std::fs::File::create(&segment)
+        .unwrap()
+        .set_len(bytes)
+        .unwrap();
+    std::fs::set_permissions(&segment, std::fs::Permissions::from_mode(0o000)).unwrap();
     let counter = initialize(&positions, &binding).unwrap();
-    assert_eq!(counter.lock().unwrap().counts.bytes, 10);
-    assert_eq!(counter.lock().unwrap().counts.records, 1);
+    assert_eq!(counter.lock().unwrap().bytes, bytes);
     Position::default().save(&positions, &binding.name).unwrap();
     let file = std::fs::read_dir(&positions)
         .unwrap()
@@ -155,14 +158,13 @@ fn startup_counts_an_unacknowledged_batch_once_and_then_counts_new_capture() {
         .unwrap();
     let counter = initialize(&positions, &binding).unwrap();
     let mut counter = counter.lock().unwrap();
-    assert_eq!((counter.counts.bytes, counter.counts.records), (11, 1));
-    counter.recovered(&after);
-    assert_eq!((counter.counts.bytes, counter.counts.records), (7, 0));
+    assert_eq!(counter.bytes, 11);
+    counter.acknowledged(&after);
+    assert_eq!(counter.bytes, 7);
     counter.captured_line(1, 10);
     let next = json!({"segment":1,"inner":{"offset":10}});
-    counter.prepare(&next, 1);
-    counter.recovered(&next);
-    assert_eq!((counter.counts.bytes, counter.counts.records), (0, 0));
+    counter.acknowledged(&next);
+    assert_eq!(counter.bytes, 0);
 }
 
 #[devkit::test]

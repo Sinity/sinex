@@ -149,6 +149,7 @@ struct UnacknowledgedFrames {
     sources: Vec<CapturedRange>,
     mismatch: Option<ByteMismatch>,
     skip_position: Option<Position>,
+    // Keep pending batches readable by the previous producer during a rollback.
     records: u64,
     #[serde(default)]
     refusal: Option<FrameRefusal>,
@@ -447,21 +448,12 @@ impl Producer {
                 }
                 self.resumed.insert(binding.to_owned());
             }
-            let delivered = self
-                .deliver_batch(&mut batch, state, binding, store, None)
+            self.deliver_batch(&mut batch, state, binding, store, None)
                 .await?;
-            if delivered.skipped_material
-                && let Some(counter) = self.health.get(binding)
-            {
-                counter
-                    .lock()
-                    .unwrap()
-                    .prepare(&batch.position.cursor, batch.records);
-            }
             batch.position.save(state, binding)?;
             UnacknowledgedFrames::clear(state, binding)?;
             if let Some(counter) = self.health.get(binding) {
-                counter.lock().unwrap().recovered(&batch.position.cursor);
+                counter.lock().unwrap().acknowledged(&batch.position.cursor);
             }
         }
         self.resumed.insert(binding.to_owned());
@@ -913,19 +905,13 @@ impl Producer {
                 carry: progress.carry.clone(),
                 capture_failures: Position::load(state, binding)?.capture_failures,
             };
-            if let Some(counter) = self.health.get(binding) {
-                counter
-                    .lock()
-                    .unwrap()
-                    .prepare(&after.cursor, batch.records.len() as u64);
-            }
             if frames.is_empty() {
                 if (&after.cursor, &after.carry) != (&saved.0, &saved.1) {
                     after.save(state, binding)?;
                     saved = (after.cursor.clone(), after.carry.clone());
                 }
                 if let Some(counter) = self.health.get(binding) {
-                    counter.lock().unwrap().recovered(&after.cursor);
+                    counter.lock().unwrap().acknowledged(&after.cursor);
                 }
                 continue;
             }
@@ -962,11 +948,10 @@ impl Producer {
                 pending.position.carry.clone(),
             );
             if let Some(counter) = self.health.get(binding) {
-                let mut counter = counter.lock().unwrap();
-                if delivered.skipped_material {
-                    counter.prepare(&pending.position.cursor, records);
-                }
-                counter.recovered(&pending.position.cursor);
+                counter
+                    .lock()
+                    .unwrap()
+                    .acknowledged(&pending.position.cursor);
             }
             UnacknowledgedFrames::clear(state, binding)?;
             if delivered.skipped_material {

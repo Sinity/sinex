@@ -6,7 +6,7 @@ fn status_reports_capture_backlog_when_the_daemon_is_unreachable() {
     let state = root.join("sinex-session");
     std::fs::create_dir_all(state.join("positions")).unwrap();
     std::fs::write(root.join("token"), b"synthetic-token").unwrap();
-    let report = json!({"observed_at":"2026-01-01T00:00:00Z", "spools":[{"binding":"synthetic", "unpublished":{"bytes":42,"records":3,"frames":2}}]});
+    let report = json!({"observed_at":"2026-01-01T00:00:00Z", "spools":[{"binding":"synthetic", "unpublished":{"bytes":42,"frames":2}}]});
     std::fs::write(
         state.join("health.json"),
         serde_json::to_vec(&report).unwrap(),
@@ -46,7 +46,7 @@ fn status_errors_keep_the_local_capture_report() {
     let state = root.join("state");
     std::fs::create_dir_all(state.join("positions")).unwrap();
     std::fs::write(root.join("token"), b"synthetic-token").unwrap();
-    let report = json!({"observed_at":"2026-01-01T00:00:00Z", "spools":[{"binding":"synthetic", "unpublished":{"bytes":42,"records":3,"frames":2}}]});
+    let report = json!({"observed_at":"2026-01-01T00:00:00Z", "spools":[{"binding":"synthetic", "unpublished":{"bytes":42,"frames":2}}]});
     std::fs::write(
         state.join("health.json"),
         serde_json::to_vec(&report).unwrap(),
