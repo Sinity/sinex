@@ -374,7 +374,7 @@ Decided target (2026-11-01). Three questions always have an exact answer: what d
 
 **Redundancy is by design.** The same fact seen by several sources stays several records; [fusion](derivations.md#fusion) relates them where a family is defined. Only double import of the same content is prevented. (ruling 2025-06-12, cc:979c375c-989d-4b8a-8891-1541aaafe1d0:32f70e17-ab5f-4687-a6a3-ccff649985ae).
 
-**Sinex observes itself as a source.** Its own telemetry is captured as `sinex.telemetry` events backed by materials, through the same admission, commit log, visibility, replay and query path as every source ([storage](admission.md#storage-representation)). Activity derivations select their declared kinds and never treat these samples as operator activity. One snapshot of several gauges is one record. The write rate is bounded by declared sampling of current gauges, and nothing Sinex logs about its own capture is captured back into a loop.
+**Sinex observes itself as a source.** Its own telemetry is captured as `sinex.telemetry` events backed by materials, through the same admission, commit log, visibility, replay and query path as every source ([storage](admission.md#storage-representation)). Activity derivations select their declared kinds and never treat these samples as operator activity. One snapshot of several gauges is one record. The write rate is bounded by declared sampling of current gauges, and nothing Sinex logs about its own capture is captured back into a loop. Excluding `sinex.telemetry` stops sampling and spooling.
 
 Google Assistant exports name recordings with local clock values but supply no zone alongside each filename. Their readings carry `extra.time_note` so a reader sees that the event time can differ from the local clock time.
 

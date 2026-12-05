@@ -112,6 +112,10 @@ async fn a_derivation_turned_off_computes_what_arrived_once_it_is_on_again() {
         1
     );
     off.stop().await;
+    assert!(
+        !root.join("store/telemetry").exists(),
+        "the excluded telemetry source must not create a spool"
+    );
     assert_eq!(count(&mut conn, SESSIONS).await, 0);
     assert!(
         count(&mut conn, WAITING).await > 0,

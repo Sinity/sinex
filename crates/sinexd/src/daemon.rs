@@ -292,17 +292,21 @@ async fn serve(
         })
         .collect();
     sinex_store::registry::write_exclusions(&mut writer_conn, &exclusions).await?;
-    // The daemon reads its own telemetry spool, whatever is configured.
-    let telemetry_spool = o.telemetry_spool.clone();
-    // Discovery must see the configured spool before its first planning turn.
-    std::fs::create_dir_all(&telemetry_spool)
-        .map_err(|error| Error::from(error).within("telemetry spool"))?;
-    sources
-        .discovery
-        .inputs
-        .entry(sinex_sources::sources::telemetry::FORMAT.name.to_owned())
-        .or_default()
-        .push(telemetry_spool.clone());
+    let capture_telemetry = sources
+        .exclude
+        .get(sinex_sources::sources::telemetry::SPEC.name)
+        .is_none_or(Option::is_none);
+    if capture_telemetry {
+        // Discovery needs the spool before its first planning turn.
+        std::fs::create_dir_all(&o.telemetry_spool)
+            .map_err(|error| Error::from(error).within("telemetry spool"))?;
+        sources
+            .discovery
+            .inputs
+            .entry(sinex_sources::sources::telemetry::FORMAT.name.to_owned())
+            .or_default()
+            .push(o.telemetry_spool.clone());
+    }
     let configuration = sources.derivation_configuration();
     // Fusion runs only the families with a written definition; an invalid
     // declaration refuses to start, naming the family and the reason.
@@ -329,10 +333,12 @@ async fn serve(
         .filter(|d| sources.runs(d.name()) == Some(true))
         .cloned()
         .collect();
-    let sampled_derivations = per_event
-        .iter()
-        .map(|d| (d.name(), d.inputs_types()))
-        .collect();
+    let sampled_derivations = capture_telemetry.then(|| {
+        per_event
+            .iter()
+            .map(|d| (d.name(), d.inputs_types()))
+            .collect()
+    });
     for (name, _) in sources.derivations.iter().filter(|(_, runs)| !**runs) {
         eprintln!("sinexd: derivation {name} is turned off by the configuration");
     }
@@ -502,23 +508,20 @@ async fn serve(
         }
     });
 
-    // The daemon's own state, sampled into its telemetry spool.
-    let (sample_conn, sample_database, s) = (
-        connect(&o.database, "sinex.telemetry").await?,
-        o.database.clone(),
-        stop.clone(),
-    );
-    tasks.spawn(
-        "telemetry",
-        telemetry::run(
-            (sample_conn, sample_database),
-            telemetry_spool,
-            telemetry_js,
-            confirmed,
-            sampled_derivations,
-            s,
-        ),
-    );
+    if let Some(sampled_derivations) = sampled_derivations {
+        let conn = connect(&o.database, "sinex.telemetry").await?;
+        tasks.spawn(
+            "telemetry",
+            telemetry::run(
+                (conn, o.database.clone()),
+                o.telemetry_spool,
+                telemetry_js,
+                confirmed,
+                sampled_derivations,
+                stop.clone(),
+            ),
+        );
+    }
 
     // The configured sources and the telemetry spool, read continuously by
     // the binding runner. A configuration naming an unknown source or format
