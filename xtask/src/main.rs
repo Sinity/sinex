@@ -212,6 +212,7 @@ fn test(run: &mut Run, selection: &TestRun) -> Result {
     let mut running = None;
     let result = run.nextest_with_setup("test", &test_options(selection), |run| {
         let services = services(run)?;
+        services.server.prepare_test_run();
         let env = services.env();
         running = Some(services);
         Ok(env)
