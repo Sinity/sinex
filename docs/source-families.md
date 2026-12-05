@@ -217,6 +217,8 @@ Family F09.
 
 **Users of interest.** Per provider, the operator (or an agent on the operator's behalf) keeps a list of accounts of interest as authored records. Their posts and comment trees are acquired through the provider API or an available public dataset, under the same pagination, revision, deletion and rate-limit rules as the operator's own feeds. Each acquired record names its list entry and the dataset or API it came from; status shows per-account coverage and the dataset's own coverage limit.
 
+**Wykop account exports.** Each `kind=action` record declares the export subject in its top-level `username`. It yields `post.published` only when `author.username` matches that subject exactly; votes and favourites still yield their own events when the author differs. A missing, non-text or blank subject is a record failure, and the original material remains available. The subject is read per record, with no account list, case normalization or path inference. In `setting_item` records, `username` continues to name the blacklisted account.
+
 Provider observations enter the common domain events; there is no per-provider conversation store.
 
 ## Music, video, reading and libraries

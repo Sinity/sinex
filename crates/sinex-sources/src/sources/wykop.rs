@@ -4,8 +4,10 @@
 //! The activity feed (`wykop_actions`) repeats the operator's own posts and
 //! votes under the same identities, adds down-votes on entries and favourites
 //! (`bookmark.saved`), and lists items the operator only commented on, which
-//! yield nothing here because the comment files carry the comments. Tag
-//! notifications become `notification.received` (the grouped listing names the
+//! yield nothing here because the comment files carry the comments. Each action
+//! names the export subject in its top-level `username`; a post is its own only
+//! when `author.username` matches exactly. Missing, non-text or blank subjects
+//! fail that record. Tag notifications become `notification.received` (the grouped listing names the
 //! same notifications), and blacklisted users, tags and domains become
 //! `account.setting`. The observer feeds of other people's content
 //! (`wykop_observed_*`) are not read.
@@ -32,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator wrote and voted on at Wykop",
     parser: "wykop",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -55,8 +57,8 @@ sinex_model::payload_enum! {
     }
 }
 
-/// Fields read into the events; scrape bookkeeping (`page`, `platform`,
-/// `username`) is dropped, anything else is kept.
+/// Fields interpreted by the parser or omitted as scrape bookkeeping;
+/// anything else is kept. Actions use `username` to identify the export subject.
 const KNOWN: &[&str] = &[
     "kind",
     "page",
@@ -233,10 +235,6 @@ impl StatelessParser for WykopParser {
     }
 }
 
-/// The operator's account at Wykop; the activity feed lists other people's
-/// items too, and only the operator's own are their posts.
-const OPERATOR_ACCOUNTS: &[&str] = &["Sinity", "Ezoman"];
-
 fn object<'a>(row: &'a Map<String, Value>, name: &str) -> Option<&'a Map<String, Value>> {
     row.object(name)
 }
@@ -266,6 +264,10 @@ fn optional_time(row: &Map<String, Value>, name: &str) -> Result<Option<Timestam
 /// One activity-feed item: the operator's own post, a vote, a favourite, or an
 /// item the operator commented on (nothing: the comment files carry it).
 fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
+    let subject = row
+        .str("username")
+        .filter(|name| !name.trim().is_empty())
+        .record("action username must be nonempty text")?;
     let resource = fields::text(row, "resource")?;
     let id = id_text(row.get("id")).record("action without id")?;
     let slug = fields::optional_text(row, "slug");
@@ -302,10 +304,7 @@ fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
         }
     }
     let mut out = Vec::new();
-    if author
-        .as_deref()
-        .is_some_and(|a| OPERATOR_ACCOUNTS.contains(&a))
-    {
+    if author.as_deref() == Some(subject) {
         out.push(WykopEvent::Post(PostPublished {
             service: "wykop".into(),
             kind: if resource == "link" {
