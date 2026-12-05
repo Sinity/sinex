@@ -652,7 +652,7 @@ mod health;
 mod notifier;
 
 /// `key=value` pairs as source options: numbers and booleans keep their types, a repeated key
-/// collects a list, and directory lists (`roots`, `skip`) are lists even with
+/// collects a list, and directory lists (`roots`, `skip`, `excluded_roots`) are lists even with
 /// one entry.
 pub fn options(pairs: &[String]) -> Result<Value, String> {
     let mut map = serde_json::Map::new();
@@ -671,7 +671,7 @@ pub fn options(pairs: &[String]) -> Result<Value, String> {
         match map.get_mut(k) {
             Some(Value::Array(list)) => list.push(value),
             Some(first) => *first = Value::Array(vec![first.take(), value]),
-            None if matches!(k, "roots" | "skip") => {
+            None if matches!(k, "roots" | "skip" | "excluded_roots") => {
                 map.insert(k.to_owned(), Value::Array(vec![value]));
             }
             None => {

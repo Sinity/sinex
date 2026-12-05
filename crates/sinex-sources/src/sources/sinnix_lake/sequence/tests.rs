@@ -103,7 +103,10 @@ fn an_unreadable_record_invalidates_continuity_through_the_real_drainer() {
     let lake_source = super::super::lake_source("desktop.clipboard").unwrap();
     let source = sinex_source_core::DeclaredSource {
         spec: lake_source.spec.clone(),
-        parser: super::super::EnvelopeParser { lake_source },
+        parser: super::super::EnvelopeParser {
+            lake_source,
+            material_only: false,
+        },
     };
     let manifest = sinex_model::Manifest::default();
     let output = source

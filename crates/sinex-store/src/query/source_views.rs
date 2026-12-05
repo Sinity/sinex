@@ -7,7 +7,8 @@ pub(super) static SOURCES: LazyLock<String> =
     LazyLock::new(|| SOURCES_SQL.replace("{coverage_kind}", SourceCoverage::EVENT_TYPE));
 
 // Current source rows seek the newest boundary, the newest missing reading and
-// the newest sighting in each visible class. An older saved position uses the
+// the newest sighting in each visible class. A class with no live boundary
+// has no live missing reading or sighting. An older saved position uses the
 // same records, with the visibility that held at that position.
 const SOURCES_SQL: &str = r#"(
     SELECT s.*,
@@ -53,11 +54,13 @@ const SOURCES_SQL: &str = r#"(
       LEFT JOIN LATERAL (
         SELECT commit_seq, reason FROM core.visible_coverage_readings
         WHERE source = s.name AND kind_version = snapshot.version AND class = allowed.class AND live AND missing
+          AND boundary.commit_seq IS NOT NULL
         ORDER BY commit_seq DESC LIMIT 1
       ) failed ON true
       LEFT JOIN LATERAL (
         SELECT seen_at FROM core.visible_coverage_readings
         WHERE source = s.name AND kind_version = snapshot.version AND class = allowed.class AND live
+          AND boundary.commit_seq IS NOT NULL
         ORDER BY seen_at DESC NULLS LAST LIMIT 1
       ) sighting ON true
       WHERE snapshot.current AND core.class_visible(allowed.class)

@@ -229,7 +229,7 @@ impl Api {
     async fn dispatch(&self, request: Request, caller: &Caller) -> Result<Reply> {
         match request {
             Request::Status => self.status(caller).await,
-            Request::SourcesDiscover => self.sources_discover().await,
+            Request::SourcesDiscover { last_plan } => self.sources_discover(last_plan).await,
             request @ Request::Watch { .. } => self.watch_request(caller, request).await,
             request @ (Request::Kinds { .. } | Request::Fields { .. }) => {
                 self.kind_fields(caller, request).await
@@ -375,9 +375,14 @@ impl Api {
         }
     }
 
-    /// The discovery dry run: what this host's sources would capture, read
-    /// only from the inputs' metadata.
-    async fn sources_discover(&self) -> Result<Reply> {
+    /// Return the last discovery plan or inspect input metadata again.
+    async fn sources_discover(&self, last_plan: bool) -> Result<Reply> {
+        if last_plan {
+            let plan = self.source_status.lock().unwrap().discovery.clone();
+            return Ok(Reply::Ok {
+                result: json!({"inputs": plan.as_deref()}),
+            });
+        }
         let context = self.source_config.context(&self.host);
         let (inputs, unimplemented) = tokio::task::spawn_blocking(move || {
             sinex_sources::discovery::status(&context)

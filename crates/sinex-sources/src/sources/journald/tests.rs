@@ -520,3 +520,45 @@ fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
     assert_eq!(sink.0.lock().unwrap()[&blob].as_slice(), bytes.as_slice());
     assert_eq!(std::fs::read(path).unwrap().as_slice(), bytes.as_slice());
 }
+
+#[devkit::test]
+fn journal_capture_options_are_validated_when_planning_the_binding() {
+    for options in [
+        json!(null),
+        json!({}),
+        json!({"since": "-1d", "follow": true}),
+        json!({"until": "2026-01-02"}),
+        json!({
+            "directory": "/archives/journal",
+            "since": "2026-01-01 00:00:00 UTC",
+            "until": "2026-01-02 00:00:00 UTC",
+            "follow": false
+        }),
+    ] {
+        crate::live::binding("journald", Path::new("/spool/journal"), "host", options).unwrap();
+    }
+    for (options, message) in [
+        (json!({"untill": "2026-01-02"}), "unknown field"),
+        (
+            json!({"until": "2026-01-02", "follow": true}),
+            "follow=false",
+        ),
+        (json!({"follow": "false"}), "boolean"),
+        (json!({"since": 123}), "string"),
+        (json!({"since": " "}), "must not be empty"),
+        (json!({"until": ""}), "must not be empty"),
+        (json!({"directory": "relative/journal"}), "absolute path"),
+        (json!({"directory": false}), "string"),
+    ] {
+        let error = match crate::live::binding(
+            "journald",
+            Path::new("/spool/journal"),
+            "host",
+            options.clone(),
+        ) {
+            Ok(_) => panic!("accepted invalid journal options: {options}"),
+            Err(error) => error,
+        };
+        assert!(error.contains(message), "{options}: {error}");
+    }
+}

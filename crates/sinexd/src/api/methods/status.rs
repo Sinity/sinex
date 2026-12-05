@@ -272,8 +272,8 @@ impl Api {
         let sources = sinex_store::query::source_rows(&mut conn, &context).await?;
         drop(conn);
         let mut result = status_fields(&telemetry, &sources, &context)?;
-        let observation = self.source_status.lock().unwrap().clone();
-        let read_failures: Vec<_> = observation.failures
+        let failures = self.source_status.lock().unwrap().failures.clone();
+        let read_failures: Vec<_> = failures
             .iter()
             .map(|(binding, failure)| {
                 json!({"binding": binding, "error": failure.error, "since": failure.since})
@@ -302,7 +302,6 @@ impl Api {
            "producer_versions": producer_versions,
            "signals":signals,
            "fusion":fusion,
-           "discovery": observation.discovery.as_deref(),
            "exclusions": exclusions,
         });
         result

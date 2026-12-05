@@ -64,7 +64,7 @@ during the transition.
 definitions. Credentials authorize operations and grants govern disclosure.
 Sinex computes authorship separately. See [callers](interfaces.md#callers).
 
-**Throughput is a product requirement.** Sources emit one event per record they read, and coarser views are derivations, so the finest grain stays queryable; the write path is built to carry that. (ruling 2026-05-01, chatgpt:69f4b37f-ebc8-83eb-a356-f21885b03f05:5c7da4ca-2e26-40cd-b1f3-25132fe1121b). See [targets](#throughput-targets).
+**Throughput is a product requirement within the selected capture scope.** The deployment chooses inputs, filesystem roots and exclusions, and accepted historical ranges. A source can retain selected material without materializing every record as an event; capture-lake bindings expose that choice explicitly. Records chosen for event interpretation keep their natural grain, and coarser views remain derivations. Performance work must not silently broaden capture or require an event for every retained byte. See [source settings](sources.md#capture-by-default) and [targets](#throughput-targets).
 
 **Sources read external formats.** A source reads data as an outside service or program produces it (an export archive, a database another program writes, a protocol stream), not a format the operator once invented to hold data; an exception is allowed but is the exception ([external formats](sources.md#external-formats)).
 

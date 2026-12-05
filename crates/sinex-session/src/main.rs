@@ -119,6 +119,9 @@ struct Live {
     format: String,
     #[arg(long)]
     spool: PathBuf,
+    /// Source settings, exclusions and discovery context. Explicit --option values take precedence.
+    #[arg(long)]
+    sources: Option<PathBuf>,
     /// A source option as `key=value` (`selection=primary`, `kind=screen`,
     /// `every=60`, `roots=/home/me`); repeatable.
     #[arg(long = "option")]
@@ -250,13 +253,66 @@ fn capture_source(
     context: &sinex_source_core::discovery::DiscoveryContext,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> Result<u64, String> {
-    let (format, binding) = live::binding(
+    use sinex_sources::discovery::{self, Configuration};
+    let configuration = live
+        .sources
+        .as_deref()
+        .map(Configuration::load)
+        .transpose()?
+        .unwrap_or_default();
+    let mut environment = context.environment.clone();
+    environment.extend(configuration.discovery.environment.clone());
+    let runtime = sinex_source_core::discovery::DiscoveryContext::from_environment(
+        &context.host,
+        live.spool.clone(),
+        environment,
+    );
+    let mut context = configuration.context(&context.host);
+    context.environment = runtime.environment;
+    context.home = context.home.or(runtime.home);
+    context.data_home = context.data_home.or(runtime.data_home);
+    context.config_home = context.config_home.or(runtime.config_home);
+    context.runtime_dir = context.runtime_dir.or(runtime.runtime_dir);
+    context.spool = live.spool.clone();
+    discovery::validate(&context)?;
+    let format = sinex_sources::sources::format(&live.format)
+        .filter(|format| format.capture.is_some())
+        .ok_or_else(|| format!("{}: not a live source", live.format))?;
+    let spec = (format.specs)()[0];
+    if let Some(Some(exclusion)) = context.exclude.get(spec.name) {
+        return Err(format!("{} is excluded: {}", spec.name, exclusion.reason));
+    }
+    let configured = context.sources.get(spec.name).cloned().unwrap_or_default();
+    let mut options = serde_json::Map::new();
+    if format
+        .discovery
+        .streams
+        .iter()
+        .any(|stream| stream.capabilities.contains(&"watch"))
+    {
+        options.insert("roots".into(), serde_json::json!(context.watch));
+    }
+    if !configured.options.is_null() {
+        options.extend(
+            configured
+                .options
+                .as_object()
+                .ok_or_else(|| format!("{} options must be an object", spec.name))?
+                .clone(),
+        );
+    }
+    if let Some(overrides) = live::options(&live.options)?.as_object() {
+        options.extend(overrides.clone());
+    }
+    let (format, mut binding) = live::binding(
         &live.format,
         &live.spool,
-        "localhost",
-        live::options(&live.options)?,
+        &context.host,
+        serde_json::Value::Object(options),
     )?;
-    (format.capture.expect("live formats capture"))(&binding, context, stop)
+    binding.settings.class = configured.class;
+    binding.settings.zone = configured.zone;
+    (format.capture.expect("live formats capture"))(&binding, &context, stop)
 }
 
 fn requested(

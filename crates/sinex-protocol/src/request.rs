@@ -99,7 +99,10 @@ pub enum Request {
         #[serde(default)]
         cursor: Option<String>,
     },
-    SourcesDiscover,
+    SourcesDiscover {
+        #[serde(default)]
+        last_plan: bool,
+    },
     Watch {
         action: String,
         name: Option<String>,

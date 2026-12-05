@@ -75,7 +75,19 @@ The module keeps PostgreSQL's stock memory and checkpoint defaults and sets `log
 
 Each binary loads one typed configuration ([how it is read](architecture.md#configuration-and-clocks)). The NixOS and Home Manager modules write that file and set those variables; a deployment without Nix sets them directly. Current flags are described by `sinexd run --help` and Nix options by the [module declarations](../nix/module.nix).
 
-The NixOS module writes daemon settings to `/etc/sinex/sources.json`, including `services.sinex.stagingRoots`, which limits agent staging. Session and capture-node producers receive `/etc/sinex/session-sources.json` and `/etc/sinex/capture-sources.json`: source settings, exclusions and discovery inputs, with their own spool and watch paths. The daemon checks generic staging roots. The current daemon's library additions
+The NixOS module writes daemon settings to `/etc/sinex/sources.json`,
+including `services.sinex.stagingRoots`, which limits agent staging. Session
+and capture-node producers receive `/etc/sinex/session-sources.json` and
+`/etc/sinex/capture-sources.json`: source settings, exclusions and discovery
+inputs, with their own spool and watch paths. The system journal capture
+receives `/etc/sinex/system-sources.json`.
+
+Standalone `sinex-session capture FORMAT --sources CONFIG` loads source
+configuration before applying explicit `--option` overrides. The generated
+system configuration supplies continuous journal defaults; the capture service
+restarts when that configuration changes.
+
+The daemon checks generic staging roots. The current daemon's library additions
 and sidecar imports use those roots as well, and the operator may select any
 readable path. The separate library application will use the public staging
 and producer boundaries.
