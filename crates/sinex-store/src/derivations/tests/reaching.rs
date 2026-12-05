@@ -11,6 +11,7 @@ use sinex_model::event_types::derived::{
 use sinex_model::event_types::work::WorkAct;
 use sinex_model::lifecycle::Act;
 use sinex_model::{Batch, BatchKind, EventPayload, RecordOutcome, RunId, TimeQuality};
+use sqlx::Connection;
 
 fn at(second: i64) -> Timestamp {
     Timestamp::from_unix_secs(1_800_000_000 + second).unwrap()
@@ -353,10 +354,68 @@ async fn assert_reads_agree(conn: &mut PgConnection, state: &str) {
     }
 }
 
+async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> EventId) {
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL plan_cache_mode = force_generic_plan")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let w = window(vec![], &[], Some((995, 1200)));
+    let n = Nearest {
+        kinds: vec![
+            kind("state.interval", json!({"state_kind": "desktop.focus"})),
+            kind("state.interval", json!({"state_kind": "desktop.focus"})),
+            kind("state.interval", json!({"state_kind": "systemd.unit"})),
+            kind(
+                "command.executed",
+                json!({"command": "command without a duration"}),
+            ),
+            kind(
+                "command.executed",
+                json!({"command": "command running into the window"}),
+            ),
+            kind(
+                "command.executed",
+                json!({"command": "command inside the window"}),
+            ),
+        ],
+        per: None,
+        count: 4,
+        lifetime: None,
+    };
+    for (after, expected) in [
+        (
+            false,
+            [
+                "command running into the window",
+                "focus spanning the window",
+                "focus ends a microsecond before the window",
+                "focus ending at the window start",
+            ],
+        ),
+        (
+            true,
+            [
+                "unit inside the window",
+                "command inside the window",
+                "focus inside the window",
+                "focus opening inside the window",
+            ],
+        ),
+    ] {
+        let found: Vec<_> = nearest(&mut tx, &w, &n, after, &[])
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|row| row.event.id)
+            .collect();
+        assert_eq!(found, expected.map(named));
+    }
+    tx.commit().await.unwrap();
+}
+
 #[devkit::test]
-async fn window_reads_over_intervals_equal_the_predicate_over_every_event(
-    db: devkit::pg::TestDatabase,
-) {
+async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let events = fixture();
     let named = |label: &str| {
@@ -421,12 +480,14 @@ async fn window_reads_over_intervals_equal_the_predicate_over_every_event(
     .collect();
     assert_eq!(read, expected);
     assert_reads_agree(&mut conn, "as admitted").await;
+    assert_nearest_reads(&mut conn, &named).await;
 
     sqlx::query("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
         .execute(&mut *conn)
         .await
         .unwrap();
     assert_reads_agree(&mut conn, "compressed").await;
+    assert_nearest_reads(&mut conn, &named).await;
 
     // Liveness moves both ways: a restored interval is read again, a newly
     // archived one is not.
