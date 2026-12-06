@@ -49,6 +49,10 @@ async fn fixture(conn: &mut PgConnection, a: EventId, b: EventId) -> (String, Ve
     .execute(&mut *conn)
     .await
     .unwrap();
+    // The fixture inserts rows directly, so give them the same edges as admission.
+    conn.execute("INSERT INTO core.event_children(parent, child) SELECT DISTINCT unnest(parents), id FROM core.events WHERE parents IS NOT NULL")
+        .await
+        .unwrap();
     // Record events have NULL parents and cannot become outputs.
     conn.execute("INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
       VALUES(uuidv7(),'synthetic.comparison_output','synthetic.comparison',uuidv7(),uuidv7(),0,'unknown',30001,'{}',1,decode(repeat('03',32),'hex'),'open'); ANALYZE core.events").await.unwrap();

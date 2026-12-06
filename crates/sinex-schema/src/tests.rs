@@ -205,6 +205,7 @@ async fn plain_names_step_reaches_the_described_schema_and_keeps_compressed_rows
         "ALTER TRIGGER keep_declaring_producer ON registry.kind_prefixes RENAME TO keep_owner",
         "CREATE OR REPLACE FUNCTION registry.keep_definition() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kind definitions and owners are immutable'; END $$",
         "DROP INDEX core.blob_extents_deleting, core.blobs_deleting",
+        "CREATE INDEX events_parents_idx ON core.events USING gin (parents) WITH (fastupdate = off) WHERE parents IS NOT NULL",
         "DELETE FROM sinex_schema.applied",
         "INSERT INTO sinex_schema.applied (version) VALUES (40)",
     ] {

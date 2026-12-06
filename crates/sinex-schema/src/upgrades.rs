@@ -110,6 +110,10 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::Sql {
+        name: "one_lineage_lookup",
+        statements: || vec!["DROP INDEX IF EXISTS core.events_parents_idx".into()],
+    },
 ];
 
 /// A derivation's selection is its version. The build that ran it is on each
