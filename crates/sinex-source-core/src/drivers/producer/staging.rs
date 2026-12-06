@@ -1,4 +1,5 @@
-//! A poll owns one encoded custody inode per material until the frame takes it.
+//! A poll prepares one encoded file per material. The original spool keeps
+//! the bytes until acknowledgment, and the frame handoff makes its copy durable.
 use super::*;
 use hashed_blobs::{EncodedBlob, Preparation};
 use std::io::{Read, Write};
@@ -24,14 +25,17 @@ impl Snapshots {
         let descriptor = prepared.descriptor();
         drop(prepared);
         let name = descriptor.hash.hex();
-        sinex_transport::durable::place(temporary.path(), &self.0.path().join(&name))
+        let mut receipt =
+            tempfile::NamedTempFile::new_in(self.0.path()).map_err(|error| error.to_string())?;
+        receipt
+            .write_all(&descriptor.encode())
             .map_err(|error| error.to_string())?;
-        sinex_transport::durable::write_replacing(
-            &self.0.path().join(format!("{name}.descriptor")),
-            0o600,
-            |file| file.write_all(&descriptor.encode()),
-        )
-        .map_err(|(_, error)| error.to_string())?;
+        temporary
+            .persist(self.0.path().join(&name))
+            .map_err(|error| error.to_string())?;
+        receipt
+            .persist(self.0.path().join(format!("{name}.descriptor")))
+            .map_err(|error| error.to_string())?;
         Ok(descriptor.hash.to_string())
     }
     fn descriptor(&self, name: &str) -> Result<EncodedBlob, Error> {

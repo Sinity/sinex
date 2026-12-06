@@ -249,8 +249,7 @@ pub fn link_file(
         }
         Err(error) => return Err(Error::Storage(error)),
     }
-    store_descriptor(&dir, descriptor, group)?;
-    sync_directory(&dir)
+    store_descriptor(&dir, descriptor, group)
 }
 /// Open the encoded stream for transfer; the fixed frame directory owns its location.
 pub fn encoded(
