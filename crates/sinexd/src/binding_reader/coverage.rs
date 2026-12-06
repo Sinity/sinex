@@ -125,9 +125,8 @@ impl Coverage {
                 || current.reason != observation.reason
                 || (observation.state != CoverageState::Missing
                     && every.is_some_and(|interval| {
-                        let elapsed =
-                            observation.ended_at.as_second() - current.ended_at.as_second();
-                        u64::try_from(elapsed).is_ok_and(|secs| secs >= interval.as_secs() / 2)
+                        let elapsed = observation.ended_at.unix_ns() - current.ended_at.unix_ns();
+                        u128::try_from(elapsed).is_ok_and(|ns| ns >= (interval / 2).as_nanos())
                     }))
         }) {
             self.pending.push(observation);
