@@ -361,8 +361,15 @@ pub(super) async fn apply_derived(
             refusals::clear_inputs(conn, derivation, &inputs).await?;
             let produced: Vec<Uuid> = resolved.iter().flatten().copied().collect();
             let gone = sqlx::query_scalar!(
-                r#"SELECT e.id FROM core.events e
-                   WHERE e.source = $1 AND e.parents && $2::uuid[]
+                r#"WITH children AS MATERIALIZED (
+                     SELECT DISTINCT edge.child FROM unnest($2::uuid[]) input(id)
+                     CROSS JOIN LATERAL core.event_children_of(input.id) edge
+                   )
+                   SELECT e.id FROM core.events e
+                   WHERE e.source = $1
+                     AND e.id >= (SELECT child FROM children ORDER BY child LIMIT 1)
+                     AND e.id <= (SELECT child FROM children ORDER BY child DESC LIMIT 1)
+                     AND e.id = ANY(ARRAY(SELECT child FROM children))
                      AND NOT (e.id = ANY($3))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
                 derivation,

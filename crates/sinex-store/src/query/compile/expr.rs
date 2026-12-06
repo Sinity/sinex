@@ -975,14 +975,13 @@ impl Compiler<'_> {
             }
             if let Some(fused) = a.fused {
                 // A source record a live fused record joins is that record's member.
-                let mut f = SqlFragment::text(
-                    "NOT EXISTS (SELECT 1 FROM core.visible_events fused WHERE fused.event_type = ",
-                );
+                let mut f = SqlFragment::text(Self::template(
+                    cols,
+                    "NOT EXISTS (SELECT 1 FROM core.event_children_of({t}.id) edge \
+                     JOIN core.visible_events fused ON fused.id = edge.child WHERE fused.event_type = ",
+                ));
                 f.param(fused.to_owned())
-                    .push(Self::template(
-                        cols,
-                        " AND fused.parents @> ARRAY[{t}.id] AND fused.commit_seq <= ",
-                    ))
+                    .push(" AND fused.commit_seq <= ")
                     .param(self.seq)
                     .push(" AND ")
                     .append(self.live_event_at("fused.id"))

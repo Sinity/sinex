@@ -693,10 +693,6 @@ pub(crate) fn after_tables() -> Vec<String> {
             "SELECT create_hypertable('$T', by_range('id', INTERVAL '1 day'), create_default_indexes => false)",
             "CREATE INDEX ON $T (event_type, ts_orig)",
             EVENTS_RECORD_LOCATION,
-            // Only derived events have parents. Without the pending list a
-            // search never scans an unsorted backlog of bulk inserts (which
-            // made each probe cost 0.6 ms after a backfill).
-            "CREATE INDEX ON $T USING gin (parents) WITH (fastupdate = off) WHERE parents IS NOT NULL",
             "CREATE TRIGGER event_guard BEFORE UPDATE OR DELETE ON $T FOR EACH ROW EXECUTE FUNCTION core.event_guard()",
             "ALTER TABLE $T SET (timescaledb.compress, timescaledb.compress_segmentby = 'source, event_type', timescaledb.compress_orderby = 'ts_orig, id')",
             "SELECT enable_chunk_skipping('$T', 'ts_orig')",
