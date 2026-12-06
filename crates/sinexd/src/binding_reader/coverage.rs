@@ -1,7 +1,7 @@
 //! A read outcome is worth recording even when no source record changed. Each binding
 //! on each host has one current coverage reading; a newer one is admitted only
-//! when the binding's state or its reason changes, so a binding read every few
-//! seconds writes when it starts failing or recovers, not on every read.
+//! when the state or reason changes, or a scheduled source needs a recent
+//! read time. Unchanged reads between those updates write nothing.
 use crate::material_access::Access;
 use crate::stage::Totals;
 use crate::writer::{Priority, WriterHandle};
@@ -14,6 +14,7 @@ use sinex_store::{Blobs, bindings};
 use sqlx::PgConnection;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// Why a successful read establishes no observed coverage. One reason for
 /// every successful read, so a binding that alternates between new records
@@ -60,11 +61,27 @@ pub(super) fn outcome(
 /// A binding's coverage identity: its name and host.
 type Key = (String, String);
 
+struct Reading {
+    state: CoverageState,
+    reason: Option<String>,
+    ended_at: Timestamp,
+}
+
+impl From<&SourceCoverage> for Reading {
+    fn from(row: &SourceCoverage) -> Self {
+        Self {
+            state: row.state,
+            reason: row.reason.clone(),
+            ended_at: row.ended_at,
+        }
+    }
+}
+
 /// The coverage a reader has admitted, the observations waiting to be
 /// admitted, and the one open run per host that admits them.
 #[derive(Default)]
 pub(crate) struct Coverage {
-    current: BTreeMap<Key, (CoverageState, Option<String>)>,
+    current: BTreeMap<Key, Reading>,
     pending: Vec<SourceCoverage>,
     runs: BTreeMap<String, RunId>,
 }
@@ -85,7 +102,8 @@ impl Coverage {
         for payload in payloads {
             let row: SourceCoverage = serde_json::from_value(payload)?;
             if row.host == host {
-                current.insert((row.binding, row.host), (row.state, row.reason));
+                let reading = Reading::from(&row);
+                current.insert((row.binding, row.host), reading);
             }
         }
         Ok(Self {
@@ -94,15 +112,24 @@ impl Coverage {
         })
     }
 
-    /// Queue `observation` when its state or reason differs from its binding's
-    /// current reading. A later observation of the same binding replaces one
-    /// still waiting.
-    pub(crate) fn observe(&mut self, observation: SourceCoverage) {
+    /// Queue a changed outcome or refresh the time of a scheduled read. Use
+    /// half the cadence to leave time for the next read before status reports
+    /// a missed poll.
+    pub(crate) fn observe(&mut self, observation: SourceCoverage, every: Option<Duration>) {
         self.pending.retain(|waiting| {
             (&waiting.binding, &waiting.host) != (&observation.binding, &observation.host)
         });
         let key = (observation.binding.clone(), observation.host.clone());
-        if self.current.get(&key) != Some(&(observation.state, observation.reason.clone())) {
+        if self.current.get(&key).is_none_or(|current| {
+            current.state != observation.state
+                || current.reason != observation.reason
+                || (observation.state != CoverageState::Missing
+                    && every.is_some_and(|interval| {
+                        let elapsed =
+                            observation.ended_at.as_second() - current.ended_at.as_second();
+                        u64::try_from(elapsed).is_ok_and(|secs| secs >= interval.as_secs() / 2)
+                    }))
+        }) {
             self.pending.push(observation);
         }
     }
@@ -126,10 +153,10 @@ impl Coverage {
         for observation in std::mem::take(&mut self.pending) {
             let source = observation.observed_source.clone();
             let key = (observation.binding.clone(), observation.host.clone());
-            let state = (observation.state, observation.reason.clone());
+            let reading = Reading::from(&observation);
             match record(conn, blobs, writer, access, &mut self.runs, observation).await {
                 Ok(()) => {
-                    self.current.insert(key, state);
+                    self.current.insert(key, reading);
                 }
                 Err(error) => {
                     eprintln!("sinexd: source coverage reading for {source}: {error}");

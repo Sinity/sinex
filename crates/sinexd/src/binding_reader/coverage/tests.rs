@@ -33,6 +33,33 @@ fn source_read_outcomes_distinguish_empty_partial_and_failed_reads() {
     assert_eq!(failed.reason.as_deref(), Some("input unavailable"));
 }
 
+#[devkit::test]
+fn unchanged_scheduled_read_refreshes_before_its_deadline() {
+    let binding = binding();
+    let at = Timestamp::from_unix_secs(10).unwrap();
+    let mut observation = outcome(&binding, at, &Ok(Totals::default()));
+    observation.ended_at = at;
+    let mut coverage = Coverage::default();
+    let key = (binding.name.clone(), binding.settings.host.clone());
+    coverage.current.insert(key, Reading::from(&observation));
+    let every = Duration::from_secs(3600);
+
+    observation.ended_at = Timestamp::from_unix_secs(1809).unwrap();
+    coverage.observe(observation.clone(), Some(every));
+    assert!(coverage.pending.is_empty());
+
+    observation.ended_at = Timestamp::from_unix_secs(1810).unwrap();
+    coverage.observe(observation.clone(), None);
+    assert!(coverage.pending.is_empty());
+    coverage.observe(observation, Some(every));
+    assert_eq!(coverage.pending.len(), 1);
+    assert_eq!(
+        coverage.pending[0].completeness,
+        CoverageCompleteness::Unknown
+    );
+    assert_eq!(coverage.pending[0].events, 0);
+}
+
 async fn open(
     db: &devkit::pg::TestDatabase,
     root: &std::path::Path,

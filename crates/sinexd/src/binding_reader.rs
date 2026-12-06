@@ -148,11 +148,13 @@ struct Results<'a> {
 }
 
 impl Results<'_> {
-    fn add(&mut self, binding: &Binding, run: Option<RunId>, result: Result<Totals>) {
+    fn add(&mut self, reader: &BindingReader, run: Option<RunId>, result: Result<Totals>) {
+        let binding = &reader.binding;
         (self.report)(&binding.name, &result);
         let mut observation = coverage::outcome(binding, self.started_at, &result);
         observation.observed_run = run;
-        self.coverage.observe(observation);
+        self.coverage
+            .observe(observation, reader.source.spec().expect.every());
         self.list.push((binding.source.clone(), result));
     }
 
@@ -252,7 +254,7 @@ pub(crate) async fn read(
             Ok(run) => *run,
             Err(error) => {
                 results.add(
-                    &b.binding,
+                    b,
                     None,
                     Err(Error::from(error.clone()).within("source run")),
                 );
@@ -269,7 +271,7 @@ pub(crate) async fn read(
         }
         .await;
         if let Err(e) = init {
-            results.add(&b.binding, Some(run), Err(e));
+            results.add(b, Some(run), Err(e));
             continue;
         }
         if let Reading::Shared(pass) = &mut b.reading {
@@ -316,10 +318,10 @@ pub(crate) async fn read(
                     }
                 }
                 Ok((SharedReadStart::Finished, _, _)) => {
-                    results.add(&b.binding, Some(run), Ok(Totals::default()))
+                    results.add(b, Some(run), Ok(Totals::default()))
                 }
                 Err(e) => results.add(
-                    &b.binding,
+                    b,
                     Some(run),
                     Err(Error::internal(format!("{}: {e}", b.binding.name))),
                 ),
@@ -333,7 +335,7 @@ pub(crate) async fn read(
             if let (Some(now), Some(then)) = (&facts, &b.facts_at_end)
                 && same_file(now, then)
             {
-                results.add(&b.binding, Some(run), Ok(Totals::default()));
+                results.add(b, Some(run), Ok(Totals::default()));
                 continue;
             }
             let result = stage::drive(
@@ -377,7 +379,7 @@ pub(crate) async fn read(
             } else {
                 None
             };
-            results.add(&b.binding, Some(run), result);
+            results.add(b, Some(run), result);
         }
     }
     results.flush(conn, blobs, writer, access).await;
@@ -399,7 +401,7 @@ pub(crate) async fn read(
             Ok(per_route) => {
                 for (&i, r) in pass.indices.iter().zip(per_route) {
                     results.add(
-                        &readers[i].binding,
+                        &readers[i],
                         binding_runs[i].as_ref().ok().copied(),
                         r.map_err(Error::from),
                     );
@@ -408,11 +410,7 @@ pub(crate) async fn read(
             Err(e) => {
                 for &i in &pass.indices {
                     let failed = Err(Error::internal(format!("{}: {e}", readers[i].binding.name)));
-                    results.add(
-                        &readers[i].binding,
-                        binding_runs[i].as_ref().ok().copied(),
-                        failed,
-                    );
+                    results.add(&readers[i], binding_runs[i].as_ref().ok().copied(), failed);
                 }
             }
         }

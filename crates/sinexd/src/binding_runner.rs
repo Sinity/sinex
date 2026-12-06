@@ -408,32 +408,35 @@ impl Bindings {
                     CoverageCompleteness, CoverageState, SourceCoverage,
                 };
                 let at = sinex_model::Timestamp::now();
-                coverage.observe(SourceCoverage {
-                    observed_run: None,
-                    observed_class: input.settings.class,
-                    observed_source: input.source.clone(),
-                    binding: key.clone(),
-                    host: host.into(),
-                    started_at: at,
-                    ended_at: at,
-                    state: if unavailable {
-                        CoverageState::Missing
-                    } else {
-                        CoverageState::RecordedUnknownCoverage
-                    },
-                    reason: Some(input.reason.clone().unwrap_or_else(|| {
-                        if unavailable {
-                            "no input"
+                coverage.observe(
+                    SourceCoverage {
+                        observed_run: None,
+                        observed_class: input.settings.class,
+                        observed_source: input.source.clone(),
+                        binding: key.clone(),
+                        host: host.into(),
+                        started_at: at,
+                        ended_at: at,
+                        state: if unavailable {
+                            CoverageState::Missing
                         } else {
-                            "input is readable"
-                        }
-                        .into()
-                    })),
-                    completeness: CoverageCompleteness::Unknown,
-                    bounded_by: "discovery; no read attempt".into(),
-                    events: 0,
-                    failures: 0,
-                });
+                            CoverageState::RecordedUnknownCoverage
+                        },
+                        reason: Some(input.reason.clone().unwrap_or_else(|| {
+                            if unavailable {
+                                "no input"
+                            } else {
+                                "input is readable"
+                            }
+                            .into()
+                        })),
+                        completeness: CoverageCompleteness::Unknown,
+                        bounded_by: "discovery; no read attempt".into(),
+                        events: 0,
+                        failures: 0,
+                    },
+                    None,
+                );
             }
             if matches!(input.availability, Availability::Unavailable(_)) {
                 self.say(
