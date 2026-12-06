@@ -212,7 +212,7 @@ async fn sealed_history_needs_no_private_key_and_keeps_the_binding_sealed(
         &mut ctx.read_conn,
         notes::SPEC.name,
         Class::Open,
-        "synthetic",
+        "operator",
     )
     .await
     .unwrap();
@@ -441,7 +441,7 @@ async fn removed_guarded_member_keeps_class_when_minimum_drops(db: devkit::pg::T
         &mut ctx.read_conn,
         notes::SPEC.name,
         Class::Open,
-        "synthetic",
+        "operator",
     )
     .await
     .unwrap();
