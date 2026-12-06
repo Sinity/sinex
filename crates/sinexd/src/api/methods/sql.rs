@@ -50,21 +50,24 @@ impl Api {
                 }
             }
         };
-        held.conn.prepare().await?;
-        sinex_store::query::local_request_deadline(&mut held.conn).await?;
-        let mut page = match read_sql::fetch(&mut held.conn, rows).await {
+        let read = async {
+            held.conn.prepare().await?;
+            sinex_store::query::local_request_deadline(&mut held.conn).await?;
+            let mut page = read_sql::fetch(&mut held.conn, rows).await?;
+            if caller.grants.split(',').any(|grant| grant == "sealed") {
+                self.unseal_values(page.rows.iter_mut()).await?;
+            }
+            Ok::<_, Error>(page)
+        }
+        .await;
+        let page = match read {
             Ok(page) => page,
             Err(e) => {
                 let _ = read_sql::end(&mut held.conn).await;
-                return Err(e.into());
+                return Err(e);
             }
         };
         let count = page.rows.len();
-        // Do not publish a continuation whose first page could still fail or
-        // time out while unsealing. The local guard owns its reader until then.
-        if caller.grants.split(',').any(|grant| grant == "sealed") {
-            self.unseal_values(page.rows.iter_mut()).await?;
-        }
         let next = if page.done {
             let _ = read_sql::end(&mut held.conn).await;
             None
