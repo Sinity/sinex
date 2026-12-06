@@ -149,7 +149,9 @@ impl From<Error> for Failure {
                 failure.retryable = true;
                 failure
             }
-            Error::Unsealed(_) => Failure::new(FailureKind::Refused, error.to_string()),
+            Error::Unsealed(_) | Error::PrivacyChangeRefused(_) => {
+                Failure::new(FailureKind::Refused, error.to_string())
+            }
         }
     }
 }

@@ -4,13 +4,6 @@ use super::*;
 use crate::{Error, Result};
 use sinex_store::privacy;
 
-fn policy_error(error: sinex_store::Error) -> Error {
-    match error {
-        sinex_store::Error::PrivacyChangeRefused(reason) => Error::refused(reason),
-        error => error.into(),
-    }
-}
-
 impl Api {
     /// The privacy commands: rules, source classes, unlocking the sealed
     /// class, and verifying classes.
@@ -55,9 +48,7 @@ impl Api {
                 };
                 let mut conn = self.acquire(caller).await?;
                 crate::request_deadline::finish_read(&mut conn).await?;
-                let seq = privacy::add_rule(&mut conn, &rule)
-                    .await
-                    .map_err(policy_error)?;
+                let seq = privacy::add_rule(&mut conn, &rule).await?;
                 json!({ "rule": rule.name, "seq": seq,
                     "applies": "to new readings; replay the source to apply it to stored readings" })
             }
@@ -71,9 +62,7 @@ impl Api {
                 let class = privacy::parse_class(&class)?;
                 let mut conn = self.acquire(caller).await?;
                 crate::request_deadline::finish_read(&mut conn).await?;
-                let seq = privacy::set_source_class(&mut conn, &source, class, actor)
-                    .await
-                    .map_err(policy_error)?;
+                let seq = privacy::set_source_class(&mut conn, &source, class, actor).await?;
                 json!({ "source": source, "class": privacy::class_name(class), "seq": seq,
                     "applies": "to new readings; replay the source to raise stored readings" })
             }
