@@ -892,17 +892,19 @@ impl Compiler<'_> {
     /// Current membership and its transitions commit together. Compare the selected
     /// position to the head in this statement's snapshot, including on cursor reads.
     fn live_event_at(&self, id: &str) -> SqlFragment {
-        let mut condition = SqlFragment::text(
-            "CASE WHEN (SELECT value FROM core.counters WHERE name='commit_seq') = ",
-        );
+        // As a separate NOT EXISTS clause this can use an anti join over the
+        // archive table instead of probing the table for every candidate.
+        let head = "(SELECT value FROM core.counters WHERE name='commit_seq')";
+        let mut condition = SqlFragment::text(format!(
+            "(NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id={id} AND {head} = "
+        ));
         condition
             .param(self.seq)
-            .push(format!(
-                " THEN (SELECT a.event_id FROM audit.archived a WHERE a.event_id={id}) IS NULL \
-             ELSE NOT audit.is_archived_at({id}, "
-            ))
+            .push(format!(") AND CASE WHEN {head} = "))
             .param(self.seq)
-            .push(") END");
+            .push(format!(" THEN true ELSE NOT audit.is_archived_at({id}, "))
+            .param(self.seq)
+            .push(") END)");
         condition
     }
 
