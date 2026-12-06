@@ -23,14 +23,17 @@ use sinex_model::stage::{
     Counts, File, FileReading, Inventory, Product, ProductState, Report, SavedProgress,
     SourceTotals,
 };
-use sinex_model::{Accounting, Class, InputRef, Manifest, MaterialId, OperationId, RunId};
-use sinex_source_core::{Binding, MaterialSink, Settings, Source, drivers};
+use sinex_model::{
+    Accounting, Class, InputRef, Manifest, MaterialId, ObservationFacts, OperationId, RunId,
+};
+use sinex_source_core::{Binding, Settings, Source, drivers};
 use sinex_sources::sources;
 use sinex_sources::stage::{Item, StagePlan};
 use sinex_store::{Blobs, bindings, positions};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
+use std::fs::File as InputFile;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
@@ -617,11 +620,10 @@ impl Staging<'_> {
             )));
         }
         let path = file.path.clone();
-        let sink = Sink(self.blobs.clone());
-        let (blob, observation) = tokio::task::spawn_blocking(move || {
-            let observation = drivers::file_facts(&path)?;
-            let blob = sink.put_file(&path).map_err(Error::internal)?;
-            Ok::<_, Error>((blob, observation))
+        let blobs = self.blobs.clone();
+        let (blob, length, observation) = tokio::task::spawn_blocking(move || {
+            let input = InputFile::open(&path).map_err(|error| Error::file(&path, error))?;
+            prepare_unparsed_file(&blobs, &path, &input)
         })
         .await??;
         let locator = file.path.display().to_string();
@@ -651,12 +653,39 @@ impl Staging<'_> {
                 locator,
                 host: request.host.clone(),
             },
-            length: observation.size.unwrap_or(0),
+            length,
             observation,
             blob,
             manifest,
         })
     }
+}
+
+fn prepare_unparsed_file(
+    blobs: &Blobs,
+    path: &Path,
+    input: &InputFile,
+) -> Result<(String, u64, ObservationFacts)> {
+    let metadata = input.metadata().map_err(|error| Error::file(path, error))?;
+    if !metadata.is_file() {
+        return Err(Error::bad_request(
+            "unparsed staging requires a regular file",
+        ));
+    }
+    let observation = drivers::file_facts_from_metadata(&metadata);
+    let prepared = blobs.prepare_seekable(std::io::BufReader::new(input))?;
+    let length = prepared.decoded_len();
+    let after = input.metadata().map_err(|error| Error::file(path, error))?;
+    let current = drivers::file_facts(path).map_err(|error| Error::file(path, error))?;
+    if length != metadata.len()
+        || !drivers::same_file(&observation, &drivers::file_facts_from_metadata(&after))
+        || !drivers::same_file(&observation, &current)
+    {
+        return Err(Error::conflict(
+            "file changed during capture; retry from an unchanged revision",
+        ));
+    }
+    Ok((blobs.put_prepared(prepared)?, length, observation))
 }
 
 /// `source`'s binding of file `index` failed with `error`.

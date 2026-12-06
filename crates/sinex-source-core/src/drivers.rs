@@ -600,9 +600,13 @@ pub fn note_previous_through(cursor: &Value, acquired: &mut Acquired) {
 
 /// File facts for an observation.
 pub fn file_facts(path: &std::path::Path) -> std::io::Result<ObservationFacts> {
+    Ok(file_facts_from_metadata(&std::fs::metadata(path)?))
+}
+
+/// File facts for an observation of an already open input.
+pub fn file_facts_from_metadata(m: &std::fs::Metadata) -> ObservationFacts {
     use std::os::unix::fs::MetadataExt;
-    let m = std::fs::metadata(path)?;
-    Ok(ObservationFacts {
+    ObservationFacts {
         observed_at: Some(sinex_model::Timestamp::now()),
         size: Some(m.len()),
         mtime_ns: Some(i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())),
@@ -611,7 +615,16 @@ pub fn file_facts(path: &std::path::Path) -> std::io::Result<ObservationFacts> {
         device: Some(m.dev()),
         changed: true,
         unavailable: None,
-    })
+    }
+}
+
+/// Whether two observations describe the same file revision.
+pub fn same_file(a: &ObservationFacts, b: &ObservationFacts) -> bool {
+    a.size == b.size
+        && a.mtime_ns == b.mtime_ns
+        && a.ctime_ns == b.ctime_ns
+        && a.inode == b.inode
+        && a.device == b.device
 }
 
 #[cfg(test)]

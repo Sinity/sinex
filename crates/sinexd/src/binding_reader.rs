@@ -104,7 +104,7 @@ use crate::material_access::Access;
 
 pub(crate) mod coverage;
 mod shared;
-use shared::{SharedFileRead, read_shared, same_file};
+use shared::{SharedFileRead, read_shared};
 
 /// A source run's identity: source, parser version and host.
 type RunKey = (String, u32, String);
@@ -301,7 +301,7 @@ pub(crate) async fn read(
                     let compatible = passes.iter_mut().find(|g| {
                         g.class == class
                             && class != Class::Sealed
-                            && same_file(&g.facts, &facts)
+                            && drivers::same_file(&g.facts, &facts)
                             && g.host == b.binding.settings.host
                     });
                     if let Some(group) = compatible {
@@ -333,7 +333,7 @@ pub(crate) async fn read(
             .then(|| drivers::file_facts(&b.binding.input).ok())
             .flatten();
             if let (Some(now), Some(then)) = (&facts, &b.facts_at_end)
-                && same_file(now, then)
+                && drivers::same_file(now, then)
             {
                 results.add(b, Some(run), Ok(Totals::default()));
                 continue;

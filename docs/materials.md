@@ -234,7 +234,9 @@ stage 0190…  ok
 
 ### Staging before a parser exists
 
-When detection finds no parser, or more than one, the file is stored byte for byte as material with no parser, its candidates listed in its manifest. Nothing is guessed and nothing is refused. Each stage of such a file is a new material of the same input; replay reads no material that has no parser. A parser is assigned later through replay (`sinex 'materials where parser is none and …' replay --parser NAME --all`), recorded on the material and on the operation. When a new parser version arrives, records with no live reading are read automatically ([parser versions](events.md#parser-versions)).
+When detection finds no parser, or more than one, the file is stored byte for byte as material with no parser, its candidates listed in its manifest. Staging takes observations from the open file and records the captured byte length. A file that changes during capture fails the stage for that input and can be retried. A candidate that requires sealed material needs an explicit parser for staging.
+
+Each stage of such a file is a new material of the same input; replay reads no material that has no parser. A parser is assigned later through replay (`sinex 'materials where parser is none and …' replay --parser NAME --all`), recorded on the material and on the operation. When a new parser version arrives, records with no live reading are read automatically ([parser versions](events.md#parser-versions)).
 
 ### Stage as you go
 

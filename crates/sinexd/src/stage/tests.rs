@@ -31,6 +31,30 @@ fn named(path: &Path, parser: &str) -> Item {
     }
 }
 
+#[test]
+fn unparsed_capture_refuses_a_replaced_file_and_accepts_retry() {
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(&dir.path().join("store")).unwrap();
+    let path = dir.path().join("input");
+    let replaced = dir.path().join("replacement");
+    std::fs::write(&path, b"first file").unwrap();
+    let input = InputFile::open(&path).unwrap();
+    std::fs::write(&replaced, b"other file").unwrap();
+    std::fs::rename(replaced, &path).unwrap();
+
+    let error = prepare_unparsed_file(&blobs, &path, &input).unwrap_err();
+    assert!(error.to_string().contains("file changed during capture"));
+
+    let retry = InputFile::open(&path).unwrap();
+    let (blob, length, observation) = prepare_unparsed_file(&blobs, &path, &retry).unwrap();
+    assert_eq!(blob, blobs.put(b"other file").unwrap());
+    assert_eq!(length, 10);
+    assert!(drivers::same_file(
+        &observation,
+        &drivers::file_facts(&path).unwrap()
+    ));
+}
+
 async fn stage(db: &devkit::pg::TestDatabase, store: &Path, items: Vec<Item>) -> Report {
     let outcome = local(&db.url(None), store, request(items), time_settings())
         .await

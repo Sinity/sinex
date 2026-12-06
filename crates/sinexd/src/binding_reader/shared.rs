@@ -30,14 +30,6 @@ pub(super) struct SharedFileRead {
     pub(super) host: String,
 }
 
-pub(super) fn same_file(a: &ObservationFacts, b: &ObservationFacts) -> bool {
-    a.size == b.size
-        && a.mtime_ns == b.mtime_ns
-        && a.ctime_ns == b.ctime_ns
-        && a.inode == b.inode
-        && a.device == b.device
-}
-
 struct PollDelivery {
     index: usize,
     acquired: Result<drivers::Acquired, drivers::DriverError>,
@@ -155,7 +147,7 @@ pub(super) async fn read_shared(
                 let blob = prepare_material.store_validated_reader(input, || {
                     prepare_check()?;
                     let after = drivers::file_facts(&path)?;
-                    if !same_file(&prepare_facts, &after) {
+                    if !drivers::same_file(&prepare_facts, &after) {
                         return Err(Error::conflict(
                             "file changed during capture; retry from an unchanged revision",
                         ));
