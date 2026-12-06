@@ -63,12 +63,15 @@ const fn spec(
 /// audit, phone) have their own formats and readers.
 const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
-        spec: spec(
-            "desktop.clipboard",
-            "sinnix-lake:desktop.clipboard",
-            "recall, prompt provenance",
-            &["lake.observed", "capture.gap"],
-        ),
+        spec: SourceSpec {
+            parser_version: 5,
+            ..spec(
+                "desktop.clipboard",
+                "sinnix-lake:desktop.clipboard",
+                "recall, prompt provenance",
+                &["lake.observed", "capture.gap"],
+            )
+        },
         dirs: &["activity/desktop/clipboard", "activity/desktop/selection"],
         lane_values: &["clipboard", "primary"],
         material_only: None,

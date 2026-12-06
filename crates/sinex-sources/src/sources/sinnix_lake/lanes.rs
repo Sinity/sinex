@@ -64,12 +64,24 @@ pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError>
         | "audio-index"
         | "netflow"
         | "chromium-history-api" => {
+            let mut payload = payload.clone();
+            if matches!(lane, "clipboard" | "primary")
+                && let Some(fields) = payload.as_object_mut()
+                && fields
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| text.contains('\0'))
+            {
+                // PostgreSQL cannot store NUL in JSON strings. The original
+                // clipboard bytes are still available through the citation.
+                fields.remove("text");
+            }
             vec![LakeEvent::Observation(LakeObservation {
                 observed_at: at,
                 lane: envelope.lane.clone(),
                 host: envelope.host.clone(),
                 seq: envelope.seq,
-                payload: payload.clone(),
+                payload,
                 raw_ref: envelope.raw_ref.clone(),
             })]
         }

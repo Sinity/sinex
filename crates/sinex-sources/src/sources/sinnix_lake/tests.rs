@@ -78,6 +78,22 @@ fn stream_owned_lanes_keep_the_observed_record_for_derivations() {
 }
 
 #[devkit::test]
+fn historical_clipboard_keeps_observations_with_binary_text() {
+    for lane in ["clipboard", "primary"] {
+        let mut payload = text_copy();
+        payload["text"] = json!("first\0second");
+        let record = envelope_line(lane, 1, payload.clone());
+        let events = parse("desktop.clipboard", &record).unwrap();
+        let [LakeEvent::Observation(observed)] = events.as_slice() else {
+            panic!("missing clipboard observation");
+        };
+        payload.as_object_mut().unwrap().remove("text");
+        assert_eq!(observed.payload, payload);
+        assert_eq!(record["payload"]["text"].as_str(), Some("first\0second"));
+    }
+}
+
+#[devkit::test]
 fn browsing_lanes_become_links_and_reading_changes() {
     let LakeEvent::Link(link) = one(
         "browser.navigation",

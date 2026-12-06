@@ -33,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Anything the operator copies, passwords included unless marked secret.
     class: Class::Guarded,
     parser: "wl-clipboard",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["clipboard.copied"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -158,7 +158,9 @@ impl StatelessParser for ClipboardParser {
         let mime_type = f.str("mime").map(str::to_owned);
         let text = f
             .str("text")
-            .filter(|_| mime_type.as_deref().is_none_or(|m| m.starts_with("text/")))
+            .filter(|text| {
+                !text.contains('\0') && mime_type.as_deref().is_none_or(|m| m.starts_with("text/"))
+            })
             .map(str::to_owned);
         Ok(vec![ClipboardCopied {
             captured_by: sinex_model::event_types::session::CaptureProgram::Sinex,

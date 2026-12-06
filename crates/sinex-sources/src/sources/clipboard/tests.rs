@@ -43,6 +43,18 @@ fn binary_content_stays_out_of_the_event() {
 }
 
 #[devkit::test]
+fn text_with_nul_keeps_the_original_content_hash() {
+    let bytes = b"first\0second";
+    let copy = parse(&frame("clipboard", &["text/plain".into()], bytes));
+    assert!(copy.text.is_none());
+    assert_eq!(copy.bytes, Some(bytes.len() as u64));
+    assert_eq!(
+        copy.content_hash.unwrap(),
+        blake3::hash(bytes).to_hex().to_string()
+    );
+}
+
+#[devkit::test]
 fn secrets_are_not_read() {
     let line = frame(
         "clipboard",
