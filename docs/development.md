@@ -68,11 +68,13 @@ other argument reaches `cargo nextest run` unchanged and in order after
 `--locked`: package selection (`-p`, `--exclude`), target flags, `-E`
 filtersets, test names, `--partition`, `--base`, and options with values such
 as `--build-jobs 1` or `--profile fuzz`. A value belongs to the option before
-it, never to a test name. Without package selection Cargo selects every
-workspace member. `-E` and test names narrow execution after compilation; they
-do not remove unrelated build targets from a selected package. An empty
-affected selection skips PostgreSQL, NATS and the test build. Target flags
-can limit that compilation:
+it, never to a test name. A plain `--base <rev>` or `--changed` builds the packages
+that own affected tests, including reverse dependencies identified by devkit.
+It keeps the full run's resolved local features, and builds the workspace when
+the change is global or Cargo cannot preserve those features with package
+selection. Other invocations use Cargo's normal package and target rules.
+`-E` and test names narrow execution after compilation. An empty affected
+selection skips PostgreSQL, NATS and the test build:
 
 ```sh
 cargo xtask test -p sinex-store --lib -E 'test(query::)'

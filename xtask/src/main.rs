@@ -5,6 +5,7 @@ mod boundaries;
 mod common_link;
 mod database;
 mod development;
+mod test_selection;
 
 use arguments::{Cli, Compilation, TestRun};
 use devkit::{Nextest, Run, pg::Schema};
@@ -209,8 +210,20 @@ fn with_services(
 /// bound execution inside those targets. With no package selection, test the
 /// workspace.
 fn test(run: &mut Run, selection: &TestRun) -> Result {
+    let mut options = test_options(selection);
+    if let Some(base) = test_selection::plain_affected_base(&selection.rest)
+        && selection.test_threads.is_none()
+    {
+        let Some(args) = run.step("affected targets", |run| {
+            Ok(test_selection::affected_arguments(&run.root, base)?)
+        })?
+        else {
+            return run.step("test", |_| Ok(())).map_err(Into::into);
+        };
+        options.args = args;
+    }
     let mut running = None;
-    let result = run.nextest_with_setup("test", &test_options(selection), |run| {
+    let result = run.nextest_with_setup("test", &options, |run| {
         let services = services(run)?;
         services.server.prepare_test_run();
         let env = services.env();
