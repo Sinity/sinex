@@ -904,6 +904,13 @@ async fn guarded_values_follow_the_token(db: devkit::pg::TestDatabase) {
     let (_, body) = call_unbounded(
         &w,
         Some(AGENT),
+        json!({"method": "privacy-rule", "name": "implicit", "source": "terminal.atuin"}),
+    )
+    .await;
+    assert_eq!(body["outcome"], json!("failed"), "{body}");
+    let (_, body) = call_unbounded(
+        &w,
+        Some(AGENT),
         json!({"method": "privacy-rule", "name": "pw", "source": "terminal.atuin",
                "matcher": "pattern", "pattern": "PW=\\S+"}),
     )

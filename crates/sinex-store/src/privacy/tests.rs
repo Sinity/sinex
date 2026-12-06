@@ -6,6 +6,68 @@ use sinex_model::{
 };
 
 #[devkit::test]
+async fn rule_scope_uses_the_latest_version_before_filtering_sources(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut rule = NewRule {
+        name: "synthetic policy".into(),
+        source: "synthetic.before".into(),
+        event_type: None,
+        field: Some("/command".into()),
+        matcher: "all".into(),
+        matcher_arg: None,
+        class: Class::Guarded,
+        action: Action::Mask,
+        author: "agent".into(),
+    };
+    add_rule(&mut conn, &rule).await.unwrap();
+
+    rule.source = "synthetic.after".into();
+    assert!(matches!(
+        add_rule(&mut conn, &rule).await,
+        Err(Error::PrivacyChangeRefused(_))
+    ));
+
+    rule.author = "operator".into();
+    add_rule(&mut conn, &rule).await.unwrap();
+    let current = active_rules(&mut conn, &["synthetic.before".into(), rule.source.clone()])
+        .await
+        .unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].source, rule.source);
+    assert!(
+        active_rules(&mut conn, &["synthetic.before".into()])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[devkit::test]
+async fn concurrent_class_writes_check_the_committed_floor(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut first = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut second = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut raised = first.begin().await.unwrap();
+    set_source_class(&mut raised, "synthetic", Class::Guarded, "operator")
+        .await
+        .unwrap();
+    let (commit, later) = tokio::join!(
+        raised.commit(),
+        set_source_class(&mut second, "synthetic", Class::Open, "agent"),
+    );
+    commit.unwrap();
+    assert!(matches!(later, Err(Error::PrivacyChangeRefused(_))));
+    assert_eq!(
+        load(&mut second, std::iter::once("synthetic"))
+            .await
+            .unwrap()
+            .minimum_classes["synthetic"],
+        Class::Guarded
+    );
+}
+
+#[devkit::test]
 async fn effective_rule_reads_use_read_only_snapshots_without_initializing_hash_material(
     db: devkit::pg::TestDatabase,
 ) {

@@ -37,8 +37,9 @@ sinex e:EVENT_SUFFIX read --view privacy
 sinex rule:card-numbers withdraw
 ```
 
-Agents may add a rule or raise a class floor. Ending a rule or lowering a
-floor uses the operator credential. Status lists non-operator changes.
+Agents may create a named rule or raise a source's class floor. Replacing or
+ending an existing rule and lowering a class floor require the operator
+credential. A rule covering the whole payload requires an explicit action. Status lists non-operator changes.
 Current `sinexctl privacy-*` help describes shipped commands. The
 [caller contract](interfaces.md#callers) defines access and authorship.
 

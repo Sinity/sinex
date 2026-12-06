@@ -13,7 +13,7 @@ use crate::{Error, Result};
 use regex::Regex;
 use serde_json::Value;
 use sinex_model::{Class, EquivalenceKey, Event};
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::collections::HashMap;
 use uuid::Uuid;
 
@@ -524,10 +524,11 @@ pub async fn load<'a>(
 /// needs a writable transaction.
 pub(crate) async fn active_rules(conn: &mut PgConnection, sources: &[String]) -> Result<Vec<Rule>> {
     let rows = sqlx::query!(
-        r#"SELECT DISTINCT ON (name) id, name, source, event_type, field, matcher, matcher_arg,
-                  class, action, ended
-           FROM privacy.rules WHERE source = ANY($1)
-           ORDER BY name, seq DESC"#,
+        r#"SELECT * FROM (
+             SELECT DISTINCT ON (name) id, name, source, event_type, field, matcher, matcher_arg,
+                    class, action, ended
+             FROM privacy.rules ORDER BY name, seq DESC
+           ) latest WHERE source = ANY($1)"#,
         sources
     )
     .fetch_all(&mut *conn)
@@ -692,8 +693,22 @@ fn action_name(a: Action) -> &'static str {
     }
 }
 
-/// Insert a rule version. Validates the matcher first, so a rule that cannot
-/// be applied is never stored.
+// Serialize policy decisions for the same rule name or class floor. Other
+// sources and rules can proceed independently, including across API sessions.
+const RULE_LOCK: i32 = i32::from_be_bytes(*b"sxPR");
+const CLASS_LOCK: i32 = i32::from_be_bytes(*b"sxPC");
+
+async fn lock_policy(conn: &mut PgConnection, domain: i32, identity: &str) -> Result<()> {
+    sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+        .bind(domain)
+        .bind(identity)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+/// Insert a rule version. A replacement can weaken protection and is
+/// therefore reserved for the operator.
 pub async fn add_rule(conn: &mut PgConnection, rule: &NewRule) -> Result<i64> {
     Matcher::parse(&rule.matcher, rule.matcher_arg.as_deref())?;
     if let Some(f) = &rule.field
@@ -703,7 +718,21 @@ pub async fn add_rule(conn: &mut PgConnection, rule: &NewRule) -> Result<i64> {
             "field {f:?} is not a JSON Pointer (it starts with /)"
         )));
     }
-    Ok(sqlx::query_scalar!(
+    let mut tx = conn.begin().await?;
+    lock_policy(&mut tx, RULE_LOCK, &rule.name).await?;
+    if rule.author != "operator"
+        && sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM privacy.rules WHERE name = $1) AS "present!""#,
+            rule.name,
+        )
+        .fetch_one(&mut *tx)
+        .await?
+    {
+        return Err(Error::PrivacyChangeRefused(
+            "only the operator may replace an existing privacy rule".into(),
+        ));
+    }
+    let seq = sqlx::query_scalar!(
         r#"INSERT INTO privacy.rules (id, name, source, event_type, field, matcher, matcher_arg,
                                       class, action, author)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING seq"#,
@@ -718,25 +747,29 @@ pub async fn add_rule(conn: &mut PgConnection, rule: &NewRule) -> Result<i64> {
         action_name(rule.action),
         rule.author,
     )
-    .fetch_one(&mut *conn)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(seq)
 }
 
 /// End the rule named `name` by inserting its end. Ending a rule weakens
 /// protection, so callers allow it to the operator only.
 pub async fn end_rule(conn: &mut PgConnection, name: &str, author: &str) -> Result<i64> {
+    let mut tx = conn.begin().await?;
+    lock_policy(&mut tx, RULE_LOCK, name).await?;
     let last = sqlx::query!(
         r#"SELECT source, event_type, field, matcher, matcher_arg, class, action, ended
            FROM privacy.rules WHERE name = $1 ORDER BY seq DESC LIMIT 1"#,
         name
     )
-    .fetch_optional(&mut *conn)
+    .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| Error::NotFound(format!("no privacy rule named {name}")))?;
     if last.ended {
         return Err(Error::Invalid(format!("privacy rule {name} already ended")));
     }
-    Ok(sqlx::query_scalar!(
+    let seq = sqlx::query_scalar!(
         r#"INSERT INTO privacy.rules (id, name, source, event_type, field, matcher, matcher_arg,
                                       class, action, author, ended)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, true) RETURNING seq"#,
@@ -751,8 +784,10 @@ pub async fn end_rule(conn: &mut PgConnection, name: &str, author: &str) -> Resu
         last.action,
         author,
     )
-    .fetch_one(&mut *conn)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(seq)
 }
 
 /// Set a source's minimum class (a new row; the newest wins).
@@ -762,14 +797,33 @@ pub async fn set_source_class(
     class: Class,
     author: &str,
 ) -> Result<i64> {
-    Ok(sqlx::query_scalar!(
+    let mut tx = conn.begin().await?;
+    lock_policy(&mut tx, CLASS_LOCK, source).await?;
+    if author != "operator" {
+        let previous = sqlx::query_scalar!(
+            "SELECT class FROM privacy.source_classes WHERE source = $1 ORDER BY seq DESC LIMIT 1",
+            source,
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        if let Some(previous) = previous
+            && class < parse_class(&previous)?
+        {
+            return Err(Error::PrivacyChangeRefused(format!(
+                "{source}'s minimum class is {previous}; only the operator may lower it"
+            )));
+        }
+    }
+    let seq = sqlx::query_scalar!(
         "INSERT INTO privacy.source_classes (source, class, author) VALUES ($1, $2, $3) RETURNING seq",
         source,
         class_name(class),
         author
     )
-    .fetch_one(&mut *conn)
-    .await?)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(seq)
 }
 
 /// One row of the rule history, as `privacy rules` lists it.

@@ -72,7 +72,7 @@ async fn warm_batches_see_rules_minimum_classes_and_new_sources(db: devkit::pg::
         .await
         .unwrap();
     assert!(recorded > seq);
-    privacy::set_source_class(&mut changes, "first", Class::Open, "test")
+    privacy::set_source_class(&mut changes, "first", Class::Open, "operator")
         .await
         .unwrap();
     let event = keyed("first", 3, 1, 1);

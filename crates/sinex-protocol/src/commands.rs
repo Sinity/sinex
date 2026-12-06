@@ -762,7 +762,7 @@ pub const COMMANDS: &[Command] = &[
             opt(
                 "action",
                 ArgKind::Text,
-                "mask (default), hash, drop_field or classify",
+                "mask, hash, drop_field or classify; restricted rules default to mask",
             ),
         ],
         access: Access::Agent,

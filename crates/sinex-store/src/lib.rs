@@ -92,6 +92,8 @@ pub enum Error {
     Blob(#[from] hashed_blobs::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    PrivacyChangeRefused(String),
     /// A named record (an event, an operation, a rule) that does not exist
     /// or is not visible to the caller.
     #[error("{0}")]
