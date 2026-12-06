@@ -97,6 +97,19 @@ impl Compiled {
 
     /// Public row object, independent of the private pagination columns.
     pub(crate) fn json_object(&self) -> String {
+        self.json_values("q.\"_withheld\"", |name| {
+            format!("to_jsonb(q.{})", quote(name))
+        })
+    }
+
+    /// Public row object after the SQL account selects one numbered record.
+    pub(super) fn json_record(&self) -> String {
+        self.json_values("nullif(q.latest -> '_withheld', 'null'::jsonb)", |name| {
+            format!("(q.latest -> '{name}')")
+        })
+    }
+
+    fn json_values(&self, withheld: &str, value: impl Fn(&str) -> String) -> String {
         let parts: Vec<_> = self
             .columns
             .chunks(50)
@@ -106,11 +119,13 @@ impl Compiled {
                     .iter()
                     .enumerate()
                     .map(|(index, name)| {
-                        let value = format!("q.{}", quote(&format!("_value{}", chunk_index * 50 + index)));
+                        let value = value(&format!("_value{}", chunk_index * 50 + index));
                         let value = if self.withheld_columns.contains(name) {
-                            format!("CASE WHEN q.\"_withheld\" IS NOT NULL THEN q.\"_withheld\" ELSE to_jsonb({value}) END")
+                            format!(
+                                "CASE WHEN {withheld} IS NOT NULL THEN {withheld} ELSE {value} END"
+                            )
                         } else {
-                            format!("to_jsonb({value})")
+                            value
                         };
                         format!("'{}', {value}", name.replace('\'', "''"))
                     })
@@ -132,6 +147,7 @@ pub(crate) struct Compiler<'c> {
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
+    order_answer: bool,
 }
 
 /// How field names resolve in a relation.
@@ -331,16 +347,14 @@ impl<'c> Compiler<'c> {
             next: 0,
             calendar: None,
             indexed_words: false,
+            order_answer: true,
         }
     }
 
     fn with_calendar(ctx: &'c Context, seq: i64) -> Self {
         Self {
-            ctx,
-            seq,
-            next: 0,
             calendar: Some(calendar::setting(ctx)),
-            indexed_words: false,
+            ..Self::new(ctx, seq)
         }
     }
 
@@ -1301,8 +1315,10 @@ impl<'c> Compiler<'c> {
             .append(SqlFragment::join(key_columns, ", "))
             .push(" FROM (")
             .append(std::mem::take(&mut state.rel))
-            .push(format!(") {r} ORDER BY "))
-            .append(order);
+            .push(format!(") {r}"));
+        if self.order_answer || state.limit.is_some() {
+            answer.push(" ORDER BY ").append(order);
+        }
         if let Some(n) = state.limit {
             answer.push(" LIMIT ").param(n as i64);
         }

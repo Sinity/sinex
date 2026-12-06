@@ -5,8 +5,12 @@ Answers to "what was happening": selections, the one `recall` verb, recipes and 
 **Decided target recall surface, not built.** The current build still exposes
 `recall`, `context` and `brief` separately through `sinexctl`. Moment notes use
 `sinexctl note TEXT`, retaining explicit time and client-context options. Its interactive recall
-returns a window's event rows and read position, not a completed cited pack. The
-selection-first surface below preserves the broader pack, recipe and recall-class
+returns a window's event rows and read position. Its per-source counts and
+latest readings use the same selected events, including the request's filters
+and limits. The latest reading uses event time and then
+event ID to break ties.
+
+The selection-first surface below preserves the broader pack, recipe and recall-class
 design; the implementing batch must prove that content as well as routing.
 
 ```sh

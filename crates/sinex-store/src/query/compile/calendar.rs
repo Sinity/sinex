@@ -161,8 +161,31 @@ pub(crate) async fn compile_with_stats(
     seq: i64,
     q: &Query,
 ) -> Result<(Compiled, Stats)> {
+    let (mut compiler, stats) = prepare_compiler(conn, ctx, seq, q).await?;
+    Ok((compiler.compile(q)?, stats))
+}
+
+/// Select rows for an aggregate. A pending limit still takes rows in the
+/// declared order before the aggregate sees them.
+pub(crate) async fn compile_for_aggregate(
+    conn: &mut sqlx::PgConnection,
+    ctx: &Context,
+    seq: i64,
+    q: &Query,
+) -> Result<Compiled> {
+    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q).await?;
+    compiler.order_answer = false;
+    compiler.compile(q)
+}
+
+async fn prepare_compiler<'c>(
+    conn: &mut sqlx::PgConnection,
+    ctx: &'c Context,
+    seq: i64,
+    q: &Query,
+) -> Result<(Compiler<'c>, Stats)> {
     if !needs_calendar(q) {
-        return Ok((Compiler::new(ctx, seq).compile(q)?, Stats::default()));
+        return Ok((Compiler::new(ctx, seq), Stats::default()));
     }
     let exists: bool =
         sqlx::query_scalar("SELECT to_regclass('pg_temp.sinex_query_days') IS NOT NULL")
@@ -182,7 +205,7 @@ pub(crate) async fn compile_with_stats(
         stats: Stats::default(),
     };
     prepare.query(conn, q).await?;
-    Ok((Compiler::with_calendar(ctx, seq).compile(q)?, prepare.stats))
+    Ok((Compiler::with_calendar(ctx, seq), prepare.stats))
 }
 
 impl Compiler<'_> {

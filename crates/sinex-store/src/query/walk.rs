@@ -348,65 +348,41 @@ pub(crate) async fn recall_summary(
     rows: &sinex_query::Query,
     ctx: &sinex_query::Context,
 ) -> Result<Json> {
-    use sinex_query::{AggFn, Aggregate, FieldRef, Group, Operand, Table};
-    let field = |name| FieldRef::Field(Table::Events.field(name).expect("event field declared"));
     let selector = recall_rows(rows);
-    let mut summary = selector.clone();
-    summary.stages.push(Stage::Group(Group {
-        keys: vec![Operand::Field(field("source"))],
-        aggregates: vec![
-            Aggregate {
-                function: AggFn::Count,
-                argument: None,
-                name: None,
-            },
-            Aggregate {
-                function: AggFn::Min,
-                argument: Some(Operand::Field(field("when"))),
-                name: None,
-            },
-            Aggregate {
-                function: AggFn::Max,
-                argument: Some(Operand::Field(field("when"))),
-                name: None,
-            },
-        ],
-        fill: None,
-    }));
-    let (sql, values) = {
-        let compiled = super::compile_query(conn, ctx, seq, &summary).await?;
-        let mut rows = super::SqlFragment::text(format!(
-            "SELECT jsonb_build_object('source',q.{},'events',q.{},'first',q.{},'last',q.{}) FROM (",
-            compiled.output_column("source")?,
-            compiled.output_column("count")?,
-            compiled.output_column("min_when")?,
-            compiled.output_column("max_when")?,
-        ));
-        rows.append(compiled.answer).push(") q");
-        rows.render()
-    };
-    let by_source: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&sql), values)
+    let compiled =
+        super::compile::calendar::compile_for_aggregate(conn, ctx, seq, &selector).await?;
+    let source = compiled.output_column("source")?;
+    let when = compiled.output_column("when")?;
+    let id = compiled.output_column("id")?;
+    let values = (0..compiled.columns.len())
+        .map(|index| format!(r#"q."_value{index}""#))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut account = super::SqlFragment::text(format!(
+        "SELECT jsonb_build_object(
+           'summary', jsonb_build_object(
+               'source', q.source, 'events', q.events, 'first', q.first, 'last', q.last
+           ),
+           'latest', {}
+         ) FROM (
+           SELECT q.{source} AS source, count(*) AS events, min(q.{when}) AS first,
+                  max(q.{when}) AS last, to_jsonb(last(q, ROW(q.{when} IS NOT NULL, q.{when}, q.{id}))) AS latest
+           FROM (SELECT {values}, q.\"_withheld\" FROM (",
+        compiled.json_record(),
+    ));
+    // Both accounts use the exact same selected rows. The boolean makes a
+    // known event time sort ahead of an unknown one in the latest-row order.
+    account
+        .append(compiled.answer)
+        .push(format!(") q) q GROUP BY q.{source}) q ORDER BY q.source"));
+    let (sql, values) = account.render();
+    let accounts: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *conn)
         .await?;
-    let latest_by_source = {
-        let (sql, values) = {
-            let compiled = super::compile_query(conn, ctx, seq, &selector).await?;
-            let source = compiled.output_column("source")?;
-            let when = compiled.output_column("when")?;
-            let id = compiled.output_column("id")?;
-            let mut rows = super::SqlFragment::text(format!(
-                "SELECT DISTINCT ON (q.{source}) {} FROM (",
-                compiled.json_object()
-            ));
-            rows.append(compiled.answer).push(format!(
-                ") q ORDER BY q.{source}, q.{when} DESC NULLS LAST, q.{id} DESC"
-            ));
-            rows.render()
-        };
-        super::sql::bind_scalar(sqlx::query_scalar::<_, Json>(&sql), values)
-            .fetch_all(&mut *conn)
-            .await?
-    };
+    let (by_source, latest_by_source): (Vec<_>, Vec<_>) = accounts
+        .into_iter()
+        .map(|mut row| (row["summary"].take(), row["latest"].take()))
+        .unzip();
     let bookkeeping_types: Vec<String> = super::recall::bookkeeping_types()
         .iter()
         .map(|kind| (*kind).into())

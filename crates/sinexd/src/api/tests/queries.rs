@@ -342,6 +342,30 @@ async fn recall_digest_obeys_row_filters_and_limits(db: devkit::pg::TestDatabase
 }
 
 #[devkit::test]
+async fn recall_digest_breaks_timestamp_ties_by_event_id(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let first = command("synthetic tied first", 1);
+    let mut second = command("synthetic tied second", 2);
+    second.ts_orig = first.ts_orig;
+    second.payload["started_at"] = first.payload["started_at"].clone();
+    let latest = first.id.0.max(second.id.0);
+    admit_events(&w, vec![second, first]).await;
+    let (_, answer) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({
+            "method": "query",
+            "query": "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z"
+        }),
+    )
+    .await;
+    assert_eq!(answer["outcome"], "ok", "{answer}");
+    let account = &answer["result"]["recall"];
+    assert_eq!(account["by_source"][0]["events"], 2);
+    assert_eq!(account["latest_by_source"][0]["id"], json!(latest));
+}
+
+#[devkit::test]
 async fn ambiguous_saved_names_do_not_block_other_saved_questions(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     admit(&w, &["synthetic command"], 0).await;
