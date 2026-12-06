@@ -292,12 +292,9 @@ async fn rules_are_insert_only_versions(db: devkit::pg::TestDatabase) {
     )
     .await
     .unwrap();
-    privacy::add_rule(
-        &mut conn,
-        &rule("a", "s", Class::Guarded, Action::Hash, Some("y")),
-    )
-    .await
-    .unwrap();
+    let mut revision = rule("a", "s", Class::Guarded, Action::Hash, Some("y"));
+    revision.author = "operator".into();
+    privacy::add_rule(&mut conn, &revision).await.unwrap();
     let current = privacy::list_rules(&mut conn, false).await.unwrap();
     assert_eq!(current.len(), 1);
     assert_eq!(current[0].action, "hash");
