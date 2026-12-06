@@ -290,6 +290,7 @@ async fn context_digest_keeps_the_latest_observation_of_each_source_beyond_the_p
     let (_,answer) = call_unbounded(&w,Some(READ),json!({"method":"context","since":"2026-09-14T08:00:00Z","until":"2026-09-14T08:03:00Z","page-size":1})).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     assert_eq!(answer["result"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(answer["result"]["total"], 3);
     let digest = answer["result"]["recall"]["latest_by_source"]
         .as_array()
         .unwrap();
@@ -303,6 +304,44 @@ async fn context_digest_keeps_the_latest_observation_of_each_source_beyond_the_p
         digest
             .iter()
             .any(|r| r["payload"]["command"] == "synthetic other source")
+    );
+}
+
+#[devkit::test]
+async fn recall_page_counts_groups_separately_from_source_rows(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let mut other = command("synthetic other source", 1);
+    other.source = "synthetic.other".into();
+    admit_events(
+        &w,
+        vec![
+            command("synthetic first", 0),
+            other,
+            command("synthetic last", 2),
+        ],
+    )
+    .await;
+    let (_, answer) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({
+            "method": "query",
+            "query": "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z | group by source | agg count",
+            "page-size": 1,
+        }),
+    )
+    .await;
+    assert_eq!(answer["outcome"], "ok", "{answer}");
+    let result = &answer["result"];
+    assert_eq!(result["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(result["total"], 2);
+    let sources = result["recall"]["by_source"].as_array().unwrap();
+    assert_eq!(
+        sources
+            .iter()
+            .map(|s| s["events"].as_i64().unwrap())
+            .sum::<i64>(),
+        3,
     );
 }
 

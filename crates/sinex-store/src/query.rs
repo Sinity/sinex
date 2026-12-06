@@ -873,11 +873,18 @@ async fn page_of(
             Some(cursor) => cursor.total,
             None if !more => selected.len() as i64,
             None => {
-                let (sql, values) = rendered.total.expect("first page has a total query");
-                sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
-                    .fetch_one(&mut *tx)
-                    .await
-                    .map_err(expression_error)?
+                if let Some(total) = recall
+                    .as_ref()
+                    .and_then(|account| walk::recall_total(query, account))
+                {
+                    total
+                } else {
+                    let (sql, values) = rendered.total.expect("first page has a total query");
+                    sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
+                        .fetch_one(&mut *tx)
+                        .await
+                        .map_err(expression_error)?
+                }
             }
         }
     };

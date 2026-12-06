@@ -329,14 +329,29 @@ async fn lineage(
 /// data there: "no data", never "nothing happened".
 pub(super) fn recall_rows(rows: &sinex_query::Query) -> sinex_query::Query {
     let mut selector = rows.clone();
-    selector.stages = rows
-        .stages
+    selector.stages = account_stages(&rows.stages).cloned().collect();
+    selector
+}
+
+fn account_stages(stages: &[Stage]) -> impl Iterator<Item = &Stage> {
+    stages
         .iter()
         .take_while(|stage| !matches!(stage, Stage::Group(_)))
         .filter(|stage| !matches!(stage, Stage::Fields(_)))
-        .cloned()
-        .collect();
-    selector
+}
+
+/// The source counts give the page total when both use the same row selection.
+pub(super) fn recall_total(query: &sinex_query::Query, account: &Json) -> Option<i64> {
+    if account_stages(&query.stages).count() != query.stages.len() {
+        return None;
+    }
+    account
+        .get("by_source")?
+        .as_array()?
+        .iter()
+        .try_fold(0i64, |total, source| {
+            total.checked_add(source["events"].as_i64()?)
+        })
 }
 
 pub(crate) async fn recall_summary(
