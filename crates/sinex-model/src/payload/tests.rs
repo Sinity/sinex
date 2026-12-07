@@ -43,12 +43,3 @@ fn missing_key_field_uses_location_but_explicit_null_is_keyed() {
         blake3::hash(b"t\0[null]").to_hex().to_string()
     );
 }
-
-#[devkit::test]
-fn check_lists_variants() {
-    assert_eq!(
-        ReplaceRule::check("rule"),
-        "CHECK (rule IN ('replace_when_newer', 'suppress_repeat'))"
-    );
-    assert_eq!(ReplaceRule::SuppressRepeat.as_db(), "suppress_repeat");
-}

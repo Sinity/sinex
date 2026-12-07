@@ -148,7 +148,6 @@ fn tail_ranges_match_completed_records_with_multiline_and_large_records() {
     use sinex_source_core::drivers::append_file::TailBounds;
     let framer = Framer::incremental(sinex_sources::sources::zsh::frame);
     let bytes = b": 1:0;first\\\ncontinued\n: 2:0;last\npartial";
-    let expected = framer.frame(bytes).0;
     for chunk in [1, 7, 65536] {
         let ranges = framer
             .tail_ranges(
@@ -159,7 +158,10 @@ fn tail_ranges_match_completed_records_with_multiline_and_large_records() {
                 },
             )
             .unwrap();
-        assert_eq!(ranges.0, expected[expected.len() - 1..]);
+        let [(start, end)] = ranges.0[..] else {
+            panic!("one tail record: {:?}", ranges.0)
+        };
+        assert_eq!(&bytes[start..end], b": 2:0;last\n");
         assert!(!ranges.1);
     }
 }

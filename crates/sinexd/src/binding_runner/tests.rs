@@ -659,12 +659,10 @@ async fn saved_bindings_reconnect_after_the_database_connection_is_lost(
 }
 
 #[devkit::test]
-fn tags_require_an_explicit_choice() {
-    assert_eq!(Config::default().runs("tag.applier"), None);
-    assert_eq!(
-        config(serde_json::json!({"derivations": {"tag.applier": true}})).runs("tag.applier"),
-        Some(true)
-    );
+fn tag_rules_apply_only_after_an_explicit_choice() {
+    let c = config(serde_json::json!({
+        "tags":[{"tag":"x","event_type":"command.imported"}]}));
+    assert!(c.derivation_configuration().tags.is_empty());
 }
 
 #[devkit::test]

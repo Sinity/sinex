@@ -332,6 +332,35 @@ async fn source_exclusions_step_keeps_version_41_rows(db: devkit::pg::TestDataba
     assert_eq!(reason, "input intentionally excluded");
 }
 
+/// A text column holding an enum accepts exactly the enum's stored names:
+/// a source's minimum class takes each class and refuses any other word.
+#[devkit::test]
+async fn an_enum_column_accepts_each_variant_and_refuses_other_text(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let insert = |class: &'static str| {
+        sqlx::query(
+            "INSERT INTO privacy.source_classes (source, class, author)
+             VALUES ('example.source', $1, 'synthetic')",
+        )
+        .bind(class)
+    };
+    for class in ["open", "guarded", "sealed"] {
+        insert(class).execute(&mut conn).await.unwrap();
+        assert_eq!(
+            sinex_model::Class::from_db(class).map(|c| c.as_db()),
+            Some(class)
+        );
+    }
+    for other in ["secret", "Open", ""] {
+        let error = insert(other).execute(&mut conn).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("23514"),
+            "{other:?}"
+        );
+    }
+}
+
 #[devkit::test]
 async fn non_ascii_text_round_trips(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();

@@ -49,15 +49,16 @@ fn a_new_boot_fences_the_previous_one_and_leaves_its_end_unknown() {
     assert_eq!(result[1].fenced_at, None);
 }
 #[devkit::test]
-fn a_day_key_of_unit_runs_computes_to_nothing() {
-    // Unit runs moved to their own derivation: a stored day key of the old
-    // shape has no query, so a recompute archives what it held.
+fn a_day_key_naming_no_declared_state_computes_to_nothing() {
+    // A stored key whose state no machine declares has no query, so a
+    // recompute archives what it held.
     let env = Env::at(
         at(0),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
     );
-    let key = json!({"state":"machine.unit","day":"2024-06-15","host":"box","unknown_record":null});
+    let key =
+        json!({"state":"machine.undeclared","day":"2024-06-15","host":"box","unknown_record":null});
     assert!(Keyed::inputs(&StateIntervals, &key, &env).is_none());
 }
 

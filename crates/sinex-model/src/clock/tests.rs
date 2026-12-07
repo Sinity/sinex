@@ -10,14 +10,6 @@ fn timestamp_round_trips_nanoseconds() {
 }
 
 #[devkit::test]
-fn unknown_has_no_instant() {
-    assert_eq!(
-        TsOrig::maybe(None, TimeQuality::Intrinsic),
-        TsOrig::unknown()
-    );
-}
-
-#[devkit::test]
 fn an_interval_reaches_its_end_or_the_bound_of_an_unknown_end() {
     let at = |seconds: i64| Timestamp::from_unix_secs(1_800_000_000 + seconds).unwrap();
     let state = IntervalKind::of("state.interval").unwrap();

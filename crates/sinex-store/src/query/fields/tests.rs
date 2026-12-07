@@ -34,12 +34,45 @@ fn main_times_and_promoted_fields_have_sql() {
     }
 }
 
-#[test]
-fn unknown_interval_ends_do_not_gain_durations_and_boot_fences_are_not_open() {
+#[devkit::test]
+async fn unknown_interval_ends_do_not_gain_durations_and_boot_fences_are_not_open(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
     let duration = super::alias_field("intervals", "duration").unwrap();
-    assert!(!duration.contains("now()"));
     let open = super::alias_field("now", "open").unwrap();
-    assert!(open.contains("fenced_at"));
+    let sql = format!(
+        "WITH e AS (SELECT $1::jsonb AS payload) SELECT ({})::float8, {} FROM e",
+        duration.replace("{t}", "e"),
+        open.replace("{t}", "e")
+    );
+    let read =
+        |payload: serde_json::Value| sqlx::query_as::<_, (Option<f64>, bool)>(&sql).bind(payload);
+    let start = "2026-01-02T03:00:00Z";
+    for (payload, expected) in [
+        (
+            serde_json::json!({"started_at": start, "ended_at": "2026-01-02T03:01:30Z"}),
+            (Some(90.0), false),
+        ),
+        // An unknown end is no duration, and the interval is still open.
+        (
+            serde_json::json!({"started_at": start, "ended_at": null}),
+            (None, true),
+        ),
+        // A boot fenced by the next one has no known end and is not open.
+        (
+            serde_json::json!({"started_at": start, "ended_at": null,
+                "fenced_at": "2026-01-02T04:00:00Z"}),
+            (None, false),
+        ),
+    ] {
+        assert_eq!(
+            read(payload.clone()).fetch_one(&mut conn).await.unwrap(),
+            expected,
+            "{payload}"
+        );
+    }
 }
 
 #[devkit::test]
