@@ -30,6 +30,7 @@ let
   defaultPackage = self.packages.${system}.default;
 
   postgres = cfg.database.package;
+  backupUnits = import ./backup.nix { inherit cfg pkgs; };
   dbUrl = "postgresql:///sinex?host=/run/postgresql";
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
@@ -392,24 +393,23 @@ in
       artifactDir = mkOption {
         type = types.path;
         default = "${cfg.stateDir}/backups";
-        description = "Private immutable core artifacts and the Borg info of the two archives holding each; a successful run's bulky staging is released after both Borg archives are verified.";
-
+        description = "Private backup runs, each with its manifest and the records of the Kopia snapshot pair holding it; a successful run's bulky staging is released after both snapshots are verified.";
       };
       startAt = mkOption { type = types.either types.str (types.listOf types.str); default = "daily"; };
-      repo = mkOption {
+      repository = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "Borg repository for the content store and the database dump; no Borg job when null.";
+        description = "Kopia filesystem repository for the database dump, segment prefixes and producer state; no backup service when null. The daemon user owns it.";
       };
-      keysRepo = mkOption {
+      keysRepository = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "A separate Borg repository for the sealed key table.";
+        description = "A separate Kopia filesystem repository for the wrapped key table.";
       };
-      passCommand = mkOption {
-        type = types.str;
-        default = "";
-        description = "Command printing the Borg passphrase (repokey-blake2 encryption).";
+      passwordFile = mkOption {
+        type = types.nullOr types.path;
+        default = null;
+        description = "File holding the password of both Kopia repositories, handed to the backup units as a systemd credential.";
       };
     };
   };
@@ -515,9 +515,10 @@ in
       });
 
       assertions = [{
-        assertion = (cfg.backup.repo == null) == (cfg.backup.keysRepo == null)
-          && (cfg.backup.repo == null || cfg.backup.repo != cfg.backup.keysRepo);
-        message = "Sinex automatic core backup requires separate main and wrapped-key repositories together.";
+        assertion = (cfg.backup.repository == null) == (cfg.backup.keysRepository == null)
+          && (cfg.backup.repository == null
+            || (cfg.backup.repository != cfg.backup.keysRepository && cfg.backup.passwordFile != null));
+        message = "Sinex backup requires separate main and wrapped-key repositories together, with a password file.";
       }];
 
       systemd.tmpfiles.rules = [
@@ -534,6 +535,8 @@ in
         # converted to mbox files); /tmp may be a small tmpfs.
         "d ${cfg.stateDir}/tmp 0750 ${cfg.user} ${cfg.group} -"
         "d ${cfg.backup.artifactDir} 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/backup-cache 0700 ${cfg.user} ${cfg.group} -"
+        "d ${cfg.stateDir}/backup-restore-check 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.database.dataDir} 0700 postgres postgres -"
       ] ++ optionals cfg.noCow [
         "h ${cfg.database.dataDir} - - - - +C"
@@ -789,10 +792,9 @@ in
         '';
       };
 
-      systemd.services.sinex-backup = mkIf (cfg.backup.repo != null && cfg.backup.keysRepo != null)
-        (import ./backup.nix { inherit cfg pkgs; }).service;
-      services.borgbackup.jobs = mkIf (cfg.backup.repo != null && cfg.backup.keysRepo != null)
-        (import ./backup.nix { inherit cfg pkgs; }).jobs;
+      systemd.services.sinex-backup = mkIf (cfg.backup.repository != null) backupUnits.service;
+      systemd.services.sinex-backup-init = mkIf (cfg.backup.repository != null) backupUnits.init;
+      systemd.services.sinex-backup-restore-check = mkIf (cfg.backup.repository != null) backupUnits.restoreCheck;
 
     })
 
