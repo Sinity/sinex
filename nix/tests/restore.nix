@@ -19,7 +19,9 @@ self: {
       (probe "tesseract" pkgs.tesseract)
     ];
     systemd.tmpfiles.rules = [
-      "d /backup 0755 root root -"
+      # Like a host whose repository root is private: the daemon user may
+      # pass through it but not list it.
+      "d /backup 0711 root root -"
       "d /backup/sinex 0700 sinex sinex -"
       "d /backup/sinex-keys 0700 sinex sinex -"
       "f /var/lib/sinex/zsh_history 0644 sinex sinex - : 1700000000:0;ls -la\\n: 1700000060:2;cargo test\\n: 1700000200:0;git status\\n"
