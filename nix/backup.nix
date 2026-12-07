@@ -39,9 +39,14 @@ let
   '';
 
   # Opens both repositories and refuses an alias: one repository named twice,
-  # through a link or a bind mount, would put key bytes in the main one.
+  # through a link or a bind mount, would put key bytes in the main one. A
+  # run that died, or whose lock removal a power loss undid, leaves a lock
+  # that blocks `check`'s exclusive lock; `unlock` removes only locks whose
+  # process on this host is gone or that are over 30 minutes old.
   open = ''
     ${resticFunction}
+    restic main unlock
+    restic keys unlock
     mainId=$(restic main cat config --json | jq -er '.id | strings | select(length > 0)')
     keysId=$(restic keys cat config --json | jq -er '.id | strings | select(length > 0)')
     test "$mainId" != "$keysId"
