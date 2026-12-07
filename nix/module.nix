@@ -558,6 +558,9 @@ in
           shared_preload_libraries = "timescaledb";
           "timescaledb.telemetry_level" = "off";
           "timescaledb.enable_chunk_skipping" = "on";
+          # Closes a compressed batch by its bytes as well as its rows
+          # (nix/postgresql.nix), which bounds the compression job's memory.
+          "timescaledb.enable_compressor_batch_limit" = "on";
           full_page_writes = true;
           wal_compression = "lz4";
           password_encryption = "scram-sha-256";

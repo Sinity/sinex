@@ -1,0 +1,114 @@
+--- a/tsl/src/compression/algorithms/array.c
++++ b/tsl/src/compression/algorithms/array.c
+@@ -157,6 +157,7 @@ array_compressor_is_full(Compressor *compressor, Datum val)
+ 
+ 	Size datum_size_and_align;
+ 	ArrayCompressor *array_comp = extended->internal;
++	Datum original = val;
+ 	if (datum_serializer_value_may_be_toasted(array_comp->serializer))
+ 	{
+ 		val = PointerGetDatum(PG_DETOAST_DATUM_PACKED(val));
+@@ -166,8 +167,14 @@ array_compressor_is_full(Compressor *compressor, Datum val)
+ 		datum_get_bytes_size(array_comp->serializer, array_comp->data.num_elements, val) -
+ 		array_comp->data.num_elements;
+ 
+-	/* If we can't fit new datum in the max size, we are full */
+-	return (datum_size_and_align + array_comp->data.num_elements) > MAX_ARRAY_COMPRESSOR_SIZE_BYTES;
++	/* The detoasted copy lives until the batch ends unless it is freed here. */
++	if (val != original)
++	{
++		pfree(DatumGetPointer(val));
++	}
++
++	/* If we can't fit new datum in the batch size, we are full */
++	return (datum_size_and_align + array_comp->data.num_elements) > COMPRESSOR_BATCH_BYTES;
+ }
+ 
+ static void *
+@@ -225,6 +232,7 @@ array_compressor_append(ArrayCompressor *compressor, Datum val)
+ {
+ 	Size datum_size_and_align;
+ 	char *start_ptr;
++	Datum original = val;
+ 	simple8brle_compressor_append(&compressor->nulls, 0);
+ 	if (datum_serializer_value_may_be_toasted(compressor->serializer))
+ 	{
+@@ -244,6 +252,12 @@ array_compressor_append(ArrayCompressor *compressor, Datum val)
+ 
+ 	datum_to_bytes_and_advance(compressor->serializer, start_ptr, &datum_size_and_align, val);
+ 	Assert(datum_size_and_align == 0);
++
++	/* The bytes are copied; the detoasted value would otherwise last the batch. */
++	if (val != original)
++	{
++		pfree(DatumGetPointer(val));
++	}
+ }
+ 
+ typedef struct ArrayCompressorSerializationInfo
+--- a/tsl/src/compression/algorithms/array.h
++++ b/tsl/src/compression/algorithms/array.h
+@@ -20,6 +20,15 @@
+ 
+ #define MAX_ARRAY_COMPRESSOR_SIZE_BYTES MaxAllocSize
+ 
++/*
++ * With timescaledb.enable_compressor_batch_limit, a batch closes before one
++ * column's values pass this size. Compression keeps several copies of a
++ * batch's values while it builds and serializes them, so this bounds its
++ * memory by bytes rather than by the row count alone. A single larger value
++ * still forms a batch of its own.
++ */
++#define COMPRESSOR_BATCH_BYTES (64 * 1024 * 1024)
++
+ typedef struct StringInfoData StringInfoData;
+ typedef StringInfoData *StringInfo;
+ 
+--- a/tsl/src/compression/algorithms/dictionary.c
++++ b/tsl/src/compression/algorithms/dictionary.c
+@@ -142,6 +142,7 @@ dictionary_compressor_is_full(Compressor *compressor, Datum val)
+ 
+ 	Size datum_size_and_align;
+ 	DictionaryCompressor *dict_comp = (DictionaryCompressor *) extended->internal;
++	Datum original = val;
+ 	if (datum_serializer_value_may_be_toasted(dict_comp->serializer))
+ 	{
+ 		val = PointerGetDatum(PG_DETOAST_DATUM_PACKED(val));
+@@ -151,8 +152,14 @@ dictionary_compressor_is_full(Compressor *compressor, Datum val)
+ 		datum_get_bytes_size(dict_comp->serializer, dict_comp->dict_val_size, val) -
+ 		dict_comp->dict_val_size;
+ 
+-	/* If we can't fit new datum in the max size, we are full */
+-	return (datum_size_and_align + dict_comp->dict_val_size) > MAX_ARRAY_COMPRESSOR_SIZE_BYTES;
++	/* The detoasted copy lives until the batch ends unless it is freed here. */
++	if (val != original)
++	{
++		pfree(DatumGetPointer(val));
++	}
++
++	/* If we can't fit new datum in the batch size, we are full */
++	return (datum_size_and_align + dict_comp->dict_val_size) > COMPRESSOR_BATCH_BYTES;
+ }
+ 
+ static void *
+@@ -218,6 +225,7 @@ dictionary_compressor_append(DictionaryCompressor *compressor, Datum val)
+ {
+ 	bool found;
+ 	DictionaryHashItem *dict_item;
++	Datum original = val;
+ 
+ 	Assert(compressor != NULL);
+ 
+@@ -245,6 +253,12 @@ dictionary_compressor_append(DictionaryCompressor *compressor, Datum val)
+ 
+ 	simple8brle_compressor_append(&compressor->dictionary_indexes, dict_item->index);
+ 	simple8brle_compressor_append(&compressor->nulls, 0);
++
++	/* The dictionary keeps its own copy; the detoasted value would otherwise last the batch. */
++	if (val != original)
++	{
++		pfree(DatumGetPointer(val));
++	}
+ }
+ 
+ typedef struct DictionaryCompressorSerializationInfo
