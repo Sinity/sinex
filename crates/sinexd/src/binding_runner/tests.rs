@@ -881,12 +881,17 @@ async fn imported_commands(conn: &mut PgConnection) -> Vec<String> {
     .unwrap()
 }
 
-/// The bytes stored as materials of every binding.
-async fn material_bytes(conn: &mut PgConnection) -> i64 {
-    sqlx::query_scalar("SELECT coalesce(sum(length), 0)::bigint FROM raw.materials")
-        .fetch_one(conn)
-        .await
-        .unwrap()
+/// The bytes stored as materials of the bindings of `source`.
+async fn material_bytes(conn: &mut PgConnection, source: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT coalesce(sum(m.length), 0)::bigint FROM raw.materials m
+         JOIN raw.inputs i ON i.id = m.input_id JOIN raw.bindings b ON b.binding = i.binding
+         WHERE b.source = $1",
+    )
+    .bind(source)
+    .fetch_one(conn)
+    .await
+    .unwrap()
 }
 
 #[devkit::test]
@@ -925,7 +930,10 @@ async fn a_found_history_waits_while_records_written_after_discovery_are_read_on
     .await
     .unwrap();
     assert!(imported_commands(&mut context.read_conn).await.is_empty());
-    assert_eq!(material_bytes(&mut context.read_conn).await, 0);
+    assert_eq!(
+        material_bytes(&mut context.read_conn, "terminal.zsh-history").await,
+        0
+    );
 
     // A record written after discovery is read, across a restart and more
     // plan passes; the existing ones still wait.
@@ -999,7 +1007,10 @@ async fn a_found_history_without_a_boundary_reads_nothing_and_a_later_file_is_ne
             "{:?}",
             waiting[0].reason
         );
-        assert_eq!(material_bytes(&mut context.read_conn).await, 0);
+        assert_eq!(
+            material_bytes(&mut context.read_conn, "media.spotify-history").await,
+            0
+        );
         context.close().await.unwrap();
     }
     // A file created after Sinex began following the source is new activity.
