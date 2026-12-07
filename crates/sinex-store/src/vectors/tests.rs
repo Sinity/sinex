@@ -250,7 +250,7 @@ async fn arbitrary_original_vectors_use_explicit_fallback_and_rebuild_after_prun
         crate::commit_log::consumer_position(&mut conn, CONSUMER)
             .await
             .unwrap(),
-        (head, 0)
+        head
     );
 }
 

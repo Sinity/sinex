@@ -221,7 +221,7 @@ pub(crate) async fn publish_pending_measured(
     let stream_start = read_stream_start(&stream)?;
     let instance = stream_instance(&stream);
     let consumer = consumer_for(&instance);
-    let (saved, _) = commit_log::consumer_position(conn, &consumer).await?;
+    let saved = commit_log::consumer_position(conn, &consumer).await?;
     let position =
         position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
     let mut cursor = commit_log::ChangeCursor::after(position);
@@ -484,7 +484,7 @@ async fn publish_chunk(
     acknowledge += marker_started.elapsed();
     let record_started = Instant::now();
     let mut tx = conn.begin().await?;
-    commit_log::set_consumer_position(&mut tx, consumer, position, 0).await?;
+    commit_log::set_consumer_position(&mut tx, consumer, position).await?;
     record += record_started.elapsed();
     let commit_started = Instant::now();
     tx.commit().await?;

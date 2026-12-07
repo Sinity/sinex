@@ -435,22 +435,37 @@ pub async fn set_batch_statement_timeout(conn: &mut PgConnection, timeout: Durat
 pub async fn step(
     conn: &mut PgConnection,
     op: &Operation,
-    mut progress: Progress,
+    progress: Progress,
     roots: Roots,
     keys: &dyn DirtyKeys,
 ) -> Result<Step> {
+    Ok(step_at(conn, op, progress, roots, keys).await?.0)
+}
+
+/// [`step`], with the commit position a batch that moved wrote at: where it
+/// dirtied keys.
+pub(crate) async fn step_at(
+    conn: &mut PgConnection,
+    op: &Operation,
+    mut progress: Progress,
+    roots: Roots,
+    keys: &dyn DirtyKeys,
+) -> Result<(Step, Option<i64>)> {
     let committed = progress;
     if progress.batches == 0 && progress.phase == 0 && progress.after.is_none() {
         let refusals = select::whole_request(conn, op).await?;
         if !refusals.is_empty() {
-            return Ok(Step::Refused {
-                progress: committed,
-                refusals,
-            });
+            return Ok((
+                Step::Refused {
+                    progress: committed,
+                    refusals,
+                },
+                None,
+            ));
         }
     }
     if op.act == Act::Tombstone && !crate::read_models::try_lock_for_tombstone(conn).await? {
-        return Ok(Step::ReadModelsBusy);
+        return Ok((Step::ReadModelsBusy, None));
     }
     let material_only = matches!(op.scope, Scope::MaterialOnly { .. });
     let seq = position(conn).await?;
@@ -494,10 +509,13 @@ pub async fn step(
             if !found.is_empty() {
                 let planned = plan(conn, phase, &found, &HashSet::new(), material_only).await?;
                 if !planned.refusals.is_empty() {
-                    return Ok(Step::Refused {
-                        progress: committed,
-                        refusals: planned.refusals,
-                    });
+                    return Ok((
+                        Step::Refused {
+                            progress: committed,
+                            refusals: planned.refusals,
+                        },
+                        None,
+                    ));
                 }
                 if material_only {
                     archive_members(conn, op, &planned.live, seq, keys).await?;
@@ -546,10 +564,13 @@ pub async fn step(
         }
         let planned = plan(conn, phase, &found, &HashSet::new(), false).await?;
         if !planned.refusals.is_empty() {
-            return Ok(Step::Refused {
-                progress: committed,
-                refusals: planned.refusals,
-            });
+            return Ok((
+                Step::Refused {
+                    progress: committed,
+                    refusals: planned.refusals,
+                },
+                None,
+            ));
         }
         let moved = apply(conn, op, phase, &planned, seq, keys).await?;
         counts.add(&moved.counts);
@@ -557,27 +578,20 @@ pub async fn step(
         progress.after = found.last().copied();
         applied = true;
     }
-    // Keys this batch dirtied wait for the operation's end.
-    if !done {
-        sqlx::query!(
-            "UPDATE derivation.dirty SET held_by = $1 WHERE last_dirty_seq = $2",
-            op.id.0,
-            seq
-        )
-        .execute(&mut *conn)
-        .await?;
-    }
     progress.batches += 1;
     save(conn, op, &progress, &counts).await?;
     if done {
         end(conn, op.id, OperationResult::Ok, &[]).await?;
     }
-    Ok(Step::Moved {
-        progress,
-        counts,
-        done,
-        remove,
-    })
+    Ok((
+        Step::Moved {
+            progress,
+            counts,
+            done,
+            remove,
+        },
+        Some(seq),
+    ))
 }
 
 /// Record the batch's progress and add its counts; the first batch records
@@ -620,8 +634,8 @@ async fn save(
     Ok(())
 }
 
-/// End an operation: record its result, end position and refusals, and let
-/// the keys it held be derived. A `stopped_early` operation resumes later.
+/// End an operation: record its result, end position and refusals. A
+/// `stopped_early` operation resumes later.
 pub async fn end(
     conn: &mut PgConnection,
     operation: OperationId,
@@ -639,20 +653,6 @@ pub async fn end(
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::query!(
-        "UPDATE derivation.dirty SET held_by = NULL WHERE held_by = $1",
-        operation.0
-    )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
-/// No operation runs while the writer starts, so nothing holds keys.
-pub async fn release_held_keys(conn: &mut PgConnection) -> Result<()> {
-    sqlx::query!("UPDATE derivation.dirty SET held_by = NULL WHERE held_by IS NOT NULL")
-        .execute(conn)
-        .await?;
     Ok(())
 }
 

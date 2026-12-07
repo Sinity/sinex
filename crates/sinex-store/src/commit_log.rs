@@ -333,15 +333,15 @@ pub async fn consumer_exists(conn: &mut PgConnection, consumer: &str) -> Result<
     .unwrap_or(false))
 }
 
-/// A non-derivation consumer's saved position: (commit_seq, change_seq).
-pub async fn consumer_position(conn: &mut PgConnection, consumer: &str) -> Result<(i64, i64)> {
-    Ok(sqlx::query!(
-        "SELECT commit_seq, change_seq FROM core.consumer_positions WHERE consumer = $1",
+/// A consumer's saved commit position; zero before it has saved one.
+pub async fn consumer_position(conn: &mut PgConnection, consumer: &str) -> Result<i64> {
+    Ok(sqlx::query_scalar!(
+        "SELECT commit_seq FROM core.consumer_positions WHERE consumer = $1",
         consumer
     )
     .fetch_optional(&mut *conn)
     .await?
-    .map_or((0, 0), |r| (r.commit_seq, r.change_seq)))
+    .unwrap_or(0))
 }
 
 /// Save a consumer's position. Positions only move forward.
@@ -349,33 +349,31 @@ pub async fn set_consumer_position(
     conn: &mut PgConnection,
     consumer: &str,
     commit_seq: i64,
-    change_seq: i64,
 ) -> Result<()> {
     sqlx::query!(
-        r#"INSERT INTO core.consumer_positions (consumer, commit_seq, change_seq) VALUES ($1, $2, $3)
+        r#"INSERT INTO core.consumer_positions (consumer, commit_seq) VALUES ($1, $2)
            ON CONFLICT (consumer) DO UPDATE SET
              commit_seq = greatest(core.consumer_positions.commit_seq, EXCLUDED.commit_seq),
-             change_seq = greatest(core.consumer_positions.change_seq, EXCLUDED.change_seq),
              updated_at = now()"#,
         consumer,
         commit_seq,
-        change_seq,
     )
     .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
-/// Move a consumer's saved position back to `commit_seq`. Used only when the
-/// confirmed stream lost messages the position covered (a host crash before
-/// JetStream synced them), so the lost positions are published again.
+/// Move a consumer's saved position back to `commit_seq`, when what the
+/// position covered is no longer there: the confirmed stream lost messages
+/// (a host crash before JetStream synced them), or a read model's rows were
+/// left out of the backup this database was restored from.
 pub async fn rewind_consumer_position(
     conn: &mut PgConnection,
     consumer: &str,
     commit_seq: i64,
 ) -> Result<()> {
     sqlx::query!(
-        r#"UPDATE core.consumer_positions SET commit_seq = $2, change_seq = 0, updated_at = now()
+        r#"UPDATE core.consumer_positions SET commit_seq = $2, updated_at = now()
            WHERE consumer = $1 AND commit_seq > $2"#,
         consumer,
         commit_seq,

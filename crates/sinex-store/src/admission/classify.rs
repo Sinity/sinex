@@ -25,9 +25,12 @@ pub(super) struct Classified {
 }
 
 /// Stage `events` and classify them; counts the suppressed ones in `outcome`.
+/// Records of `new_materials`, the materials this transaction registered, are
+/// compared only with each other: the live table holds none of them.
 pub(super) async fn stage_and_classify(
     conn: &mut PgConnection,
     events: &[Event],
+    new_materials: &[Uuid],
     outcome: &mut Outcome,
 ) -> Result<Classified> {
     let started = std::time::Instant::now();
@@ -49,7 +52,7 @@ pub(super) async fn stage_and_classify(
     outcome.timings.insert("copy", started.elapsed());
     let started = std::time::Instant::now();
 
-    let rows = sqlx::query_file!("src/admission/classification.sql")
+    let rows = sqlx::query_file!("src/admission/classification.sql", new_materials)
         .fetch_all(&mut *conn)
         .await?;
 

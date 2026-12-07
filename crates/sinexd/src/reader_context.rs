@@ -30,10 +30,8 @@ impl ReaderContext {
         let mut writer_conn = writer::claim(writer_conn).await?;
         crate::catalog::install_built_in_sources(&mut writer_conn).await?;
         blobs.recover(&mut writer_conn).await?;
-        // As at daemon start: finish removing tombstoned bytes, and no
-        // operation holds keys while the writer starts.
+        // As at daemon start: finish removing tombstoned bytes.
         sinex_store::lifecycle::remove_unreferenced(&mut writer_conn, &blobs).await?;
-        sinex_store::lifecycle::release_held_keys(&mut writer_conn).await?;
         sinex_store::blobs::delete_unreferenced_extents(&mut writer_conn, &blobs).await?;
         let (writer, queues) = writer::channels();
         let task = tokio::spawn(writer::run(

@@ -4,7 +4,7 @@ use sqlx::Connection;
 #[devkit::test]
 async fn stored_reading_orders_keep_each_producer_separate(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    sqlx::query("INSERT INTO derivation.positions(derivation,commit_seq,reading_order) VALUES('synthetic.first',100,4398046511104),('synthetic.second',200,71),('synthetic.unrelated',300,9223372036854775790)").execute(&mut conn).await.unwrap();
+    sqlx::query("INSERT INTO core.consumer_positions(consumer,commit_seq,reading_order) VALUES('derivation/synthetic.first',100,4398046511104),('derivation/synthetic.second',200,71),('derivation/synthetic.unrelated',300,9223372036854775790),('synthetic.first',400,5)").execute(&mut conn).await.unwrap();
     let names = [
         "synthetic.first",
         "synthetic.second",

@@ -137,7 +137,7 @@ pub async fn rebuild(conn: &mut PgConnection) -> Result<()> {
             after = row.commit_seq;
         }
     }
-    commit_log::set_consumer_position(&mut tx, CONSUMER, head, 0).await?;
+    commit_log::set_consumer_position(&mut tx, CONSUMER, head).await?;
     tx.commit().await?;
     Ok(())
 }

@@ -3,6 +3,7 @@ use serde_json::{Value, json};
 use sqlx::types::Uuid;
 
 pub(super) async fn search_before_pieces(conn: &mut PgConnection) {
+    super::positions::positions_in_three_tables(conn).await;
     conn.execute(include_str!(
         "../../tests/fixtures/search-before-pieces.sql"
     ))
@@ -114,7 +115,7 @@ async fn search_upgrade_keeps_indexed_text_and_resumes_from_its_saved_position(
     expected.sort_unstable_by_key(|row| row.0);
     assert_eq!(indexed, expected);
     let (position, pieces, events): (i64, i64, i64) = sqlx::query_as(
-        "SELECT (SELECT commit_seq FROM core.search_position),
+        "SELECT (SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'read.search_text'),
                 (SELECT count(*) FROM core.search_text),
                 (SELECT count(*) FROM core.events)",
     )

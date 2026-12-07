@@ -12,14 +12,16 @@ self: {
     virtualisation = { memorySize = 3072; cores = 2; diskSize = 4096; };
     time.timeZone = "Etc/UTC";
     environment.etc."sinex-test/nats-daemon".text = "daemon-secret";
-    environment.etc."sinex-test/borg-pass".text = "borg-pass";
-    environment.systemPackages = [ pkgs.borgbackup pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
+    environment.etc."sinex-test/kopia-pass".text = "kopia-pass";
+    environment.systemPackages = [ pkgs.kopia pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
     systemd.services.sinexd.path = lib.mkBefore [
       (probe "pdftotext" pkgs.poppler-utils)
       (probe "tesseract" pkgs.tesseract)
     ];
     systemd.tmpfiles.rules = [
-      "d /backup 0700 root root -"
+      "d /backup 0755 root root -"
+      "d /backup/sinex 0700 sinex sinex -"
+      "d /backup/sinex-keys 0700 sinex sinex -"
       "f /var/lib/sinex/zsh_history 0644 sinex sinex - : 1700000000:0;ls -la\\n: 1700000060:2;cargo test\\n: 1700000200:0;git status\\n"
     ];
     services.sinex = {
@@ -33,27 +35,27 @@ self: {
         value.reason = "The restore fixture acquires only its explicit synthetic stages.";
       }) (lib.importJSON ../catalog.json).sources);
       backup = {
-        repo = "/backup/sinex";
-        keysRepo = "/backup/sinex-keys";
-        passCommand = "cat /etc/sinex-test/borg-pass";
+        repository = "/backup/sinex";
+        keysRepository = "/backup/sinex-keys";
+        passwordFile = "/etc/sinex-test/kopia-pass";
         startAt = [ ];
       };
     };
-    services.borgbackup.jobs.sinex.preHook = lib.mkMerge [ (lib.mkBefore ''
-      if test -e /run/poison-backup-path; then
-        selected=$(cat /run/sinex-backup/active)
-        ${pkgs.util-linux}/bin/runuser -u sinex -- mv "$selected/main" "$selected/main.original"
-        ${pkgs.util-linux}/bin/runuser -u sinex -- ln -s /root "$selected/main"
-      fi
-    '') (lib.mkAfter ''
-      if test -e /run/hold-backup-copy; then
-        touch /run/sinex-backup/artifact-ready
-        while ! test -e /run/release-backup-copy; do sleep 0.05; done
-      fi
-    '') ];
-    services.borgbackup.jobs.sinex-keys.preHook = lib.mkAfter ''
-      test ! -e /run/fail-key-create
-    '';
+    # Faults injected around the real Kopia: a failed keys snapshot, and a
+    # main snapshot held open so the test can write while it runs.
+    systemd.services.sinex-backup.path = lib.mkBefore [
+      (pkgs.writeShellScriptBin "kopia" ''
+        if [[ " $* " == *"/keys.config "*" snapshot create "* ]] && test -e /run/fail-key-create; then
+          echo "injected keys snapshot failure" >&2
+          exit 1
+        fi
+        if [[ " $* " == *"/main.config "*" snapshot create "* ]] && test -e /run/hold-backup-copy; then
+          touch "$RUNTIME_DIRECTORY/artifact-ready"
+          while ! test -e /run/release-backup-copy; do sleep 0.05; done
+        fi
+        exec ${pkgs.kopia}/bin/kopia "$@"
+      '')
+    ];
   };
   testScript = builtins.readFile ./status-diagnostics.py + ''
     import json
@@ -94,34 +96,27 @@ self: {
             machine.succeed(command)
             print(f"status component measurement: {command}: seconds={time.monotonic() - started:.6f}")
     machine.succeed(f"{ctl} stage /var/lib/sinex/zsh_history --parser zsh --follow")
-    machine.succeed("BORG_PASSCOMMAND='cat /etc/sinex-test/borg-pass' borg init --encryption=repokey-blake2 /backup/sinex")
-    machine.succeed("BORG_PASSCOMMAND='cat /etc/sinex-test/borg-pass' borg init --encryption=repokey-blake2 /backup/sinex-keys")
+    machine.succeed("systemctl start sinex-backup-init.service")
+    machine.succeed("test -e /backup/sinex/kopia.repository.f; test -e /backup/sinex-keys/kopia.repository.f")
     before = events()
     assert not before.startswith("0|"), before
+    attempt = "readlink -f /var/lib/sinex/backups/latest-attempt"
 
-    with subtest("a failed key archive keeps the backup without completing the pair"):
+    with subtest("a failed keys snapshot keeps the backup and its hold without completing the pair"):
         machine.succeed("touch /run/fail-key-create")
         machine.fail("systemctl start sinex-backup.service")
-        failed_run = machine.succeed("cat /run/sinex-backup/active").strip()
+        failed_run = machine.succeed(attempt).strip()
         failed_hold = machine.succeed(f"jq -r .boundary.id {failed_run}/manifest.json").strip()
-        machine.succeed(f"test -s {failed_run}/main.borg-info.json; test ! -e {failed_run}/complete.json")
+        machine.succeed(f"test -s {failed_run}/main.snapshot.json; test ! -e {failed_run}/complete.json")
         open_hold = machine.succeed(f"sudo -u postgres psql -d sinex -tAc \"SELECT released_at IS NULL FROM core.backup_holds WHERE operation_id='{failed_hold}'\"").strip()
         assert open_hold == "t", open_hold
         machine.succeed("rm /run/fail-key-create")
-
-    with subtest("an artifact parent symlink cannot redirect the privileged Borg reader"):
-        machine.succeed("touch /run/poison-backup-path")
-        machine.fail("systemctl start sinex-backup.service")
-        poisoned = machine.succeed("cat /run/sinex-backup/active").strip()
-        machine.succeed(f"test -L {poisoned}/main; test ! -e {poisoned}/main.borg-info.json; test ! -e {poisoned}/complete.json")
-        machine.succeed("rm /run/poison-backup-path")
-        machine.succeed(f"sudo -u sinex rm {poisoned}/main; sudo -u sinex mv {poisoned}/main.original {poisoned}/main")
 
     with subtest("admission advances while the backup is being archived"):
         machine.succeed("touch /run/hold-backup-copy")
         machine.succeed("systemctl start --no-block sinex-backup.service")
         machine.wait_until_succeeds("test -e /run/sinex-backup/artifact-ready")
-        run = machine.succeed("cat /run/sinex-backup/active").strip()
+        run = machine.succeed(attempt).strip()
         manifest = json.loads(machine.succeed(f"cat {run}/manifest.json"))
         assert manifest["producers_complete"] is True
         assert manifest["required_producers"] == ["@daemon"]
@@ -136,15 +131,27 @@ self: {
         machine.succeed(f"{ctl} stage /var/lib/sinex/after-hold --parser zsh --follow")
         assert events() != before, "admission after the hold must remain available"
         machine.succeed("touch /run/release-backup-copy")
-        machine.succeed("systemctl start --wait sinex-backup.service")
-        pair = json.loads(machine.succeed("cat /run/sinex-backup/complete.json"))
+        # A oneshot is "activating" while it runs, which is-active also reports as not active.
+        machine.wait_until_succeeds("systemctl show -p ActiveState --value sinex-backup.service | grep -qx -e inactive -e failed")
+        machine.succeed("test \"$(systemctl show -p Result --value sinex-backup.service)\" = success")
+        machine.succeed("rm /run/hold-backup-copy /run/release-backup-copy")
+        pair = json.loads(machine.succeed("cat /var/lib/sinex/backups/latest-complete.json"))
         assert pair["hold"] == manifest["boundary"]["id"]
         assert pair["producers_complete"] == manifest["producers_complete"]
         assert pair["required_producers"] == manifest["required_producers"]
         assert pair["producer_snapshots"] == manifest["producer_snapshots"]
-        assert pair["main"]["name"] == pair["keys"]["name"]
         assert pair["main"]["id"] and pair["keys"]["id"]
+        released = machine.succeed(f"sudo -u postgres psql -d sinex -tAc \"SELECT released_at IS NOT NULL FROM core.backup_holds WHERE operation_id='{pair['hold']}'\"").strip()
+        assert released == "t", released
         machine.succeed(f"test ! -d {run}/main; test ! -d {run}/keys")
+
+    with subtest("the restore check restores the newest pair and verifies its manifest"):
+        machine.succeed("systemctl start sinex-backup-restore-check.service")
+        check = json.loads(machine.succeed("cat /var/lib/sinex/backups/latest-restore-check.json"))
+        assert check["result"] == "ok" and check["hold"] == pair["hold"], check
+        assert check["main"] == pair["main"]["id"] and check["keys"] == pair["keys"]["id"], check
+        assert check["files"] == len(manifest["files"]), check
+        machine.succeed("test -z \"$(ls -A /var/lib/sinex/backup-restore-check)\"")
 
     with subtest("lose the database, source files and content store"):
         machine.succeed("systemctl stop sinexd.service")
@@ -152,12 +159,12 @@ self: {
         machine.succeed("rm -rf /var/lib/sinex/store/* /var/lib/sinex/backups/*")
         machine.succeed("rm /var/lib/sinex/zsh_history /var/lib/sinex/after-hold")
 
-    with subtest("restore this main and key archive pair alone"):
-        machine.succeed("mkdir -p /restore/main /restore/keys")
-        main_archive = pair["main"]["name"]
-        key_archive = pair["keys"]["name"]
-        machine.succeed(f"cd /restore/main && BORG_PASSCOMMAND='cat /etc/sinex-test/borg-pass' borg extract /backup/sinex::{main_archive}")
-        machine.succeed(f"cd /restore/keys && BORG_PASSCOMMAND='cat /etc/sinex-test/borg-pass' borg extract /backup/sinex-keys::{key_archive}")
+    with subtest("restore this main and keys snapshot pair alone"):
+        kopia = "KOPIA_PASSWORD=kopia-pass KOPIA_CHECK_FOR_UPDATES=false kopia --disable-file-logging"
+        machine.succeed(f"{kopia} --config-file=/run/restore-main.config repository connect filesystem --path=/backup/sinex")
+        machine.succeed(f"{kopia} --config-file=/run/restore-keys.config repository connect filesystem --path=/backup/sinex-keys")
+        machine.succeed(f"{kopia} --config-file=/run/restore-main.config snapshot restore {pair['main']['id']} /restore/main")
+        machine.succeed(f"{kopia} --config-file=/run/restore-keys.config snapshot restore {pair['keys']['id']} /restore/keys")
         main_manifest = json.loads(machine.succeed("cat /restore/main/manifest.json"))
         key_manifest = json.loads(machine.succeed("cat /restore/keys/manifest.json"))
         assert main_manifest == key_manifest == manifest
@@ -176,14 +183,13 @@ self: {
     assert after == before, f"restored events differ: {before} vs {after}"
     assert after_files == before_files, f"restored segment bytes differ: {before_files!r} vs {after_files!r}"
 
-    with subtest("stopping the backup also stops its archive jobs"):
-        machine.succeed("rm -f /run/release-backup-copy /run/sinex-backup/artifact-ready; touch /run/hold-backup-copy")
+    with subtest("stopping the backup stops its snapshot and keeps the run and hold"):
+        machine.succeed("rm -f /run/release-backup-copy; touch /run/hold-backup-copy")
         machine.succeed("systemctl start --no-block sinex-backup.service")
         machine.wait_until_succeeds("test -e /run/sinex-backup/artifact-ready")
-        interrupted_run = machine.succeed("cat /run/sinex-backup/active").strip()
+        interrupted_run = machine.succeed(attempt).strip()
         machine.succeed("systemctl stop sinex-backup.service")
-        machine.wait_until_succeeds("! systemctl is-active --quiet borgbackup-job-sinex.service")
-        machine.wait_until_succeeds("! systemctl is-active --quiet borgbackup-job-sinex-keys.service")
+        machine.wait_until_succeeds("! pgrep -u sinex -x kopia")
         machine.succeed(f"test -s {interrupted_run}/manifest.json; test ! -e {interrupted_run}/complete.json")
   '';
 }

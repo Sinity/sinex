@@ -241,7 +241,7 @@ Archiving moves no data, so archiving years of data costs what its state rows co
 - Tombstones are their own table, `core.event_tombstones`, with record identity: the skeleton fields above, the key as a hash, and the tombstone's and the original commit positions. Older tombstones may keep unknown positions or class. A PostgreSQL check leaves that older set intact and enforces complete metadata on every later insert or update, so no later erasure can silently join the historical gap.
 - Material status is a column of the material with the operation that last set it; `raw.material_changes` holds every status change at its commit position.
 - An operation is a row of `core.operations`: kind, actor, scope, counts, start and end commit positions, result, refusals, and its saved progress (phase, last root moved, batches committed). The first batch writes it; a refusal before that records nothing.
-- Keys an operation dirties are held (`derivation.dirty.held_by`) until it ends; the writer releases every hold when it starts, since no operation runs then.
+- Keys an operation dirties are held until it ends or stops. The writer keeps the holds in memory: the commit positions at which a running operation's batches dirtied keys, and for a version switch the derivation being switched. The derivation runner passes over a dirty key last dirtied at a held position and over every key of a held derivation. A key dirtied again by a later batch outside the operation is computed from the inputs live then, and again when the operation dirties it. A stopped daemon leaves ordinary dirty keys, which the next start computes.
 - A replay's new readings carry the replay operation as their run, so its undo finds what it admitted.
 
 ## As-of reads

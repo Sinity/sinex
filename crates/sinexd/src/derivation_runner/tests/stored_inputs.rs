@@ -175,9 +175,14 @@ async fn ranged_recompute_marks_one_key_and_uses_its_older_inputs(db: devkit::pg
     assert_eq!(result.inputs_read, 1);
     assert_eq!(result.keys_marked, 1);
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let dirty = derivations::dirty(&mut conn, &[ByLabel::NAME.to_owned()], 10)
-        .await
-        .unwrap();
+    let dirty = derivations::dirty(
+        &mut conn,
+        &[ByLabel::NAME.to_owned()],
+        &Default::default(),
+        10,
+    )
+    .await
+    .unwrap();
     assert_eq!(dirty.len(), 1);
     assert_eq!(dirty[0].key, json!({"label":"x"}));
 

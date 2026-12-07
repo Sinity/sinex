@@ -8,6 +8,7 @@ type Row = (i64, String, Option<Uuid>);
 
 async fn rows(conn: &mut PgConnection, sql: &str) -> Vec<Row> {
     sqlx::query_as(sql)
+        .bind(Vec::<Uuid>::new())
         .persistent(false)
         .fetch_all(conn)
         .await
@@ -128,7 +129,7 @@ async fn classification_probes_preserve_rank_removal_and_location_semantics(
         ["superseded", "superseded", "newer", "superseded", "newer"]
     );
     let mut outcome = Outcome::default();
-    let classified = classify::stage_and_classify(&mut conn, &events, &mut outcome)
+    let classified = classify::stage_and_classify(&mut conn, &events, &[], &mut outcome)
         .await
         .unwrap();
     assert_eq!(classified.admit, [2, 4]);
@@ -177,7 +178,7 @@ async fn classification_matches_offered_rows_among_many_live_keys(db: devkit::pg
     )
     .await
     .unwrap();
-    let actual = sqlx::query_file!("src/admission/classification.sql")
+    let actual = sqlx::query_file!("src/admission/classification.sql", &[] as &[Uuid])
         .fetch_all(&mut *conn)
         .await
         .unwrap();
@@ -192,4 +193,156 @@ async fn classification_matches_offered_rows_among_many_live_keys(db: devkit::pg
     for row in &actual {
         assert_eq!(row.live_id.is_some(), row.state == "repeat", "{}", row.ord);
     }
+}
+
+/// A reading of a kind whose records are told apart by their location.
+fn sampled(material: MaterialId, record_offset: u64, percent: u8) -> Event {
+    Event::build(
+        &sinex_model::event_types::peripheral::BatterySampled {
+            sampled_at: Timestamp::from_unix_secs(1_700_000_000).unwrap(),
+            device: None,
+            device_id: None,
+            reported_by: "synthetic".into(),
+            percent: Some(f64::from(percent)),
+            millivolts: None,
+            status: None,
+            extra: Default::default(),
+        },
+        "synthetic-battery",
+        Origin::Record {
+            location: RecordLocation {
+                material,
+                record_offset,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(1),
+        [percent; 32],
+        Class::Open,
+    )
+    .unwrap()
+}
+
+/// A source batch that offers `material` for registration with its events.
+fn registering(material: MaterialId, events: Vec<Event>) -> Batch {
+    let mut batch = batch(events);
+    batch.kind = BatchKind::Source(Box::new(SourceProgress {
+        source: None,
+        host: None,
+        data_keys: Vec::new(),
+        binding: "synthetic-battery".into(),
+        input: InputRef {
+            kind: "file".into(),
+            locator: "/synthetic/battery".into(),
+            host: "h".into(),
+        },
+        observation: ObservationFacts {
+            changed: true,
+            ..Default::default()
+        },
+        revision: RevisionChange::Appended,
+        material: Some(sinex_model::MaterialRef {
+            id: material,
+            input: None,
+            blob: format!("blake3:{}", blake3::hash(b"synthetic").to_hex()),
+            length: 9,
+            part_index: 0,
+            previous_part: None,
+            parser: "synthetic".into(),
+            parser_version: 1,
+            manifest: Default::default(),
+        }),
+        cursor: json!(0),
+        carry: json!({}),
+        memory: None,
+    }));
+    batch
+}
+
+/// How often this session has looked a record up by its location in the
+/// live table, once its pending counts are flushed.
+async fn live_location_lookups(conn: &mut PgConnection) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query_scalar("SELECT pg_stat_get_numscans('core.live_locations_pkey'::regclass)")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+/// A batch that registers its material admits its records without looking
+/// them up in the live table. Once the material is registered, a batch that
+/// offers its records is compared with the live readings as before.
+#[devkit::test]
+async fn records_of_a_material_registered_with_the_batch_are_not_looked_up(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let material = MaterialId::new();
+    let before = live_location_lookups(&mut writer).await;
+    let first = admit_one(
+        &mut writer,
+        &registering(
+            material,
+            vec![sampled(material, 0, 90), sampled(material, 8, 89)],
+        ),
+    )
+    .await;
+    assert_eq!(first.admitted, 2);
+    assert_eq!(live_location_lookups(&mut writer).await, before);
+
+    let again = admit_one(
+        &mut writer,
+        &registering(
+            material,
+            vec![sampled(material, 0, 90), sampled(material, 16, 88)],
+        ),
+    )
+    .await;
+    assert_eq!((again.repeats, again.admitted), (1, 1));
+    assert!(live_location_lookups(&mut writer).await > before);
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM core.live_locations")
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    assert_eq!(live, 3);
+}
+
+/// The primary key refuses a second live reading of a record: an insert of
+/// one beside the live reading fails, and the live reading stays.
+#[devkit::test]
+async fn the_primary_key_refuses_a_second_live_reading_of_a_record(db: devkit::pg::TestDatabase) {
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let material = MaterialId::new();
+    let admitted = admit_one(
+        &mut writer,
+        &registering(material, vec![sampled(material, 0, 90)]),
+    )
+    .await;
+    let second = sqlx::query(
+        "INSERT INTO core.live_locations (material_id, record_offset, event_type, output_index, event_id, reading_order, record_hash)
+         SELECT material_id, record_offset, event_type, output_index, uuidv7(), reading_order + 1, record_hash
+         FROM core.live_locations",
+    )
+    .execute(&mut *writer)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        second
+            .as_database_error()
+            .and_then(|error| error.code())
+            .as_deref(),
+        Some("23505")
+    );
+    let live: Vec<Uuid> = sqlx::query_scalar("SELECT event_id FROM core.live_locations")
+        .fetch_all(&mut *writer)
+        .await
+        .unwrap();
+    assert_eq!(live, vec![admitted.admitted_ids[0].0]);
 }

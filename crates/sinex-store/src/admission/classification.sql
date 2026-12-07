@@ -45,6 +45,9 @@ WITH s AS MATERIALIZED (
                SELECT event_id, reading_order, record_hash
                FROM core.live_locations lc
                WHERE s.rank = 1 AND NOT s.keyed AND s.material_id IS NOT NULL
+                 -- A material this transaction registered has no live row yet:
+                 -- no earlier transaction could cite it.
+                 AND s.material_id <> ALL($1::uuid[])
                  AND lc.material_id = s.material_id AND lc.record_offset = s.record_offset
                  AND lc.event_type = s.event_type AND lc.output_index = s.output_index
                OFFSET 0

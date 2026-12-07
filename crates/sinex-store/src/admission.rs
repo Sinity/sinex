@@ -227,13 +227,18 @@ pub(crate) async fn admit(
     batch: &Batch,
     keys: &dyn DirtyKeys,
     releasable_blob_kind: Option<&str>,
-) -> Result<(Outcome, std::collections::BTreeSet<String>)> {
+) -> Result<(
+    Outcome,
+    std::collections::BTreeSet<String>,
+    Option<crate::held_keys::HoldChange>,
+)> {
     let mut required_blobs = std::collections::BTreeSet::new();
+    let mut hold_change = None;
     if let BatchKind::Ingress(frame) = &batch.kind
         && !frame.frame.is_empty()
         && let Some(outcome) = register::recorded(conn, frame).await?
     {
-        return Ok((outcome, required_blobs));
+        return Ok((outcome, required_blobs, None));
     }
     sqlx::query("SELECT value FROM core.counters WHERE name='commit_seq' FOR UPDATE")
         .execute(&mut *conn)
@@ -291,22 +296,17 @@ pub(crate) async fn admit(
         ));
     }
     let started = std::time::Instant::now();
-    match &batch.kind {
-        BatchKind::Source(progress) => {
-            register::source(conn, progress).await?;
-            if let Some(material) = &progress.material {
-                required_blobs.insert(material.blob.clone());
-            }
+    let registered: Option<&sinex_model::SourceProgress> = match &batch.kind {
+        BatchKind::Source(progress) => Some(progress),
+        BatchKind::Ingress(frame) => frame.material.as_ref(),
+        BatchKind::Derived { .. } | BatchKind::Api { .. } | BatchKind::Replay { .. } => None,
+    };
+    let mut new_materials = Vec::new();
+    if let Some(progress) = registered {
+        new_materials.extend(register::source(conn, progress).await?);
+        if let Some(material) = &progress.material {
+            required_blobs.insert(material.blob.clone());
         }
-        BatchKind::Ingress(frame) => {
-            if let Some(progress) = &frame.material {
-                register::source(conn, progress).await?;
-                if let Some(material) = &progress.material {
-                    required_blobs.insert(material.blob.clone());
-                }
-            }
-        }
-        BatchKind::Derived { .. } | BatchKind::Api { .. } | BatchKind::Replay { .. } => {}
     }
     outcome.timings.insert("registration", started.elapsed());
     let started = std::time::Instant::now();
@@ -363,7 +363,8 @@ pub(crate) async fn admit(
             .flat_map(|event| event.owned_blobs.iter().map(|blob| blob.blob.clone())),
     );
     if !events.is_empty() {
-        let classified = classify::stage_and_classify(conn, &events, &mut outcome).await?;
+        let classified =
+            classify::stage_and_classify(conn, &events, &new_materials, &mut outcome).await?;
         let started = std::time::Instant::now();
         sqlx::query!(
             "DELETE FROM admission_stage AS staged
@@ -405,7 +406,7 @@ pub(crate) async fn admit(
 
     let started = std::time::Instant::now();
     if let BatchKind::Derived { derivation, scope } = &batch.kind {
-        outcome.dirty_keys += derived::apply_derived(
+        let (dirty, held) = derived::apply_derived(
             conn,
             derivation,
             scope,
@@ -415,6 +416,8 @@ pub(crate) async fn admit(
             keys,
         )
         .await?;
+        outcome.dirty_keys += dirty;
+        hold_change = held;
     }
     outcome.timings.insert("derived", started.elapsed());
     let started = std::time::Instant::now();
@@ -434,7 +437,7 @@ pub(crate) async fn admit(
         .await?;
     }
     outcome.timings.insert("progress", started.elapsed());
-    Ok((outcome, required_blobs))
+    Ok((outcome, required_blobs, hold_change))
 }
 
 // A transfer page bounds PostgreSQL's compressed-array planning, not the number

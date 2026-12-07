@@ -77,21 +77,25 @@ let
   }).session-fixture;
   backup = evaluate {
     services.sinex.backup = {
-      repo = "/repos/main";
-      keysRepo = "/repos/keys";
-      passCommand = "cat /run/fixture-borg-pass";
+      repository = "/repos/main";
+      keysRepository = "/repos/keys";
+      passwordFile = "/run/fixture-kopia-pass";
       startAt = [ ];
     };
   };
+  backupService = backup.systemd.services.sinex-backup;
   tests = [
-    (backup.services.borgbackup.jobs.sinex.paths == [ "." ])
-    (backup.services.borgbackup.jobs.sinex.startAt == [ ])
-    (backup.services.borgbackup.jobs.sinex-keys.startAt == [ ])
-    (backup.services.borgbackup.jobs.sinex.failOnWarnings)
-    (backup.services.borgbackup.jobs.sinex-keys.failOnWarnings)
-    (backup.systemd.services.sinex-backup.serviceConfig.RuntimeDirectoryMode == "0700")
-    (fails { services.sinex.backup.repo = "/repos/only-main"; })
-    (fails { services.sinex.backup.repo = "/repos/same"; services.sinex.backup.keysRepo = "/repos/same"; })
+    # The daemon user runs the copy and both snapshots; the password is a credential.
+    (backupService.serviceConfig.User == "sinex")
+    (backupService.serviceConfig.LoadCredential == [ "kopia-password:/run/fixture-kopia-pass" ])
+    (backupService.startAt == [ ])
+    (backupService.unitConfig.RequiresMountsFor == [ "/repos/main" "/repos/keys" ])
+    (backup.systemd.services.sinex-backup-init.wantedBy == [ ] && backup.systemd.services.sinex-backup-init.startAt == [ ])
+    (backup.systemd.services.sinex-backup-restore-check.serviceConfig.User == "sinex")
+    (!(config.systemd.services ? sinex-backup))
+    (fails { services.sinex.backup.repository = "/repos/only-main"; })
+    (fails { services.sinex.backup = { repository = "/repos/same"; keysRepository = "/repos/same"; passwordFile = "/run/p"; }; })
+    (fails { services.sinex.backup = { repository = "/repos/main"; keysRepository = "/repos/keys"; }; })
     (builtins.tryEval (evaluate { }).system.build.toplevel.drvPath).success
     (defaultSessionGrant.write == null)
     (defaultSessionGrant.kind_prefixes == [ ] && defaultSessionGrant.classes == [ ])
@@ -167,7 +171,6 @@ let
   ];
 in
 assert lib.all (result: result) tests;
-pkgs.runCommand "sinex-module-tests" { nativeBuildInputs = [ pkgs.python3 ]; } ''
-  python3 ${./backup-reader.py} ${../backup-reader.py}
+pkgs.runCommand "sinex-module-tests" { } ''
   mkdir "$out"
 ''

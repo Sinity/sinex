@@ -161,7 +161,7 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
     reader.await.unwrap().unwrap();
 
     assert_eq!(counted(&mut check).await, 6);
-    let (position, _) = commit_log::consumer_position(&mut check, "test.counter")
+    let position = commit_log::consumer_position(&mut check, "test.counter")
         .await
         .unwrap();
     assert_eq!(position, 6);
@@ -364,8 +364,7 @@ async fn maintenance_batches_immediate_backlog_and_flushes_small_tail(
     assert_eq!(
         commit_log::consumer_position(&mut check, "test.batch_sizes")
             .await
-            .unwrap()
-            .0,
+            .unwrap(),
         10_001
     );
 }
@@ -427,7 +426,12 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
     assert_eq!(gap.up_to, Some(3));
     let mut consumer = ReadModelRunner(Box::new(SearchText));
     consumer.handle(&gap.events, 3, &mut conn).await.unwrap();
-    assert_eq!(consumer.position(&mut conn).await.unwrap(), 3);
+    assert_eq!(
+        commit_log::consumer_position(&mut conn, sinex_store::read_models::SEARCH_TEXT)
+            .await
+            .unwrap(),
+        3
+    );
 }
 
 mod search_memory;

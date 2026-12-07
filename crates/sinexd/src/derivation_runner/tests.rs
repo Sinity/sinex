@@ -774,8 +774,10 @@ async fn per_event_derivations_read_in_commit_order_and_keep_their_place(
     let commands: Vec<&str> = out.iter().map(|f| f.command.as_str()).collect();
     assert_eq!(commands, vec!["A", "B", "C"]);
     assert_eq!(
-        w.count("SELECT commit_seq FROM derivation.positions WHERE derivation = 'test.echo'")
-            .await,
+        w.count(
+            "SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'derivation/test.echo'"
+        )
+        .await,
         w.count("SELECT max(commit_seq) FROM core.events WHERE event_type = 'command.imported'")
             .await
     );
@@ -805,7 +807,7 @@ async fn per_event_position_advances_without_matching_events(db: devkit::pg::Tes
     let read = d.counts["test.echo"].inputs;
     assert_eq!(read, 1);
 
-    w.count("WITH gone AS (DELETE FROM derivation.positions WHERE derivation = 'test.echo' RETURNING 1) SELECT count(*) FROM gone")
+    w.count("WITH gone AS (DELETE FROM core.consumer_positions WHERE consumer = 'derivation/test.echo' RETURNING 1) SELECT count(*) FROM gone")
         .await;
     d.catch_up().await.unwrap();
     assert_eq!(d.counts["test.echo"].inputs, read + 1);
