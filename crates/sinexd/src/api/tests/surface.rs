@@ -131,6 +131,27 @@ async fn declared_rows_trace_uses_the_selected_identity_after_projection(
     );
 }
 
+/// Grouped rows are computed at the selection's own position; a full read
+/// at another position is refused, as trace refuses grouped rows.
+#[devkit::test]
+async fn declared_rows_full_read_of_grouped_rows_refuses_another_position(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    admit(&w, &["first", "second"], 1).await;
+    let (status, answer) = rows_call(&w, json!({
+        "operation":"rows", "deadline":null, "format":"json",
+        "arguments":{"selection":"events | group by source | count", "steps":[{"verb":"read","view":"full","at":"1"}]},
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let outcome = &answer["value"]["steps"][0]["outcome"];
+    assert_eq!(outcome["status"], "failed", "{answer}");
+    assert!(
+        outcome["error"].to_string().contains("grouped rows"),
+        "{answer}"
+    );
+}
+
 #[devkit::test]
 async fn declared_rows_followup_keeps_options_and_advances_the_actual_page(
     db: devkit::pg::TestDatabase,

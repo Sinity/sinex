@@ -502,8 +502,14 @@ impl Api {
                                     sinex_store::query::read_events(&mut conn, &ids, Some(at))
                                         .await?,
                                 ))
-                            } else {
+                            } else if at == position {
                                 Ok(StepReply::Records(records.clone()))
+                            } else {
+                                // Grouped rows exist only at the selection's
+                                // position; there is no event to reread.
+                                Err(Error::bad_request(
+                                    "read --at needs event references, not grouped rows",
+                                ))
                             }
                         }
                         ReadView::Trace => {
