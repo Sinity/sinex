@@ -17,6 +17,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "text messages sent and received",
     parser: "samsung-sms",
+    parser_version: 2,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -52,7 +53,16 @@ impl Parser for SmsParser {
         let ms: i64 = text("date")
             .and_then(|d| d.parse().ok())
             .record("message without a date")?;
-        let address = text("address").unwrap_or_else(|| "unknown".into());
+        // A draft can have no address yet; its thread then comes from the
+        // phone's thread ID and it names no other party.
+        let address = text("address");
+        let thread = match (&address, text("thread_id")) {
+            (Some(address), _) => format!("sms:{address}"),
+            (None, Some(id)) => format!("sms-thread:{id}"),
+            (None, None) => {
+                return Err(RecordError::new("message with neither address nor thread"));
+            }
+        };
         let kind = match text("type").as_deref() {
             Some("1") => "received",
             Some("2") => "sent",
@@ -65,11 +75,11 @@ impl Parser for SmsParser {
         Ok((
             vec![ConversationMessage {
                 service: "sms".into(),
-                thread: format!("sms:{address}"),
+                thread,
                 thread_name: text("thread_id").map(|t| format!("thread {t}")),
-                participants: vec![address.clone()],
+                participants: address.iter().cloned().collect(),
                 sender: if kind == "received" {
-                    address
+                    address.record("received message without an address")?
                 } else {
                     "me".into()
                 },
