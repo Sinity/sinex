@@ -753,3 +753,49 @@ fn append_cursors_require_the_stat_and_observation_times_used_for_prefix_checks(
         assert!(serde_json::from_value::<Cursor>(missing).is_err());
     }
 }
+
+#[devkit::test]
+fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_the_boundary() {
+    let path = temp("h");
+    std::fs::write(&path, b"old 1\nold 2\npart").unwrap();
+    let d = AppendFile {
+        path: path.clone(),
+        host: "h".into(),
+        framer: crate::Framer::incremental(lines),
+    };
+    let boundary = d.follow_from().unwrap();
+    let parsed: Cursor = serde_json::from_value(boundary.clone()).unwrap();
+    assert_eq!(
+        parsed.offset, 12,
+        "the undecided trailing record follows the boundary"
+    );
+    assert!(parsed.history_waits && parsed.material.is_none());
+    let mut state = AppendState::default();
+    let unchanged = d.poll(&boundary, &mut state).unwrap();
+    assert!(unchanged.material.is_none());
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b"ial\nnew 1\n")
+        .unwrap();
+    let read = d
+        .poll(&unchanged.cursor_without_material, &mut state)
+        .unwrap();
+    assert_eq!(records(&read), vec!["partial\n", "new 1\n"]);
+    let m = read.material.as_ref().unwrap();
+    assert_eq!(m.manifest.file_offset, Some(12));
+    let after: Cursor =
+        serde_json::from_value((m.cursor_at)(crate::test_support::body(m).len()).unwrap()).unwrap();
+    assert!(after.history_waits);
+    // A rewrite mixes the waiting bytes with later ones: nothing is read and
+    // the binding follows the new revision from its end.
+    std::fs::write(&path, b"old 2\nnew 1\nnew 2\n").unwrap();
+    let rewritten = d
+        .poll(&serde_json::to_value(&after).unwrap(), &mut state)
+        .unwrap();
+    assert!(rewritten.material.is_none());
+    let moved: Cursor = serde_json::from_value(rewritten.cursor_without_material).unwrap();
+    assert_eq!(moved.offset, 18);
+    assert!(moved.history_waits);
+}

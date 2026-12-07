@@ -176,3 +176,26 @@ fn closed_segments_continue_but_active_or_partial_eof_waits() {
     assert!(partial.material.is_none());
     assert!(!live.has_more());
 }
+
+#[devkit::test]
+fn a_spool_followed_from_its_end_keeps_its_earlier_segments() {
+    let spool = dir();
+    let rotation = Rotation {
+        max_bytes: 1,
+        max_age: Duration::from_secs(3600),
+    };
+    let mut writer = SpoolWriter::open(&spool, rotation).unwrap();
+    writer.append(Timestamp::now(), b"old one").unwrap();
+    writer.append(Timestamp::now(), b"old two").unwrap(); // rotates first
+    writer.sync().unwrap();
+    let mut live = stream(&spool);
+    let boundary = live.follow_from().unwrap().unwrap();
+    assert!(live.poll(&boundary).unwrap().material.is_none());
+    writer.append(Timestamp::now(), b"new one").unwrap(); // rotates first
+    writer.sync().unwrap();
+    let read = live.poll(&boundary).unwrap();
+    assert_eq!(lines_of(&read), vec!["new one"]);
+    let cursor = end_cursor(&read);
+    assert_eq!(live.committed(&cursor).unwrap(), 0);
+    assert_eq!(segments(&spool).unwrap(), vec![0, 1, 2]);
+}

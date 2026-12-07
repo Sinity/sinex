@@ -64,6 +64,11 @@ pub struct Cursor {
     /// material may never have been admitted.
     #[serde(default)]
     pub through: usize,
+    /// The bytes the file held when its binding was first seen wait for
+    /// acceptance. A rewrite while they wait moves the boundary to the new
+    /// revision's end instead of reading the file again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub history_waits: bool,
 }
 
 /// How much of the current revision the state keeps: its newest records, at
@@ -196,6 +201,61 @@ impl AppendFile {
         }
     }
 
+    /// The cursor from which only records completed after now are read: the
+    /// end of the last record the file's current bytes decide, with the check
+    /// of every byte before it. Reads the whole file once and stores nothing.
+    /// A trailing record the framer cannot yet decide stays after the
+    /// boundary and is read when it completes.
+    pub fn follow_from(&self) -> Result<Value, DriverError> {
+        let facts = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        let mut file =
+            std::fs::File::open(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        let mut prefix = Prefix::empty();
+        let mut offset = 0u64;
+        let mut pending = Vec::new();
+        loop {
+            let read = (&mut file)
+                .take(PART)
+                .read_to_end(&mut pending)
+                .map_err(DriverError::from)?;
+            if read == 0 {
+                break;
+            }
+            let (_, consumed) = self.framer.frame(&pending);
+            prefix.0.update(&pending[..consumed]);
+            offset += consumed as u64;
+            pending.drain(..consumed);
+        }
+        let after = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        if after.inode != facts.inode
+            || after.size != facts.size
+            || after.mtime_ns != facts.mtime_ns
+            || after.ctime_ns != facts.ctime_ns
+        {
+            return Err(DriverError::Read(
+                "the file changed while its existing records were measured".into(),
+            ));
+        }
+        let size = facts.size.unwrap_or(0);
+        Ok(serde_json::to_value(Cursor {
+            offset,
+            // An undecided trailing record leaves bytes after the boundary,
+            // so the next look reads on instead of trusting the stat tuple.
+            size: if offset == size { size } else { 0 },
+            mtime_ns: facts.mtime_ns.unwrap_or(0),
+            ctime_ns: facts.ctime_ns.unwrap_or(0),
+            inode: facts.inode.unwrap_or(0),
+            looked_ns: facts.observed_at.map_or(0, |t| t.unix_ns()),
+            window: Some(prefix.digest()),
+            unrecorded_rewrite: None,
+            material: None,
+            part_index: 0,
+            through: 0,
+            history_waits: true,
+        })
+        .expect("cursor serializes"))
+    }
+
     pub fn poll(&self, cursor: &Value, state: &mut AppendState) -> Result<Acquired, DriverError> {
         self.poll_in_parts(cursor, state, PART)
     }
@@ -280,6 +340,20 @@ impl AppendFile {
             None
         };
         let intact = kept.is_some();
+        if !cursor.is_null() && !intact && previous.history_waits {
+            // The file's earlier bytes have not been accepted, and a new
+            // revision mixes them with whatever was added since: follow the
+            // new revision from its end, leaving all of it waiting.
+            drop(file);
+            return Ok(Acquired {
+                memory: None,
+                input: self.input(),
+                observation: facts,
+                revision: RevisionChange::Same,
+                material: None,
+                cursor_without_material: self.follow_from()?,
+            });
+        }
         let (start, revision) = if cursor.is_null() {
             (0, RevisionChange::Appended)
         } else if intact {
@@ -376,6 +450,7 @@ impl AppendFile {
             material: previous.material,
             part_index: previous.part_index,
             through: previous.through,
+            history_waits: previous.history_waits,
             unrecorded_rewrite: if restarted
                 && matches!(
                     revision,
@@ -455,6 +530,7 @@ impl AppendFile {
         };
         let tail_source = std::sync::Arc::clone(&bytes);
         let material_len = bytes.len();
+        let history_waits = base.history_waits;
         let cursor_at = move |end: usize| -> Value {
             serde_json::to_value(Cursor {
                 offset: start + end as u64,
@@ -476,6 +552,7 @@ impl AppendFile {
                 part_index,
                 through: end,
                 unrecorded_rewrite: None,
+                history_waits,
             })
             .expect("cursor serializes")
         };

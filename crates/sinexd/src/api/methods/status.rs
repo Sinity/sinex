@@ -180,6 +180,27 @@ fn formatted_time(timestamp: Timestamp, zone: &jiff::tz::TimeZone) -> Result<Str
         .to_string())
 }
 
+/// The existing bytes of newly found inputs that wait for acceptance,
+/// largest first: whether each binding follows what is written from now on,
+/// and if not, why.
+pub(crate) async fn waiting_histories(conn: &mut sqlx::PgConnection) -> Result<Vec<Value>> {
+    Ok(sinex_store::waiting_histories::all(conn)
+        .await?
+        .into_iter()
+        .map(|waiting| {
+            json!({
+                "binding": waiting.binding,
+                "source": waiting.source,
+                "input": waiting.input,
+                "existing_bytes": waiting.existing_bytes,
+                "following": waiting.follow_from.is_some(),
+                "reason": waiting.reason,
+                "found_at": waiting.found_at.to_string(),
+            })
+        })
+        .collect())
+}
+
 fn grouped_number(number: i64) -> String {
     let text = number.to_string();
     let digits = text.trim_start_matches('-');
@@ -270,6 +291,7 @@ impl Api {
             sinex_store::diagnostics::fusion_ambiguity(&mut conn, &fusion_families).await?;
         let signals = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let sources = sinex_store::query::source_rows(&mut conn, &context).await?;
+        let waiting_histories = waiting_histories(&mut conn).await?;
         drop(conn);
         let mut result = status_fields(&telemetry, &sources, &context)?;
         let failures = self.source_status.lock().unwrap().failures.clone();
@@ -303,6 +325,7 @@ impl Api {
            "signals":signals,
            "fusion":fusion,
            "exclusions": exclusions,
+           "waiting_histories": waiting_histories,
         });
         result
             .as_object_mut()

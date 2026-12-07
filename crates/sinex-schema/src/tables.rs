@@ -471,15 +471,8 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   run_id uuid NOT NULL,
   failed_at timestamptz NOT NULL DEFAULT now()
 )".into(),
-        // Each binding's source and the settings it is read with, so a replay
-        // reads its materials exactly as the capture did.
-        "CREATE TABLE raw.bindings (
-  binding text PRIMARY KEY,
-  source text NOT NULL,
-  input text NOT NULL,
-  settings jsonb NOT NULL,
-  updated_at timestamptz NOT NULL DEFAULT now()
-)".into(),
+        BINDINGS.into(),
+        WAITING_HISTORIES.into(),
         "CREATE TABLE raw.positions (
   binding text PRIMARY KEY,
   cursor jsonb NOT NULL,
@@ -884,3 +877,28 @@ pub(crate) const DERIVATION_REFUSALS_LATEST: &str =
 /// Lifecycle changes remove diagnoses for precisely the archived input IDs.
 pub(crate) const DERIVATION_REFUSALS_INPUT: &str =
     "CREATE INDEX refusals_input ON derivation.refusals((input->>'input')) WHERE input ? 'input'";
+
+/// Each binding's source and the settings it is read with, so a replay reads
+/// its materials exactly as the capture did, and when the binding was first
+/// recorded: the earliest of a source's bindings on a host is when Sinex began
+/// following that source there.
+pub(crate) const BINDINGS: &str = "CREATE TABLE raw.bindings (
+  binding text PRIMARY KEY,
+  source text NOT NULL,
+  input text NOT NULL,
+  settings jsonb NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  found_at timestamptz NOT NULL DEFAULT now()
+)";
+
+/// The bytes a newly found input already held, waiting to be accepted: how
+/// many there were, and either the cursor from which the binding follows only
+/// what is written later, or why its format cannot make that cut.
+pub(crate) const WAITING_HISTORIES: &str = "CREATE TABLE raw.waiting_histories (
+  binding text PRIMARY KEY REFERENCES raw.bindings(binding),
+  existing_bytes bigint NOT NULL CHECK (existing_bytes >= 0),
+  follow_from jsonb,
+  reason text,
+  found_at timestamptz NOT NULL DEFAULT now(),
+  CHECK ((follow_from IS NULL) <> (reason IS NULL))
+)";

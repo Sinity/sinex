@@ -9,6 +9,7 @@ use sinex_source_core::discovery::DiscoveredInput;
 use sinex_source_core::{Binding, InputFormat, Settings};
 use sinex_sources::sources;
 use sinex_store::Blobs;
+use sinex_store::waiting_histories::FirstSight;
 use sqlx::{Connection, PgConnection};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -247,10 +248,12 @@ pub(crate) async fn backup_bindings(
                                         >(cursor.inner)
                                         .ok()
                                         .is_some_and(|inner| {
+                                            // A binding that follows after a
+                                            // waiting history starts past it.
                                             inner.material.is_none()
-                                                && inner.offset == 0
-                                                && inner.size == 0
                                                 && inner.part_index == 0
+                                                && (inner.history_waits
+                                                    || inner.offset == 0 && inner.size == 0)
                                         }))
                             }),
                         Origin::Input(Shape::Media) => cursor
@@ -368,18 +371,24 @@ impl Bindings {
     /// restart. An input that cannot be read is observed as missing coverage;
     /// one that is not present yet (an export never staged) is waiting, not
     /// failing, and is observed only to replace a missing reading it had.
+    ///
+    /// A binding with a committed position resumes it, and one whose history
+    /// waits starts after that history or not at all. Returns the bindings
+    /// seen for the first time, which [`Bindings::first_seen`] decides.
     fn extend(
         &mut self,
         config: &Config,
         host: &str,
         saved: &[Binding],
+        first: &FirstSight,
         coverage: &mut binding_reader::coverage::Coverage,
-    ) {
+    ) -> Vec<(&'static InputFormat, Binding)> {
+        let mut unseen = Vec::new();
         let inputs: Arc<[DiscoveredInput]> = match discovery::status(&config.context(host)) {
             Ok(inputs) => inputs.into(),
             Err(error) => {
                 self.say("plan", format!("sinexd: sources: {error}"));
-                return;
+                return unseen;
             }
         };
         self.status.lock().unwrap().discovery = Some(inputs.clone());
@@ -479,26 +488,154 @@ impl Bindings {
                 if old.binding.settings == binding.settings {
                     continue;
                 }
+                let start = old.start().cloned();
                 match BindingReader::new(format, binding) {
-                    Ok(reader) => *old = reader,
+                    Ok(mut reader) => {
+                        reader.start_from(start);
+                        *old = reader;
+                    }
                     Err(error) => self.say("plan", format!("sinexd: {error}")),
                 }
                 continue;
             }
-            let name = binding.name.clone();
-            match BindingReader::new(format, binding) {
-                Ok(reader) => {
-                    self.said.remove(&format!("binding {name}"));
-                    note(&self.status, &name, None);
-                    self.readers.push(reader);
+            let mut start = None;
+            if !first.positioned.contains(&binding.name) {
+                match first.waiting.get(&binding.name) {
+                    Some(waiting) => match &waiting.follow_from {
+                        Some(cursor) => start = Some(cursor.clone()),
+                        // Nothing of it is read until its history is accepted.
+                        None => continue,
+                    },
+                    None => {
+                        unseen.push((format, binding));
+                        continue;
+                    }
                 }
+            }
+            if let Some(mut reader) = self.reader(format, binding) {
+                reader.start_from(start);
+                self.readers.push(reader);
+            }
+        }
+        unseen
+    }
+
+    /// A reader for `binding`, or the reason it has none, noted and said.
+    fn reader(&mut self, format: &InputFormat, binding: Binding) -> Option<BindingReader> {
+        let name = binding.name.clone();
+        match BindingReader::new(format, binding) {
+            Ok(reader) => {
+                self.said.remove(&format!("binding {name}"));
+                note(&self.status, &name, None);
+                Some(reader)
+            }
+            Err(error) => {
+                note(&self.status, &name, Some(&error.to_string()));
+                self.say(
+                    &format!("binding {name}"),
+                    format!("sinexd: binding {name}: {error}"),
+                );
+                None
+            }
+        }
+    }
+
+    /// Decide how each binding seen for the first time starts. An input that
+    /// holds nothing yet, or whose file was created after Sinex began
+    /// following its source on this host, is new activity and is read whole.
+    /// Any other input's existing bytes wait for acceptance: the binding is
+    /// recorded with them, and follows from their end when its format can
+    /// make that cut, or reads nothing until they are accepted.
+    async fn first_seen(
+        &mut self,
+        conn: &mut PgConnection,
+        first: &FirstSight,
+        unseen: Vec<(&'static InputFormat, Binding)>,
+    ) {
+        for (format, binding) in unseen {
+            let input = binding.input.clone();
+            let (existing_bytes, created) =
+                match tokio::task::spawn_blocking(move || existing(&input)).await {
+                    Ok(found) => found,
+                    Err(error) => {
+                        self.say(
+                            &format!("binding {}", binding.name),
+                            format!("sinexd: binding {}: {error}", binding.name),
+                        );
+                        continue;
+                    }
+                };
+            let new_activity = existing_bytes == 0
+                || created
+                    .zip(first.followed_since.get(&binding.source))
+                    .is_some_and(|(created, since)| created >= *since);
+            let name = binding.name.clone();
+            let stored = sinex_store::bindings::Stored {
+                binding: name.clone(),
+                source: binding.source.clone(),
+                input: binding.input.display().to_string(),
+                settings: match serde_json::to_value(&binding.settings) {
+                    Ok(settings) => settings,
+                    Err(error) => {
+                        self.say(
+                            &format!("binding {name}"),
+                            format!("sinexd: binding {name}: {error}"),
+                        );
+                        continue;
+                    }
+                },
+            };
+            let Some(mut reader) = self.reader(format, binding) else {
+                continue;
+            };
+            if new_activity {
+                self.readers.push(reader);
+                continue;
+            }
+            let follow_from = match reader.follow_from().await {
+                Ok(Some(cursor)) => Ok(cursor),
+                Ok(None) => Err(format!(
+                    "its {} input has no reliable boundary between existing and new records, \
+                     so nothing is read until its history is accepted",
+                    match reader.source.spec().origin {
+                        sinex_source_core::Origin::Input(shape) => shape.name(),
+                        _ => "source's",
+                    }
+                )),
                 Err(error) => {
                     note(&self.status, &name, Some(&error.to_string()));
                     self.say(
                         &format!("binding {name}"),
                         format!("sinexd: binding {name}: {error}"),
                     );
+                    continue;
                 }
+            };
+            if let Err(error) = sinex_store::waiting_histories::hold(
+                conn,
+                &stored,
+                existing_bytes,
+                follow_from.clone(),
+            )
+            .await
+            {
+                self.say(
+                    &format!("binding {name}"),
+                    format!("sinexd: binding {name}: recording its waiting history: {error}"),
+                );
+                continue;
+            }
+            eprintln!(
+                "sinexd: binding {name}: {existing_bytes} existing bytes wait for acceptance{}",
+                if follow_from.is_ok() {
+                    "; following what is written from now on"
+                } else {
+                    ""
+                }
+            );
+            if let Ok(cursor) = follow_from {
+                reader.start_from(Some(cursor));
+                self.readers.push(reader);
             }
         }
     }
@@ -509,6 +646,39 @@ impl Bindings {
             self.said.insert(key.to_owned(), message);
         }
     }
+}
+
+/// The bytes `input` holds (a file, or every file under a directory without
+/// following links inside it) and when it was created, where the file system
+/// records that. An input that cannot be looked at holds nothing yet.
+fn existing(input: &std::path::Path) -> (u64, Option<sinex_model::Timestamp>) {
+    let Ok(metadata) = std::fs::metadata(input) else {
+        return (0, None);
+    };
+    let created = metadata
+        .created()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|at| sinex_model::Timestamp::from_unix_ns(at.as_nanos() as i128).ok());
+    if !metadata.is_dir() {
+        return (metadata.len(), created);
+    }
+    let mut bytes = 0u64;
+    let mut directories = vec![input.to_path_buf()];
+    while let Some(directory) = directories.pop() {
+        for entry in std::fs::read_dir(&directory)
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            match entry.metadata() {
+                Ok(metadata) if metadata.is_dir() => directories.push(entry.path()),
+                Ok(metadata) if metadata.is_file() => bytes += metadata.len(),
+                _ => {}
+            }
+        }
+    }
+    (bytes, created)
 }
 
 /// How often the sources are planned again for new files.
@@ -539,10 +709,19 @@ pub(crate) async fn run(
     loop {
         if planned_at.is_none_or(|at| at.elapsed() >= PLAN_EVERY) {
             let before = bindings.readers.len();
-            match saved(&mut read_conn, &database, &host).await {
-                Ok(saved) => {
+            let known = match saved(&mut read_conn, &database, &host).await {
+                Ok(saved) => FirstSight::load(&mut read_conn, &host)
+                    .await
+                    .map(|first| (saved, first))
+                    .map_err(Error::from),
+                Err(error) => Err(error),
+            };
+            match known {
+                Ok((saved, first)) => {
                     bindings.said.remove("saved");
-                    bindings.extend(&config, &host, &saved, &mut rounds.coverage);
+                    let unseen =
+                        bindings.extend(&config, &host, &saved, &first, &mut rounds.coverage);
+                    bindings.first_seen(&mut read_conn, &first, unseen).await;
                 }
                 Err(error) => bindings.say(
                     "saved",

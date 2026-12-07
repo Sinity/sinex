@@ -87,7 +87,7 @@ async fn status(database: &str) -> Result<Value> {
     let mut conn = diagnostics::connect(database).await?;
     let s = diagnostics::snapshot(&mut conn).await?;
     let context = utc_context();
-    let (sources, samples) = if s.schema_version.is_some() {
+    let (sources, samples, waiting_histories) = if s.schema_version.is_some() {
         (
             sinex_store::query::source_rows(&mut conn, &context).await?,
             sinex_store::telemetry::recent(
@@ -96,16 +96,17 @@ async fn status(database: &str) -> Result<Value> {
                 crate::api::HISTORY_WINDOW,
             )
             .await?,
+            crate::api::waiting_histories(&mut conn).await?,
         )
     } else {
-        (Vec::new(), Vec::new())
+        (Vec::new(), Vec::new(), Vec::new())
     };
     let mut status = crate::api::status_fields(&samples, &sources, &context)?;
     status.as_object_mut().expect("status object").extend(
         json!({
             "commit_seq": s.commit_seq, "schema_version": s.schema_version,
             "failures_24h": s.failures_24h, "blobs": s.blobs,
-            "zone": "UTC",
+            "zone": "UTC", "waiting_histories": waiting_histories,
         })
         .as_object()
         .expect("status details")

@@ -114,7 +114,21 @@ pub(crate) const STEPS: &[Step] = &[
         name: "one_lineage_lookup",
         statements: || vec!["DROP INDEX IF EXISTS core.events_parents_idx".into()],
     },
+    Step::Sql {
+        name: "waiting_histories",
+        statements: waiting_histories,
+    },
 ];
+
+/// When each binding was first recorded, and the existing bytes of newly
+/// found inputs waiting to be accepted. Bindings recorded before this step
+/// count as found when it runs: everything they held was already read.
+fn waiting_histories() -> Vec<String> {
+    vec![
+        "ALTER TABLE raw.bindings ADD COLUMN found_at timestamptz NOT NULL DEFAULT now()".into(),
+        crate::tables::WAITING_HISTORIES.into(),
+    ]
+}
 
 /// A derivation's selection is its version. The build that ran it is on each
 /// run's manifest and on the switch operation, so the registry stops

@@ -44,6 +44,7 @@ mod status_readings;
 pub mod store_secret;
 pub mod telemetry;
 pub mod vectors;
+pub mod waiting_histories;
 pub mod writer_lock;
 
 pub use admission::{

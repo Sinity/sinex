@@ -25,7 +25,7 @@ mod signals;
 mod sql;
 mod status;
 pub(crate) mod surface;
-pub(crate) use status::{HISTORY_WINDOW, status_fields};
+pub(crate) use status::{HISTORY_WINDOW, status_fields, waiting_histories};
 
 pub(crate) use sql::SqlCursors;
 

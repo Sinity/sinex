@@ -67,6 +67,33 @@ impl BindingReader {
     }
 }
 
+impl BindingReader {
+    /// The cursor after the bytes this binding's input holds now, from which
+    /// only later records are read; `None` when its format cannot make that
+    /// cut, including every binding read in a shared pass.
+    pub(crate) async fn follow_from(&self) -> Result<Option<Value>> {
+        match &self.reading {
+            Reading::Polled(reader) => reader.follow_from().await,
+            Reading::Shared(_) => Ok(None),
+        }
+    }
+
+    /// Where this binding starts while it has no committed position.
+    pub(crate) fn start(&self) -> Option<&Value> {
+        match &self.reading {
+            Reading::Polled(reader) => reader.start.as_ref(),
+            Reading::Shared(_) => None,
+        }
+    }
+
+    /// Start after the history the input held when first seen.
+    pub(crate) fn start_from(&mut self, cursor: Option<Value>) {
+        if let Reading::Polled(reader) = &mut self.reading {
+            reader.start = cursor;
+        }
+    }
+}
+
 /// Drain explicitly requested bindings, with one run per source/version/host.
 pub(crate) async fn once(
     conn: &mut PgConnection,

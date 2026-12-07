@@ -206,6 +206,8 @@ async fn plain_names_step_reaches_the_described_schema_and_keeps_compressed_rows
         "CREATE OR REPLACE FUNCTION registry.keep_definition() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kind definitions and owners are immutable'; END $$",
         "DROP INDEX core.blob_extents_deleting, core.blobs_deleting",
         "CREATE INDEX events_parents_idx ON core.events USING gin (parents) WITH (fastupdate = off) WHERE parents IS NOT NULL",
+        "DROP TABLE raw.waiting_histories",
+        "ALTER TABLE raw.bindings DROP COLUMN found_at",
         "DELETE FROM sinex_schema.applied",
         "INSERT INTO sinex_schema.applied (version) VALUES (40)",
     ] {
@@ -294,6 +296,8 @@ async fn source_exclusions_step_keeps_version_41_rows(db: devkit::pg::TestDataba
     sources_before_exclusions(&mut conn).await;
     for statement in [
         "INSERT INTO registry.sources (name, shapes, version, event_types, purpose, expectation) VALUES ('example.export', ARRAY['export-archive'], 1, ARRAY['example.record'], 'stored source description', 'export')",
+        "DROP TABLE raw.waiting_histories",
+        "ALTER TABLE raw.bindings DROP COLUMN found_at",
         "DELETE FROM sinex_schema.applied",
         "INSERT INTO sinex_schema.applied (version) VALUES (41)",
     ] {

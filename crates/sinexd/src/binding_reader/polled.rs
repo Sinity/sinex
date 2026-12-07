@@ -4,11 +4,33 @@ use serde_json::Value;
 use sinex_source_core::{Reader, StoredMaterial, drivers};
 use std::sync::{Arc, Mutex};
 
-pub(crate) struct PolledReader(Arc<Mutex<Box<dyn Reader>>>);
+pub(crate) struct PolledReader {
+    reader: Arc<Mutex<Box<dyn Reader>>>,
+    /// Where a binding with no committed position starts: after the history
+    /// its input held when first seen, which waits for acceptance.
+    pub(crate) start: Option<Value>,
+}
 
 impl PolledReader {
     pub(super) fn new(reader: Box<dyn Reader>) -> Self {
-        Self(Arc::new(Mutex::new(reader)))
+        Self {
+            reader: Arc::new(Mutex::new(reader)),
+            start: None,
+        }
+    }
+
+    /// The reader's [`Reader::follow_from`], computed on a blocking worker:
+    /// it may read the whole input once.
+    pub(crate) async fn follow_from(&self) -> Result<Option<Value>> {
+        let reader = self.reader.clone();
+        crate::submit::blocking::run(crate::writer::Priority::Bulk, move || {
+            reader
+                .lock()
+                .map_err(|_| Error::internal("the reader stopped in a panic"))?
+                .follow_from()
+                .map_err(Error::from)
+        })
+        .await?
     }
 
     pub(crate) async fn acquire(
@@ -16,7 +38,11 @@ impl PolledReader {
         cursor: Value,
         priority: crate::writer::Priority,
     ) -> Result<(drivers::Acquired, bool)> {
-        let reader = self.0.clone();
+        let cursor = match (&self.start, cursor) {
+            (Some(start), Value::Null) => start.clone(),
+            (_, cursor) => cursor,
+        };
+        let reader = self.reader.clone();
         crate::submit::blocking::run(priority, move || {
             let mut reader = reader
                 .lock()
@@ -35,7 +61,10 @@ impl PolledReader {
 
 impl Reader for PolledReader {
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
-        self.0.lock().expect("reader state").history_from(cursor)
+        self.reader
+            .lock()
+            .expect("reader state")
+            .history_from(cursor)
     }
     fn restore(
         &mut self,
@@ -59,16 +88,19 @@ impl Reader for PolledReader {
             .restore_memory(memory, memory_part, admitted)
     }
     fn restored(&mut self) -> Result<(), drivers::DriverError> {
-        self.0.lock().expect("reader state").restored()
+        self.reader.lock().expect("reader state").restored()
+    }
+    fn follow_from(&mut self) -> Result<Option<Value>, drivers::DriverError> {
+        self.reader.lock().expect("reader state").follow_from()
     }
     fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
-        self.0.lock().expect("reader state").poll(cursor)
+        self.reader.lock().expect("reader state").poll(cursor)
     }
     fn has_more(&self) -> bool {
-        self.0.lock().expect("reader state").has_more()
+        self.reader.lock().expect("reader state").has_more()
     }
     fn committed(&mut self, cursor: &Value) -> Result<usize, drivers::DriverError> {
-        self.0.lock().expect("reader state").committed(cursor)
+        self.reader.lock().expect("reader state").committed(cursor)
     }
 }
 

@@ -481,3 +481,56 @@ fn publisher_status_uses_consecutive_samples_from_the_current_stream() {
         assert_eq!(report(&missing)["rate"], Value::Null);
     }
 }
+
+#[devkit::test]
+async fn status_lists_waiting_histories_largest_first(db: devkit::pg::TestDatabase) {
+    let world = world(db).await;
+    let mut conn = world.reads.acquire().await.unwrap();
+    for (name, bytes, follow_from) in [
+        ("synthetic:small", 10_u64, Ok(json!({"offset": 10}))),
+        (
+            "synthetic:large",
+            2 << 30,
+            Err("its export-archive input has no reliable boundary".to_owned()),
+        ),
+    ] {
+        sinex_store::waiting_histories::hold(
+            &mut conn,
+            &sinex_store::bindings::Stored {
+                binding: name.into(),
+                source: "synthetic.source".into(),
+                input: format!("/synthetic/{name}"),
+                settings: json!({"host": "synthetic-host"}),
+            },
+            bytes,
+            follow_from,
+        )
+        .await
+        .unwrap();
+    }
+    drop(conn);
+    let waiting = status(&world).await["waiting_histories"].clone();
+    let listed: Vec<_> = waiting
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| {
+            (
+                w["binding"].as_str().unwrap(),
+                w["existing_bytes"].as_i64().unwrap(),
+                w["following"].as_bool().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("synthetic:large", 2 << 30, false),
+            ("synthetic:small", 10, true)
+        ]
+    );
+    assert_eq!(
+        waiting[0]["reason"],
+        "its export-archive input has no reliable boundary"
+    );
+}

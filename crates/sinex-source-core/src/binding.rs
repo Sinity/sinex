@@ -195,6 +195,15 @@ pub trait Reader: Send {
         Ok(())
     }
 
+    /// The cursor from which only what the input gains after now is read,
+    /// for a binding seen for the first time while its input already holds
+    /// bytes. `None` when the format cannot cut existing records from new
+    /// ones reliably: the binding then reads nothing until its history is
+    /// accepted.
+    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+        Ok(None)
+    }
+
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError>;
 
     /// The last poll observed more already-captured input after its acquisition.
@@ -405,6 +414,10 @@ impl Reader for Appended {
             self.held = None;
         }
         Ok(0)
+    }
+
+    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
+        self.driver.follow_from().map(Some)
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {

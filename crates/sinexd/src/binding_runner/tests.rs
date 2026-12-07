@@ -1,8 +1,23 @@
 use super::*;
 use serde_json::{Value, json};
+use std::io::Write as _;
 
 fn config(json: Value) -> Config {
     serde_json::from_value(json).unwrap()
+}
+
+/// What a plan pass knows when every binding `config` plans, and every saved
+/// one, already has a committed position.
+fn all_positioned(config: &Config, saved: &[Binding]) -> FirstSight {
+    FirstSight {
+        positioned: plan(config, "h")
+            .unwrap()
+            .into_iter()
+            .map(|(_, binding)| binding.name)
+            .chain(saved.iter().map(|binding| binding.name.clone()))
+            .collect(),
+        ..FirstSight::default()
+    }
 }
 
 async fn save_binding_with_material(
@@ -335,14 +350,34 @@ fn replanning_adds_late_files_once_and_keeps_other_inputs_running() {
         json!({"discovery":{"inputs":{"spotify":[dir.path()],"atuin":["/missing-sinex-fixture"]}}}),
     );
     let mut bindings = Bindings::default();
-    bindings.extend(&config, "h", &[], &mut Default::default());
+    let pass = |bindings: &mut Bindings| {
+        bindings.extend(
+            &config,
+            "h",
+            &[],
+            &all_positioned(&config, &[]),
+            &mut Default::default(),
+        )
+    };
+    assert!(pass(&mut bindings).is_empty());
     assert!(bindings.readers.is_empty());
     std::fs::write(dir.path().join("a.zip"), b"x").unwrap();
-    bindings.extend(&config, "h", &[], &mut Default::default());
-    bindings.extend(&config, "h", &[], &mut Default::default());
+    pass(&mut bindings);
+    pass(&mut bindings);
     assert_eq!(bindings.readers.len(), 1);
     std::fs::write(dir.path().join("b.zip"), b"x").unwrap();
-    bindings.extend(&config, "h", &[], &mut Default::default());
+    pass(&mut bindings);
+    assert_eq!(bindings.readers.len(), 2);
+    // A file never read before is decided apart, not started by the plan.
+    std::fs::write(dir.path().join("c.zip"), b"x").unwrap();
+    let unseen = bindings.extend(
+        &config,
+        "h",
+        &[],
+        &FirstSight::default(),
+        &mut Default::default(),
+    );
+    assert_eq!(unseen.len(), 1);
     assert_eq!(bindings.readers.len(), 2);
     assert!(
         bindings
@@ -536,7 +571,8 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
         .collect();
     let config = config(json!({"discovery":{"inputs":{"zsh":[input, independent]}}}));
     let mut bindings = Bindings::default();
-    bindings.extend(&config, "h", &saved, &mut Default::default());
+    let first = all_positioned(&config, &saved);
+    bindings.extend(&config, "h", &saved, &first, &mut Default::default());
     assert_eq!(bindings.readers.len(), 1);
     assert_eq!(bindings.readers[0].binding.input, independent);
     assert!(
@@ -545,9 +581,9 @@ fn conflicting_saved_aliases_leave_other_inputs_reading_and_retry_when_resolved(
             .values()
             .any(|message| message.contains("unavailable: discovery conflict"))
     );
-    bindings.extend(&config, "h", &saved[..1], &mut Default::default());
+    bindings.extend(&config, "h", &saved[..1], &first, &mut Default::default());
     assert_eq!(bindings.readers.len(), 2);
-    bindings.extend(&config, "h", &saved, &mut Default::default());
+    bindings.extend(&config, "h", &saved, &first, &mut Default::default());
     assert_eq!(
         bindings.readers.len(),
         1,
@@ -683,7 +719,13 @@ async fn admit(
     coverage: &mut binding_reader::coverage::Coverage,
     configuration: &Config,
 ) -> Vec<(String, String)> {
-    bindings.extend(configuration, "h", &[], coverage);
+    bindings.extend(
+        configuration,
+        "h",
+        &[],
+        &all_positioned(configuration, &[]),
+        coverage,
+    );
     let mut errors = Vec::new();
     coverage
         .flush(
@@ -799,4 +841,185 @@ fn a_configuration_names_every_built_derivation() {
     for name in crate::catalog::derivation_names() {
         assert_eq!(config.runs(&name), Some(false));
     }
+}
+
+/// One plan pass as the runner makes it: saved bindings and what decides a
+/// first sight, then the plan, then the first sights.
+async fn plan_pass(
+    context: &mut crate::reader_context::ReaderContext,
+    url: &str,
+    bindings: &mut Bindings,
+    configuration: &Config,
+) {
+    let saved = saved(&mut context.read_conn, url, "h").await.unwrap();
+    let first = FirstSight::load(&mut context.read_conn, "h").await.unwrap();
+    let unseen = bindings.extend(configuration, "h", &saved, &first, &mut Default::default());
+    bindings
+        .first_seen(&mut context.read_conn, &first, unseen)
+        .await;
+}
+
+async fn open_context(url: &str, store: &std::path::Path) -> crate::reader_context::ReaderContext {
+    crate::reader_context::ReaderContext::open(
+        url,
+        store,
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    )
+    .await
+    .unwrap()
+}
+
+/// The commands admitted from shell history, in reading order.
+async fn imported_commands(conn: &mut PgConnection) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT payload->>'command' FROM core.events WHERE event_type = 'command.imported'
+         ORDER BY reading_order",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+/// The bytes stored as materials of every binding.
+async fn material_bytes(conn: &mut PgConnection) -> i64 {
+    sqlx::query_scalar("SELECT coalesce(sum(length), 0)::bigint FROM raw.materials")
+        .fetch_one(conn)
+        .await
+        .unwrap()
+}
+
+#[devkit::test]
+async fn a_found_history_waits_while_records_written_after_discovery_are_read_once(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let history = root.path().join("history");
+    let existing = ": 1700000000:0;echo synthetic-old-1\n: 1700000001:0;echo synthetic-old-2\n";
+    std::fs::write(&history, existing).unwrap();
+    let configuration = config(json!({"discovery":{"inputs":{"zsh":[history]}}}));
+    let url = db.url(None);
+    let store = root.path().join("store");
+    let mut context = open_context(&url, &store).await;
+    let mut bindings = Bindings::default();
+    // Two plan passes before anything is read decide the input once.
+    plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+    plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+    assert_eq!(bindings.readers.len(), 1);
+    let waiting = sinex_store::waiting_histories::all(&mut context.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(waiting.len(), 1);
+    assert_eq!(waiting[0].binding, bindings.readers[0].binding.name);
+    assert_eq!(waiting[0].existing_bytes, existing.len() as i64);
+    assert_eq!(waiting[0].reason, None);
+    let boundary: sinex_source_core::drivers::append_file::Cursor =
+        serde_json::from_value(waiting[0].follow_from.clone().unwrap()).unwrap();
+    assert_eq!(boundary.offset, existing.len() as u64);
+    binding_reader::once(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        std::mem::take(&mut bindings.readers),
+    )
+    .await
+    .unwrap();
+    assert!(imported_commands(&mut context.read_conn).await.is_empty());
+    assert_eq!(material_bytes(&mut context.read_conn).await, 0);
+
+    // A record written after discovery is read, across a restart and more
+    // plan passes; the existing ones still wait.
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&history)
+        .unwrap()
+        .write_all(b": 1700000002:0;echo synthetic-new\n")
+        .unwrap();
+    context.close().await.unwrap();
+    for _ in 0..2 {
+        let mut context = open_context(&url, &store).await;
+        let mut bindings = Bindings::default();
+        plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+        plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+        assert_eq!(bindings.readers.len(), 1);
+        binding_reader::once(
+            &mut context.read_conn,
+            &context.blobs,
+            &context.writer,
+            std::mem::take(&mut bindings.readers),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            imported_commands(&mut context.read_conn).await,
+            ["echo synthetic-new"]
+        );
+        assert_eq!(
+            sinex_store::waiting_histories::all(&mut context.read_conn)
+                .await
+                .unwrap(),
+            waiting
+        );
+        context.close().await.unwrap();
+    }
+}
+
+#[devkit::test]
+async fn a_found_history_without_a_boundary_reads_nothing_and_a_later_file_is_new_activity(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    let exports = root.path().join("exports");
+    std::fs::create_dir(&exports).unwrap();
+    let existing = exports.join("existing.zip");
+    std::fs::write(&existing, b"synthetic export bytes").unwrap();
+    let configuration = config(json!({"discovery":{"inputs":{"spotify":[exports]}}}));
+    let url = db.url(None);
+    let store = root.path().join("store");
+    for _ in 0..2 {
+        // Two plan passes, then a restart.
+        let mut context = open_context(&url, &store).await;
+        let mut bindings = Bindings::default();
+        plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+        plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+        assert!(bindings.readers.is_empty());
+        let waiting = sinex_store::waiting_histories::all(&mut context.read_conn)
+            .await
+            .unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].input, existing.display().to_string());
+        assert_eq!(waiting[0].existing_bytes, 22);
+        assert_eq!(waiting[0].follow_from, None);
+        assert!(
+            waiting[0]
+                .reason
+                .as_deref()
+                .unwrap()
+                .contains("export-archive input has no reliable boundary"),
+            "{:?}",
+            waiting[0].reason
+        );
+        assert_eq!(material_bytes(&mut context.read_conn).await, 0);
+        context.close().await.unwrap();
+    }
+    // A file created after Sinex began following the source is new activity.
+    let later = exports.join("later.zip");
+    std::fs::write(&later, b"synthetic later export").unwrap();
+    let mut context = open_context(&url, &store).await;
+    let mut bindings = Bindings::default();
+    plan_pass(&mut context, &url, &mut bindings, &configuration).await;
+    let reading: Vec<_> = bindings
+        .readers
+        .iter()
+        .map(|reader| reader.binding.input.clone())
+        .collect();
+    assert_eq!(reading, [later]);
+    assert_eq!(
+        sinex_store::waiting_histories::all(&mut context.read_conn)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    context.close().await.unwrap();
 }
