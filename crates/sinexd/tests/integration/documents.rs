@@ -350,14 +350,6 @@ async fn captured_documents_are_searchable() {
     let fixtures = fixtures();
     let pdf = fixtures.iter().find(|f| f.name == "pages.pdf").unwrap();
     let markdown = fixtures.iter().find(|f| f.name == "notes.md").unwrap();
-    std::fs::write(documents.join(pdf.name), &pdf.bytes).unwrap();
-    std::fs::write(
-        documents.join("nested").join(markdown.name),
-        &markdown.bytes,
-    )
-    .unwrap();
-    // Structured data is kept as a captured document and never read as text.
-    std::fs::write(documents.join("table.csv"), b"heading\nhiddencsvvalue\n").unwrap();
     let tokens = root.join("tokens");
     std::fs::create_dir(&tokens).unwrap();
     std::fs::write(tokens.join("operator.token"), TOKEN).unwrap();
@@ -418,6 +410,32 @@ async fn captured_documents_are_searchable() {
         assert!(Instant::now() < deadline, "{}", process.log());
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+    // Documents written once the daemon follows the empty root are new
+    // activity; ones already there when it was found would wait for
+    // acceptance.
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    loop {
+        let bound: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM raw.bindings WHERE source = 'knowledge.documents')",
+        )
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+        if bound {
+            break;
+        }
+        process.running();
+        assert!(Instant::now() < deadline, "{}", process.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(documents.join(pdf.name), &pdf.bytes).unwrap();
+    std::fs::write(
+        documents.join("nested").join(markdown.name),
+        &markdown.bytes,
+    )
+    .unwrap();
+    // Structured data is kept as a captured document and never read as text.
+    std::fs::write(documents.join("table.csv"), b"heading\nhiddencsvvalue\n").unwrap();
     let expected = [
         (pdf, documents.join(pdf.name), 1, "amberpdfpageone"),
         (pdf, documents.join(pdf.name), 2, "cobaltpdfpagetwo"),
