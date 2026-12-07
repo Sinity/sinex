@@ -402,6 +402,9 @@ pub enum Reads {
     Nothing,
     /// The material the input cites (a screen still).
     Material,
+    /// The member of its material that the input's record starts: one file
+    /// of a directory capture (a captured document's bytes).
+    Member,
     /// The stored blob a payload field names (a library copy's `content`);
     /// none when the field is absent or the bytes were not stored.
     Blob(&'static str),
