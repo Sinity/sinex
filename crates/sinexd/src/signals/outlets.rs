@@ -99,7 +99,9 @@ pub(super) fn notice(delivery: &::signals::Delivery, showing: u32) -> Notice {
 }
 
 /// Run one value or action outlet. A failure before anything could have been
-/// sent is `not_sent`; a failure after it may have acted is `unknown`.
+/// sent, or the target's own refusal (a non-zero exit, a non-success status),
+/// is `not_sent`; a failure without the target's answer after it may have
+/// acted is `unknown`.
 pub(super) async fn effect(config: &Config, pending: &Pending) -> DeliveryOutcome {
     let deadline = Duration::from_millis(config.outlet_timeout_ms);
     match pending {
