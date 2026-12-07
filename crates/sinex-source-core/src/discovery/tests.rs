@@ -14,3 +14,23 @@ fn capture_accepts_daemon_sections_without_executing_them() {
         .is_err()
     );
 }
+
+#[devkit::test]
+fn empty_xdg_roots_fall_back_to_home() {
+    let environment = BTreeMap::from([
+        ("HOME".to_owned(), "/home/fixture".to_owned()),
+        ("XDG_DATA_HOME".to_owned(), String::new()),
+        ("XDG_CONFIG_HOME".to_owned(), String::new()),
+        ("XDG_RUNTIME_DIR".to_owned(), String::new()),
+    ]);
+    let context = DiscoveryContext::from_environment("fixture", "/spool".into(), environment);
+    assert_eq!(
+        context.data_home.as_deref(),
+        Some(std::path::Path::new("/home/fixture/.local/share"))
+    );
+    assert_eq!(
+        context.config_home.as_deref(),
+        Some(std::path::Path::new("/home/fixture/.config"))
+    );
+    assert_eq!(context.runtime_dir, None);
+}

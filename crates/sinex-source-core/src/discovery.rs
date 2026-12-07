@@ -182,19 +182,23 @@ impl DiscoveryContext {
         spool: PathBuf,
         environment: BTreeMap<String, String>,
     ) -> Self {
-        let home = environment.get("HOME").map(PathBuf::from);
-        let root = |variable, suffix| {
+        // A variable set to the empty string counts as unset, as the XDG base
+        // directory specification says.
+        let get = |variable: &str| {
             environment
                 .get(variable)
+                .filter(|value| !value.is_empty())
                 .map(PathBuf::from)
-                .or_else(|| home.as_ref().map(|h| h.join(suffix)))
         };
+        let home = get("HOME");
+        let root =
+            |variable, suffix| get(variable).or_else(|| home.as_ref().map(|h| h.join(suffix)));
         Self {
             host: host.into(),
             data_home: root("XDG_DATA_HOME", ".local/share"),
             config_home: root("XDG_CONFIG_HOME", ".config"),
             home,
-            runtime_dir: environment.get("XDG_RUNTIME_DIR").map(PathBuf::from),
+            runtime_dir: get("XDG_RUNTIME_DIR"),
             environment,
             spool,
             ..Self::default()
