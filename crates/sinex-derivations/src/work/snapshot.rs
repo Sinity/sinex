@@ -455,6 +455,8 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
     if snapshot.session.is_none() {
         reasons.insert("session_metadata_unavailable".into(), 1);
     }
+    let git_identity = session_fact(metadata, "git_identity", &mut reasons);
+    let terminal = session_fact(metadata, "terminal", &mut reasons);
     entries.sort_by(|left, right| {
         (left.at, left.kind, &left.id).cmp(&(right.at, right.kind, &right.id))
     });
@@ -516,14 +518,8 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
                     .and_then(|paths| paths.first())
                     .and_then(Value::as_str)
                     .map(str::to_owned),
-                git_identity: metadata
-                    .get("git_identity")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok()),
-                terminal: metadata
-                    .get("terminal")
-                    .cloned()
-                    .and_then(|value| serde_json::from_value(value).ok()),
+                git_identity: git_identity.clone(),
+                terminal: terminal.clone(),
             },
             WorkActs::NAME,
             [parent],
@@ -546,4 +542,20 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
         reasons,
     ));
     Computed::from_outputs(outputs, false)
+}
+
+/// A session fact the producer sent, or `None` when it sent none. A fact in
+/// a shape this reading cannot use is left off the acts and counted as
+/// `<field>_unreadable`, so the coverage is not Complete without it.
+fn session_fact<T: serde::de::DeserializeOwned>(
+    metadata: &Value,
+    field: &str,
+    reasons: &mut BTreeMap<String, u64>,
+) -> Option<T> {
+    let value = metadata.get(field).filter(|value| !value.is_null())?;
+    serde_json::from_value(value.clone())
+        .inspect_err(|_| {
+            reasons.insert(format!("{field}_unreadable"), 1);
+        })
+        .ok()
 }

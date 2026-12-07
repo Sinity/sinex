@@ -1098,3 +1098,31 @@ fn highest_reducer_decides_removal_older_stays_citable() {
     assert_eq!(cleared.outputs[0].payload["eligible_entries"], 0);
     assert_eq!(cleared.outputs[0].payload["state"], "complete");
 }
+
+/// Session metadata a producer sent in a shape Sinex cannot read leaves the
+/// act without it and says so in the coverage, never Complete.
+#[devkit::test]
+fn unreadable_git_identity_and_terminal_make_coverage_partial() {
+    let mut snapshot = prompt("a", 1);
+    snapshot.payload["git_identity"] = json!("synthetic-unreadable");
+    snapshot.payload["terminal"] = json!(7);
+    let env = Env::at(
+        at(10),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let outputs =
+        crate::AnyKeyed::compute(&WorkActs, &json!({"session":"a"}), &[snapshot], &env).outputs;
+    let act = outputs
+        .iter()
+        .find_map(|event| event.payload_as::<WorkAct>())
+        .expect("one act");
+    assert!(act.git_identity.is_none() && act.terminal.is_none());
+    let coverage = outputs
+        .iter()
+        .find_map(|event| event.payload_as::<WorkCoverage>())
+        .expect("coverage");
+    assert_eq!(coverage.state, WorkCoverageState::Partial);
+    assert_eq!(coverage.reasons["git_identity_unreadable"], 1);
+    assert_eq!(coverage.reasons["terminal_unreadable"], 1);
+}
