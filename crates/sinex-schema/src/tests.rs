@@ -303,8 +303,6 @@ async fn source_exclusions_step_keeps_version_41_rows(db: devkit::pg::TestDataba
     sources_before_exclusions(&mut conn).await;
     for statement in [
         "INSERT INTO registry.sources (name, shapes, version, event_types, purpose, expectation) VALUES ('example.export', ARRAY['export-archive'], 1, ARRAY['example.record'], 'stored source description', 'export')",
-        "DROP TABLE raw.waiting_histories",
-        "ALTER TABLE raw.bindings DROP COLUMN found_at",
         "DELETE FROM sinex_schema.applied",
         "INSERT INTO sinex_schema.applied (version) VALUES (41)",
     ] {
