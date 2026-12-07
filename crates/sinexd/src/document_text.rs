@@ -199,7 +199,7 @@ impl DocumentText {
                 Err(Error::internal("the stored document's bytes were not read"))
             };
         };
-        let Some(format) = extract::format(&document.media_type, &document.path, bytes) else {
+        let Some(format) = extract::format(&document.media_type, &document.path, bytes)? else {
             return Ok(Vec::new());
         };
         let (reader, parts): (String, Vec<(u64, Option<String>, String)>) = match format {

@@ -20,28 +20,37 @@ fn zip_of(members: &[(&str, &str)]) -> Vec<u8> {
 #[devkit::test]
 fn formats_come_from_the_bytes_and_text_from_the_extension() {
     assert_eq!(
-        format("application/pdf", "/a/b.bin", b"%PDF-1.7"),
+        format("application/pdf", "/a/b.bin", b"%PDF-1.7").unwrap(),
         Some(Format::Pdf)
     );
     assert_eq!(
-        format("text/plain", "/a/page.HTML", b"<p>x"),
+        format("text/plain", "/a/page.HTML", b"<p>x").unwrap(),
         Some(Format::Html)
     );
     assert_eq!(
-        format("text/plain", "/a/notes.md", b"# x"),
+        format("text/plain", "/a/notes.md", b"# x").unwrap(),
         Some(Format::Markdown)
     );
-    assert_eq!(format("text/plain", "/a/readme", b"x"), Some(Format::Text));
-    assert_eq!(format("image/png", "/a/b.png", b"\x89PNG"), None);
+    assert_eq!(
+        format("text/plain", "/a/readme", b"x").unwrap(),
+        Some(Format::Text)
+    );
+    assert_eq!(format("image/png", "/a/b.png", b"\x89PNG").unwrap(), None);
     let docx = zip_of(&[("word/document.xml", "<w:p/>")]);
-    assert_eq!(format("application/zip", "/a/b", &docx), Some(Format::Docx));
+    assert_eq!(
+        format("application/zip", "/a/b", &docx).unwrap(),
+        Some(Format::Docx)
+    );
     let odt = zip_of(&[
         ("mimetype", "application/vnd.oasis.opendocument.text"),
         ("content.xml", "<text:p/>"),
     ]);
-    assert_eq!(format("application/zip", "/a/b", &odt), Some(Format::Odt));
+    assert_eq!(
+        format("application/zip", "/a/b", &odt).unwrap(),
+        Some(Format::Odt)
+    );
     let other = zip_of(&[("x.txt", "x")]);
-    assert_eq!(format("application/zip", "/a/b.zip", &other), None);
+    assert_eq!(format("application/zip", "/a/b.zip", &other).unwrap(), None);
 }
 
 #[devkit::test]
@@ -343,7 +352,7 @@ fn structured_formats_are_excluded_before_fetch_even_when_previously_plain_text(
         "/library/a.TSV",
     ] {
         assert!(!super::extract::reads_bytes("text/plain", path));
-        assert_eq!(format("text/plain", path, b"{}\n"), None);
+        assert_eq!(format("text/plain", path, b"{}\n").unwrap(), None);
     }
     for media in [
         "application/json",
@@ -499,4 +508,68 @@ fn a_captured_document_is_read_from_its_member() {
             parents: vec![event.id]
         }
     );
+}
+
+/// A ZIP that names an ODT's members but whose `mimetype` member cannot be
+/// read is a failed read of a document, not an archive that is no document.
+#[devkit::test]
+fn a_document_archive_with_an_unreadable_mimetype_member_is_refused() {
+    let mut bytes = Vec::new();
+    {
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut bytes));
+        let stored = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("mimetype", stored).unwrap();
+        zip.write_all(b"application/vnd.oasis.opendocument.text")
+            .unwrap();
+        zip.start_file("content.xml", stored).unwrap();
+        zip.write_all(b"<text:p>x</text:p>").unwrap();
+        zip.finish().unwrap();
+    }
+    // Change one stored byte so the member fails its checksum.
+    let at = bytes
+        .windows(12)
+        .position(|w| w == b"opendocument")
+        .unwrap();
+    bytes[at] = b'O';
+    let captured = DocumentCaptured {
+        host: "h".into(),
+        root: "/documents".into(),
+        path: "notes/plan.zip".into(),
+        native_path_bytes: None,
+        size: Some(bytes.len() as u64),
+        modified_at: Some(sinex_model::Timestamp::from_unix_secs(1_800_000_000).unwrap()),
+        media_type: Some("application/zip".into()),
+        content: Some("blake3:00".into()),
+        removed_at: None,
+        located: false,
+    };
+    let event = Event::build(
+        &captured,
+        "knowledge.documents",
+        Origin::Record {
+            location: sinex_model::RecordLocation {
+                material: sinex_model::MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(0),
+        [0; 32],
+        sinex_model::Class::Guarded,
+    )
+    .unwrap();
+    let env = Env::at(
+        sinex_model::Timestamp::now(),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let read = DocumentText { pdf_reader: None }.derive(
+        Input {
+            event: &event,
+            bytes: Some(&bytes),
+        },
+        &env,
+    );
+    assert!(read.is_err(), "{read:?}");
 }

@@ -55,45 +55,54 @@ pub(super) fn reads_bytes(media_type: &str, path: &str) -> bool {
 
 /// The document format of a copy, or `None` when it is not a document. The
 /// bytes decide ZIP membership; text extensions distinguish document markup
-/// from structured data.
-pub(super) fn format(media_type: &str, path: &str, bytes: &[u8]) -> Option<Format> {
-    match sinex_sources::sources::library::media_type_for_path(media_type, path) {
-        "application/pdf" => Some(Format::Pdf),
-        "text/html" | "application/xhtml+xml" => Some(Format::Html),
-        "text/markdown" => Some(Format::Markdown),
-        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
-            Some(Format::Docx)
-        }
-        "application/vnd.oasis.opendocument.text" => Some(Format::Odt),
-        "application/zip" => {
-            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).ok()?;
-            if archive.by_name("word/document.xml").is_ok() {
+/// from structured data. An archive that names a document's members but
+/// whose `mimetype` member cannot be read is an error, not a non-document.
+pub(super) fn format(media_type: &str, path: &str, bytes: &[u8]) -> Result<Option<Format>> {
+    Ok(
+        match sinex_sources::sources::library::media_type_for_path(media_type, path) {
+            "application/pdf" => Some(Format::Pdf),
+            "text/html" | "application/xhtml+xml" => Some(Format::Html),
+            "text/markdown" => Some(Format::Markdown),
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => {
                 Some(Format::Docx)
-            } else if archive.by_name("content.xml").is_ok()
-                && archive
-                    .by_name("mimetype")
-                    .ok()
-                    .map(|m| {
-                        // Only a member as long as the expected value can
-                        // match, so no more of it is read.
-                        let mut s = String::new();
-                        let _ = m.take(ODT_MIMETYPE.len() as u64 + 2).read_to_string(&mut s);
-                        s
-                    })
-                    .is_some_and(|m| m.trim() == ODT_MIMETYPE)
-            {
-                Some(Format::Odt)
-            } else {
-                None
             }
-        }
-        "text/plain" => Some(match extension(path).as_str() {
-            "html" | "htm" | "xhtml" => Format::Html,
-            "md" | "markdown" => Format::Markdown,
-            _ => Format::Text,
-        }),
-        _ => None,
-    }
+            "application/vnd.oasis.opendocument.text" => Some(Format::Odt),
+            "application/zip" => {
+                let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
+                    return Ok(None);
+                };
+                if archive.by_name("word/document.xml").is_ok() {
+                    Some(Format::Docx)
+                } else if archive.by_name("content.xml").is_ok() {
+                    match archive.by_name("mimetype") {
+                        Ok(member) => {
+                            // Only a member as long as the expected value can
+                            // match, so no more of it is read.
+                            let mut value = Vec::new();
+                            member
+                                .take(ODT_MIMETYPE.len() as u64 + 2)
+                                .read_to_end(&mut value)
+                                .map_err(|e| {
+                                    Error::bad_value(format!(
+                                        "the document's mimetype member cannot be read: {e}"
+                                    ))
+                                })?;
+                            (value.trim_ascii() == ODT_MIMETYPE.as_bytes()).then_some(Format::Odt)
+                        }
+                        Err(_) => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            "text/plain" => Some(match extension(path).as_str() {
+                "html" | "htm" | "xhtml" => Format::Html,
+                "md" | "markdown" => Format::Markdown,
+                _ => Format::Text,
+            }),
+            _ => None,
+        },
+    )
 }
 
 /// The title and text of a document in a format read here.
