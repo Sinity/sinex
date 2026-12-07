@@ -603,7 +603,8 @@
     {
       "history": "recompute",
       "inputs": [
-        "library.copy"
+        "library.copy",
+        "document.captured"
       ],
       "kind": "per-event",
       "name": "document.text",

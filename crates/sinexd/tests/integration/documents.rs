@@ -334,3 +334,139 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     );
     process.stop().await;
 }
+
+/// A file under a declared documents root is captured into a directory
+/// material by the documents source, and its text is found by search with
+/// the captured document as its parent.
+#[devkit::test]
+async fn captured_documents_are_searchable() {
+    let db = devkit::pg::test_database().expect("run through xtask test");
+    let nats = devkit::nats::test_nats().expect("run through xtask test");
+    let dir = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(dir.path()).unwrap();
+    let store = root.join("store");
+    let documents = root.join("documents");
+    std::fs::create_dir_all(documents.join("nested")).unwrap();
+    let fixtures = fixtures();
+    let pdf = fixtures.iter().find(|f| f.name == "pages.pdf").unwrap();
+    let markdown = fixtures.iter().find(|f| f.name == "notes.md").unwrap();
+    std::fs::write(documents.join(pdf.name), &pdf.bytes).unwrap();
+    std::fs::write(
+        documents.join("nested").join(markdown.name),
+        &markdown.bytes,
+    )
+    .unwrap();
+    // Structured data is kept as a captured document and never read as text.
+    std::fs::write(documents.join("table.csv"), b"heading\nhiddencsvvalue\n").unwrap();
+    let tokens = root.join("tokens");
+    std::fs::create_dir(&tokens).unwrap();
+    std::fs::write(tokens.join("operator.token"), TOKEN).unwrap();
+    let spool = root.join("spool");
+    std::fs::create_dir(&spool).unwrap();
+    let excluded: serde_json::Map<String, Value> = sinex_sources::sources::specs()
+        .iter()
+        .filter(|spec| spec.name != "knowledge.documents")
+        .map(|spec| {
+            (
+                spec.name.to_owned(),
+                json!({"reason": "fixture reads one documents root"}),
+            )
+        })
+        .collect();
+    let sources = root.join("sources.json");
+    std::fs::write(
+        &sources,
+        serde_json::to_vec(&json!({
+            "exclude": excluded,
+            "derivations": daemon::derivations(),
+            "discovery": {"inputRoots": {"documents": [documents]}, "spool": spool},
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let socket = root.join("api.sock");
+    let mut process = daemon::Process::start(
+        daemon::run(
+            Path::new(env!("CARGO_BIN_EXE_sinexd")),
+            &db.url(None),
+            &store,
+            &[
+                "run",
+                "--nats",
+                nats.url(),
+                "--subject-root",
+                nats.prefix(),
+                "--host",
+                "documents",
+                "--zone",
+                "UTC",
+                "--day-start",
+                "04:00",
+            ],
+        )
+        .arg("--tokens")
+        .arg(&tokens)
+        .arg("--sources")
+        .arg(&sources)
+        .arg("--socket")
+        .arg(&socket),
+        root.join("daemon.log"),
+    );
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while UnixStream::connect(&socket).is_err() {
+        process.running();
+        assert!(Instant::now() < deadline, "{}", process.log());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let expected = [
+        (pdf, documents.join(pdf.name), 1, "amberpdfpageone"),
+        (pdf, documents.join(pdf.name), 2, "cobaltpdfpagetwo"),
+        (
+            markdown,
+            documents.join("nested").join(markdown.name),
+            0,
+            "bronzenotes",
+        ),
+    ];
+    for (fixture, path, part, word) in expected {
+        let rows = wait_rows(&socket, word, 1).await;
+        let payload = &rows[0]["payload"];
+        assert_eq!(payload["format"], fixture.format);
+        assert_eq!(payload["part"], part);
+        assert_eq!(payload["path"], path.to_str().unwrap());
+        let content = format!("blake3:{}", blake3::hash(&fixture.bytes));
+        assert_eq!(payload["content"], content);
+        // Plain word search, the same call a person or agent makes.
+        let found = call(&socket, json!({"method":"search","words":word}));
+        assert!(
+            found["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["id"] == rows[0]["id"]),
+            "{word}: {found}"
+        );
+        let trace = call(
+            &socket,
+            json!({"method":"trace","reference":format!("sinex:ev/{}",rows[0]["id"].as_str().unwrap()),"page-size":100}),
+        );
+        let lineage = trace["rows"].as_array().unwrap();
+        let captured = lineage
+            .iter()
+            .find(|event| event["event_type"] == "document.captured")
+            .unwrap_or_else(|| panic!("{word}: {trace}"));
+        assert_eq!(captured["payload"]["content"], content);
+        let child = lineage
+            .iter()
+            .find(|event| event["id"] == rows[0]["id"])
+            .unwrap();
+        assert_eq!(child["parents"], json!([captured["id"].clone()]));
+    }
+    assert!(
+        call(&socket, json!({"method":"search","words":"hiddencsvvalue"}))["rows"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    process.stop().await;
+}

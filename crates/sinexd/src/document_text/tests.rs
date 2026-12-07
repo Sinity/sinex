@@ -413,3 +413,90 @@ fn pdf_text_drops_nul_without_changing_page_boundaries() {
     .unwrap();
     assert_eq!(pages, ["AB", "CD"]);
 }
+
+#[devkit::test]
+fn a_captured_document_is_read_from_its_member() {
+    let captured = DocumentCaptured {
+        host: "h".into(),
+        root: "/documents".into(),
+        path: "notes/plan.md".into(),
+        native_path_bytes: None,
+        size: Some(16),
+        modified_at: Some(sinex_model::Timestamp::from_unix_secs(1_800_000_000).unwrap()),
+        media_type: Some("text/plain".into()),
+        content: Some("blake3:00".into()),
+        removed_at: None,
+        located: false,
+    };
+    let build = |captured: &DocumentCaptured| {
+        Event::build(
+            captured,
+            "knowledge.documents",
+            Origin::Record {
+                location: sinex_model::RecordLocation {
+                    material: sinex_model::MaterialId::new(),
+                    record_offset: 512,
+                },
+                output_index: 0,
+            },
+            ReadingOrder(0),
+            [0; 32],
+            sinex_model::Class::Guarded,
+        )
+        .unwrap()
+    };
+    let d = DocumentText { pdf_reader: None };
+    let event = build(&captured);
+    assert_eq!(d.reads_for(&event), Reads::Member);
+    for unread in [
+        DocumentCaptured {
+            located: true,
+            ..captured.clone()
+        },
+        DocumentCaptured {
+            removed_at: captured.modified_at,
+            content: None,
+            ..captured.clone()
+        },
+        // File facts without contents, as the library records metadata-only roots.
+        DocumentCaptured {
+            content: None,
+            media_type: None,
+            ..captured.clone()
+        },
+        DocumentCaptured {
+            path: "tables/data.csv".into(),
+            ..captured.clone()
+        },
+    ] {
+        assert_eq!(d.reads_for(&build(&unread)), Reads::Nothing, "{unread:?}");
+    }
+    let env = Env::at(
+        sinex_model::Timestamp::now(),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let out = d
+        .derive(
+            Input {
+                event: &event,
+                bytes: Some(b"# Plan\n\nSteps.\n"),
+            },
+            &env,
+        )
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    let text: DocumentTextPayload = out[0].payload_as().unwrap();
+    assert_eq!(text.path, "/documents/notes/plan.md");
+    assert_eq!(text.format, "markdown");
+    assert_eq!(text.content, "blake3:00");
+    assert_eq!(text.text, "# Plan\n\nSteps.");
+    assert!(text.record.contains("document.captured"));
+    assert_eq!(out[0].class, sinex_model::Class::Guarded);
+    assert_eq!(
+        out[0].origin,
+        Origin::Derived {
+            parents: vec![event.id]
+        }
+    );
+}
