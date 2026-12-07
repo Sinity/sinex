@@ -6,18 +6,7 @@ use clap::Subcommand;
 use std::path::PathBuf;
 
 pub(crate) fn emit(text: &str) {
-    use std::io::Write;
-    let mut stdout = std::io::stdout().lock();
-    if let Err(error) = stdout
-        .write_all(text.as_bytes())
-        .and_then(|()| stdout.flush())
-    {
-        if error.kind() == std::io::ErrorKind::BrokenPipe {
-            std::process::exit(141);
-        }
-        eprintln!("sinexd: stdout: {error}");
-        std::process::exit(i32::from(command_surface::FailureKind::Io.exit_code()));
-    }
+    sinex_commands::emit("sinexd", text);
 }
 
 #[derive(Subcommand)]

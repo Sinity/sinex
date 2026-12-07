@@ -762,23 +762,10 @@ fn normalize_output_literal(
     }
     if info.field.kind == query_language::catalog::FieldKind::Duration
         && let Value::Text(text) = value
+        && !query_language::number::is_decimal(text)
     {
-        if !query_language::number::is_decimal(text) {
-            let (negative, magnitude) = text
-                .strip_prefix('-')
-                .map_or((false, text.as_str()), |text| (true, text));
-            let duration = query_language::time::duration(magnitude)
-                .ok_or_else(|| QueryError::new("expected a duration or seconds"))?;
-            let nanos = duration.as_nanos();
-            let sign = if negative && nanos != 0 { "-" } else { "" };
-            let fraction = format!("{:09}", nanos % 1_000_000_000);
-            let fraction = fraction.trim_end_matches('0');
-            *text = if fraction.is_empty() {
-                format!("{sign}{}", nanos / 1_000_000_000)
-            } else {
-                format!("{sign}{}.{fraction}", nanos / 1_000_000_000)
-            };
-        }
+        *text = crate::time::duration_decimal(text)
+            .ok_or_else(|| QueryError::new("expected a duration or seconds"))?;
     }
     Ok(())
 }

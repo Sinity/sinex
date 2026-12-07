@@ -11,6 +11,24 @@ use sinex_protocol::rows::{Rows, RowsReply};
 use std::sync::{Arc, LazyLock};
 pub use steps::{required_access, steps};
 
+/// Writes `text` to stdout as a Unix filter for the command-line program
+/// `program`: a closed reader ends the process quietly with status 141, and
+/// any other write failure ends it with the I/O failure's exit code.
+pub fn emit(program: &str, text: &str) {
+    use std::io::Write;
+    let mut stdout = std::io::stdout().lock();
+    if let Err(error) = stdout
+        .write_all(text.as_bytes())
+        .and_then(|()| stdout.flush())
+    {
+        if error.kind() == std::io::ErrorKind::BrokenPipe {
+            std::process::exit(141);
+        }
+        eprintln!("{program}: stdout: {error}");
+        std::process::exit(i32::from(FailureKind::Io.exit_code()));
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {}

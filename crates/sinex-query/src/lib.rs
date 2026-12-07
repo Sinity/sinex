@@ -102,15 +102,9 @@ impl QueryError {
     /// suggestion, candidates and hint, placed in `text` with a caret.
     pub fn failure(self, text: &str) -> command_surface::Failure {
         use command_surface::{Failure, FailureKind, InputSpan, Suggestion};
-        use query_language::ErrorKind as Language;
         let kind = match self.kind {
             QueryErrorKind::NotBuilt => FailureKind::NotBuilt,
-            QueryErrorKind::Language(Language::InvalidQuery) => FailureKind::InvalidQuery,
-            QueryErrorKind::Language(Language::UnknownField) => FailureKind::UnknownField,
-            QueryErrorKind::Language(Language::BadValue) => FailureKind::BadValue,
-            QueryErrorKind::Language(Language::NotAQuery) => FailureKind::NotAQuery,
-            QueryErrorKind::Language(Language::Ambiguous) => FailureKind::Ambiguous,
-            QueryErrorKind::Language(Language::StaleCursor) => FailureKind::StaleCursor,
+            QueryErrorKind::Language(kind) => FailureKind::from(kind),
         };
         let help = self.help.map(|help| *help).unwrap_or_default();
         let mut failure = Failure::new(kind, self.message).with_candidates(help.candidates);
