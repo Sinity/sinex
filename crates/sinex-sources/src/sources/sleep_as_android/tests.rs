@@ -98,3 +98,14 @@ fn a_noise_row_belongs_to_the_session_before_it() {
         "only one per session"
     );
 }
+
+#[devkit::test]
+fn a_local_time_with_parts_beyond_a_byte_is_refused() {
+    assert!(naive("261. 1. 2024 10:00").is_err());
+    assert!(naive("5. 257. 2024 10:00").is_err());
+    assert!(naive("5. 1. 2024 10:00:x").is_err());
+    assert_eq!(
+        naive("5. 1. 2024 10:00").unwrap().unix_ns(),
+        1_704_448_800_000_000_000
+    );
+}

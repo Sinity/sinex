@@ -198,9 +198,13 @@ fn naive(raw: &str) -> Result<Timestamp, RecordError> {
     let (Some(Ok(h)), Some(Ok(m))) = (c.next(), c.next()) else {
         return Err(RecordError::new(bad()));
     };
-    let s = c.next().and_then(Result::ok).unwrap_or(0);
-    let month = time::Month::try_from(month as u8).record_with(bad)?;
-    let date = time::Date::from_calendar_date(year, month, day as u8).record_with(bad)?;
+    let s = c.next().transpose().record_with(bad)?.unwrap_or(0);
+    let month = u8::try_from(month)
+        .ok()
+        .and_then(|m| time::Month::try_from(m).ok())
+        .record_with(bad)?;
+    let day = u8::try_from(day).record_with(bad)?;
+    let date = time::Date::from_calendar_date(year, month, day).record_with(bad)?;
     let time = time::Time::from_hms(h, m, s).record_with(bad)?;
     Ok(Timestamp(
         time::PrimitiveDateTime::new(date, time).assume_utc(),

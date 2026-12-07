@@ -25,3 +25,13 @@ fn unix_time_keeps_nanoseconds_from_text() {
         assert!(read(refused.clone()).is_err(), "{refused}");
     }
 }
+
+#[devkit::test]
+fn a_day_or_month_beyond_a_byte_is_refused() {
+    assert!(day("2024-01-261").is_err());
+    assert!(day("2024-257-05").is_err());
+    assert_eq!(
+        day("2024/01/05").unwrap().unwrap().unix_ns(),
+        1_704_412_800_000_000_000
+    );
+}

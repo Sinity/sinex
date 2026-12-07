@@ -65,9 +65,12 @@ pub(crate) fn day(raw: &str) -> Result<Option<Timestamp>, RecordError> {
     else {
         return Err(RecordError::new(format!("invalid date {raw:?}")));
     };
-    let month =
-        time::Month::try_from(m as u8).record_with(|| format!("invalid month in {raw:?}"))?;
-    time::Date::from_calendar_date(i32::from(y), month, d as u8)
+    let month = u8::try_from(m)
+        .ok()
+        .and_then(|m| time::Month::try_from(m).ok())
+        .record_with(|| format!("invalid month in {raw:?}"))?;
+    let d = u8::try_from(d).record_with(|| format!("invalid date {raw:?}"))?;
+    time::Date::from_calendar_date(i32::from(y), month, d)
         .map(|date| Some(Timestamp(date.midnight().assume_utc())))
         .record_with(|| format!("invalid date {raw:?}"))
 }
