@@ -522,85 +522,70 @@ fn status_still_discovers_local_and_archived_inputs() {
 }
 
 #[devkit::test]
-fn producer_status_preserves_every_discovery_field() {
-    fn prior_status(context: &DiscoveryContext) -> Vec<DiscoveredInput> {
-        let mut inputs = discover(context).unwrap();
-        for input in &mut inputs {
-            if input.capture
-                && sources::format(&input.format)
-                    .unwrap()
-                    .discovery
-                    .captured_by
-                    == CapturedBy::Session
-                && input.availability != Availability::Excluded
-            {
-                input.availability = Availability::ProducerReported;
-                input.reason = Some(
-                    "session capture status is reported by the producer; no status frame received"
-                        .into(),
-                );
-                input.bindings.clear();
-            }
-        }
-        inputs
-    }
-    let root = tempfile::tempdir().unwrap();
-    let mut contexts = vec![context(root.path()), synthetic_home(root.path())];
-    let configured = contexts.last_mut().unwrap();
-    configured.sources.insert(
-        (sources::media_capture::FORMAT.specs)()[0].name.into(),
-        SourceConfig {
-            class: Some(Class::Guarded),
-            zone: Some("Europe/Warsaw".into()),
-            options: serde_json::json!({"every": "5"}),
-        },
-    );
-    let mut excluded = configured.clone();
-    excluded.exclude.insert(
-        (sources::file_watch::FORMAT.specs)()[0].name.into(),
-        Some(Exclusion {
-            reason: "synthetic exclusion".into(),
-        }),
-    );
-    contexts.push(excluded);
-    let mut mixed = contexts[1].clone();
-    let archive = root.path().join("mixed-spool");
-    std::fs::create_dir(&archive).unwrap();
-    mixed.inputs.insert("file-watch".into(), vec![archive]);
-    contexts.push(mixed);
-    for context in contexts {
-        assert_eq!(
-            serde_json::to_value(status(&context).unwrap()).unwrap(),
-            serde_json::to_value(prior_status(&context)).unwrap()
-        );
-    }
-}
-
-#[devkit::test]
-fn daemon_status_leaves_session_captures_to_producer() {
+fn daemon_status_leaves_every_capture_stream_to_its_producer() {
     let root = tempfile::tempdir().unwrap();
     let context = context(root.path());
     let inputs = status(&context).unwrap();
     let captures: Vec<_> = inputs.iter().filter(|input| input.capture).collect();
-    assert!(!captures.is_empty());
+    let mut seen = BTreeSet::new();
     for input in captures {
-        if sources::format(&input.format)
+        let captured_by = sources::format(&input.format)
             .unwrap()
             .discovery
-            .captured_by
-            == CapturedBy::Session
-        {
-            assert_eq!(input.availability, Availability::ProducerReported);
-            assert!(input.bindings.is_empty());
-            assert!(
-                input
-                    .reason
-                    .as_deref()
-                    .unwrap()
-                    .contains("no status frame received")
-            );
-        }
+            .captured_by;
+        seen.insert(format!("{captured_by:?}"));
+        assert_eq!(
+            input.availability,
+            Availability::ProducerReported,
+            "{input:?}"
+        );
+        assert!(input.bindings.is_empty());
+        let producer = match captured_by {
+            CapturedBy::System => "capture unit",
+            CapturedBy::Session => "session producer",
+        };
+        assert_eq!(
+            input.reason.as_deref(),
+            Some(
+                format!("capture status is reported by the {producer}; no status frame received")
+                    .as_str()
+            )
+        );
     }
+    assert_eq!(
+        seen,
+        BTreeSet::from(["Session".to_owned(), "System".to_owned()])
+    );
+}
+
+#[devkit::test]
+fn a_journal_written_by_its_capture_unit_is_read_without_journalctl_on_the_daemon_path() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    context
+        .environment
+        .insert("PATH".into(), bin.display().to_string());
+    let spool = context.spool.join("journald");
+    std::fs::create_dir_all(&spool).unwrap();
+    let journal: Vec<_> = status(&context)
+        .unwrap()
+        .into_iter()
+        .filter(|input| input.source == "machine.journald")
+        .collect();
+    assert!(
+        journal
+            .iter()
+            .all(|input| !matches!(input.availability, Availability::Unavailable(_))),
+        "{journal:?}"
+    );
+    let read = journal
+        .iter()
+        .find(|input| !input.capture && input.input.as_ref() == Some(&spool))
+        .unwrap();
+    assert_eq!(read.availability, Availability::Capturing);
+    assert_eq!(read.bindings.len(), 1);
 }
 
 /// A home tree holding the inputs of several sources, as a host

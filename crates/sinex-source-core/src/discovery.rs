@@ -153,7 +153,8 @@ pub enum Availability {
     Excluded,
     /// Records are written by request; there is no input to find.
     OnDemand,
-    /// Captured by a session producer, which alone knows its state.
+    /// Captured by an outside producer (a session producer or a capture unit),
+    /// which alone knows its state.
     ProducerReported,
 }
 

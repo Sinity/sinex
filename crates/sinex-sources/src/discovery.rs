@@ -94,7 +94,10 @@ pub fn discover(context: &DiscoveryContext) -> Result<Vec<DiscoveredInput>, Stri
         .collect())
 }
 
-/// Session capabilities are known by the producer, not the daemon's account.
+/// The daemon's view of inputs. The daemon runs no capture: a session producer
+/// or a capture unit runs each capture stream in its own environment, so the
+/// programs and capabilities a stream needs are the producer's to report, not
+/// facts about the daemon's account.
 pub fn status(context: &DiscoveryContext) -> Result<Vec<DiscoveredInput>, String> {
     validate(context)?;
     Ok(sources::formats()
@@ -108,7 +111,6 @@ fn status_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<Discov
     // Explicit archives and local locations still need their real discovery.
     // A producer-only stream has no local availability for this account to read.
     let producer_only = format.capture.is_some()
-        && format.discovery.captured_by == CapturedBy::Session
         && !format.discovery.streams.is_empty()
         && specs.len() == 1
         && !format.on_demand(specs[0])
@@ -132,16 +134,16 @@ fn status_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<Discov
             input.availability = Availability::Excluded;
             input.reason = Some(exclusion.reason.clone());
             input.bindings.clear();
-        } else if input.capture
-            && sources::format(&input.format)
-                .is_some_and(|format| format.discovery.captured_by == CapturedBy::Session)
-            && input.availability != Availability::Excluded
-        {
+        } else if input.capture && input.availability != Availability::Excluded {
+            let producer =
+                match sources::format(&input.format).map(|format| format.discovery.captured_by) {
+                    Some(CapturedBy::System) => "capture unit",
+                    _ => "session producer",
+                };
             input.availability = Availability::ProducerReported;
-            input.reason = Some(
-                "session capture status is reported by the producer; no status frame received"
-                    .into(),
-            );
+            input.reason = Some(format!(
+                "capture status is reported by the {producer}; no status frame received"
+            ));
             input.bindings.clear();
         }
     }
