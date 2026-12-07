@@ -154,8 +154,9 @@ before taking its bytes. The plan identifies the inputs, which bytes Sinex
 would hold, the read and space cost, and which originals stay in place. Until
 the operator accepts it, the discovered backlog remains visible and unread.
 An already accepted input resumes from its committed position. The current
-build has paths that read existing history on discovery. The acceptance
-boundary is target behaviour.
+build holds a newly found input's existing bytes as a [waiting
+history](sources.md#capture-by-default) and lists it in status; the plan and
+accepting it are target behaviour.
 
 A retained material stays in Sinex when its original path moves or disappears.
 Deleting an ordinary path changes the observations about that path. The

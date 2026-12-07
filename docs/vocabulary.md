@@ -33,6 +33,7 @@ state, signal rule, delivery, outcome, route, attention, inhibition, lane and se
 - **unimplemented census**: the catalog sources with no parser yet whose provider's data exists on this host, listed by the discovery dry run.
 - **source health**: whether a source is observing as its declaration expects; shown in status.
 - **expectation** (`expect`): when a source should have something: continuous with a `silent_after`, a cadence, an export, or on demand ([sources](sources.md#one-declaration-per-source)).
+- **waiting history**: the bytes a newly found input already held, recorded with its binding and neither copied nor read until accepted; the binding follows later records from the end of them when its shape allows ([capture by default](sources.md#capture-by-default)).
 - **input state**: the one computed state of an input: capturing, backlogged, quiet, stalled, held, unavailable (with cause), excluded (with reason), finished ([input states](sources.md#input-states)).
 - **stall**: a continuous source silent past its `silent_after`, or a reader failing on every attempt while its process lives; one interrupting notice per stall.
 - **coverage**: for a source, input and interval: complete, gap (with reason), unknown, outside span, not yet, excluded, unavailable (with cause), or held ([completeness](sources.md#completeness)).

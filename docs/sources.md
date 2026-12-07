@@ -26,7 +26,34 @@ automatic following of new activity at their eligible inputs. Earlier data
 found with a new input waits for the operator to accept its acquisition plan.
 An existing binding resumes its already accepted scope from its cursor
 after a gap. See [adopting existing files](operations.md#adopting-existing-files)
-for the target and the current implementation gap.
+for the plan and its acceptance.
+
+**Waiting histories.** A binding with no committed position is decided when
+discovery first proposes it. Its input is new activity, and is read whole, when
+it holds no bytes yet or when its file or directory was created after Sinex
+began following the source on this host (the earliest recorded binding of that
+source there). Any other input's existing bytes are a waiting history: the
+binding is recorded with the bytes the input held, and nothing of them is
+copied or read until they are accepted.
+
+- An append-only file follows from the end of the last record its existing
+  bytes decide; a trailing record its framing cannot yet decide is read when it
+  completes. The cursor records that boundary and that history waits. While it
+  waits, a rewrite of the file moves the boundary to the new revision's end
+  instead of reading the file again.
+- A spool of a live stream follows from the end of its newest segment. Earlier
+  segments stay in the spool rather than being removed once passed.
+- Every other shape (SQLite rows, directory captures, export archives, media,
+  API cursors, and readers a source implements itself, such as mail) has no
+  reliable cut between existing and new records yet: the binding reads nothing
+  until its history is accepted, and its waiting history records that reason.
+  For a provider-backed input the bytes measured are those of its local
+  configuration file.
+
+The waiting history survives later plan passes and restarts. Status lists
+waiting histories, largest first, with their existing bytes, whether the binding
+follows new records, and the reason when it does not. Accepting a waiting
+history is target behaviour.
 
 **Discovery** finds applicable inputs at canonical locations: the host layout registry, XDG locations, each tool's own configuration and the configured accounts. A location names a root (home, XDG data or configuration, the runtime directory, an application's environment variable, a named root the host declares, the spool) and a path relative to it; where a source reads is never a per-source setting. It runs at start and during operation, so a new browser profile, mail folder, device, journal namespace or repository is captured when it appears, without a restart, and a passive notice names the new input. Existing roots expand by their provider's own rules (browser profiles, ledger includes, note attachments, archive members, git worktrees, device channels). There is no recursive search of the whole host; inputs are found where their programs put them.
 
