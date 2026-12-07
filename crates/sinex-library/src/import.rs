@@ -142,16 +142,21 @@ pub enum Format {
     TagLines,
 }
 
-/// Read a sidecar file; `None` when it is absent or not of its format.
-pub fn read(path: &std::path::Path, format: Format) -> Option<Sidecar> {
-    let bytes = std::fs::read(path).ok()?;
-    match format {
-        Format::GalleryDl => {
-            let v: Value = serde_json::from_slice(&bytes).ok()?;
-            v.is_object().then(|| gallery_dl(&v))
-        }
-        Format::TagLines => Some(tag_lines(std::str::from_utf8(&bytes).ok()?)),
-    }
+/// Read a sidecar file; `None` when it is absent or not of its format, an
+/// error when it exists and cannot be read.
+pub fn read(path: &std::path::Path, format: Format) -> std::io::Result<Option<Sidecar>> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(match format {
+        Format::GalleryDl => serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(Value::is_object)
+            .map(|v| gallery_dl(&v)),
+        Format::TagLines => std::str::from_utf8(&bytes).ok().map(tag_lines),
+    })
 }
 
 #[cfg(test)]

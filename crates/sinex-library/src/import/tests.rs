@@ -57,3 +57,20 @@ fn sidecar_names() {
         .collect();
     assert_eq!(names, ["/r/a.jpg.json", "/r/a.json", "/r/a.jpg.txt"]);
 }
+
+#[devkit::test]
+fn an_absent_sidecar_is_none_and_an_unreadable_one_is_an_error() {
+    let dir = std::env::temp_dir().join(format!("sinex-import-read-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let absent = dir.join("absent.png.json");
+    assert!(read(&absent, Format::GalleryDl).unwrap().is_none());
+    let foreign = dir.join("foreign.png.json");
+    std::fs::write(&foreign, "[1, 2]").unwrap();
+    assert!(read(&foreign, Format::GalleryDl).unwrap().is_none());
+    // A directory where the sidecar would be cannot be read as one.
+    let unreadable = dir.join("unreadable.png.json");
+    std::fs::create_dir(&unreadable).unwrap();
+    let result = read(&unreadable, Format::GalleryDl);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(result.is_err());
+}

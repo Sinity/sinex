@@ -123,7 +123,11 @@ impl Library<'_> {
         let it = self.item_or(conn, item).await?;
         let now = Timestamp::now();
         let started = seconds
-            .and_then(|s| Timestamp::from_unix_ns(now.unix_ns() - (s * 1e9) as i128).ok())
+            .map(|s| Timestamp::from_unix_ns(now.unix_ns() - (s * 1e9) as i128))
+            .transpose()
+            .map_err(|_| {
+                Error::bad_request("a view's duration reaches before the earliest recordable time")
+            })?
             .unwrap_or(now);
         let v = View {
             view: items::new_id(),
@@ -165,32 +169,37 @@ impl Library<'_> {
         actor: &str,
     ) -> R<Value> {
         let root = std::fs::canonicalize(path).map_err(|err| Error::file(path, err))?;
-        let found =
-            tokio::task::spawn_blocking(move || -> Vec<(PathBuf, String, Vec<import::Sidecar>)> {
+        // A directory, sidecar or media file that cannot be read is named in
+        // a refusal: skipping it would drop its values from every count.
+        let found = tokio::task::spawn_blocking(
+            move || -> R<Vec<(PathBuf, String, Vec<import::Sidecar>)>> {
                 let mut out = Vec::new();
                 let mut files = Vec::new();
-                media_files(&root, &mut files);
+                media_files(&root, &mut files)?;
                 for f in files {
-                    let sidecars: Vec<import::Sidecar> = import::sidecars_of(&f)
-                        .into_iter()
-                        .filter_map(|(p, fmt)| import::read(&p, fmt))
-                        .collect();
+                    let mut sidecars = Vec::new();
+                    for (p, fmt) in import::sidecars_of(&f) {
+                        if let Some(sidecar) =
+                            import::read(&p, fmt).map_err(|err| Error::file(&p, err))?
+                        {
+                            sidecars.push(sidecar);
+                        }
+                    }
                     if sidecars.is_empty() {
                         continue;
                     }
-                    if let Ok(d) = library_source::digest(&f) {
-                        let mut sc = sidecars;
-                        // A site's MD5 that disagrees with the file says the
-                        // sidecar is about other bytes.
-                        sc.retain(|s| s.md5.as_deref().is_none_or(|m| m == d.md5));
-                        if !sc.is_empty() {
-                            out.push((f, format!("blake3:{}", d.blake3), sc));
-                        }
+                    let d = library_source::digest(&f).map_err(|err| Error::file(&f, err))?;
+                    // A site's MD5 that disagrees with the file says the
+                    // sidecar is about other bytes.
+                    sidecars.retain(|s| s.md5.as_deref().is_none_or(|m| m == d.md5));
+                    if !sidecars.is_empty() {
+                        out.push((f, format!("blake3:{}", d.blake3), sidecars));
                     }
                 }
-                out
-            })
-            .await?;
+                Ok(out)
+            },
+        )
+        .await??;
         let (mut matched, mut unmatched) = (0, 0);
         let mut drafts = Vec::new();
         for (file, content, sidecars) in found {
@@ -268,24 +277,22 @@ impl Library<'_> {
     }
 }
 
-fn media_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
+fn media_files(dir: &Path, out: &mut Vec<PathBuf>) -> R<()> {
+    for entry in std::fs::read_dir(dir).map_err(|err| Error::file(dir, err))? {
+        let entry = entry.map_err(|err| Error::file(dir, err))?;
         let p = entry.path();
         let name = entry.file_name().to_string_lossy().into_owned();
         if name.starts_with('.') {
             continue;
         }
-        match entry.file_type() {
-            Ok(t) if t.is_dir() => media_files(&p, out),
-            Ok(t) if t.is_file() && !name.ends_with(".json") && !name.ends_with(".txt") => {
-                out.push(p)
-            }
-            _ => {}
+        let t = entry.file_type().map_err(|err| Error::file(&p, err))?;
+        if t.is_dir() {
+            media_files(&p, out)?;
+        } else if t.is_file() && !name.ends_with(".json") && !name.ends_with(".txt") {
+            out.push(p);
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]

@@ -807,3 +807,47 @@ async fn shown_view_matches_function_after_generated_history(db: devkit::pg::Tes
         "the sequences left shown values to compare"
     );
 }
+
+/// A view whose duration reaches before the earliest representable instant
+/// has no start time Sinex can record; it is refused, never started now.
+#[devkit::test]
+async fn a_view_longer_than_representable_time_is_refused(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let it = item(&mut w, "viewed.txt", "a viewed item\n").await;
+    let refused = w
+        .run(Request::LibraryViewed {
+            item: it,
+            seconds: Some("1e15".into()),
+            player: Some("synthetic-player".into()),
+        })
+        .await;
+    assert!(refused.is_err(), "{refused:?}");
+}
+
+/// A media file with a sidecar that cannot be read for its digest is named
+/// in a refusal instead of dropping its sidecars from both counts.
+#[devkit::test]
+async fn an_import_names_a_media_file_it_cannot_digest(db: devkit::pg::TestDatabase) {
+    use std::os::unix::fs::PermissionsExt;
+    let mut w = world(db).await;
+    let media = w.root.join("unreadable.png");
+    std::fs::write(&media, b"synthetic bytes").unwrap();
+    std::fs::write(
+        w.root.join("unreadable.png.json"),
+        json!({"category": "synthetic", "id": 1, "tags": ["red"]}).to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::File::open(&media).is_ok() {
+        // A privileged test user reads any file; the case cannot arise.
+        return;
+    }
+    let answer = w
+        .run(Request::LibraryImport {
+            path: w.root.display().to_string(),
+        })
+        .await;
+    std::fs::set_permissions(&media, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let error = answer.expect_err("an unreadable media file is refused");
+    assert!(error.to_string().contains("unreadable.png"), "{error}");
+}
