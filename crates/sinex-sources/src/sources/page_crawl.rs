@@ -117,6 +117,12 @@ impl Robots {
         Self { rules }
     }
 
+    fn disallow_all() -> Self {
+        Self {
+            rules: vec![(false, "/".into())],
+        }
+    }
+
     pub(crate) fn permits(&self, path: &str) -> bool {
         self.rules
             .iter()
@@ -194,15 +200,22 @@ impl Crawl {
             return r.clone();
         }
         self.wait_turn(host);
-        let robots = self
+        // RFC 9309: a file that is unavailable (4xx, or redirects that do not
+        // end) sets no rules; one that is unreachable (5xx, a failed
+        // connection or body) disallows everything. That failure is not
+        // remembered, so a later URL on the host asks again.
+        let robots = match self
             .agent
             .get(&format!("{scheme}://{host}/robots.txt"))
             .call()
-            .ok()
-            .filter(|r| r.status().is_success())
-            .and_then(|mut r| r.body_mut().read_to_string().ok())
-            .map(|t| Robots::parse(&t))
-            .unwrap_or_default();
+        {
+            Ok(mut r) if r.status().is_success() => match r.body_mut().read_to_string() {
+                Ok(text) => Robots::parse(&text),
+                Err(_) => return Robots::disallow_all(),
+            },
+            Ok(r) if !r.status().is_server_error() => Robots::default(),
+            _ => return Robots::disallow_all(),
+        };
         self.robots
             .lock()
             .expect("lock")

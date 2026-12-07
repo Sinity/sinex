@@ -78,3 +78,60 @@ fn page_title_decodes_numeric_references() {
         Some("A’s — B".into())
     );
 }
+
+/// Serve each connection one response with the next status, counting requests.
+fn robots_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let served = count.clone();
+    std::thread::spawn(move || {
+        for (stream, status) in listener.incoming().zip(statuses) {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 4096];
+            let _ = stream.read(&mut buffer);
+            served.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let body = "User-agent: *\nDisallow: /private\n";
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+        }
+    });
+    (host, count)
+}
+
+fn crawl() -> Crawl {
+    Crawl::new(Vec::new(), Vec::new(), Duration::ZERO, "synthetic".into())
+}
+
+#[devkit::test]
+fn an_unavailable_robots_file_disallows_everything_until_it_is_read() {
+    let (host, count) = robots_server(vec![503, 200]);
+    let crawl = crawl();
+    assert!(!crawl.robots("http", &host).permits("/public"));
+    // The failure is not remembered: the next look fetches again.
+    let rules = crawl.robots("http", &host);
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert!(rules.permits("/public"));
+    assert!(!rules.permits("/private/x"));
+    // A read file is remembered.
+    assert!(crawl.robots("http", &host).permits("/public"));
+    assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
+}
+
+#[devkit::test]
+fn a_missing_robots_file_permits_everything() {
+    let (host, _) = robots_server(vec![404]);
+    assert!(crawl().robots("http", &host).permits("/private/x"));
+}
+
+#[devkit::test]
+fn an_unreachable_host_disallows_everything() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    assert!(!crawl().robots("http", &host).permits("/public"));
+}
