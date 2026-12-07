@@ -927,10 +927,15 @@ fn libpq_uri_options_preserve_spaces_and_literal_plus_signs() {
 
 /// Index search over the committed events, page by page, the way the search
 /// reader does.
+/// What the search reader does from its start until it has caught up.
 async fn index_search(conn: &mut PgConnection) {
-    let mut position = sinex_store::read_models::search_position(conn)
+    sinex_store::read_models::start_empty_search_from_the_beginning(conn)
         .await
         .unwrap();
+    let mut position =
+        sinex_store::commit_log::consumer_position(conn, sinex_store::read_models::SEARCH_TEXT)
+            .await
+            .unwrap();
     loop {
         let page = sinex_store::commit_log::after(conn, position, 100, sinex_store::PAGE_BYTES)
             .await
@@ -940,9 +945,13 @@ async fn index_search(conn: &mut PgConnection) {
         sinex_store::read_models::apply_search_text(&mut tx, &page.events)
             .await
             .unwrap();
-        sinex_store::read_models::set_search_position(&mut tx, up_to)
-            .await
-            .unwrap();
+        sinex_store::commit_log::set_consumer_position(
+            &mut tx,
+            sinex_store::read_models::SEARCH_TEXT,
+            up_to,
+        )
+        .await
+        .unwrap();
         tx.commit().await.unwrap();
         position = up_to;
     }
@@ -996,14 +1005,17 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
             .unwrap();
         assert_eq!(outcome.admitted, 1);
     }
-    // Index before the fixed position, so the dump has search rows and a position to
-    // leave out.
+    // Index before the fixed position, so the dump has search rows to leave
+    // out and a position that covered them.
     index_search(&mut conn).await;
     assert_eq!(search_rows(&mut conn).await.len(), 2);
     assert!(
-        sinex_store::read_models::search_position(&mut conn)
-            .await
-            .unwrap()
+        sinex_store::commit_log::consumer_position(
+            &mut conn,
+            sinex_store::read_models::SEARCH_TEXT
+        )
+        .await
+        .unwrap()
             > 0
     );
     let mut snapshot = writer
@@ -1126,12 +1138,17 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
         .await
         .unwrap();
     assert_eq!(events, at_cut);
+    // The restored copy has the position the backup saved and none of the
+    // index rows it covered; the search reader starts from the beginning.
     assert!(search_rows(&mut restored).await.is_empty());
-    assert_eq!(
-        sinex_store::read_models::search_position(&mut restored)
-            .await
-            .unwrap(),
-        0
+    assert!(
+        sinex_store::commit_log::consumer_position(
+            &mut restored,
+            sinex_store::read_models::SEARCH_TEXT
+        )
+        .await
+        .unwrap()
+            > 0
     );
     index_search(&mut restored).await;
     assert_eq!(search_rows(&mut restored).await, indexed);
@@ -1144,9 +1161,12 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
     assert_eq!(rebuilt_trigram, indexed_trigram);
 
     assert_eq!(
-        sinex_store::read_models::search_position(&mut restored)
-            .await
-            .unwrap(),
+        sinex_store::commit_log::consumer_position(
+            &mut restored,
+            sinex_store::read_models::SEARCH_TEXT
+        )
+        .await
+        .unwrap(),
         head_at_cut
     );
 }

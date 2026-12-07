@@ -330,7 +330,7 @@ async fn per_event_data_refusal_records_input_before_advancing_and_replays_norma
     assert_eq!(
         world
             .count(
-                "SELECT commit_seq FROM derivation.positions WHERE derivation='test.refusing.event'"
+                "SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'derivation/test.refusing.event'"
             )
             .await,
         input_head
@@ -406,7 +406,7 @@ async fn temporary_input_failure_keeps_progress_and_creates_no_terminal_refusal(
             .await,
         0
     );
-    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM derivation.positions WHERE derivation='test.refusing.event'").await,0);
+    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM core.consumer_positions WHERE consumer = 'derivation/test.refusing.event'").await,0);
     assert_eq!(
         world
             .count("SELECT count(*) FROM core.events WHERE source='test.refusing.event'")
@@ -467,7 +467,7 @@ async fn temporary_output_write_does_not_refuse_inputs_or_advance_progress(
             .await,
         0
     );
-    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM derivation.positions WHERE derivation='test.refusing.event'").await,0);
+    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM core.consumer_positions WHERE consumer = 'derivation/test.refusing.event'").await,0);
     assert_eq!(
         world
             .count("SELECT count(*) FROM core.events WHERE source='test.refusing.event'")
@@ -504,7 +504,7 @@ async fn failed_diagnosis_write_leaves_input_unhandled_until_retry(db: devkit::p
             .await,
         0
     );
-    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM derivation.positions WHERE derivation='test.refusing.event'").await,0);
+    assert_eq!(world.count("SELECT coalesce(max(commit_seq),0) FROM core.consumer_positions WHERE consumer = 'derivation/test.refusing.event'").await,0);
     assert_eq!(
         world
             .count("SELECT count(*) FROM core.events WHERE source='test.refusing.event'")

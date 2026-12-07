@@ -63,7 +63,7 @@ async fn assert_search(conn: &mut PgConnection, up_to: i64) {
     .unwrap();
     assert_eq!(counts, (2, 2, 1, 2));
     assert_eq!(
-        sinex_store::read_models::search_position(conn)
+        sinex_store::commit_log::consumer_position(conn, sinex_store::read_models::SEARCH_TEXT)
             .await
             .unwrap(),
         up_to

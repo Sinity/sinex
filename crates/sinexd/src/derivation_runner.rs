@@ -680,7 +680,13 @@ impl DerivationRunner {
             .collect();
         let mut work = 0;
         if !names.is_empty() {
-            let dirty = derivations::dirty(&mut self.read, &names, DIRTY_PER_PASS).await?;
+            let dirty = derivations::dirty(
+                &mut self.read,
+                &names,
+                self.writer.held_keys(),
+                DIRTY_PER_PASS,
+            )
+            .await?;
             let mut touched: BTreeMap<usize, (HashSet<String>, Vec<KeyWork>)> = BTreeMap::new();
             for k in dirty {
                 let Some(index) = self.keyed.iter().position(|d| d.name() == k.derivation) else {
@@ -1243,8 +1249,8 @@ impl DerivationRunner {
     /// derivations that selected its version and has not ended, then end it:
     /// the switch just made (`only`), or those a stopped daemon left. The
     /// outputs go in transactions of their own, so live batches are admitted
-    /// between them; until the switch ends its keys are held and a per-event
-    /// derivation keeps its position.
+    /// between them; until the switch ends the derivation's keys wait and a
+    /// per-event derivation keeps its position.
     async fn finish_switches(&mut self, only: Option<&str>) -> Result<()> {
         for switch in derivations::selection::unfinished_switches(&mut self.read).await? {
             let name = switch.derivation.as_str();

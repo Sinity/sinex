@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 /// Upsert the input, record the observation, open a revision when the content
 /// changed in a way that is not a plain append, and register the material.
 /// Bytes are already in the content store, so they exist before any row refers
-/// to them.
-pub(super) async fn source(conn: &mut PgConnection, p: &SourceProgress) -> Result<()> {
+/// to them. Returns the material when this transaction is the one that
+/// registered it.
+pub(super) async fn source(conn: &mut PgConnection, p: &SourceProgress) -> Result<Option<Uuid>> {
     if let Some(material) = &p.material
         && material_matches(conn, &p.binding, &p.input, material).await? == Some(false)
     {
@@ -26,10 +27,10 @@ pub(super) async fn source(conn: &mut PgConnection, p: &SourceProgress) -> Resul
     let (input, revision) =
         observed(conn, &p.binding, &p.input, &p.observation, p.revision).await?;
 
-    let Some(m) = &p.material else { return Ok(()) };
-    material(conn, input, revision, m).await?;
-
-    Ok(())
+    let Some(m) = &p.material else {
+        return Ok(None);
+    };
+    Ok(material(conn, input, revision, m).await?.then_some(m.id.0))
 }
 
 /// Upsert the input, record the observation, and open a revision when the
@@ -168,12 +169,13 @@ async fn material_matches(
     .await?)
 }
 
+/// Register the material unless it is registered already; whether it was new.
 async fn material(
     conn: &mut PgConnection,
     input: Uuid,
     revision: Uuid,
     m: &sinex_model::MaterialRef,
-) -> Result<()> {
+) -> Result<bool> {
     let length =
         i64::try_from(m.length).map_err(|_| Error::Invalid("material length beyond i64".into()))?;
     sqlx::query!(
@@ -188,7 +190,7 @@ async fn material(
     )
     .execute(&mut *conn)
     .await?;
-    sqlx::query!(
+    Ok(sqlx::query!(
         r#"INSERT INTO raw.materials (id, input_id, revision_id, part_index, previous_part_id, blob, length, manifest, parser, parser_version)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING"#,
         m.id.0,
@@ -203,8 +205,9 @@ async fn material(
         i32::try_from(m.parser_version).map_err(|_| Error::Invalid("parser version beyond i32".into()))?,
     )
     .execute(&mut *conn)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected()
+        == 1)
 }
 
 /// The producer's persisted acknowledgment of one ingress frame, written with

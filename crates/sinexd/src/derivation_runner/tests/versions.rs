@@ -134,10 +134,15 @@ async fn a_version_that_keys_differently_never_counts_an_input_twice(db: devkit:
     let mut v2 = w.driver_with(vec![Box::new(Days::<2>)], vec![]).await;
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     assert!(
-        derivations::dirty(&mut conn, &["test.days".to_owned()], 100)
-            .await
-            .unwrap()
-            .is_empty()
+        derivations::dirty(
+            &mut conn,
+            &["test.days".to_owned()],
+            &Default::default(),
+            100
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     assert_eq!(v2.pass().await.unwrap(), 0);
     assert_eq!(days_by_version(&w).await, [one("v1:2"), one("v1:1")]);
@@ -153,9 +158,14 @@ async fn a_version_that_keys_differently_never_counts_an_input_twice(db: devkit:
         days_by_version(&w).await.is_empty(),
         "switch archives replaced output chains before publishing another version"
     );
-    let mut dirty = derivations::dirty(&mut conn, &["test.days".to_owned()], 100)
-        .await
-        .unwrap();
+    let mut dirty = derivations::dirty(
+        &mut conn,
+        &["test.days".to_owned()],
+        &Default::default(),
+        100,
+    )
+    .await
+    .unwrap();
     assert_eq!(dirty.len(), 5, "three logical days and two UTC days");
 
     // Half the keys computed: each live output names the version that wrote it.
@@ -191,9 +201,10 @@ async fn a_version_that_keys_differently_never_counts_an_input_twice(db: devkit:
 }
 
 /// A switch selects its version in one transaction and archives the previous
-/// outputs in later ones. A daemon stopped in between leaves the switch
-/// unfinished with its keys held, so nothing is computed beside outputs of
-/// the version it replaced; the next start archives them and ends it.
+/// outputs in later ones. Until it ends the derivation's keys wait, so
+/// nothing is computed beside outputs of the version it replaced. A runner
+/// that starts and finds the switch unfinished archives them and ends it
+/// before its first pass.
 #[devkit::test]
 async fn a_switch_stopped_before_its_archive_ends_at_the_next_start(db: devkit::pg::TestDatabase) {
     let w = World::with_keys(db, vec![Box::new(Days::<1>)]).await;
@@ -227,7 +238,7 @@ async fn a_switch_stopped_before_its_archive_ends_at_the_next_start(db: devkit::
              WHERE e.source = 'test.days' AND m.version = '2'"
         )
         .await,
-        "the held keys are not computed while the previous outputs are live"
+        "the waiting keys are not computed while the previous outputs are live"
     );
     drop(v2);
 
@@ -341,10 +352,15 @@ async fn inputs_committed_after_a_comparison_are_computed_by_the_switched_versio
     assert_eq!(days_by_version(&w).await, [two("v2:2"), two("v2:1")]);
     assert_eq!(w.count(COUNTED_TWICE).await, 0);
     assert!(
-        derivations::dirty(&mut conn, &["test.days".to_owned()], 100)
-            .await
-            .unwrap()
-            .is_empty()
+        derivations::dirty(
+            &mut conn,
+            &["test.days".to_owned()],
+            &Default::default(),
+            100
+        )
+        .await
+        .unwrap()
+        .is_empty()
     );
     // The selected version recomputes on request from here on: its two
     // logical days and the day the earlier version left outputs under.
@@ -433,9 +449,14 @@ async fn another_build_of_the_selected_version_recomputes_a_time_range(
             .keys_marked,
         1
     );
-    let dirty = derivations::dirty(&mut conn, &["test.days".to_owned()], 100)
-        .await
-        .unwrap();
+    let dirty = derivations::dirty(
+        &mut conn,
+        &["test.days".to_owned()],
+        &Default::default(),
+        100,
+    )
+    .await
+    .unwrap();
     assert_eq!(dirty.len(), 1, "{dirty:?}");
     later.catch_up().await.unwrap();
     assert_eq!(later.counts["test.days"].keys, 1, "the marked key computed");

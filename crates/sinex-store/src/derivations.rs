@@ -931,26 +931,35 @@ pub async fn head(conn: &mut PgConnection) -> Result<i64> {
     )
 }
 
-/// Dirty keys of `derivations`, oldest dirt first. Keys a running lifecycle
-/// operation holds wait for its end.
+/// Dirty keys of `derivations`, oldest dirt first. Keys a running operation
+/// holds wait for its end. `held` is read again after the rows: a batch that
+/// committed between the first reading and the query made its hold visible
+/// before its rows.
 pub async fn dirty(
     conn: &mut PgConnection,
     derivations: &[String],
+    held: &crate::HeldKeys,
     limit: i64,
 ) -> Result<Vec<DirtyKey>> {
-    let rows = sqlx::query_as!(
+    let holds = held.now();
+    let mut rows = sqlx::query_as!(
         DirtyKey,
         r#"SELECT derivation, key, last_dirty_seq FROM derivation.dirty d
-           WHERE derivation = ANY($1) AND held_by IS NULL
+           WHERE derivation = ANY($1) AND derivation <> ALL($3::text[])
+             AND last_dirty_seq <> ALL($4::bigint[])
              AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
                WHERE f.derivation=d.derivation AND f.input=jsonb_build_object('key',d.key)
                  AND f.input_seq>=d.last_dirty_seq)
            ORDER BY first_dirty_seq, derivation LIMIT $2"#,
         derivations,
         limit,
+        &holds.derivations,
+        &holds.positions,
     )
     .fetch_all(&mut *conn)
     .await?;
+    let holds = held.now();
+    rows.retain(|key| !holds.cover(&key.derivation, key.last_dirty_seq));
     Ok(rows)
 }
 
@@ -1112,22 +1121,24 @@ pub async fn producer_versions(
     ))
 }
 
+/// The name a per-event derivation reads the commit order under, in
+/// `core.consumer_positions`.
+pub fn consumer(derivation: &str) -> String {
+    format!("derivation/{derivation}")
+}
+
 /// Where a per-event derivation has read to.
 pub async fn position(conn: &mut PgConnection, derivation: &str) -> Result<i64> {
-    Ok(sqlx::query_scalar!(
-        "SELECT commit_seq FROM derivation.positions WHERE derivation = $1",
-        derivation
-    )
-    .fetch_optional(&mut *conn)
-    .await?
-    .unwrap_or(0))
+    crate::commit_log::consumer_position(conn, &consumer(derivation)).await
 }
 
 /// Reset a per-event producer only as part of an explicit version switch.
+/// Its largest output order stays, so the outputs it admits next are newer
+/// than every earlier one.
 pub async fn reset_position(conn: &mut PgConnection, derivation: &str) -> Result<()> {
     sqlx::query!(
-        "UPDATE derivation.positions SET commit_seq=0 WHERE derivation=$1",
-        derivation
+        "UPDATE core.consumer_positions SET commit_seq = 0, updated_at = now() WHERE consumer = $1",
+        consumer(derivation)
     )
     .execute(&mut *conn)
     .await?;

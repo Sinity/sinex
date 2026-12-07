@@ -167,7 +167,7 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
     lifecycle(&mut conn, Act::Archive, vec![id]).await;
     let instance = instance(&js, &subjects).await;
     let consumer = consumer_for(&instance);
-    let (before, _) = commit_log::consumer_position(&mut conn, &consumer)
+    let before = commit_log::consumer_position(&mut conn, &consumer)
         .await
         .unwrap();
     let stream = confirmed_stream(&mut conn, &js, &subjects).await.unwrap();
@@ -201,7 +201,7 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
         commit_log::consumer_position(&mut conn, &consumer)
             .await
             .unwrap(),
-        (before, 0)
+        before
     );
     publish_pending(&mut conn, &js, &subjects).await.unwrap();
     let expected = internal(&mut conn).await;
@@ -214,7 +214,7 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
         expected
     );
     // Model a crash after the broker acknowledged the completion marker and before PG committed.
-    commit_log::set_consumer_position(&mut conn, &consumer, before, 0)
+    commit_log::set_consumer_position(&mut conn, &consumer, before)
         .await
         .unwrap();
     publish_pending(&mut conn, &js, &subjects).await.unwrap();

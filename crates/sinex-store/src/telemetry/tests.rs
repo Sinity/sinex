@@ -201,7 +201,7 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
         .await
         .unwrap();
     conn.execute(
-        "INSERT INTO derivation.positions (derivation, commit_seq) VALUES ('example.per_event', 3)",
+        "INSERT INTO core.consumer_positions (consumer, commit_seq) VALUES ('derivation/example.per_event', 3)",
     )
     .await
     .unwrap();

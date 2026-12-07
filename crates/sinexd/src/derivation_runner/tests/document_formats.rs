@@ -168,7 +168,7 @@ async fn structured_inputs_skip_blob_reads_and_replay_replaces_text(db: devkit::
         original
     );
     assert_eq!(
-        w.count("SELECT commit_seq FROM derivation.positions WHERE derivation='document.text'")
+        w.count("SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'derivation/document.text'")
             .await,
         w.count("SELECT max(commit_seq) FROM core.events WHERE event_type='library.copy'")
             .await

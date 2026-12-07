@@ -157,9 +157,9 @@ fn pg_command(program: &str, database: &str) -> Result<tokio::process::Command> 
     Ok(command)
 }
 
-/// Tables whose rows are rebuilt from the events after a restore, left out of
-/// the main dump's data.
-pub(crate) const REBUILT_TABLES: [&str; 2] = ["core.search_text", "core.search_position"];
+/// The search index: its rows are left out of the main dump's data and
+/// rebuilt from the events after a restore.
+const SEARCH_INDEX: &str = "core.search_text";
 
 async fn dump(
     snapshot: &Snapshot,
@@ -194,11 +194,10 @@ async fn dump(
         command.arg("--data-only").arg("--table=privacy.data_keys");
     } else {
         command.arg("--exclude-table-data=privacy.data_keys");
-        // The search tables are rebuilt from the events; their position goes
-        // with them, so a restored copy rebuilds search from the start.
-        for table in REBUILT_TABLES {
-            command.arg(format!("--exclude-table-data={table}"));
-        }
+        // The search index is rebuilt from the events: a restored copy has
+        // none of its rows, and the search reader starts an empty index from
+        // the beginning.
+        command.arg(format!("--exclude-table-data={SEARCH_INDEX}"));
     }
     let mut child = command
         .spawn()

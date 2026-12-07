@@ -4,7 +4,7 @@ use sqlx::Connection;
 /// Bring the search read model up to the newest commit without the daemon's
 /// reader, page by page with its position.
 pub(crate) async fn catch_up_search_text(conn: &mut PgConnection) -> Result<i64> {
-    let mut position = search_position(conn).await?;
+    let mut position = crate::commit_log::consumer_position(conn, SEARCH_TEXT).await?;
     loop {
         let page = crate::commit_log::after(conn, position, 2_000, i64::MAX).await?;
         let Some(up_to) = page.up_to else {
@@ -12,7 +12,7 @@ pub(crate) async fn catch_up_search_text(conn: &mut PgConnection) -> Result<i64>
         };
         let mut tx = sqlx::Connection::begin(&mut *conn).await?;
         apply_search_text(&mut tx, &page.events).await?;
-        set_search_position(&mut tx, up_to).await?;
+        crate::commit_log::set_consumer_position(&mut tx, SEARCH_TEXT, up_to).await?;
         tx.commit().await?;
         position = up_to;
     }
@@ -46,6 +46,52 @@ async fn indexes_committed_payload_text_once_and_resumes(db: devkit::pg::TestDat
         .unwrap();
     // Two commands, each an observation and a fused command.
     assert_eq!(n, 4);
+}
+
+/// A reader that starts with an indexed store keeps its position. One that
+/// starts with a position and no index rows, as after a restore from a
+/// backup, indexes everything again.
+#[devkit::test]
+async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    crate::query::tests::admit_commands(&mut conn, &[("cargo doc", "/src/tide")]).await;
+    let up_to = crate::query::current_seq(&mut conn).await.unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    let indexed: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT event_id, text FROM core.search_text ORDER BY event_id, part")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert!(!indexed.is_empty());
+
+    start_empty_search_from_the_beginning(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        up_to
+    );
+
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    start_empty_search_from_the_beginning(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    let rebuilt: Vec<(uuid::Uuid, String)> =
+        sqlx::query_as("SELECT event_id, text FROM core.search_text ORDER BY event_id, part")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(rebuilt, indexed);
 }
 
 #[devkit::test]
@@ -349,7 +395,7 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
     apply_search_text(&mut tx, &page.events).await.unwrap();
-    set_search_position(&mut tx, page.up_to.unwrap())
+    crate::commit_log::set_consumer_position(&mut tx, SEARCH_TEXT, page.up_to.unwrap())
         .await
         .unwrap();
     tx.commit().await.unwrap();
@@ -359,7 +405,9 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
         .unwrap();
     assert_eq!(n, 1);
     assert_eq!(
-        search_position(&mut conn).await.unwrap(),
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
         page.up_to.unwrap()
     );
 }
@@ -450,7 +498,9 @@ async fn failed_search_batch_keeps_its_page(db: devkit::pg::TestDatabase, sqlsta
         .await
         .unwrap();
     admit_search_kinds(&mut conn, sinex_model::Class::Open).await;
-    let before = search_position(&mut conn).await.unwrap();
+    let before = crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+        .await
+        .unwrap();
     let head = crate::query::current_seq(&mut conn).await.unwrap();
     // A bulk-only failure would disappear if the consumer incorrectly split
     // this page into single-row writes.
@@ -474,7 +524,12 @@ async fn failed_search_batch_keeps_its_page(db: devkit::pg::TestDatabase, sqlsta
         panic!("expected the database batch failure");
     };
     assert_eq!(error.code().as_deref(), Some(sqlstate));
-    assert_eq!(search_position(&mut conn).await.unwrap(), before);
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        before
+    );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.search_text")
         .fetch_one(&mut conn)
         .await

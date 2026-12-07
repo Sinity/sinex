@@ -221,7 +221,7 @@ The stores are the backup unit, and the deployment chooses the backup tool; Sine
 
 ### What a backup contains
 
-- a consistent PostgreSQL custom-format dump with native zstd compression at level 3, without the search index and its position (`core.search_text` and `core.search_position`), which are rebuilt from the events;
+- a consistent PostgreSQL custom-format dump with native zstd compression at level 3, without the rows of the search index (`core.search_text`), which is rebuilt from the events;
 - the segment log;
 - the wrapped data keys, through their protected route ([privacy.md](privacy.md));
 - configuration and credentials, through their owners (the deployment's secret store);
@@ -301,7 +301,7 @@ These operations require the operator token. The daemon computes the operation's
 
 `prepare` is split between the daemon and the client that runs it. The daemon starts the copy job: it pauses the producers, creates a fresh hold and exports its snapshot inside the same writer job (after the hold commits and before another admission advances either counter), copies the producers' state into the output, and streams the job to the client. It keeps the exporting transaction open for as long as the client's connection stays open, and closes it when the client goes away or the daemon stops. Producer transfer writes and dump-file syncs run off the async workers, so file-system waits leave the daemon able to serve other tasks. The client copies the backup: `sinexctl backup prepare` runs `sinexd admin backup-copy` beside it, which imports the snapshot and runs both real `pg_dump` calls, the segment copy and the extent check. The bulk reads therefore belong to the client's process, run at its unit's priority (the deployment's backup class), and end with it. A database password, if the deployment uses one, comes from the client's environment. The new output directory must be absolute, private and writable by both the daemon and the client; an existing attempt is refused. The artifact contains:
 
-- `main/sinex.dump`, a zstd-compressed PostgreSQL custom archive, with wrapped-key table data and the rebuilt search tables' rows excluded;
+- `main/sinex.dump`, a zstd-compressed PostgreSQL custom archive, with wrapped-key table data and the search index's rows excluded;
 - `main/segments/`, containing only the committed prefixes, copied with bounded memory while later appends continue. On Linux filesystems that report data and hole ranges, the copy skips holes and preserves their logical zero bytes in the digest. Filesystems without range reporting use the same bounded dense copy. A short or truncated prefix is an error, never an inferred hole;
 - `keys/data-keys.dump`, a zstd-compressed custom archive containing wrapped-key table data from that same snapshot;
 - the same versioned `manifest.json` in both parts, with the hold, database identity, source revision, file lengths and byte digests.
@@ -335,7 +335,7 @@ Backup expiry belongs to the deployment's backup tool and never deletes Sinex da
 Restore is a rebuild from a backup plus the stored materials, not a repair path. Select the main and key archives by their shared hold and archive identities, compare their manifests and restore both dumps and the segment prefixes. The restored core answers exactly as it did at the boundary. Its snapshot includes the then-open hold; that hold remains visible until whoever runs the restore verifies the copy and explicitly releases it. It never expires on restart. Producer state is restored separately; a backup whose producers were not all copied says so in its manifest.
 
 - the same event IDs, payloads, lifecycle states and positions at the boundary;
-- search starts empty with no position, and the search reader rebuilds it from the restored events; status shows its progress, and follows wait for it;
+- search starts empty, and the search reader, finding no index rows at its start, rebuilds it from the restored events; status shows its progress, and follows wait for it;
 - exact bytes traced from any event;
 - replay works after the original source files are gone;
 - producers resume their resends without duplicates.

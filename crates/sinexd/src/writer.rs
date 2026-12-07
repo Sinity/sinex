@@ -300,6 +300,7 @@ pub(crate) struct WriterHandle {
             std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
         >,
     >,
+    held_keys: sinex_store::HeldKeys,
     live: mpsc::Sender<Job>,
     derived: mpsc::Sender<Job>,
     bulk: mpsc::Sender<Job>,
@@ -312,6 +313,11 @@ pub(crate) type AdmissionCheck = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 impl WriterHandle {
     pub(crate) fn source_publication(&self) -> sinex_transport::backup::Publication {
         self.source_publication.clone()
+    }
+
+    /// The dirty keys that wait for an operation this writer is running.
+    pub(crate) fn held_keys(&self) -> &sinex_store::HeldKeys {
+        &self.held_keys
     }
 
     pub(crate) async fn lock_signals(&self) -> SignalTurn {
@@ -630,6 +636,7 @@ impl WriterHandle {
 /// The writer's receiving side, separate from the task so tests can queue work
 /// before the writer starts.
 pub(crate) struct Queues {
+    held_keys: sinex_store::HeldKeys,
     live: mpsc::Receiver<Job>,
     derived: mpsc::Receiver<Job>,
     bulk: mpsc::Receiver<Job>,
@@ -643,8 +650,10 @@ pub(crate) fn channels() -> (WriterHandle, Queues) {
     let (live, live_rx) = mpsc::channel(DEPTH);
     let (derived, derived_rx) = mpsc::channel(DEPTH);
     let (bulk, bulk_rx) = mpsc::channel(DEPTH);
+    let held_keys = sinex_store::HeldKeys::default();
     (
         WriterHandle {
+            held_keys: held_keys.clone(),
             class_recipient: None,
             source_publication: Default::default(),
             derivations: Arc::new(tokio::sync::Mutex::new(())),
@@ -656,6 +665,7 @@ pub(crate) fn channels() -> (WriterHandle, Queues) {
             bulk,
         },
         Queues {
+            held_keys,
             live: live_rx,
             derived: derived_rx,
             bulk: bulk_rx,
@@ -705,7 +715,9 @@ pub(crate) async fn run_notifying(
     store: Option<Blobs>,
     commits: watch::Sender<u64>,
 ) {
-    connection = connection.with_blobs(store.clone());
+    connection = connection
+        .with_blobs(store.clone())
+        .with_held_keys(queues.held_keys.clone());
     let store = store.as_ref();
     let mut released_punches = false;
     loop {
@@ -1009,7 +1021,11 @@ async fn answer<R>(
         && let Ok(fresh) = PgConnection::connect(url).await
     {
         match claim(fresh).await {
-            Ok(fresh) => *connection = fresh.with_blobs(store.cloned()),
+            Ok(fresh) => {
+                *connection = fresh
+                    .with_blobs(store.cloned())
+                    .with_held_keys(connection.held_keys());
+            }
             Err(error) => {
                 let _ = reply.send(Err(WriteError::Refused(error.to_string())));
                 return false;
@@ -1712,7 +1728,7 @@ async fn lifecycle_step(
         lifecycle::set_batch_statement_timeout(tx.connection(), Duration::from_secs(2)).await?;
     }
     let since = sinex_store::query::current_seq(&mut tx).await?;
-    let step = match lifecycle::step(&mut tx, operation, progress, roots, keys).await {
+    let step = match tx.lifecycle_step(operation, progress, roots, keys).await {
         Ok(step) => step,
         Err(error) => {
             tx.rollback().await?;
@@ -1751,13 +1767,12 @@ async fn lifecycle_step(
 }
 
 async fn lifecycle_end(
-    connection: &mut PgConnection,
+    connection: &mut AdmissionContext,
     operation: OperationId,
     refusals: &[Refusal],
 ) -> Result<Outcome, WriteError> {
     let mut tx = connection.begin().await?;
-    lifecycle::end(
-        &mut tx,
+    tx.end_operation(
         operation,
         sinex_model::lifecycle::OperationResult::StoppedEarly,
         refusals,

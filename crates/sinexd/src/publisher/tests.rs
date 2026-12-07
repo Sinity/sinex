@@ -508,7 +508,7 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
         .await
         .unwrap();
     let consumer = consumer_for(&instance(&js, &subjects).await);
-    let (saved, _) = commit_log::consumer_position(&mut publisher_conn, &consumer)
+    let saved = commit_log::consumer_position(&mut publisher_conn, &consumer)
         .await
         .unwrap();
     assert_eq!(saved, 1);
@@ -516,6 +516,12 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     drop(conn);
     // The shape before the step that drops the table of published copies
     // (version 47), without what the later steps add.
+    sqlx::raw_sql(include_str!(
+        "../../../sinex-schema/tests/fixtures/positions-in-three-tables.sql"
+    ))
+    .execute(&mut publisher_conn)
+    .await
+    .unwrap();
     sqlx::raw_sql(include_str!(
         "../../../sinex-schema/tests/fixtures/search-before-pieces.sql"
     ))
@@ -559,7 +565,7 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
         commit_log::consumer_position(&mut publisher_conn, &consumer)
             .await
             .unwrap(),
-        (saved, 0)
+        saved
     );
     let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
     let later = executed("2", "ls", 2, Class::Open);
