@@ -79,7 +79,7 @@ let
     services.sinex.backup = {
       repository = "/repos/main";
       keysRepository = "/repos/keys";
-      passwordFile = "/run/fixture-kopia-pass";
+      passwordFile = "/run/fixture-restic-pass";
       startAt = [ ];
     };
   };
@@ -87,7 +87,7 @@ let
   tests = [
     # The daemon user runs the copy and both snapshots; the password is a credential.
     (backupService.serviceConfig.User == "sinex")
-    (backupService.serviceConfig.LoadCredential == [ "kopia-password:/run/fixture-kopia-pass" ])
+    (backupService.serviceConfig.LoadCredential == [ "restic-password:/run/fixture-restic-pass" ])
     (backupService.startAt == [ ])
     (backupService.unitConfig.RequiresMountsFor == [ "/repos/main" "/repos/keys" ])
     (backup.systemd.services.sinex-backup-init.wantedBy == [ ] && backup.systemd.services.sinex-backup-init.startAt == [ ])

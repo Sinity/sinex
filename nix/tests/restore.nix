@@ -1,7 +1,7 @@
 # The online restore drill, including a write after the hold and a partial archive pair.
 self: {
   name = "sinex-restore";
-  nodes.machine = { pkgs, lib, ... }:
+  nodes.machine = { config, pkgs, lib, ... }:
     let
       probe = name: package: pkgs.writeShellScriptBin name ''
         echo ${name} >> /var/lib/sinex/backend-probes.log
@@ -12,8 +12,8 @@ self: {
     virtualisation = { memorySize = 3072; cores = 2; diskSize = 4096; };
     time.timeZone = "Etc/UTC";
     environment.etc."sinex-test/nats-daemon".text = "daemon-secret";
-    environment.etc."sinex-test/kopia-pass".text = "kopia-pass";
-    environment.systemPackages = [ pkgs.kopia pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
+    environment.etc."sinex-test/restic-pass".text = "restic-pass";
+    environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.restic pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
     systemd.services.sinexd.path = lib.mkBefore [
       (probe "pdftotext" pkgs.poppler-utils)
       (probe "tesseract" pkgs.tesseract)
@@ -37,23 +37,24 @@ self: {
       backup = {
         repository = "/backup/sinex";
         keysRepository = "/backup/sinex-keys";
-        passwordFile = "/etc/sinex-test/kopia-pass";
+        passwordFile = "/etc/sinex-test/restic-pass";
         startAt = [ ];
       };
     };
-    # Faults injected around the real Kopia: a failed keys snapshot, and a
+    # Faults injected around the real restic: a failed keys snapshot, and a
     # main snapshot held open so the test can write while it runs.
+    systemd.services.sinex-backup.serviceConfig.RuntimeDirectory = "sinex-backup";
     systemd.services.sinex-backup.path = lib.mkBefore [
-      (pkgs.writeShellScriptBin "kopia" ''
-        if [[ " $* " == *"/keys.config "*" snapshot create "* ]] && test -e /run/fail-key-create; then
+      (pkgs.writeShellScriptBin "restic" ''
+        if [[ " $* " == *" --repo=/backup/sinex-keys "*" backup "* ]] && test -e /run/fail-key-create; then
           echo "injected keys snapshot failure" >&2
           exit 1
         fi
-        if [[ " $* " == *"/main.config "*" snapshot create "* ]] && test -e /run/hold-backup-copy; then
+        if [[ " $* " == *" --repo=/backup/sinex "*" backup "* ]] && test -e /run/hold-backup-copy; then
           touch "$RUNTIME_DIRECTORY/artifact-ready"
           while ! test -e /run/release-backup-copy; do sleep 0.05; done
         fi
-        exec ${pkgs.kopia}/bin/kopia "$@"
+        exec ${config.services.sinex.backup.resticPackage}/bin/restic "$@"
       '')
     ];
   };
@@ -97,7 +98,7 @@ self: {
             print(f"status component measurement: {command}: seconds={time.monotonic() - started:.6f}")
     machine.succeed(f"{ctl} stage /var/lib/sinex/zsh_history --parser zsh --follow")
     machine.succeed("systemctl start sinex-backup-init.service")
-    machine.succeed("test -e /backup/sinex/kopia.repository.f; test -e /backup/sinex-keys/kopia.repository.f")
+    machine.succeed("test -e /backup/sinex/config; test -e /backup/sinex-keys/config")
     before = events()
     assert not before.startswith("0|"), before
     attempt = "readlink -f /var/lib/sinex/backups/latest-attempt"
@@ -160,11 +161,9 @@ self: {
         machine.succeed("rm /var/lib/sinex/zsh_history /var/lib/sinex/after-hold")
 
     with subtest("restore this main and keys snapshot pair alone"):
-        kopia = "KOPIA_PASSWORD=kopia-pass KOPIA_CHECK_FOR_UPDATES=false kopia --disable-file-logging"
-        machine.succeed(f"{kopia} --config-file=/run/restore-main.config repository connect filesystem --path=/backup/sinex")
-        machine.succeed(f"{kopia} --config-file=/run/restore-keys.config repository connect filesystem --path=/backup/sinex-keys")
-        machine.succeed(f"{kopia} --config-file=/run/restore-main.config snapshot restore {pair['main']['id']} /restore/main")
-        machine.succeed(f"{kopia} --config-file=/run/restore-keys.config snapshot restore {pair['keys']['id']} /restore/keys")
+        restic = "RESTIC_PASSWORD_FILE=/etc/sinex-test/restic-pass restic --no-cache"
+        machine.succeed(f"{restic} --repo=/backup/sinex restore {pair['main']['id']} --target=/restore")
+        machine.succeed(f"{restic} --repo=/backup/sinex-keys restore {pair['keys']['id']} --target=/restore")
         main_manifest = json.loads(machine.succeed("cat /restore/main/manifest.json"))
         key_manifest = json.loads(machine.succeed("cat /restore/keys/manifest.json"))
         assert main_manifest == key_manifest == manifest
@@ -175,6 +174,10 @@ self: {
         machine.succeed("sudo -u postgres pg_restore -d sinex --exit-on-error < /restore/main/sinex.dump")
         machine.succeed("sudo -u postgres pg_restore -d sinex --data-only --exit-on-error < /restore/keys/data-keys.dump")
         machine.succeed("sudo -u postgres psql -d sinex -c 'SELECT timescaledb_post_restore()'")
+        # Read before the daemon starts: the restored core stands exactly at
+        # the commit position the backup recorded for its boundary.
+        restored_position = int(machine.succeed("sudo -u postgres psql -d sinex -tAc \"SELECT value FROM core.counters WHERE name='commit_seq'\"").strip())
+        assert restored_position == manifest["boundary"]["commit_position"], (restored_position, manifest["boundary"])
         machine.succeed("systemctl start sinexd.service")
         wait_for_daemon()
 
@@ -189,7 +192,7 @@ self: {
         machine.wait_until_succeeds("test -e /run/sinex-backup/artifact-ready")
         interrupted_run = machine.succeed(attempt).strip()
         machine.succeed("systemctl stop sinex-backup.service")
-        machine.wait_until_succeeds("! pgrep -u sinex -x kopia")
+        machine.wait_until_succeeds("! pgrep -u sinex -f -- --repo=/backup/sinex")
         machine.succeed(f"test -s {interrupted_run}/manifest.json; test ! -e {interrupted_run}/complete.json")
   '';
 }

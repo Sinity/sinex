@@ -53,6 +53,7 @@
         sinexd = package;
         sinexctl = package;
         postgresql = postgres;
+        restic = pkgs.callPackage ./nix/restic.nix { };
       };
       nixosModules.default = import ./nix/module.nix self;
       # VM tests: the deployed stack, a satellite capture node, the restore

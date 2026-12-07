@@ -1,4 +1,4 @@
-# The service prepares one backup, then archives its two parts with Kopia:
+# The service prepares one backup, then archives its two parts with restic:
 # `main` into one repository and `keys` into another. sinexd takes the hold,
 # the snapshot and producer state; `sinexctl backup prepare` copies the dumps
 # and segments in this unit, so the copy runs at this unit's priority and
@@ -8,70 +8,58 @@
 let
   inherit (pkgs.lib) escapeShellArg;
   root = cfg.backup.artifactDir;
-  cache = "${cfg.stateDir}/backup-cache";
   scratch = "${cfg.stateDir}/backup-restore-check";
   client = "${cfg.package}/bin/sinexctl --endpoint ${escapeShellArg "unix:${cfg.api.socket}"} --token-file ${escapeShellArg "${cfg.stateDir}/tokens/operator.token"} --json";
-  repositories = { main = cfg.backup.repository; keys = cfg.backup.keysRepository; };
-  # A snapshot's source names the part, not the run directory it was read
-  # from, so every run of a part is one series and its listing finds them all.
-  source = part: "${root}/${part}";
+  restic = cfg.backup.resticPackage;
 
-  serviceConfig = unit: {
+  serviceConfig = {
     Type = "oneshot";
     User = cfg.user;
     Group = cfg.group;
     UMask = "0077";
     # The repository password reaches the unit as a credential, never as an
     # argument or a file the daemon user could read outside this unit.
-    LoadCredential = [ "kopia-password:${cfg.backup.passwordFile}" ];
-    # Each run connects to both repositories afresh; the connection files
-    # live only as long as the run.
-    RuntimeDirectory = unit;
-    RuntimeDirectoryMode = "0700";
+    LoadCredential = [ "restic-password:${cfg.backup.passwordFile}" ];
   };
 
-  # `kopia PART ARGS...` runs Kopia against that part's connection file in
-  # this run's runtime directory. Only Kopia sees the password, and it is
-  # never stored beside the connection.
-  kopiaFunction = ''
-    password=$(< "$CREDENTIALS_DIRECTORY/kopia-password")
-    kopia() {
-      local part=$1
+  # `restic PART ARGS...` runs restic against that part's repository. The
+  # repositories are local, so restic reads their metadata directly rather
+  # than through a cache that could answer for them.
+  resticFunction = ''
+    restic() {
+      local part=$1 repository
       shift
-      KOPIA_PASSWORD=$password KOPIA_CHECK_FOR_UPDATES=false KOPIA_PERSIST_CREDENTIALS_ON_CONNECT=false \
-        command kopia --config-file="$RUNTIME_DIRECTORY/$part.config" --disable-file-logging --no-progress "$@"
+      case $part in
+        main) repository=${escapeShellArg cfg.backup.repository} ;;
+        keys) repository=${escapeShellArg cfg.backup.keysRepository} ;;
+      esac
+      RESTIC_PASSWORD_FILE="$CREDENTIALS_DIRECTORY/restic-password" \
+        command restic --repo="$repository" --no-cache --quiet "$@"
     }
   '';
 
-  # Connects both repositories, with Kopia's cache under $kopiaCache, and
-  # refuses an alias.
-  connect = ''
-    ${kopiaFunction}
-    connect() {
-      kopia "$1" repository connect filesystem --path="$2" --cache-directory="$kopiaCache/$1" >&2
-    }
-    connect main ${escapeShellArg repositories.main}
-    connect keys ${escapeShellArg repositories.keys}
-    # An alias would put key bytes in the main repository.
-    mainId=$(kopia main repository status --json | jq -er '.uniqueIDHex | strings | select(length > 0)')
-    keysId=$(kopia keys repository status --json | jq -er '.uniqueIDHex | strings | select(length > 0)')
+  # Opens both repositories and refuses an alias: one repository named twice,
+  # through a link or a bind mount, would put key bytes in the main one.
+  open = ''
+    ${resticFunction}
+    mainId=$(restic main cat config --json | jq -er '.id | strings | select(length > 0)')
+    keysId=$(restic keys cat config --json | jq -er '.id | strings | select(length > 0)')
     test "$mainId" != "$keysId"
   '';
 in {
   service = {
-    description = "Sinex backup: one held boundary archived as a Kopia snapshot pair";
+    description = "Sinex backup: one held boundary archived as a restic snapshot pair";
     after = [ "sinexd.service" ];
     requires = [ "sinexd.service" ];
-    unitConfig.RequiresMountsFor = [ repositories.main repositories.keys ];
+    unitConfig.RequiresMountsFor = [ cfg.backup.repository cfg.backup.keysRepository ];
     startAt = cfg.backup.startAt;
     # pg_dump runs here, beside the copy.
-    path = [ pkgs.coreutils pkgs.jq pkgs.util-linux pkgs.kopia cfg.database.package ];
-    serviceConfig = serviceConfig "sinex-backup";
+    path = [ pkgs.coreutils pkgs.jq pkgs.util-linux restic cfg.database.package ];
+    inherit serviceConfig;
     script = ''
       set -euo pipefail
       # Both repositories must answer before a hold is taken.
-      kopiaCache=${escapeShellArg cache}
-      ${connect}
+      ${open}
       run=${escapeShellArg root}/$(uuidgen)
       ln -sfn -- "$(basename -- "$run")" ${escapeShellArg "${root}/latest-attempt.tmp"}
       mv -Tf -- ${escapeShellArg "${root}/latest-attempt.tmp"} ${escapeShellArg "${root}/latest-attempt"}
@@ -87,19 +75,19 @@ in {
 
       archive() {
         local part=$1 id
-        kopia "$part" snapshot create "$run/$part" \
-          --override-source=${escapeShellArg root}/"$part" \
-          --pin=keep --tags="hold:$hold" --description="Sinex backup at hold $hold" \
-          --json > "$run/$part.snapshot.json"
-        jq -e '(.incompleteReason // "") == "" and .rootEntry.summ.numFailed == 0' "$run/$part.snapshot.json" >/dev/null
-        id=$(jq -er '.id | strings | select(length > 0)' "$run/$part.snapshot.json")
+        # Run from the run directory, so the snapshot holds the part as
+        # `PART/...`, the paths the manifest names. restic exits non-zero
+        # when it could not read a file, and then writes no complete snapshot.
+        (cd "$run" && restic "$part" backup --json --tag="hold:$hold" "$part") \
+          | jq -c 'select(.message_type == "summary")' > "$run/$part.snapshot.json"
+        id=$(jq -er '.snapshot_id | strings | select(length > 0)' "$run/$part.snapshot.json")
         # Read back from the repository: exactly one snapshot of this part
         # carries the hold, and it is the one just created.
-        kopia "$part" snapshot list ${escapeShellArg root}/"$part" --json \
-          | jq -e --arg hold "$hold" --arg id "$id" \
-              '[.[] | select(.tags["tag:hold"] == $hold)] | length == 1 and .[0].id == $id' >/dev/null
-        # Every file's contents are read back and checked against their hashes.
-        kopia "$part" snapshot verify --verify-files-percent=100 "$id" >&2
+        restic "$part" snapshots --json --tag="hold:$hold" \
+          | jq -e --arg id "$id" 'length == 1 and .[0].id == $id' >/dev/null
+        # Every pack the snapshot uses is read back and checked against its
+        # hashes, along with the repository's structure.
+        restic "$part" check --read-data "$id" >&2
       }
       archive main
       archive keys
@@ -109,8 +97,8 @@ in {
         --slurpfile keys "$run/keys.snapshot.json" \
         --slurpfile prepared "$run/prepare.json" \
         '{hold:$hold,
-          main:{id:$main[0].id,source:$main[0].source,repository:${builtins.toJSON repositories.main}},
-          keys:{id:$keys[0].id,source:$keys[0].source,repository:${builtins.toJSON repositories.keys}},
+          main:{id:$main[0].snapshot_id,repository:${builtins.toJSON cfg.backup.repository}},
+          keys:{id:$keys[0].snapshot_id,repository:${builtins.toJSON cfg.backup.keysRepository}},
           producers_complete:$prepared[0].artifact.producers_complete,
           required_producers:$prepared[0].artifact.required_producers,
           producer_snapshots:$prepared[0].artifact.producer_snapshots}' \
@@ -131,67 +119,66 @@ in {
   # is a deliberate act, so a missing mount or a wrong path fails the backup
   # instead of starting an empty series somewhere else.
   init = {
-    description = "Create the Sinex backup's two Kopia repositories";
-    unitConfig.RequiresMountsFor = [ repositories.main repositories.keys ];
-    path = [ pkgs.coreutils pkgs.kopia ];
-    serviceConfig = serviceConfig "sinex-backup-init";
+    description = "Create the Sinex backup's two restic repositories";
+    unitConfig.RequiresMountsFor = [ cfg.backup.repository cfg.backup.keysRepository ];
+    path = [ restic ];
+    inherit serviceConfig;
     script = ''
       set -euo pipefail
-      ${kopiaFunction}
+      ${resticFunction}
       create() {
-        if test -e "$2/kopia.repository.f"; then
+        if test -e "$2/config"; then
           echo "$1: repository already exists at $2" >&2
           return
         fi
-        kopia "$1" repository create filesystem --path="$2" --cache-directory=${escapeShellArg cache}/"$1" \
-          --description="Sinex backup ($1)"
+        restic "$1" init
       }
-      create main ${escapeShellArg repositories.main}
-      create keys ${escapeShellArg repositories.keys}
+      create main ${escapeShellArg cfg.backup.repository}
+      create keys ${escapeShellArg cfg.backup.keysRepository}
     '';
   };
 
-  # Restores the newest snapshot pair (main and keys of one hold) into scratch, and checks every file the backup's manifest names by length
-  # and BLAKE3. Nothing starts it on a schedule; a person or agent runs it.
+  # Restores the newest snapshot pair (main and keys of one hold) into
+  # scratch, and checks every file the backup's manifest names by length and
+  # BLAKE3. Nothing starts it on a schedule; a person or agent runs it.
   restoreCheck = {
     description = "Restore the newest Sinex backup pair to scratch and verify it against its manifest";
-    unitConfig.RequiresMountsFor = [ repositories.main repositories.keys ];
-    path = [ pkgs.coreutils pkgs.gnugrep pkgs.diffutils pkgs.jq pkgs.b3sum pkgs.kopia ];
-    serviceConfig = serviceConfig "sinex-backup-restore-check";
+    unitConfig.RequiresMountsFor = [ cfg.backup.repository cfg.backup.keysRepository ];
+    path = [ pkgs.coreutils pkgs.gnugrep pkgs.diffutils pkgs.jq pkgs.b3sum restic ];
+    inherit serviceConfig;
     script = ''
       set -euo pipefail
       check=${escapeShellArg scratch}/$(date -u +%Y%m%dT%H%M%SZ)
-      trap 'rm -rf -- "$check"' EXIT
-      mkdir -p -- "$check"
-      # A cache of its own: contents cached by the backup runs would be read
-      # instead of the repositories this check is meant to read.
-      kopiaCache=$check/cache
-      ${connect}
-      # The newest pair: the newest main snapshot whose hold also has exactly
-      # one keys snapshot. A run whose keys snapshot failed is not a pair.
-      kopia main snapshot list ${escapeShellArg (source "main")} --json > "$check/main.json"
-      kopia keys snapshot list ${escapeShellArg (source "keys")} --json > "$check/keys.json"
-      pair=$(jq -ec --slurpfile keys "$check/keys.json" '
-        [ .[] | .tags["tag:hold"] as $hold
-          | [ $keys[0][] | select(.tags["tag:hold"] == $hold) ] as $matching
+      trap 'rm -rf -- "$check" "$check.work"' EXIT
+      mkdir -p -- "$check" "$check.work"
+      ${open}
+      # The newest pair: the main snapshot of the newest hold that also has
+      # exactly one keys snapshot. A run whose keys snapshot failed is not a
+      # pair. Holds are UUIDv7, so the newest sorts last.
+      restic main snapshots --json > "$check.work/main.json"
+      restic keys snapshots --json > "$check.work/keys.json"
+      pair=$(jq -ec --slurpfile keys "$check.work/keys.json" '
+        def hold: [(.tags // [])[] | select(startswith("hold:")) | ltrimstr("hold:")] | if length == 1 then .[0] else null end;
+        [ .[] | hold as $hold
+          | [ $keys[0][] | select(hold == $hold) ] as $matching
           | select($hold != null and ($matching | length) == 1)
-          | {hold: $hold, main: .id, keys: $matching[0].id, startTime} ]
-        | max_by(.startTime) // error("no main snapshot has a matching keys snapshot")' "$check/main.json")
+          | {hold: $hold, main: .id, keys: $matching[0].id} ]
+        | max_by(.hold) // error("no main snapshot has a matching keys snapshot")' "$check.work/main.json")
       hold=$(jq -er .hold <<<"$pair")
       mainId=$(jq -er .main <<<"$pair")
       keysId=$(jq -er .keys <<<"$pair")
-      kopia main snapshot restore "$mainId" "$check/main" --write-sparse-files >&2
-      kopia keys snapshot restore "$keysId" "$check/keys" --write-sparse-files >&2
+      # Each snapshot holds its part as `PART/...`, so both restore side by
+      # side as the manifest names them.
+      restic main restore "$mainId" --target="$check" --sparse >&2
+      restic keys restore "$keysId" --target="$check" --sparse >&2
       cmp -- "$check/main/manifest.json" "$check/keys/manifest.json"
       test "$(jq -er .boundary.id "$check/main/manifest.json")" = "$hold"
-      # The manifest names each file as main/... or keys/..., relative to
-      # the prepared run; each part was snapshotted from its own directory.
-      jq -r '.files[] | "\(.blake3)  \(.path)"' "$check/main/manifest.json" > "$check/expected.b3"
-      if grep -v -E '^[0-9a-f]{64}  (main|keys)/' "$check/expected.b3"; then
+      jq -r '.files[] | "\(.blake3)  \(.path)"' "$check/main/manifest.json" > "$check.work/expected.b3"
+      if grep -v -E '^[0-9a-f]{64}  (main|keys)/' "$check.work/expected.b3"; then
         echo "manifest names a file outside the main and keys parts" >&2
         exit 1
       fi
-      (cd "$check" && b3sum --check --quiet expected.b3)
+      (cd "$check" && b3sum --check --quiet "$check.work/expected.b3")
       jq -r '.files[] | "\(.bytes) \(.path)"' "$check/main/manifest.json" | while read -r bytes path; do
         test "$(stat -c %s -- "$check/$path")" = "$bytes"
       done

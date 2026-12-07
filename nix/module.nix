@@ -393,23 +393,29 @@ in
       artifactDir = mkOption {
         type = types.path;
         default = "${cfg.stateDir}/backups";
-        description = "Private backup runs, each with its manifest and the records of the Kopia snapshot pair holding it; a successful run's bulky staging is released after both snapshots are verified.";
+        description = "Private backup runs, each with its manifest and the records of the restic snapshot pair holding it; a successful run's bulky staging is released after both snapshots are verified.";
       };
       startAt = mkOption { type = types.either types.str (types.listOf types.str); default = "daily"; };
       repository = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "Kopia filesystem repository for the database dump, segment prefixes and producer state; no backup service when null. The daemon user owns it.";
+        description = "Local restic repository for the database dump, segment prefixes and producer state; no backup service when null. The daemon user owns it.";
       };
       keysRepository = mkOption {
         type = types.nullOr types.str;
         default = null;
-        description = "A separate Kopia filesystem repository for the wrapped key table.";
+        description = "A separate local restic repository for the wrapped key table.";
       };
       passwordFile = mkOption {
         type = types.nullOr types.path;
         default = null;
-        description = "File holding the password of both Kopia repositories, handed to the backup units as a systemd credential.";
+        description = "File holding the password of both restic repositories, handed to the backup units as a systemd credential.";
+      };
+      resticPackage = mkOption {
+        type = types.package;
+        default = self.packages.${system}.restic;
+        defaultText = lib.literalExpression "sinex.packages.\${system}.restic";
+        description = "The restic the backup units run: upstream restic with its local backend syncing the directories it creates.";
       };
     };
   };
@@ -535,7 +541,6 @@ in
         # converted to mbox files); /tmp may be a small tmpfs.
         "d ${cfg.stateDir}/tmp 0750 ${cfg.user} ${cfg.group} -"
         "d ${cfg.backup.artifactDir} 0700 ${cfg.user} ${cfg.group} -"
-        "d ${cfg.stateDir}/backup-cache 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.stateDir}/backup-restore-check 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.database.dataDir} 0700 postgres postgres -"
       ] ++ optionals cfg.noCow [

@@ -1,0 +1,56 @@
+diff --git a/internal/backend/local/local.go b/internal/backend/local/local.go
+index 1417699..58cdd92 100644
+--- a/internal/backend/local/local.go
++++ b/internal/backend/local/local.go
+@@ -81,9 +81,38 @@ func Create(_ context.Context, cfg Config, _ func(string, ...any)) (*Local, erro
+ 		}
+ 	}
+ 
++	// A new directory survives a power loss only once the directory holding
++	// its name is synced. Without this, files saved into the new layout and
++	// synced there can still vanish with the directories that hold them.
++	if err := syncParents(cfg.Path, be.Paths()...); err != nil {
++		return nil, errors.WithStack(err)
++	}
++
+ 	return be, nil
+ }
+ 
++// syncParents makes the names of dirs durable: it syncs the parent of each
++// directory in dirs and every directory above it, up to and including the
++// parent of the repository root at root.
++func syncParents(root string, dirs ...string) error {
++	top := filepath.Dir(filepath.Clean(root))
++	synced := make(map[string]struct{})
++	for _, d := range dirs {
++		for p := filepath.Dir(filepath.Clean(d)); ; p = filepath.Dir(p) {
++			if _, ok := synced[p]; !ok {
++				if err := fsyncDir(p); err != nil {
++					return err
++				}
++				synced[p] = struct{}{}
++			}
++			if len(p) <= len(top) || p == filepath.Dir(p) {
++				break
++			}
++		}
++	}
++	return nil
++}
++
+ func (b *Local) Properties() backend.Properties {
+ 	return backend.Properties{
+ 		Connections:      b.Config.Connections,
+@@ -128,8 +157,10 @@ func (b *Local) Save(_ context.Context, h backend.Handle, rd backend.RewindReade
+ 		mkdirErr := os.MkdirAll(dir, b.Modes.Dir)
+ 		if mkdirErr != nil {
+ 			debug.Log("error creating dir %v: %v", dir, mkdirErr)
+-		} else {
+-			// try again
++		} else if err = syncParents(b.Path, dir); err == nil {
++			// The directory sync after the rename below commits the file's
++			// name, but not the name of a directory created here; that was
++			// synced above. Try again.
+ 			f, err = tempFile(dir, tmpname)
+ 		}
+ 	}
