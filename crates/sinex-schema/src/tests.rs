@@ -469,6 +469,7 @@ async fn copy_fields_upgrade_indexes_only_copy_payloads_including_archived_readi
 
 mod live_intervals;
 mod output_ranges;
+mod positions;
 mod reading_orders;
 mod search_text;
 mod selection;
@@ -486,11 +487,18 @@ async fn refusal_upgrade_keeps_existing_derivation_work_and_positions(
         INSERT INTO derivation.waiting(derivation,key,refresh_at) VALUES('fixture','{\"day\":\"unknown\"}','2026-01-01T00:00:00Z');
         INSERT INTO derivation.positions(derivation,commit_seq,reading_order) VALUES('fixture.events',19,23)")
         .await.unwrap();
-    async fn retained(conn: &mut PgConnection) -> serde_json::Value {
-        sqlx::query_scalar("SELECT jsonb_build_object('dirty',(SELECT jsonb_agg(to_jsonb(d)) FROM derivation.dirty d),'waiting',(SELECT jsonb_agg(to_jsonb(w) - 'woken_by') FROM derivation.waiting w),'positions',(SELECT jsonb_agg(to_jsonb(p)) FROM derivation.positions p),'copies',(SELECT jsonb_agg(to_jsonb(c)) FROM core.library_copy_fields c))")
+    // The positions are read from the table that holds them in each shape.
+    async fn retained(conn: &mut PgConnection, positions: &str) -> serde_json::Value {
+        sqlx::query_scalar(&format!("SELECT jsonb_build_object('dirty',(SELECT jsonb_agg(to_jsonb(d) - 'held_by') FROM derivation.dirty d),'waiting',(SELECT jsonb_agg(to_jsonb(w) - 'woken_by') FROM derivation.waiting w),'positions',({positions}),'copies',(SELECT jsonb_agg(to_jsonb(c)) FROM core.library_copy_fields c))"))
             .fetch_one(conn).await.unwrap()
     }
-    let before = retained(&mut conn).await;
+    const BEFORE: &str = "SELECT jsonb_agg(jsonb_build_array(derivation,commit_seq,reading_order)) FROM derivation.positions";
+    const AFTER: &str = "SELECT jsonb_agg(jsonb_build_array(substr(consumer,12),commit_seq,reading_order)) FROM core.consumer_positions WHERE consumer LIKE 'derivation/%'";
+    let before = retained(&mut conn, BEFORE).await;
+    assert_eq!(
+        before["positions"],
+        serde_json::json!([["fixture.events", 19, 23]])
+    );
     assert!(matches!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
@@ -499,7 +507,7 @@ async fn refusal_upgrade_keeps_existing_derivation_work_and_positions(
         }
     ));
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
-    assert_eq!(retained(&mut conn).await, before);
+    assert_eq!(retained(&mut conn, AFTER).await, before);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(
             "SELECT count(*) FROM derivation.waiting WHERE woken_by IS NULL"
@@ -521,5 +529,5 @@ async fn refusal_upgrade_keeps_existing_derivation_work_and_positions(
         apply(&mut conn).await.unwrap(),
         Applied::Current { version: VERSION }
     ));
-    assert_eq!(retained(&mut conn).await, before);
+    assert_eq!(retained(&mut conn, AFTER).await, before);
 }

@@ -222,7 +222,7 @@ The stores are the backup unit, and the deployment chooses the backup tool; Sine
 
 ### What a backup contains
 
-- a consistent PostgreSQL custom-format dump with native zstd compression at level 3, without the search index and its position (`core.search_text` and `core.search_position`), which are rebuilt from the events;
+- a consistent PostgreSQL custom-format dump with native zstd compression at level 3, without the rows of the search index (`core.search_text`), which is rebuilt from the events;
 - the segment log;
 - the wrapped data keys, through their protected route ([privacy.md](privacy.md));
 - configuration and credentials, through their owners (the deployment's secret store);
@@ -302,7 +302,7 @@ These operations require the operator token. The daemon computes the operation's
 
 `prepare` is split between the daemon and the client that runs it. The daemon starts the copy job: it pauses the producers, creates a fresh hold and exports its snapshot inside the same writer job (after the hold commits and before another admission advances either counter), copies the producers' state into the output, and streams the job to the client. It keeps the exporting transaction open for as long as the client's connection stays open, and closes it when the client goes away or the daemon stops. Producer transfer writes and dump-file syncs run off the async workers, so file-system waits leave the daemon able to serve other tasks. The client copies the backup: `sinexctl backup prepare` runs `sinexd admin backup-copy` beside it, which imports the snapshot and runs both real `pg_dump` calls, the segment copy and the extent check. The bulk reads therefore belong to the client's process, run at its unit's priority (the deployment's backup class), and end with it. A database password, if the deployment uses one, comes from the client's environment. The new output directory must be absolute, private and writable by both the daemon and the client; an existing attempt is refused. The artifact contains:
 
-- `main/sinex.dump`, a zstd-compressed PostgreSQL custom archive, with wrapped-key table data and the rebuilt search tables' rows excluded;
+- `main/sinex.dump`, a zstd-compressed PostgreSQL custom archive, with wrapped-key table data and the search index's rows excluded;
 - `main/segments/`, containing only the committed prefixes, copied with bounded memory while later appends continue. On Linux filesystems that report data and hole ranges, the copy skips holes and preserves their logical zero bytes in the digest. Filesystems without range reporting use the same bounded dense copy. A short or truncated prefix is an error, never an inferred hole;
 - `keys/data-keys.dump`, a zstd-compressed custom archive containing wrapped-key table data from that same snapshot;
 - the same versioned `manifest.json` in both parts, with the hold, database identity, source revision, file lengths and byte digests.
@@ -323,11 +323,11 @@ Tombstoning and orphan cleanup do not punch any extent covered by an open hold. 
 
 ### The deployed archive pair
 
-The NixOS `sinex-backup` service owns preparation and the two Borg calls. `backup.artifactDir` is private to the daemon; the old independently scheduled dump flow is removed. A host supplies separate `backup.repo` and `backup.keysRepo` repositories together and the protected pass command. The service's `backup.startAt` accepts a calendar or a list; `[]` lets an existing host coordinator be the sole scheduler. The sibling Borg jobs have no independent timers. Initialize the two encrypted repositories through the deployment's Borg configuration before enabling the schedule; the backup jobs do not initialize repositories. Each job compares their repository IDs before creation, so aliases cannot put key bytes in the main repository even as a failed archive.
+The NixOS `sinex-backup` service owns preparation and the two Kopia snapshots. A host supplies two separate Kopia filesystem repositories, `backup.repository` for the main part and `backup.keysRepository` for the keys part, and `backup.passwordFile`, which systemd hands to the backup units as a credential. The service's `backup.startAt` accepts a calendar or a list; `[]` leaves scheduling to the host. The whole service runs as the daemon user, which owns the staged parts and both repositories, so no privileged process reads through daemon-owned paths. `sinex-backup-init` creates both repositories; nothing starts it, so a missing mount or a wrong path fails the backup rather than starting a new, empty series elsewhere.
 
-Both archives are named `sinex-core-HOLD` in their respective repositories and carry the identical manifest. The service reads each archive's identity back after it is created, checks both names against the hold, and records the pair in `complete.json`. Only then does it release the hold and remove that run's staging copies. `latest-complete.json` points to that record; it is not a choice of unrelated latest archives. Before both archives complete, a warning, a failed job or an interruption keeps the artifact and hold for inspection. A later release or cleanup failure keeps the completed artifact and its archive records; the recorded hold state says whether release committed. Borg's warning failure and `.failed` archive behavior remain intact.
+A run connects to both repositories and compares their unique identifiers before it prepares anything, so an alias cannot put key bytes in the main repository and an unreachable repository takes no hold. It then prepares the backup into a new run directory under `backup.artifactDir` (`latest-attempt` names it) and snapshots each part from its directory. Every snapshot of a part is recorded under one source, `backup.artifactDir/main` or `backup.artifactDir/keys`, so each part is one series however its run directory is named. Each snapshot is pinned and tagged `hold:HOLD`. The service reads each snapshot back from its repository's listing, requires exactly one snapshot of the part with that tag and the identifier just created, and verifies every file's contents against their hashes. It records the pair in the run's `complete.json`; only then does it release the hold and remove the run's staging copies. `latest-complete.json` points to that record; it is not a choice of unrelated latest snapshots. A failed snapshot, a failed read-back or verification, or an interruption keeps the artifact and hold for inspection. A later release or cleanup failure keeps the completed artifact and its records; the recorded hold state says whether release committed. The keys part is never a main snapshot input.
 
-The privileged Borg process enters the selected part through directory descriptors that reject symlinks in every parent and pin its working directory. Its Linux directory walk does not follow file or directory symlinks. Root-owned control files and archive records stay separate from daemon-owned artifacts; metadata writes and staging cleanup through artifact paths run as the daemon user. The keys part is never a main-archive input.
+Snapshots are pinned, so Kopia's retention never expires them; pruning is a deployment decision taken by unpinning. Unchanged segment bytes are stored once: a grown segment prefix adds its new bytes and about one chunk, and Kopia's own maintenance runs as the repositories' owner.
 
 Backup expiry belongs to the deployment's backup tool and never deletes Sinex data. Any copy that leaves the machine is encrypted.
 
@@ -336,12 +336,14 @@ Backup expiry belongs to the deployment's backup tool and never deletes Sinex da
 Restore is a rebuild from a backup plus the stored materials, not a repair path. Select the main and key archives by their shared hold and archive identities, compare their manifests and restore both dumps and the segment prefixes. The restored core answers exactly as it did at the boundary. Its snapshot includes the then-open hold; that hold remains visible until whoever runs the restore verifies the copy and explicitly releases it. It never expires on restart. Producer state is restored separately; a backup whose producers were not all copied says so in its manifest.
 
 - the same event IDs, payloads, lifecycle states and positions at the boundary;
-- search starts empty with no position, and the search reader rebuilds it from the restored events; status shows its progress, and follows wait for it;
+- search starts empty, and the search reader, finding no index rows at its start, rebuilds it from the restored events; status shows its progress, and follows wait for it;
 - exact bytes traced from any event;
 - replay works after the original source files are gone;
 - producers resume their resends without duplicates.
 
 A missing extent, key or spool is a named failure, never an empty start.
+
+`sinex-backup-restore-check` checks that the newest pair restores, without touching the running deployment. It restores the newest main snapshot and the keys snapshot carrying the same hold tag into scratch under the state directory, requires the two manifests to be identical and to name that hold, and checks every file the manifest lists, in either part, by length and BLAKE3. It writes its result to `latest-restore-check.json` in `backup.artifactDir` and removes the scratch copy. It checks the copy, not the restored core's answers; the restore drill does that.
 
 ### The restore drill
 

@@ -1208,18 +1208,18 @@ impl crate::admission::DirtyKeys for OneKey {
     }
 }
 
-#[devkit::test]
-async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
-    let mut conn = context(&db).await;
+/// One reading of each of two sources' records, and an archive of the
+/// source whose first batch of one root has committed.
+async fn archive_after_its_first_batch(conn: &mut AdmissionContext) -> (Operation, Progress) {
     let a = reading("held", 1, 1, MaterialId::new(), 0);
     let b = reading("held", 2, 2, MaterialId::new(), 0);
-    admit(&mut conn, &batch(vec![a.clone(), b.clone()])).await;
+    admit(conn, &batch(vec![a, b])).await;
     sqlx::query("DELETE FROM derivation.dirty")
-        .execute(&mut *conn)
+        .execute(&mut **conn)
         .await
         .unwrap();
     let op = begin(
-        &mut conn,
+        conn,
         Act::Archive,
         "agent:test",
         Scope::Source {
@@ -1231,40 +1231,97 @@ async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
     .await
     .unwrap();
     let mut tx = conn.begin().await.unwrap();
-    let Step::Moved { progress, done, .. } =
-        step(&mut tx, &op, Progress::default(), Roots::Query(1), &OneKey)
-            .await
-            .unwrap()
+    let Step::Moved { progress, done, .. } = tx
+        .lifecycle_step(&op, Progress::default(), Roots::Query(1), &OneKey)
+        .await
+        .unwrap()
     else {
         panic!("refused");
     };
     tx.commit().await.unwrap();
     assert!(!done);
-    let held: Vec<Option<uuid::Uuid>> = sqlx::query_scalar("SELECT held_by FROM derivation.dirty")
-        .fetch_all(&mut conn)
+    (op, progress)
+}
+
+async fn dirty_keys(conn: &mut PgConnection, held: &crate::HeldKeys) -> usize {
+    crate::derivations::dirty(conn, &["by.type".into()], held, 10)
         .await
-        .unwrap();
-    assert_eq!(held, vec![Some(op.id.0)], "held between batches");
-    assert!(
-        crate::derivations::dirty(&mut conn, &["by.type".into()], 10)
-            .await
-            .unwrap()
-            .is_empty(),
-        "no derivation runs over a held key"
-    );
-    run_on(&mut conn, &op, progress, 1, &OneKey).await.unwrap();
-    let held: Vec<Option<uuid::Uuid>> = sqlx::query_scalar("SELECT held_by FROM derivation.dirty")
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
-    assert_eq!(held, vec![None], "released at the operation's end");
+        .unwrap()
+        .len()
+}
+
+#[devkit::test]
+async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
+    let held = crate::HeldKeys::default();
+    let mut conn = context(&db).await.with_held_keys(held.clone());
+    let (op, mut progress) = archive_after_its_first_batch(&mut conn).await;
     assert_eq!(
-        crate::derivations::dirty(&mut conn, &["by.type".into()], 10)
+        dirty_keys(&mut conn, &held).await,
+        0,
+        "no derivation runs over a key the running operation dirtied"
+    );
+
+    // A batch that does not commit holds nothing.
+    let before = held.now();
+    let mut tx = conn.begin().await.unwrap();
+    tx.lifecycle_step(&op, progress, Roots::Query(1), &OneKey)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    assert_eq!(held.now(), before);
+
+    loop {
+        let mut tx = conn.begin().await.unwrap();
+        let Step::Moved {
+            progress: saved,
+            done,
+            ..
+        } = tx
+            .lifecycle_step(&op, progress, Roots::Query(1), &OneKey)
             .await
             .unwrap()
-            .len(),
-        1
-    );
+        else {
+            panic!("refused");
+        };
+        tx.commit().await.unwrap();
+        progress = saved;
+        if done {
+            break;
+        }
+    }
+    assert_eq!(held.now(), crate::Holds::default(), "released at its end");
+    assert_eq!(dirty_keys(&mut conn, &held).await, 1);
+}
+
+/// An operation stopped early releases what it held with its end.
+#[devkit::test]
+async fn an_operation_stopped_early_holds_nothing(db: devkit::pg::TestDatabase) {
+    let held = crate::HeldKeys::default();
+    let mut conn = context(&db).await.with_held_keys(held.clone());
+    let (op, _) = archive_after_its_first_batch(&mut conn).await;
+    assert_eq!(dirty_keys(&mut conn, &held).await, 0);
+    let mut tx = conn.begin().await.unwrap();
+    tx.end_operation(op.id, OperationResult::StoppedEarly, &[])
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(dirty_keys(&mut conn, &held).await, 1);
+}
+
+/// Holds live in the writer's memory, so a writer that starts after a stop
+/// finds the keys of an unfinished operation dirty and free, with nothing to
+/// clear first.
+#[devkit::test]
+async fn keys_held_by_a_stopped_operation_are_free_at_start(db: devkit::pg::TestDatabase) {
+    let mut stopped = context(&db).await;
+    archive_after_its_first_batch(&mut stopped).await;
+    let held = stopped.held_keys();
+    assert_eq!(dirty_keys(&mut stopped, &held).await, 0);
+    stopped.close().await.unwrap();
+
+    let mut started = context(&db).await;
+    let held = started.held_keys();
+    assert_eq!(dirty_keys(&mut started, &held).await, 1);
 }
 
 #[devkit::test]

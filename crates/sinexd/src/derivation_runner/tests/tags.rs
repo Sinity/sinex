@@ -172,14 +172,16 @@ async fn changed_rules_replace_even_a_large_previous_reading_order(db: devkit::p
         .execute(&mut current.read)
         .await
         .unwrap();
-    sqlx::query(&format!("GRANT USAGE ON SCHEMA derivation TO {role}"))
+    sqlx::query(&format!("GRANT USAGE ON SCHEMA core TO {role}"))
         .execute(&mut current.read)
         .await
         .unwrap();
-    sqlx::query(&format!("GRANT SELECT ON derivation.positions TO {role}"))
-        .execute(&mut current.read)
-        .await
-        .unwrap();
+    sqlx::query(&format!(
+        "GRANT SELECT ON core.consumer_positions TO {role}"
+    ))
+    .execute(&mut current.read)
+    .await
+    .unwrap();
     sqlx::query(&format!("SET ROLE {role}"))
         .execute(&mut current.read)
         .await

@@ -115,10 +115,38 @@ pub(crate) const STEPS: &[Step] = &[
         statements: || vec!["DROP INDEX IF EXISTS core.events_parents_idx".into()],
     },
     Step::Sql {
+        name: "one_position_table",
+        statements: one_position_table,
+    },
+    Step::Sql {
         name: "waiting_histories",
         statements: waiting_histories,
     },
 ];
+
+/// Every commit-order reader's position moves to `core.consumer_positions`,
+/// and the mark of which operation holds a dirty key goes: the writer keeps
+/// holds in memory. No caller wrote a change position other than zero, so
+/// that column becomes the reading order by its new name.
+fn one_position_table() -> Vec<String> {
+    [
+        "UPDATE core.consumer_positions SET change_seq = 0 WHERE change_seq <> 0",
+        "ALTER TABLE core.consumer_positions RENAME COLUMN change_seq TO reading_order",
+        "INSERT INTO core.consumer_positions (consumer, commit_seq, reading_order)
+         SELECT 'derivation/' || derivation, commit_seq, reading_order FROM derivation.positions",
+        // A row under the search reader's name from before it had a table of
+        // its own is older than that table's.
+        "INSERT INTO core.consumer_positions (consumer, commit_seq, updated_at)
+         SELECT 'read.search_text', commit_seq, updated_at FROM core.search_position
+         ON CONFLICT (consumer) DO UPDATE
+         SET commit_seq = EXCLUDED.commit_seq, updated_at = EXCLUDED.updated_at",
+        "DROP TABLE derivation.positions",
+        "DROP TABLE core.search_position",
+        "ALTER TABLE derivation.dirty DROP COLUMN held_by",
+    ]
+    .map(String::from)
+    .to_vec()
+}
 
 /// When each binding was first recorded, and the existing bytes of newly
 /// found inputs waiting to be accepted. Bindings recorded before this step
@@ -190,7 +218,7 @@ fn request_outcomes() -> Vec<String> {
 fn derivation_reading_orders() -> Vec<String> {
     // The step compares its own two table shapes, even after later upgrades.
     let mut after = crate::description::Description::current();
-    after.tables = vec![crate::tables::POSITIONS_WITH_READING_ORDERS.into()];
+    after.tables = vec!["CREATE TABLE derivation.positions (derivation text PRIMARY KEY, commit_seq bigint NOT NULL, reading_order bigint NOT NULL DEFAULT 0)".into()];
     let mut before = crate::description::Description::current();
     before.tables = vec!["CREATE TABLE derivation.positions (derivation text PRIMARY KEY, commit_seq bigint NOT NULL)".into()];
     let mut statements = after.changes_from(&before);

@@ -324,15 +324,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         QUERY_CURSOR_KEY_INIT.into(),
         crate::query_cursors::INIT.into(),
         SOURCE_COUNTS.into(),
-        // Positions of the commit-log consumers that are not derivations: the
-        // confirmed-stream publisher and the read-model maintainers. Each
-        // commits its position with the work it covers.
-        "CREATE TABLE core.consumer_positions (
-  consumer text PRIMARY KEY,
-  commit_seq bigint NOT NULL,
-  change_seq bigint NOT NULL DEFAULT 0,
-  updated_at timestamptz NOT NULL DEFAULT now()
-)".into(),
+        CONSUMER_POSITIONS.into(),
         // Frames outside producers sent over the NATS ingress and what Sinex
         // did with each, written by admission with the frame's events, so a
         // producer can ask what Sinex holds and a redelivered frame is answered
@@ -534,10 +526,8 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   key jsonb NOT NULL,
   first_dirty_seq bigint NOT NULL,
   last_dirty_seq bigint NOT NULL,
-  held_by uuid,
   PRIMARY KEY (derivation, key)
 )".into(),
-        POSITIONS_WITH_READING_ORDERS.into(),
         DERIVATION_REFUSALS.into(),
         DERIVATION_REFUSALS_LATEST.into(),
         DERIVATION_REFUSALS_INPUT.into(),
@@ -617,7 +607,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         SEARCH_TEXT.into(),
         SEARCH_WORDS.into(),
         SEARCH_TRIGRAM.into(),
-        SEARCH_POSITION.into(),
         // Admission's declared layout for checked SQL and logical restore.
         // The writer clones it into its session's temporary schema; batch
         // payloads never enter this shared template.
@@ -760,13 +749,16 @@ const REVISIONS_BY_INPUT: &str = "CREATE INDEX IF NOT EXISTS revisions_input_lat
 const EVENTS_COMMIT_SEQ_SKIPPING: &str =
     "SELECT enable_chunk_skipping('core.events', 'commit_seq', if_not_exists => true)";
 
-/// How far the search reader has indexed. It is kept apart from
-/// `core.consumer_positions` so that a backup leaving out the rebuilt search
-/// tables leaves out this row with them: a restored copy has no position and
-/// rebuilds search from the start.
-const SEARCH_POSITION: &str = "CREATE TABLE core.search_position (
-  only_row boolean PRIMARY KEY DEFAULT true CHECK (only_row),
+/// How far each reader of the commit order has read: the confirmed-stream
+/// publisher (`publisher/<stream instance>`), the read models (`read.<name>`)
+/// and the per-event derivations (`derivation/<name>`). Each commits its row
+/// with the work it covers. A derivation's row also keeps the largest reading
+/// order of the outputs it has admitted, which outlives a reset of its
+/// position at a version switch.
+const CONSUMER_POSITIONS: &str = "CREATE TABLE core.consumer_positions (
+  consumer text PRIMARY KEY,
   commit_seq bigint NOT NULL,
+  reading_order bigint NOT NULL DEFAULT 0,
   updated_at timestamptz NOT NULL DEFAULT now()
 )";
 
@@ -829,7 +821,6 @@ const PRODUCER_ORDERS: &str = "CREATE TABLE core.producer_orders (
   PRIMARY KEY (source, event_type, key_hash)
 )";
 
-/// Per-event progress and the largest admitted output order survive restarts.
 /// Keys whose outputs wait for inputs outside their window (an open
 /// interval). A key that names what wakes it is recomputed when that key of
 /// its derivation is dirty; one that names nothing, whenever the derivation
@@ -856,7 +847,6 @@ pub(crate) const DERIVATION_INPUTS: &str = "CREATE TABLE derivation.inputs (
   event_id uuid NOT NULL,
   PRIMARY KEY (derivation, key_hash, event_id)
 )";
-pub(crate) const POSITIONS_WITH_READING_ORDERS: &str = "CREATE TABLE derivation.positions (derivation text PRIMARY KEY, commit_seq bigint NOT NULL, reading_order bigint NOT NULL DEFAULT 0)";
 
 /// Current terminal input failures, committed with derivation progress. Native
 /// key values and per-event IDs have distinct tagged input identities.

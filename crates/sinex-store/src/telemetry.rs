@@ -90,7 +90,8 @@ pub async fn read(
              (SELECT count(*) FROM derivation.waiting w WHERE w.derivation = d.name) AS "waiting!",
              (SELECT count(*) FROM derivation.refusals f WHERE f.derivation = d.name) AS "refused!",
              coalesce(p.commit_seq, 0) AS "position!"
-           FROM registry.derivations d LEFT JOIN derivation.positions p ON p.derivation = d.name
+           FROM registry.derivations d
+             LEFT JOIN core.consumer_positions p ON p.consumer = 'derivation/' || d.name
            ORDER BY d.name"#,
     )
     .fetch_all(&mut *tx)

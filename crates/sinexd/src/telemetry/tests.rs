@@ -23,10 +23,10 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
         .execute(&mut conn)
         .await
         .unwrap();
-    sinex_store::commit_log::set_consumer_position(&mut conn, &previous, 3, 0)
+    sinex_store::commit_log::set_consumer_position(&mut conn, &previous, 3)
         .await
         .unwrap();
-    sinex_store::commit_log::set_consumer_position(&mut conn, "publisher", 1, 0)
+    sinex_store::commit_log::set_consumer_position(&mut conn, "publisher", 1)
         .await
         .unwrap();
     js.delete_stream(&confirmed).await.unwrap();
@@ -47,14 +47,14 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
         .await
         .unwrap();
     // A different confirmed stream can already be further ahead.
-    sinex_store::commit_log::set_consumer_position(&mut conn, "publisher/OTHER_CONFIRMED/1", 9, 0)
+    sinex_store::commit_log::set_consumer_position(&mut conn, "publisher/OTHER_CONFIRMED/1", 9)
         .await
         .unwrap();
     assert_eq!(
         sample(&mut conn, &mut writer, broker, &[]).await.unwrap(),
         written
     );
-    sinex_store::commit_log::set_consumer_position(&mut conn, &active, 7, 0)
+    sinex_store::commit_log::set_consumer_position(&mut conn, &active, 7)
         .await
         .unwrap();
     assert_eq!(

@@ -250,10 +250,6 @@ async fn serve(
             left.len()
         );
     }
-    // No operation runs while the writer starts; a stopped one resumes later.
-    sinex_store::lifecycle::release_held_keys(&mut writer_conn)
-        .await
-        .map_err(|e| Error::from(e).within("releasing held keys"))?;
     // Remove committed extents whose admission left no catalog row.
     let without_rows = sinex_store::blobs::delete_unreferenced_extents(&mut writer_conn, &blobs)
         .await

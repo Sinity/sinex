@@ -3,6 +3,7 @@
 //! changes.
 use super::*;
 use crate::Error;
+use crate::held_keys::HoldChange;
 use sinex_model::RecordOutcome;
 
 /// What a derived batch covers (`BatchKind::Derived::scope`).
@@ -43,7 +44,8 @@ pub enum DerivedScope {
     Recompute { keys: Vec<Value> },
     /// Atomically select a compared producer and schedule its outputs. A
     /// selection that recomputes history leaves the previous outputs live and
-    /// its switch operation unfinished, holding the scheduled keys: the
+    /// its switch operation unfinished, with every key of the derivation
+    /// waiting while the writer that selected it runs: the
     /// caller archives the outputs in [`DerivedScope::Archive`] batches and
     /// ends the switch with [`DerivedScope::Switched`].
     Select {
@@ -171,6 +173,8 @@ impl DerivedScope {
 /// Apply a derived batch: replace each key's output set, clear its dirty
 /// mark, record whether it waits; or advance a per-event position. Set-based
 /// over the batch's keys, so a batch of many keys costs a few statements.
+/// Returns how many keys it marked dirty and what it changes about the keys
+/// held for a version switch.
 pub(super) async fn apply_derived(
     conn: &mut PgConnection,
     derivation: &str,
@@ -179,10 +183,11 @@ pub(super) async fn apply_derived(
     resolved: &[Option<Uuid>],
     admitted_reading_order: Option<i64>,
     keys: &dyn DirtyKeys,
-) -> Result<usize> {
+) -> Result<(usize, Option<HoldChange>)> {
     let scope: DerivedScope = serde_json::from_value(scope.clone())
         .map_err(|e| Error::Invalid(format!("derived batch scope: {e}")))?;
-    match scope {
+    let mut hold_change = None;
+    let dirty: Result<usize> = match scope {
         DerivedScope::Refused {
             inputs,
             position,
@@ -235,7 +240,11 @@ pub(super) async fn apply_derived(
             )
             .await?;
             if recomputes {
-                hold_dirtied(conn, selection.operation, seq).await?;
+                hold_change = Some(HoldChange::Hold {
+                    operation: selection.operation,
+                    position: seq,
+                    derivation: Some(name),
+                });
             }
             Ok(dirty)
         }
@@ -295,7 +304,11 @@ pub(super) async fn apply_derived(
             )
             .await?;
             if let Some(operation) = switch {
-                hold_dirtied(conn, operation, seq).await?;
+                hold_change = Some(HoldChange::Hold {
+                    operation,
+                    position: seq,
+                    derivation: Some(derivation.to_owned()),
+                });
             }
             Ok(dirty)
         }
@@ -318,12 +331,7 @@ pub(super) async fn apply_derived(
             )
             .execute(&mut *conn)
             .await?;
-            sqlx::query!(
-                "UPDATE derivation.dirty SET held_by = NULL WHERE held_by = $1",
-                operation,
-            )
-            .execute(&mut *conn)
-            .await?;
+            hold_change = Some(HoldChange::Release { operation });
             Ok(0)
         }
         DerivedScope::Inputs { inputs } => {
@@ -515,7 +523,8 @@ pub(super) async fn apply_derived(
             .await?;
             Ok(dirty)
         }
-    }
+    };
+    Ok((dirty?, hold_change))
 }
 
 /// A derived batch without the outputs that cite an input which stopped
@@ -808,18 +817,6 @@ pub(super) fn computed_keys(
             _ => None,
         },
     )
-}
-
-/// The keys dirtied at `seq` wait for the end of `operation`.
-async fn hold_dirtied(conn: &mut PgConnection, operation: Uuid, seq: i64) -> Result<()> {
-    sqlx::query!(
-        "UPDATE derivation.dirty SET held_by = $1 WHERE last_dirty_seq = $2",
-        operation,
-        seq,
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
 }
 
 /// How many selected events one payload read covers. A compressed batch

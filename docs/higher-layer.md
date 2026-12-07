@@ -25,7 +25,7 @@ Presence comes from physical input first, because agents and passive emitters ke
 4. **Unknown** where no physical-input coverage exists. In that era the fallback reconciles the AFK report with prompts and commands, labelled `method=claim_reconciled`.
 
 - **Missing capture is not inactivity.** A watcher outage or an unreadable source is a typed gap ([gaps](sources.md#gaps)), and presence over it is unknown.
-- `presence.interval` carries `method`, support (bouts, acts), the reconciled claim and contradicting observations. Corrections that Lynchpin applied to archived data (sleep overlap, stuck window, empty app) are labelled rules in the profile, not edits to source records.
+- A `presence.interval` is one stretch of a single state in a scope: contiguous elementary spans with the same state, method and profile form one interval citing each of them. It carries `method`, support (bouts, acts), the reconciled claim and contradicting observations. A stretch with no presence evidence (unknown state and method, no report) is not written; time without an interval is unknown. Corrections that Lynchpin applied to archived data (sleep overlap, stuck window, empty app) are labelled rules in the profile, not edits to source records.
 - When older keylog history is admitted, presence over that era is recomputed through the usual path; there is no special backfill.
 
 ## Agency

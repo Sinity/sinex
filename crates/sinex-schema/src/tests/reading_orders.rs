@@ -28,7 +28,7 @@ async fn reading_order_upgrade_keeps_old_maxima_and_positions(db: devkit::pg::Te
         SELECT 'synthetic.orders.'||n::text,'1','per_event','{}','{}' FROM generate_series(0,3)n;
         INSERT INTO registry.derivations(name,version,kind,inputs,outputs)
         VALUES('synthetic.empty','1','per_event','{}','{}');
-        INSERT INTO derivation.positions(derivation,commit_seq) VALUES('synthetic.orders.0',123),('synthetic.legacy',456)").await.unwrap();
+        INSERT INTO core.consumer_positions(consumer,commit_seq) VALUES('derivation/synthetic.orders.0',123),('derivation/synthetic.legacy',456)").await.unwrap();
     let mut expected = (0..4)
         .map(|n| (format!("synthetic.orders.{n}"), (1_i64 << 42) + n))
         .collect::<BTreeMap<_, _>>();
@@ -55,13 +55,13 @@ async fn reading_order_upgrade_keeps_old_maxima_and_positions(db: devkit::pg::Te
         ));
         assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
         let rows: Vec<(String, i64)> = sqlx::query_as(
-            "SELECT derivation,reading_order FROM derivation.positions ORDER BY derivation",
+            "SELECT substr(consumer,12),reading_order FROM core.consumer_positions WHERE consumer LIKE 'derivation/%' ORDER BY consumer",
         )
         .fetch_all(&mut conn)
         .await
         .unwrap();
         assert_eq!(rows.into_iter().collect::<BTreeMap<_, _>>(), expected);
-        let progress:Vec<(String,i64)>=sqlx::query_as("SELECT derivation,commit_seq FROM derivation.positions WHERE commit_seq<>0 ORDER BY derivation").fetch_all(&mut conn).await.unwrap();
+        let progress:Vec<(String,i64)>=sqlx::query_as("SELECT substr(consumer,12),commit_seq FROM core.consumer_positions WHERE consumer LIKE 'derivation/%' AND commit_seq<>0 ORDER BY consumer").fetch_all(&mut conn).await.unwrap();
         assert_eq!(
             progress,
             vec![

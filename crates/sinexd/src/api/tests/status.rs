@@ -193,7 +193,7 @@ async fn status_derivation_backlog_counts_only_unprocessed_inputs(db: devkit::pg
         .fetch_one(&mut *connection)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO derivation.positions (derivation, commit_seq) VALUES ($1, $2)")
+    sqlx::query("INSERT INTO core.consumer_positions (consumer, commit_seq) VALUES ('derivation/' || $1, $2)")
         .bind(NAME)
         .bind(position)
         .execute(&mut *connection)

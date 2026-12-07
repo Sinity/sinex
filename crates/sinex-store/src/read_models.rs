@@ -36,30 +36,17 @@ pub(crate) async fn try_lock_for_tombstone(conn: &mut PgConnection) -> Result<bo
     }
 }
 
-/// How far search has indexed. The position lives in `core.search_position`,
-/// beside the search tables a backup leaves out, so a restored copy without
-/// them starts at 0 and rebuilds.
-pub async fn search_position(conn: &mut PgConnection) -> Result<i64> {
-    Ok(
-        sqlx::query_scalar!("SELECT commit_seq FROM core.search_position")
-            .fetch_optional(&mut *conn)
-            .await?
-            .unwrap_or(0),
-    )
-}
-
-/// Save how far search has indexed, inside the transaction that indexed it.
-/// The position only moves forward.
-pub async fn set_search_position(conn: &mut PgConnection, commit_seq: i64) -> Result<()> {
-    sqlx::query!(
-        r#"INSERT INTO core.search_position (commit_seq) VALUES ($1)
-           ON CONFLICT (only_row) DO UPDATE SET
-             commit_seq = greatest(core.search_position.commit_seq, EXCLUDED.commit_seq),
-             updated_at = now()"#,
-        commit_seq,
-    )
-    .execute(&mut *conn)
-    .await?;
+/// An index with no rows has indexed nothing. Backups leave the index rows
+/// out and keep the position, so a restored copy starts here with a position
+/// and an empty index; the search reader calls this once at its start and
+/// then reads from the beginning.
+pub async fn start_empty_search_from_the_beginning(conn: &mut PgConnection) -> Result<()> {
+    if !sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.search_text) AS "indexed!""#)
+        .fetch_one(&mut *conn)
+        .await?
+    {
+        crate::commit_log::rewind_consumer_position(conn, SEARCH_TEXT, 0).await?;
+    }
     Ok(())
 }
 

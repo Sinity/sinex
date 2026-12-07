@@ -146,7 +146,8 @@ pub(crate) async fn run(
 pub(crate) trait ReadModel: Send + Sync {
     fn name(&self) -> &'static str;
     fn wants(&self, event_type: &str) -> bool;
-    /// Initialize from stored events before following a possibly pruned log.
+    /// Before the first position is read: build from stored events ahead of
+    /// a possibly pruned log, or start again when the model's rows are gone.
     fn initialize<'a>(&'a self, _: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -156,12 +157,11 @@ pub(crate) trait ReadModel: Send + Sync {
         events: &'a [Committed],
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>>;
-    /// The saved position, by default in `core.consumer_positions`.
+    /// The saved position.
     fn position<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<i64>> {
         Box::pin(async move {
             commit_log::consumer_position(conn, self.name())
                 .await
-                .map(|(seq, _)| seq)
                 .map_err(Error::from)
         })
     }
@@ -172,7 +172,7 @@ pub(crate) trait ReadModel: Send + Sync {
         up_to: i64,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            commit_log::set_consumer_position(tx, self.name(), up_to, 0)
+            commit_log::set_consumer_position(tx, self.name(), up_to)
                 .await
                 .map_err(Error::from)
         })
@@ -209,21 +209,9 @@ impl ReadModel for SearchText {
         })
     }
 
-    fn position<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<i64>> {
+    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            sinex_store::read_models::search_position(conn)
-                .await
-                .map_err(Error::from)
-        })
-    }
-
-    fn save_position<'a>(
-        &'a self,
-        tx: &'a mut PgConnection,
-        up_to: i64,
-    ) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            sinex_store::read_models::set_search_position(tx, up_to)
+            sinex_store::read_models::start_empty_search_from_the_beginning(conn)
                 .await
                 .map_err(Error::from)
         })

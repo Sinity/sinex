@@ -136,16 +136,31 @@ pub(super) async fn insert_admitted(
     .await?;
     outcome.timings.insert("run_count", started.elapsed());
 
+    // A reading that replaces a live one takes over that record's live row;
+    // every other admitted reading inserts its own, which the primary key
+    // refuses when the record already has one.
+    let replacing: Vec<i64> = replaced.iter().map(|(ord, _)| *ord).collect();
     let started = std::time::Instant::now();
+    if !replacing.is_empty() {
+        sqlx::query!(
+            r#"UPDATE core.live_equivalence l
+               SET event_id = s.id, reading_order = s.reading_order, record_hash = s.record_hash
+               FROM admission_stage s
+               WHERE s.ord = ANY($1) AND s.equivalence_key IS NOT NULL
+                 AND l.source = s.source AND l.event_type = s.event_type
+                 AND l.equivalence_key = core.encode_equivalence_key(s.equivalence_key)"#,
+            &replacing,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query!(
         r#"INSERT INTO core.live_equivalence (source, event_type, equivalence_key, event_id, reading_order, record_hash)
            SELECT s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key), s.id, s.reading_order, s.record_hash
            FROM admission_stage s
-           WHERE s.equivalence_key IS NOT NULL
-           ORDER BY s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key)
-           ON CONFLICT (source, event_type, equivalence_key) DO UPDATE
-           SET event_id = EXCLUDED.event_id, reading_order = EXCLUDED.reading_order,
-               record_hash = EXCLUDED.record_hash"#,
+           WHERE s.equivalence_key IS NOT NULL AND s.ord <> ALL($1)
+           ORDER BY s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key)"#,
+        &replacing,
     )
     .execute(&mut *conn)
     .await?;
@@ -154,15 +169,26 @@ pub(super) async fn insert_admitted(
         .insert("live_equivalence", started.elapsed());
 
     let started = std::time::Instant::now();
+    if !replacing.is_empty() {
+        sqlx::query!(
+            r#"UPDATE core.live_locations l
+               SET event_id = s.id, reading_order = s.reading_order, record_hash = s.record_hash
+               FROM admission_stage s
+               WHERE s.ord = ANY($1) AND s.equivalence_key IS NULL
+                 AND l.material_id = s.material_id AND l.record_offset = s.record_offset
+                 AND l.event_type = s.event_type AND l.output_index = s.output_index"#,
+            &replacing,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     sqlx::query!(
         r#"INSERT INTO core.live_locations (material_id, record_offset, event_type, output_index, event_id, reading_order, record_hash)
            SELECT s.material_id, s.record_offset, s.event_type, s.output_index, s.id, s.reading_order, s.record_hash
            FROM admission_stage s
-           WHERE s.equivalence_key IS NULL AND s.material_id IS NOT NULL
-           ORDER BY s.material_id, s.record_offset, s.event_type, s.output_index
-           ON CONFLICT (material_id, record_offset, event_type, output_index) DO UPDATE
-           SET event_id = EXCLUDED.event_id, reading_order = EXCLUDED.reading_order,
-               record_hash = EXCLUDED.record_hash"#,
+           WHERE s.equivalence_key IS NULL AND s.material_id IS NOT NULL AND s.ord <> ALL($1)
+           ORDER BY s.material_id, s.record_offset, s.event_type, s.output_index"#,
+        &replacing,
     )
     .execute(&mut *conn)
     .await?;

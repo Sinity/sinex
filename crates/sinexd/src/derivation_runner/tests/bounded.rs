@@ -129,7 +129,7 @@ async fn a_per_event_pass_submits_large_outputs_in_bounded_batches(db: devkit::p
         2
     );
     assert_eq!(
-        w.count("SELECT commit_seq FROM derivation.positions WHERE derivation = 'test.large'")
+        w.count("SELECT commit_seq FROM core.consumer_positions WHERE consumer = 'derivation/test.large'")
             .await,
         w.count("SELECT max(commit_seq) FROM core.events WHERE event_type = 'command.imported'")
             .await

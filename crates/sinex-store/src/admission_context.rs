@@ -1,4 +1,5 @@
 //! A validated writer connection and its admission transactions.
+use crate::held_keys::HoldChange;
 use crate::{DirtyKeys, Outcome, Result, privacy};
 use sinex_model::Batch;
 use sqlx::{Connection, PgConnection, Postgres, Transaction};
@@ -12,6 +13,7 @@ pub struct AdmissionContext {
     privacy: privacy::Cache,
     blobs: Option<crate::Blobs>,
     releasable_blob_kind: Option<&'static str>,
+    held: crate::HeldKeys,
 }
 
 impl AdmissionContext {
@@ -68,7 +70,19 @@ impl AdmissionContext {
             privacy: privacy::Cache::new(key),
             blobs: None,
             releasable_blob_kind: None,
+            held: crate::HeldKeys::default(),
         })
+    }
+
+    /// Record which dirty keys wait for a running operation in `held`, which
+    /// the derivation runner of the same daemon reads.
+    pub fn with_held_keys(mut self, held: crate::HeldKeys) -> Self {
+        self.held = held;
+        self
+    }
+
+    pub fn held_keys(&self) -> crate::HeldKeys {
+        self.held.clone()
     }
 
     pub fn with_blobs(mut self, blobs: Option<crate::Blobs>) -> Self {
@@ -95,6 +109,8 @@ impl AdmissionContext {
             blobs: self.blobs.clone(),
             releasable_blob_kind: self.releasable_blob_kind,
             required_blobs: BTreeSet::new(),
+            held: self.held.clone(),
+            hold_changes: Vec::new(),
         })
     }
 
@@ -124,11 +140,13 @@ pub struct AdmissionTransaction<'a> {
     blobs: Option<crate::Blobs>,
     releasable_blob_kind: Option<&'static str>,
     required_blobs: BTreeSet<String>,
+    held: crate::HeldKeys,
+    hold_changes: Vec<HoldChange>,
 }
 
 impl AdmissionTransaction<'_> {
     pub async fn admit(&mut self, batch: &Batch, keys: &dyn DirtyKeys) -> Result<Outcome> {
-        let (outcome, required_blobs) = crate::admission::admit(
+        let (outcome, required_blobs, hold_change) = crate::admission::admit(
             self.transaction.as_mut().expect("open transaction"),
             self.privacy,
             batch,
@@ -137,7 +155,63 @@ impl AdmissionTransaction<'_> {
         )
         .await?;
         self.required_blobs.extend(required_blobs);
+        self.hold_changes.extend(hold_change);
         Ok(outcome)
+    }
+
+    /// One batch of a lifecycle operation, as [`crate::lifecycle::step`]. The
+    /// keys a batch dirties wait until the operation's last batch commits or
+    /// [`Self::end_operation`] stops it.
+    pub async fn lifecycle_step(
+        &mut self,
+        operation: &crate::lifecycle::Operation,
+        progress: crate::lifecycle::Progress,
+        roots: crate::lifecycle::Roots,
+        keys: &dyn DirtyKeys,
+    ) -> Result<crate::lifecycle::Step> {
+        let (step, position) = crate::lifecycle::step_at(
+            self.transaction.as_mut().expect("open transaction"),
+            operation,
+            progress,
+            roots,
+            keys,
+        )
+        .await?;
+        if let (crate::lifecycle::Step::Moved { done, .. }, Some(position)) = (&step, position) {
+            self.hold_changes.push(if *done {
+                HoldChange::Release {
+                    operation: operation.id.0,
+                }
+            } else {
+                HoldChange::Hold {
+                    operation: operation.id.0,
+                    position,
+                    derivation: None,
+                }
+            });
+        }
+        Ok(step)
+    }
+
+    /// End an operation that stopped early, as [`crate::lifecycle::end`]; the
+    /// keys it held are computed.
+    pub async fn end_operation(
+        &mut self,
+        operation: sinex_model::OperationId,
+        result: sinex_model::lifecycle::OperationResult,
+        refusals: &[crate::lifecycle::Refusal],
+    ) -> Result<()> {
+        crate::lifecycle::end(
+            self.transaction.as_mut().expect("open transaction"),
+            operation,
+            result,
+            refusals,
+        )
+        .await?;
+        self.hold_changes.push(HoldChange::Release {
+            operation: operation.0,
+        });
+        Ok(())
     }
     /// The transaction's connection, for statements outside admission that
     /// commit with it.
@@ -171,11 +245,18 @@ impl AdmissionTransaction<'_> {
         } else {
             None
         };
-        self.transaction
+        self.held.before_commit(&self.hold_changes);
+        if let Err(error) = self
+            .transaction
             .take()
             .expect("open transaction")
             .commit()
-            .await?;
+            .await
+        {
+            self.held.not_committed(&self.hold_changes);
+            return Err(error.into());
+        }
+        self.held.after_commit(&self.hold_changes);
         self.committed = true;
         if let (Some(blobs), Some(extent_commit)) = (&self.blobs, extent_commit) {
             blobs.acknowledge(extent_commit)?;
