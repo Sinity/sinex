@@ -709,3 +709,14 @@ fn no_host_coupling_in_declared_locations() {
         }
     }
 }
+
+#[devkit::test]
+fn an_unreadable_layout_fails_the_declared_locations_by_name() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let layout = root.path().join("layout.json");
+    std::fs::write(&layout, b"not json").unwrap();
+    context.layout_file = Some(layout.clone());
+    let error = declared_locations(&context).unwrap_err();
+    assert!(error.contains(&layout.display().to_string()), "{error}");
+}

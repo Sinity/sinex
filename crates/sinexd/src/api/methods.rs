@@ -305,9 +305,12 @@ impl Api {
             && let Request::LibraryAdd { path, .. } | Request::LibraryImport { path } = &request
         {
             let items = crate::stage::items(std::slice::from_ref(path), &[])?;
-            let roots = self.source_config.agent_stage_roots(&self.host);
-            tokio::task::spawn_blocking(move || crate::stage::within_roots(&items, &roots))
-                .await??;
+            let config = self.source_config.clone();
+            let host = self.host.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::stage::within_roots(&items, &config.agent_stage_roots(&host)?)
+            })
+            .await??;
         }
         let mut conn = self.acquire(caller).await?;
         crate::library::dispatch(

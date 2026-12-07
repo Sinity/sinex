@@ -564,7 +564,7 @@ impl Api {
         let operator = caller.actor == "operator";
         let plan = tokio::task::spawn_blocking(move || {
             if !operator {
-                crate::stage::within_roots(&planned.items, &config.agent_stage_roots(&host))?;
+                crate::stage::within_roots(&planned.items, &config.agent_stage_roots(&host)?)?;
             }
             let plan = planned.plan()?;
             crate::stage::not_continuous(&plan, &crate::binding_runner::plan(&config, &host)?)?;

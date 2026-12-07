@@ -109,10 +109,11 @@ impl Config {
     }
     /// Where an agent may stage from on `host`: the declared source
     /// locations and the operator's staging roots.
-    pub(crate) fn agent_stage_roots(&self, host: &str) -> Vec<std::path::PathBuf> {
-        let mut roots = discovery::declared_locations(&self.context(host));
+    pub(crate) fn agent_stage_roots(&self, host: &str) -> Result<Vec<std::path::PathBuf>> {
+        let mut roots =
+            discovery::declared_locations(&self.context(host)).map_err(Error::bad_value)?;
         roots.extend(self.staging_roots.iter().cloned());
-        roots
+        Ok(roots)
     }
 
     pub(crate) fn derivation_configuration(&self) -> sinex_derivations::Configuration {

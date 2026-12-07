@@ -151,15 +151,16 @@ fn status_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<Discov
 }
 
 /// Every location a declared source reads on this host, resolved: the
-/// places an agent may stage from.
-pub fn declared_locations(context: &DiscoveryContext) -> Vec<PathBuf> {
+/// places an agent may stage from. A location that cannot be resolved (an
+/// unreadable host layout, say) fails the whole list by name.
+pub fn declared_locations(context: &DiscoveryContext) -> Result<Vec<PathBuf>, String> {
     let mut out = BTreeSet::new();
     for format in sources::formats() {
         for location in format.discovery.locations {
-            out.extend(paths(location, context).unwrap_or_default());
+            out.extend(paths(location, context)?);
         }
     }
-    out.into_iter().collect()
+    Ok(out.into_iter().collect())
 }
 
 /// Available files are opened for reading; no input is created or changed.
