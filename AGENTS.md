@@ -405,6 +405,4 @@ that lock change is not committed.
 common pull request first; its `Update product locks` workflow then opens or
 updates the pull request here, on the `update-polylogue-sinex-common` branch,
 that moves every workspace lock to the new commit. Convert the callers on that
-branch, so the lock change and the callers land together. When master's lock
-changes, the `Update Polylogue` workflow starts the same common workflow,
-which moves Polylogue to this master.
+branch, so the lock change and the callers land together.
