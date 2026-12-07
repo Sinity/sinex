@@ -64,6 +64,7 @@ jobs:
           nix build --no-link --print-build-logs --max-jobs 1 \
             "${FLAKE}#checks.x86_64-linux.postgresql-uuid-bounds" \
             "${FLAKE}#checks.x86_64-linux.postgresql-array-receive" \
+            "${FLAKE}#checks.x86_64-linux.postgresql-compression-memory" \
             "${FLAKE}#checks.x86_64-linux.module" \
             "${FLAKE}#checks.x86_64-linux.vm-stack" \
             "${FLAKE}#checks.x86_64-linux.vm-topology" \

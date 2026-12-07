@@ -145,6 +145,15 @@ reset, including the receiver's function cache. Run
 text and integer roundtrips with NULLs and an allocated-memory comparison
 against the unpatched receiver. This check uses separate disposable clusters.
 
+Compression frees each detoasted value once the compressor holds its bytes,
+and with `timescaledb.enable_compressor_batch_limit`, which the module turns
+on, a batch closes before one column's values pass 64 MiB. Without both, a
+batch of 1,000 rows holds several copies of every value at once, so a run of
+large payloads took the compressing backend past PostgreSQL's memory limit.
+Run `nix build .#checks.x86_64-linux.postgresql-compression-memory` for a
+synthetic batch of large JSONB values: the patched build splits it, keeps
+every row, and peaks at a third or less of the unpatched build's memory.
+
 ## Published package
 
 The decided command-surface rename changes the client binary to `sinex` and its
