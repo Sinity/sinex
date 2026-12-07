@@ -321,6 +321,19 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         matches!(tombstoned, crate::lifecycle::Ended::Ok { .. }),
         "{tombstoned:?}"
     );
+    let edges: Vec<(Uuid, Uuid)> = sqlx::query_as(
+        "SELECT parent, child FROM core.event_children
+         WHERE parent = $1 OR child = $1 ORDER BY parent = $1",
+    )
+    .bind(child_id.0)
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        edges,
+        vec![(root_id.0, child_id.0), (child_id.0, leaf_id.0)],
+        "the tombstoned event keeps its edge to its parent and to its child"
+    );
     let missing = Uuid::now_v7();
     sqlx::query("INSERT INTO core.event_children(parent,child) VALUES($1,$2)")
         .bind(missing)
