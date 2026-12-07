@@ -10,8 +10,6 @@ cache_inputs = ["flake.nix", "flake.lock", "rust-toolchain.toml", "nix"]
 inherit = ["HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR"]
 unset = ["DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "SQLX_OFFLINE"]
 [environment.values]
-# Each build uses two compiler workers.
-CARGO_BUILD_JOBS = "2"
 # Incremental state is half of each target directory and the drive is write-bound;
 # agent builds rarely reuse it across commits.
 CARGO_INCREMENTAL = "0"
@@ -20,11 +18,9 @@ CARGO_INCREMENTAL = "0"
 description = "Format check, dependency boundaries and clippy against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
 pool = "compile"
-environment = { CARGO_BUILD_JOBS = "4" }
 result = "exit"
 timeout_seconds = 1800
 scratch = "nvme"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.test]
 description = "All Rust tests under nextest; each database test clones the schema template"
@@ -36,7 +32,6 @@ result = "exit"
 timeout_seconds = 4500
 scratch = "tmpfs"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.catalog]
 description = "Regenerate nix/catalog.json from the source declarations (sinexd admin catalog, compiled against the schema database)"
@@ -46,7 +41,6 @@ result = "exit"
 timeout_seconds = 1800
 scratch = "nvme"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.focused]
 description = "Selected package/tests under nextest; pass -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
@@ -57,7 +51,6 @@ result = "exit"
 # The outer budget includes compilation; individual test deadlines are unchanged.
 timeout_seconds = 3600
 scratch = "tmpfs"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.private_history]
 description = "Copied Atuin acceptance: interrupted admission, public queries and unchanged reread"
@@ -68,11 +61,10 @@ result = "exit"
 timeout_seconds = 900
 scratch = "tmpfs"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.package]
 description = "Build the Nix runtime package. Required checks and tests run separately."
-exec = ["nix", "build", "--no-link", ".#default", "--print-build-logs", "--max-jobs", "1"]
+exec = ["nix", "build", "--no-link", ".#default", "--print-build-logs"]
 pool = "bulk"
 result = "exit"
 timeout_seconds = 2400
@@ -108,7 +100,6 @@ result = "exit"
 timeout_seconds = 1800
 scratch = "nvme"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.bench]
 description = "Run the corpus benchmark through the shared job queue"
@@ -135,11 +126,9 @@ description = "Selected package or target compilation against the schema databas
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]
 arguments = "required"
 pool = "compile"
-environment = { CARGO_BUILD_JOBS = "4" }
 result = "exit"
 timeout_seconds = 1800
 scratch = "nvme"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.codex]
 description = "Run one Codex worker in this checkout: codex-worker <effort> <prompt-file> <output-schema> <output-dir> [model]"
@@ -159,7 +148,6 @@ result = "exit"
 timeout_seconds = 7200
 scratch = "nvme"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.development]
 description = "Run xtask run with explicit arguments and recorded results"
@@ -170,7 +158,6 @@ result = "exit"
 timeout_seconds = 28800
 scratch = "nvme"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
 
 [operations.coverage]
 description = "Run xtask coverage with explicit arguments and recorded results"
@@ -181,4 +168,3 @@ result = "exit"
 timeout_seconds = 3600
 scratch = "nvme"
 cache = "none"
-unit_properties = ["MemoryHigh=8G"]
