@@ -102,13 +102,6 @@ impl Compiled {
         })
     }
 
-    /// Public row object after the SQL account selects one numbered record.
-    pub(super) fn json_record(&self) -> String {
-        self.json_values("nullif(q.latest -> '_withheld', 'null'::jsonb)", |name| {
-            format!("(q.latest -> '{name}')")
-        })
-    }
-
     fn json_values(&self, withheld: &str, value: impl Fn(&str) -> String) -> String {
         let parts: Vec<_> = self
             .columns
@@ -144,6 +137,10 @@ impl Compiled {
 pub(crate) struct Compiler<'c> {
     ctx: &'c Context,
     seq: i64,
+    /// The read position is the store's head, so `core.live_intervals` holds
+    /// exactly the live intervals this read sees and can supply the
+    /// intervals that reach a window by index.
+    at_head: bool,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
@@ -344,6 +341,7 @@ impl<'c> Compiler<'c> {
         Self {
             ctx,
             seq,
+            at_head: false,
             next: 0,
             calendar: None,
             indexed_words: false,
@@ -648,6 +646,7 @@ impl<'c> Compiler<'c> {
             "_e".into(),
             "_inclusive".into(),
             "_has_span".into(),
+            "_reach_unindexed".into(),
             "_parents".into(),
         ];
         if ranked {
@@ -745,7 +744,9 @@ impl<'c> Compiler<'c> {
         end.push(" AS \"_e\"");
         inclusive.push(" AS \"_inclusive\"");
         has_span.push(" AS \"_has_span\"");
-        select.extend([start, end, inclusive, has_span]);
+        let mut reach_unindexed = self.reach_unindexed(&base);
+        reach_unindexed.push(" AS \"_reach_unindexed\"");
+        select.extend([start, end, inclusive, has_span, reach_unindexed]);
         let parents = if table.is_events() {
             format!(
                 "ARRAY[{}]::uuid[]",
@@ -1034,7 +1035,7 @@ impl<'c> Compiler<'c> {
             .collect::<Vec<_>>()
             .join(", ");
         let mut identified = SqlFragment::text(format!(
-            "SELECT g_identity.*, jsonb_build_array({identity_keys})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\" FROM ("
+            "SELECT g_identity.*, jsonb_build_array({identity_keys})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\", false AS \"_reach_unindexed\" FROM ("
         ));
         identified.append(f).push(") g_identity");
         state.rel = identified;
@@ -1051,6 +1052,7 @@ impl<'c> Compiler<'c> {
             "_e".into(),
             "_inclusive".into(),
             "_has_span".into(),
+            "_reach_unindexed".into(),
             "_parents".into(),
         ];
         state.is_grouped = true;

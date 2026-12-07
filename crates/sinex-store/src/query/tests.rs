@@ -1192,3 +1192,63 @@ async fn selected_event_identity_survives_a_renamed_projection(db: devkit::pg::T
             .all(|row| !expected.iter().any(|id| row["id"] == id.to_string()))
     );
 }
+
+/// A recall at the head reads the intervals that reach its window from
+/// their recorded reach; a continuation at the older position reads them
+/// from their payload spans. Both must select the same crossing rows.
+#[devkit::test]
+async fn recall_selects_intervals_crossing_into_the_window_at_head_and_at_an_older_position(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    // Five commands start a minute apart and each lasts an hour, so all of
+    // them, observed and fused, cross a window half an hour later in which
+    // none starts.
+    admit_commands_with_duration(
+        &mut conn,
+        &[
+            ("cargo test --workspace", "/src/tide"),
+            ("git push origin master", "/src/tide/tools"),
+            ("cargo build", "/src/tidepool"),
+            ("ls -la", "/home/iris"),
+            ("cargo test -p store", "/src/tide"),
+        ],
+        3_600_000_000_000,
+    )
+    .await;
+    // Half an hour after the first command starts.
+    let question = "recall 2026-09-14T08:30:00Z ±60s";
+    let current = ask(&mut conn, question).await;
+    assert_eq!(current.total, 10, "{:?}", current.recall);
+    let first = ask_page(
+        &mut conn,
+        question,
+        Page {
+            size: Some(1),
+            cursor: None,
+        },
+    )
+    .await;
+    assert_eq!(first.total, 10);
+    // A later command moves the head past the first page's position.
+    admit_commands(&mut conn, &[("true", "/src/tide")]).await;
+    let continued = ask_page(
+        &mut conn,
+        question,
+        Page {
+            size: Some(1),
+            cursor: first.page.cursor,
+        },
+    )
+    .await;
+    assert_eq!(continued.resolved.commit_seq, first.resolved.commit_seq);
+    assert_ne!(
+        continued.resolved.commit_seq,
+        current_seq(&mut conn).await.unwrap()
+    );
+    assert_eq!(continued.total, 10);
+    assert_eq!(continued.rows, current.rows[1..2]);
+    assert_eq!(continued.recall, current.recall);
+}
