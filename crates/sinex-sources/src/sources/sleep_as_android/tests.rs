@@ -109,3 +109,11 @@ fn a_local_time_with_parts_beyond_a_byte_is_refused() {
         1_704_448_800_000_000_000
     );
 }
+
+#[devkit::test]
+fn malformed_seconds_are_refused_not_read_as_zero() {
+    assert!(naive("2. 3. 2025 14:05").is_ok());
+    assert!(naive("2. 3. 2025 14:05:30").is_ok());
+    assert!(naive("2. 3. 2025 14:05:xx").is_err());
+    assert!(naive("2. 3. 2025 14:05:30:10").is_err());
+}

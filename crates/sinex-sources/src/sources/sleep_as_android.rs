@@ -29,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "sleep sessions and their phases",
     parser: "sleep-as-android",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -198,7 +198,11 @@ fn naive(raw: &str) -> Result<Timestamp, RecordError> {
     let (Some(Ok(h)), Some(Ok(m))) = (c.next(), c.next()) else {
         return Err(RecordError::new(bad()));
     };
-    let s = c.next().transpose().record_with(bad)?.unwrap_or(0);
+    let s = match (c.next(), c.next()) {
+        (None, _) => 0,
+        (Some(Ok(s)), None) => s,
+        _ => return Err(RecordError::new(bad())),
+    };
     let month = u8::try_from(month)
         .ok()
         .and_then(|m| time::Month::try_from(m).ok())
