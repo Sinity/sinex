@@ -131,7 +131,8 @@ self: {
         machine.succeed(f"{ctl} stage /var/lib/sinex/after-hold --parser zsh --follow")
         assert events() != before, "admission after the hold must remain available"
         machine.succeed("touch /run/release-backup-copy")
-        machine.wait_until_succeeds("! systemctl is-active --quiet sinex-backup.service")
+        # A oneshot is "activating" while it runs, which is-active also reports as not active.
+        machine.wait_until_succeeds("systemctl show -p ActiveState --value sinex-backup.service | grep -qx -e inactive -e failed")
         machine.succeed("test \"$(systemctl show -p Result --value sinex-backup.service)\" = success")
         machine.succeed("rm /run/hold-backup-copy /run/release-backup-copy")
         pair = json.loads(machine.succeed("cat /var/lib/sinex/backups/latest-complete.json"))
