@@ -63,6 +63,8 @@ jobs:
         run: nix develop --command cargo xtask check
       - name: PostgreSQL array receive memory and roundtrips
         run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-array-receive
+      - name: PostgreSQL compression batch memory
+        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-compression-memory
       # A failed test leaves a valid build, so it is saved too.
       - name: Save master's build
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
