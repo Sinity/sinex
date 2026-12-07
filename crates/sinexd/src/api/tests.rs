@@ -831,6 +831,55 @@ async fn follow_wakes_when_delayed_search_read_model_commits(db: devkit::pg::Tes
     drop(w);
 }
 
+/// A follow whose initial commit position cannot be read within its deadline
+/// ends with an `error` event naming the failure, not a silent close.
+#[devkit::test]
+async fn follow_reports_a_failed_initial_position(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    admit(&w, &["before"], 0).await;
+    let mut locker = w.reads.acquire().await.unwrap();
+    let mut locked = sqlx::Connection::begin(&mut *locker).await.unwrap();
+    sqlx::query("LOCK TABLE core.counters IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    let req = HttpRequest::get("/v1/follow?deadline=300&query=events%20where%20cargo")
+        .header("authorization", format!("Bearer {READ}"))
+        .body(Body::empty())
+        .unwrap();
+    let resp = w.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let mut body = resp.into_body();
+    let mut seen = String::new();
+    read_until(&mut body, &mut seen, "event: error").await;
+    assert!(!seen.contains("event: notice"), "{seen}");
+    locked.rollback().await.unwrap();
+}
+
+/// A follow whose position read fails after it started ends with an `error`
+/// event, like a failed page read.
+#[devkit::test]
+async fn follow_reports_a_failed_follow_position(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    admit(&w, &["before"], 0).await;
+    let req = HttpRequest::get("/v1/follow?deadline=300&query=events%20where%20cargo")
+        .header("authorization", format!("Bearer {READ}"))
+        .body(Body::empty())
+        .unwrap();
+    let mut body = w.app.clone().oneshot(req).await.unwrap().into_body();
+    let mut seen = String::new();
+    read_until(&mut body, &mut seen, "event: notice").await;
+    let mut locker = w.reads.acquire().await.unwrap();
+    let mut locked = sqlx::Connection::begin(&mut *locker).await.unwrap();
+    sqlx::query("LOCK TABLE core.consumer_positions IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *locked)
+        .await
+        .unwrap();
+    submit_events(&w, vec![command("cargo build", 1)]).await;
+    read_until(&mut body, &mut seen, "event: error").await;
+    locked.rollback().await.unwrap();
+}
+
 #[devkit::test]
 async fn guarded_values_follow_the_token(db: devkit::pg::TestDatabase) {
     let w = world(db).await;

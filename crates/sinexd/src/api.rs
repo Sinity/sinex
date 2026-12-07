@@ -366,12 +366,18 @@ async fn follow(
                 Ok(sinex_store::query::current_seq(&mut conn).await?)
             })
             .await
-            .ok()
         };
+        // A failed position read ends the stream with its reason, as a failed
+        // page read does.
+        let error = |error: Error| Ok(Event::default().event("error").data(error.to_string()));
         commits.borrow_and_update();
         read_models.borrow_and_update();
-        let Some(mut last) = position(api.clone()).await else {
-            return;
+        let mut last = match position(api.clone()).await {
+            Ok(last) => last,
+            Err(failure) => {
+                let _ = tx.send(error(failure)).await;
+                return;
+            }
         };
         // A commit after the notice must stay beyond the initial cursor position.
         if tx
@@ -389,17 +395,18 @@ async fn follow(
             }
             commits.borrow_and_update();
             read_models.borrow_and_update();
-            let now = {
-                let reads = api.reads.clone();
-                let Ok(now) = crate::request_deadline::run(duration, async move {
-                    let mut conn = crate::request_deadline::acquire(&reads).await?;
-                    Ok(sinex_store::query::follow_position(&mut conn).await?)
-                })
-                .await
-                else {
+            let reads = api.reads.clone();
+            let now = match crate::request_deadline::run(duration, async move {
+                let mut conn = crate::request_deadline::acquire(&reads).await?;
+                Ok(sinex_store::query::follow_position(&mut conn).await?)
+            })
+            .await
+            {
+                Ok(now) => now,
+                Err(failure) => {
+                    let _ = tx.send(error(failure)).await;
                     return;
-                };
-                now
+                }
             };
             if now <= last {
                 continue;
@@ -428,10 +435,8 @@ async fn follow(
                 .await
                 {
                     Ok(answer) => answer,
-                    Err(error) => {
-                        let _ = tx
-                            .send(Ok(Event::default().event("error").data(error.to_string())))
-                            .await;
+                    Err(failure) => {
+                        let _ = tx.send(error(failure)).await;
                         return;
                     }
                 };
