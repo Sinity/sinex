@@ -264,6 +264,28 @@ impl ShutdownFixture {
         Self { root, database }
     }
 
+    /// Wait until the daemon has bound the history file while it is still
+    /// empty: bytes it already holds when first planned would wait for
+    /// acceptance instead of being read.
+    async fn wait_until_bound(&self, conn: &mut PgConnection) {
+        tokio::time::timeout(Duration::from_secs(25), async {
+            loop {
+                let bound: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM raw.bindings WHERE source = 'terminal.zsh-history')",
+                )
+                .fetch_one(&mut *conn)
+                .await
+                .unwrap();
+                if bound {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("daemon bound the empty history file");
+    }
+
     fn append_history(&self, record: &str) {
         use std::io::Write;
 
@@ -412,6 +434,7 @@ async fn sigterm_during_nats_outage_preserves_confirmed_progress() {
     })
     .await
     .expect("publisher initialized the stream before any history was admitted");
+    fixture.wait_until_bound(&mut conn).await;
     fixture.append_history(": 1600000000:0;first synthetic command\n");
     let first = wait_for_history(&mut conn, 1).await;
     wait_for_publication(&mut conn, first).await;
@@ -479,6 +502,7 @@ async fn sigterm_during_blocked_writer_rolls_back_and_reads_history_on_restart()
         .execute(&mut *lock)
         .await
         .unwrap();
+    fixture.wait_until_bound(&mut observer).await;
     fixture.append_history(": 1600000000:0;synthetic blocked command\n");
     tokio::time::timeout(Duration::from_secs(25), async {
         loop {
