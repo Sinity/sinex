@@ -1010,6 +1010,7 @@ impl DerivationRunner {
         match reads {
             Reads::Nothing => Ok(None),
             Reads::Material => self.material_of(event).await.map(Some),
+            Reads::Member => self.member_of(event).await.map(Some),
             Reads::Blob(field) => {
                 let Some(blob) = event.payload.get(field).and_then(Value::as_str) else {
                     return Ok(None);
@@ -1040,6 +1041,29 @@ impl DerivationRunner {
             .ok_or_else(|| Error::not_found("its material is not stored"))?;
         let located = blobs.locate(&mut self.read, &blob).await?;
         blobs.read(&located).map_err(Error::from)
+    }
+
+    /// The bytes of the material member `event`'s record starts.
+    async fn member_of(&mut self, event: &Event) -> Result<Vec<u8>> {
+        let sinex_model::Origin::Record { location, .. } = &event.origin else {
+            return Err(Error::internal("a derived event cites no material"));
+        };
+        let blobs = self
+            .blobs
+            .as_ref()
+            .ok_or_else(|| Error::not_configured("no content store was given to the runner"))?;
+        let material = material_bytes::reference(&mut self.read, location.material)
+            .await?
+            .ok_or_else(|| Error::not_found("its material is not stored"))?;
+        let member = material
+            .manifest
+            .member_at(usize::try_from(location.record_offset).unwrap_or(usize::MAX))
+            .filter(|member| member.stream_offset == location.record_offset)
+            .ok_or_else(|| Error::not_found("its record starts no member of its material"))?;
+        let located = blobs.locate(&mut self.read, &material.blob).await?;
+        blobs
+            .read_range(&located, member.stream_offset, member.length)
+            .map_err(Error::from)
     }
 
     /// Run passes until one does no work.

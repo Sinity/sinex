@@ -1,20 +1,23 @@
 //! Document text (`document.text`): a per-event derivation over library copies
-//! that reads each stored document's bytes and writes its text, so documents
-//! are found by the same search as everything else. A PDF is read with the
+//! and captured documents that reads each stored document's bytes and writes
+//! its text, so documents are found by the same search as everything else. A
+//! library copy names its bytes in the content store; a captured document's
+//! bytes are its member of the directory capture that cites it. A PDF is read with the
 //! local PDF reader (`pdftotext`, from Poppler) and gives one event per page;
 //! text, Markdown, HTML, Word (`.docx`) and OpenDocument (`.odt`) files are
 //! read here, a Word or OpenDocument file in pieces rather than decompressed
 //! whole into memory. The format comes from the bytes and, for text, the
-//! file's extension; a copy that is not a document, or whose
-//! bytes were not stored, gives nothing.
+//! file's extension; an input that is not a document, or whose bytes were
+//! not stored, gives nothing.
 //!
 //! It lives here rather than in `sinex-derivations` because it runs a local
 //! tool. Without the PDF reader, PDFs are counted as failed inputs and read
 //! again when a version with the reader runs.
 use crate::{Error, Result};
 use sinex_derivations::{Env, Input, PerEvent, Reads};
+use sinex_model::event_types::documents::DocumentCaptured;
 use sinex_model::event_types::library::{DocumentText as DocumentTextPayload, FileCopy};
-use sinex_model::{Event, EventPayload, Origin, ReadingOrder};
+use sinex_model::{Event, EventPayload, Origin, ReadingOrder, Timestamp};
 use std::process::Command;
 
 mod extract;
@@ -102,11 +105,55 @@ pub(crate) struct DocumentText {
     pub pdf_reader: Option<String>,
 }
 
+/// What the derivation needs of an input, whichever kind it is.
+struct Document {
+    content: String,
+    path: String,
+    media_type: String,
+    modified_at: Option<Timestamp>,
+    /// Where its bytes are, or nothing when they were not stored.
+    reads: Reads,
+}
+
+fn document(event: &Event) -> Option<Document> {
+    if let Some(copy) = event.payload_as::<FileCopy>() {
+        let stored = copy.stored && copy.vanished_at.is_none();
+        return Some(Document {
+            reads: if stored {
+                Reads::Blob("content")
+            } else {
+                Reads::Nothing
+            },
+            content: copy.content,
+            path: copy.path,
+            media_type: copy.media_type,
+            modified_at: copy.modified_at,
+        });
+    }
+    let captured = event.payload_as::<DocumentCaptured>()?;
+    // A located file's bytes stay at its path, and a removal has none.
+    let stored = !captured.located && captured.removed_at.is_none();
+    Some(Document {
+        reads: if stored {
+            Reads::Member
+        } else {
+            Reads::Nothing
+        },
+        content: captured.content?,
+        path: std::path::Path::new(&captured.root)
+            .join(&captured.path)
+            .to_string_lossy()
+            .into_owned(),
+        media_type: captured.media_type?,
+        modified_at: captured.modified_at,
+    })
+}
+
 impl PerEvent for DocumentText {
     const NAME: &'static str = "document.text";
     /// Bump when the reading of a format changes.
-    const VERSION: u32 = 4;
-    const INPUTS: &'static [&'static str] = &[FileCopy::EVENT_TYPE];
+    const VERSION: u32 = 5;
+    const INPUTS: &'static [&'static str] = &[FileCopy::EVENT_TYPE, DocumentCaptured::EVENT_TYPE];
     const OUTPUTS: &'static [&'static str] = &[DocumentTextPayload::EVENT_TYPE];
     const READS: Reads = Reads::Blob("content");
 
@@ -122,16 +169,11 @@ impl PerEvent for DocumentText {
     }
 
     fn reads_for(&self, event: &Event) -> Reads {
-        let Some(copy) = event.payload_as::<FileCopy>() else {
-            return Reads::Nothing;
-        };
-        if copy.stored
-            && copy.vanished_at.is_none()
-            && extract::reads_bytes(&copy.media_type, &copy.path)
-        {
-            Self::READS
-        } else {
-            Reads::Nothing
+        match document(event) {
+            Some(document) if extract::reads_bytes(&document.media_type, &document.path) => {
+                document.reads
+            }
+            _ => Reads::Nothing,
         }
     }
 
@@ -146,18 +188,18 @@ impl PerEvent for DocumentText {
 
 impl DocumentText {
     fn read_events(&self, input: Input<'_>) -> Result<Vec<Event>> {
-        let copy_event = input.event;
-        let Some(copy) = copy_event.payload_as::<FileCopy>() else {
-            return Err(Error::internal("not a library copy"));
+        let source_event = input.event;
+        let Some(document) = document(source_event) else {
+            return Ok(Vec::new());
         };
         let Some(bytes) = input.bytes else {
-            return if self.reads_for(copy_event) == Reads::Nothing {
+            return if self.reads_for(source_event) == Reads::Nothing {
                 Ok(Vec::new())
             } else {
                 Err(Error::internal("the stored document's bytes were not read"))
             };
         };
-        let Some(format) = extract::format(&copy.media_type, &copy.path, bytes) else {
+        let Some(format) = extract::format(&document.media_type, &document.path, bytes) else {
             return Ok(Vec::new());
         };
         let (reader, parts): (String, Vec<(u64, Option<String>, String)>) = match format {
@@ -192,35 +234,35 @@ impl DocumentText {
             .map(|(part, title, text)| {
                 let payload = DocumentTextPayload {
                     record: serde_json::to_string(&(
-                        &copy_event.source,
-                        &copy_event.event_type,
-                        sinex_model::record::identity(copy_event),
+                        &source_event.source,
+                        &source_event.event_type,
+                        sinex_model::record::identity(source_event),
                     ))
                     .expect("record identity serializes"),
-                    content: copy.content.clone(),
-                    path: copy.path.clone(),
+                    content: document.content.clone(),
+                    path: document.path.clone(),
                     format: format.name().to_owned(),
                     part,
                     title,
                     text,
                     reader: reader.clone(),
-                    modified_at: copy.modified_at,
+                    modified_at: document.modified_at,
                 };
                 let mut hasher = blake3::Hasher::new();
                 hasher.update(&serde_json::to_vec(&payload).expect("payloads serialize"));
-                hasher.update(copy_event.id.0.as_bytes());
+                hasher.update(source_event.id.0.as_bytes());
                 Event::build(
                     &payload,
                     Self::NAME,
                     Origin::Derived {
-                        parents: vec![copy_event.id],
+                        parents: vec![source_event.id],
                     },
                     // The runner sets the reading order from the version and
                     // the input's commit position.
                     ReadingOrder(0),
                     *hasher.finalize().as_bytes(),
-                    // A document's text is as private as the copy.
-                    copy_event.class,
+                    // A document's text is as private as the document.
+                    source_event.class,
                 )
                 .map_err(Error::from)
             })
