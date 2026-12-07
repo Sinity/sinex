@@ -4,8 +4,8 @@
 //!
 //! A signal names its sender only by unique bus name. Capture therefore first
 //! writes one snapshot line per player present (its well-known name, owner and
-//! current properties), then spools signals; the parser carries the map from
-//! unique to well-known names forward.
+//! current properties, null when they could not be read), then spools
+//! signals; the parser carries the map from unique to well-known names forward.
 use super::dbus::{self, Message};
 use serde_json::{Map, Value, json};
 use sinex_model::Class;
@@ -105,8 +105,12 @@ impl Parser for MprisParser {
             if let Some(owner) = snap["owner"].as_str() {
                 owners.insert(owner.to_owned(), name.clone());
             }
-            let props = snap["properties"].as_object().cloned().unwrap_or_default();
-            return Ok((vec![changed(received_at, name, &props, true)], owners));
+            // Null when capture could not read the player's properties.
+            let out = match snap.get("properties") {
+                Some(Value::Object(props)) => vec![changed(received_at, name, props, true)],
+                _ => Vec::new(),
+            };
+            return Ok((out, owners));
         }
         let m = Message::parse(&bytes).map_err(RecordError::new)?;
         let out = match m.member.as_str() {
@@ -173,14 +177,19 @@ fn snapshot_until(stop: &sinex_source_core::capture::CaptureStop) -> Vec<Vec<u8>
                 "GetAll",
                 &["s", PLAYER],
             )
-            .and_then(|v| v.get(0).cloned())
-            .unwrap_or(Value::Object(Map::new()));
-            serde_json::to_vec(
-                &json!({"snapshot": {"name": name, "owner": owner, "properties": properties}}),
-            )
-            .ok()
+            .and_then(|v| v.get(0).cloned());
+            Some(snapshot_line(&name, &owner, properties))
         })
         .collect()
+}
+
+/// A player's snapshot line. `properties` is `None` when reading them failed;
+/// the line still names the player's owner, and the parser reads no state from it.
+fn snapshot_line(name: &str, owner: &str, properties: Option<Value>) -> Vec<u8> {
+    serde_json::to_vec(
+        &json!({"snapshot": {"name": name, "owner": owner, "properties": properties}}),
+    )
+    .expect("a snapshot serializes")
 }
 
 pub fn capture(

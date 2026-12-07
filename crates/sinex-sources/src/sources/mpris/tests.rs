@@ -44,3 +44,15 @@ fn owner_changes_follow_players_that_appear_later() {
     assert_eq!(out[0].player, "org.mpris.MediaPlayer2.mpv");
     assert_eq!(out[0].url.as_deref(), Some("file:///x.mkv"));
 }
+
+#[devkit::test]
+fn a_failed_property_read_names_the_player_without_reading_as_its_state() {
+    let snapshot = snapshot_line("org.mpris.MediaPlayer2.mpv", ":1.7", None);
+    let out = run(&[
+        std::str::from_utf8(&snapshot).unwrap(),
+        r#"{"type":"signal","sender":":1.7","member":"PropertiesChanged","payload":{"type":"sa{sv}as","data":["org.mpris.MediaPlayer2.Player",{"PlaybackStatus":{"type":"s","data":"Playing"}},[]]}}"#,
+    ]);
+    assert_eq!(out.len(), 1, "{out:?}");
+    assert!(!out[0].snapshot);
+    assert_eq!(out[0].player, "org.mpris.MediaPlayer2.mpv");
+}
