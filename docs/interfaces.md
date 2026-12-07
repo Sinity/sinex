@@ -828,6 +828,8 @@ before it can be sent.
 - The initial data notice follows initialization of the subscription's watch and
   commit cursor. A matching commit admitted after that notice is beyond the initial
   cursor position and is delivered once.
+- A read the stream cannot complete (the initial cursor, a later position or a
+  page of rows) ends it with an `error` event naming the failure.
 - Follow and standing watches use the same committed result boundary in the
   target evaluator. Before evaluating a position, each waits for the projections
   its query uses. A projection advancing can wake it even when there is no new
