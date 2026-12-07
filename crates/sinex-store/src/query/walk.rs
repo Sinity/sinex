@@ -369,35 +369,71 @@ pub(crate) async fn recall_summary(
     let source = compiled.output_column("source")?;
     let when = compiled.output_column("when")?;
     let id = compiled.output_column("id")?;
-    let values = (0..compiled.columns.len())
-        .map(|index| format!(r#"q."_value{index}""#))
-        .collect::<Vec<_>>()
-        .join(", ");
+    // The account carries only each source's latest ID through the
+    // aggregate. The boolean makes a known event time sort ahead of an
+    // unknown one in the latest-row order.
     let mut account = super::SqlFragment::text(format!(
         "SELECT jsonb_build_object(
-           'summary', jsonb_build_object(
-               'source', q.source, 'events', q.events, 'first', q.first, 'last', q.last
-           ),
-           'latest', {}
+           'summary', jsonb_build_object('source', q.source, 'events', q.events, 'first', q.first, 'last', q.last),
+           'latest', q.latest
          ) FROM (
            SELECT q.{source} AS source, count(*) AS events, min(q.{when}) AS first,
-                  max(q.{when}) AS last, to_jsonb(last(q, ROW(q.{when} IS NOT NULL, q.{when}, q.{id}))) AS latest
-           FROM (SELECT {values}, q.\"_withheld\" FROM (",
-        compiled.json_record(),
+                  max(q.{when}) AS last, last(q.{id}, ROW(q.{when} IS NOT NULL, q.{when}, q.{id})) AS latest
+           FROM ("
     ));
-    // Both accounts use the exact same selected rows. The boolean makes a
-    // known event time sort ahead of an unknown one in the latest-row order.
     account
         .append(compiled.answer)
-        .push(format!(") q) q GROUP BY q.{source}) q ORDER BY q.source"));
+        .push(format!(") q GROUP BY q.{source}) q ORDER BY q.source"));
     let (sql, values) = account.render();
     let accounts: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *conn)
         .await?;
-    let (by_source, latest_by_source): (Vec<_>, Vec<_>) = accounts
+    let (by_source, latest_ids): (Vec<Json>, Vec<Option<Uuid>>) = accounts
         .into_iter()
-        .map(|mut row| (row["summary"].take(), row["latest"].take()))
+        .map(|mut row| {
+            (
+                row["summary"].take(),
+                row["latest"].as_str().and_then(|id| id.parse().ok()),
+            )
+        })
         .unzip();
+    // The latest rows come from the same selection, narrowed to their IDs,
+    // so the selection's visibility and output rules apply to them.
+    let compiled =
+        super::compile::calendar::compile_for_aggregate(conn, ctx, seq, &selector).await?;
+    let mut latest = super::SqlFragment::text(format!(
+        "SELECT jsonb_build_object('id', q.{id}, 'row', {}) FROM (",
+        compiled.json_object()
+    ));
+    latest
+        .append(compiled.answer)
+        .push(format!(") q WHERE q.{id} = ANY("))
+        .param(super::compile::text_array(
+            &latest_ids
+                .iter()
+                .flatten()
+                .map(Uuid::to_string)
+                .collect::<Vec<_>>(),
+        ))
+        .push("::text[]::uuid[])");
+    let (sql, values) = latest.render();
+    let mut latest_rows: std::collections::HashMap<Uuid, Json> =
+        super::sql::bind_scalar(sqlx::query_scalar::<_, Json>(&sql), values)
+            .fetch_all(&mut *conn)
+            .await?
+            .into_iter()
+            .filter_map(|mut row| {
+                let id = row["id"].as_str()?.parse().ok()?;
+                Some((id, row["row"].take()))
+            })
+            .collect();
+    let latest_by_source: Vec<Json> = latest_ids
+        .iter()
+        .map(|id| {
+            id.and_then(|id| latest_rows.remove(&id))
+                .unwrap_or(Json::Null)
+        })
+        .collect();
     let bookkeeping_types: Vec<String> = super::recall::bookkeeping_types()
         .iter()
         .map(|kind| (*kind).into())

@@ -184,8 +184,11 @@ async fn prepare_compiler<'c>(
     seq: i64,
     q: &Query,
 ) -> Result<(Compiler<'c>, Stats)> {
+    let at_head = crate::query::current_seq(conn).await? == seq;
     if !needs_calendar(q) {
-        return Ok((Compiler::new(ctx, seq), Stats::default()));
+        let mut compiler = Compiler::new(ctx, seq);
+        compiler.at_head = at_head;
+        return Ok((compiler, Stats::default()));
     }
     let exists: bool =
         sqlx::query_scalar("SELECT to_regclass('pg_temp.sinex_query_days') IS NOT NULL")
@@ -205,7 +208,9 @@ async fn prepare_compiler<'c>(
         stats: Stats::default(),
     };
     prepare.query(conn, q).await?;
-    Ok((Compiler::with_calendar(ctx, seq), prepare.stats))
+    let mut compiler = Compiler::with_calendar(ctx, seq);
+    compiler.at_head = at_head;
+    Ok((compiler, prepare.stats))
 }
 
 impl Compiler<'_> {

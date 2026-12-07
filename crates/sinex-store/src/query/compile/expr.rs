@@ -834,11 +834,45 @@ impl Compiler<'_> {
         to: Option<jiff::Timestamp>,
     ) -> Result<SqlFragment> {
         if let Cols::Named {
-            r, grouped: false, ..
+            r,
+            grouped: false,
+            table,
+            ..
         } = cols
         {
-            let mut out = SqlFragment::text(format!(
-                "({r}.\"_has_span\" AND {r}.\"_s\" {} ",
+            let mut out = SqlFragment::text("(");
+            if self.at_head && table.is_events() {
+                // Candidates first, so the planner reads the reaching
+                // intervals by index instead of every span kind's history;
+                // the exact test below still decides each row. An interval
+                // kind's recorded reach starts at its event time, which is
+                // its span start, and ends where its span ends or at the
+                // bound of an unknown end, so the candidates hold every row
+                // the exact test accepts. Instants are not recorded there;
+                // the window's own time test selects them.
+                let kinds = text_array(&reach_indexed_kinds());
+                let window = if to.is_some() { "[)" } else { "[]" };
+                out.push(format!(
+                    "({r}.\"_id\" = ANY(ARRAY(SELECT li.event_id FROM core.live_intervals li WHERE li.ended_at IS NOT NULL AND li.event_type = ANY("
+                ))
+                .param(kinds.clone())
+                .push("::text[]) AND tstzrange(li.started_at, li.ended_at, '[]') && tstzrange(")
+                .param(time_value(from)?)
+                .push(", ")
+                .param(time_value(to.unwrap_or(from))?)
+                .push(format!(
+                    ", '{window}') UNION ALL SELECT li.event_id FROM core.live_intervals li WHERE li.ended_at IS NULL AND li.event_type = ANY("
+                ))
+                .param(kinds)
+                .push(format!(
+                    "::text[]) AND li.started_at {} ",
+                    if to.is_some() { "<" } else { "<=" }
+                ))
+                .param(time_value(to.unwrap_or(from))?)
+                .push(format!(")) OR {r}.\"_reach_unindexed\") AND "));
+            }
+            out.push(format!(
+                "{r}.\"_has_span\" AND {r}.\"_s\" {} ",
                 if to.is_some() { "<" } else { "<=" }
             ));
             out.param(time_value(to.unwrap_or(from))?)
@@ -1005,6 +1039,29 @@ impl Compiler<'_> {
         Ok(self.field(cols, &FieldRef::Field(field))?.0)
     }
 
+    /// Whether a row's span kind keeps no recorded reach in
+    /// `core.live_intervals`, so a window read tests it by its payload.
+    pub(super) fn reach_unindexed(&self, cols: &Cols) -> SqlFragment {
+        if let Cols::Named { r, .. } = cols {
+            return SqlFragment::text(format!("{r}.\"_reach_unindexed\""));
+        }
+        let Cols::Base { table, alias, .. } = cols else {
+            unreachable!()
+        };
+        if !table.is_events() {
+            return SqlFragment::text("false");
+        }
+        let kinds: Vec<String> = span_kinds(*alias)
+            .filter(|kind| sinex_model::clock::IntervalKind::of(kind).is_none())
+            .collect();
+        if kinds.is_empty() {
+            return SqlFragment::text("false");
+        }
+        let mut out = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));
+        out.param(text_array(&kinds)).push("::text[])");
+        out
+    }
+
     /// Private time metadata survives the fields stage independently of aliases.
     /// Events choose an interval schema by kind; other rows are points.
     pub(super) fn span_metadata(
@@ -1150,4 +1207,23 @@ impl Compiler<'_> {
             .push(Self::template(cols, end));
         f
     }
+}
+
+/// The kinds with a query span, under `alias` or every alias.
+fn span_kinds(alias: Option<&'static sinex_query::Alias>) -> impl Iterator<Item = String> {
+    let mut kinds: Vec<String> = sinex_query::ALIASES
+        .iter()
+        .filter(|a| a.spans && alias.is_none_or(|selected| selected.name == a.name))
+        .flat_map(|a| a.kinds.iter().map(|kind| (*kind).to_owned()))
+        .collect();
+    kinds.sort();
+    kinds.dedup();
+    kinds.into_iter()
+}
+
+/// The span kinds whose live events' reach `core.live_intervals` records.
+fn reach_indexed_kinds() -> Vec<String> {
+    span_kinds(None)
+        .filter(|kind| sinex_model::clock::IntervalKind::of(kind).is_some())
+        .collect()
 }
