@@ -507,3 +507,20 @@ fn ignored_declarations_remain_records_and_prefixed_years_are_context() {
     };
     assert_eq!(record.resolved_date.as_deref(), Some("2032-02-29"));
 }
+
+#[devkit::test]
+fn an_initial_year_outside_the_year_range_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let journal = dir.path().join("main.journal");
+    std::fs::write(&journal, TRANSACTION).unwrap();
+    let mut settings = sinex_source_core::Settings::new("example-host");
+    settings.options = serde_json::json!({"initial_year": 40000});
+    let binding = sinex_source_core::binding::Binding::of(&SPEC, &journal, settings.clone());
+    let Err(error) = (FORMAT.source)(&binding) else {
+        panic!("an unrepresentable year was accepted")
+    };
+    assert!(error.contains("initial_year"), "{error}");
+    settings.options = serde_json::json!({"initial_year": 2030});
+    let binding = sinex_source_core::binding::Binding::of(&SPEC, &journal, settings);
+    assert!((FORMAT.source)(&binding).is_ok());
+}

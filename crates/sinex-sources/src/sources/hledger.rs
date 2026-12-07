@@ -391,11 +391,14 @@ input_format! { pub FORMAT = "hledger" {
             return Err("unknown journal format".into());
         }
         parser.input_format = input_format.into();
-        parser.initial_year = b
-            .settings
-            .options
-            .i64("initial_year")
-            .and_then(|n| i16::try_from(n).ok());
+        parser.initial_year = match b.settings.options.get("initial_year") {
+            None | Some(serde_json::Value::Null) => None,
+            Some(year) => Some(
+                year.as_i64()
+                    .and_then(|n| i16::try_from(n).ok())
+                    .ok_or_else(|| format!("initial_year {year} is not a journal year"))?,
+            ),
+        };
         parser.included_from = b
             .settings
             .options
