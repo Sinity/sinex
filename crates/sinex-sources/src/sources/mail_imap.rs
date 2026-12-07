@@ -202,10 +202,18 @@ impl Connection {
             text.push_str(&chunk);
             match literal {
                 Some(len) => {
-                    let mut bytes = vec![0; len];
-                    self.reader
-                        .read_exact(&mut bytes)
+                    // The length is the server's claim: read what arrives.
+                    let mut bytes = Vec::new();
+                    (&mut self.reader)
+                        .take(len as u64)
+                        .read_to_end(&mut bytes)
                         .map_err(|e| io("read literal", e))?;
+                    if bytes.len() != len {
+                        return Err(io(
+                            "read literal",
+                            format!("connection closed after {} of {len} bytes", bytes.len()),
+                        ));
+                    }
                     literals.push(bytes);
                 }
                 None => return Ok(Line { text, literals }),

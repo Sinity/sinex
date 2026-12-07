@@ -586,3 +586,30 @@ fn uid_coordinates_distinguish_equal_messages_and_survive_retries() {
         sinex_model::KeyKind::Fields(&["account", "native_id"])
     );
 }
+
+#[devkit::test]
+fn a_literal_longer_than_the_connection_sends_fails_without_allocating_its_claim() {
+    for reply in [
+        "* 1 FETCH (BODY[] {18446744073709551615}\r\nshort",
+        "* 1 FETCH (BODY[] {10}\r\nshort",
+    ] {
+        let stream: Box<dyn Stream> = Box::new(std::io::Cursor::new(reply.as_bytes().to_vec()));
+        let mut connection = Connection {
+            reader: BufReader::new(stream),
+            tag: 0,
+        };
+        let Err(error) = connection.read_line() else {
+            panic!("a short literal was accepted")
+        };
+        assert!(error.to_string().contains("literal"), "{error}");
+    }
+    let stream: Box<dyn Stream> = Box::new(std::io::Cursor::new(
+        b"* 1 FETCH (BODY[] {5}\r\nhello)\r\n".to_vec(),
+    ));
+    let mut connection = Connection {
+        reader: BufReader::new(stream),
+        tag: 0,
+    };
+    let line = connection.read_line().unwrap();
+    assert_eq!(line.literals, vec![b"hello".to_vec()]);
+}
