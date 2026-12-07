@@ -142,9 +142,13 @@ impl ExportArchive {
     }
 }
 
+/// Bytes through the tar header's `ustar` magic.
+#[cfg(feature = "archives")]
+const TAR_HEAD: usize = 262;
+
 #[cfg(feature = "archives")]
 fn is_tar(head: &[u8]) -> bool {
-    head.len() >= 262 && &head[257..262] == b"ustar"
+    head.len() >= TAR_HEAD && &head[257..TAR_HEAD] == b"ustar"
 }
 
 #[cfg(feature = "archives")]
@@ -270,6 +274,13 @@ fn mbox(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
         i += p + 1;
     }
     let mut out = Vec::new();
+    // Bytes before the first separator, or a whole member without one, belong
+    // to no message: they stay one record, so the parser reads or fails them.
+    match starts.first() {
+        Some(&first) if first > 0 => out.push((0, first)),
+        None if eof && !bytes.is_empty() => return (vec![(0, bytes.len())], bytes.len()),
+        _ => {}
+    }
     for w in starts.windows(2) {
         out.push((w[0], w[1]));
     }

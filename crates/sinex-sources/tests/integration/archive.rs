@@ -603,3 +603,34 @@ fn identical_captured_content_keeps_completed_material_identity_when_file_facts_
     assert_eq!(seen.originals.len(), 1);
     assert_eq!(seen.events[&0].len(), 4);
 }
+
+/// A pipe or a decoder may return a tar's first header in several reads.
+#[devkit::test]
+fn a_tar_arriving_in_short_reads_is_read_as_a_tar() {
+    struct Short(std::io::Cursor<Vec<u8>>);
+    impl Read for Short {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let n = out.len().min(7);
+            self.0.read(&mut out[..n])
+        }
+    }
+    for gzip in [false, true] {
+        let raw = tar(&[("Takeout/Fit/All Data/a.json", points(20))], gzip);
+        let sink = Sink::default();
+        let blob = sink.put(&raw).unwrap();
+        let mut seen = Seen::default();
+        read(
+            Box::new(Short(std::io::Cursor::new(raw.clone()))),
+            blob,
+            raw.len() as u64,
+            facts(raw.len()),
+            Arc::new(AtomicBool::new(false)),
+            vec![route(Value::Null, 400)],
+            &sink,
+            &mut |index, acquired| Ok(seen.accept(index, acquired, &sink)),
+        )
+        .unwrap();
+        assert!(seen.errors.is_empty(), "gzip {gzip}: {:?}", seen.errors);
+        assert_eq!(seen.events[&0].len(), 20, "gzip {gzip}");
+    }
+}

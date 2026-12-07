@@ -46,3 +46,24 @@ fn mbox_splits_at_from_lines_only() {
     assert_eq!(r.len(), 2);
     assert!(data[r[1].0..].starts_with(b"From c@d"));
 }
+
+#[devkit::test]
+fn mbox_keeps_a_preamble_and_a_member_without_separators_as_records() {
+    let data = b"stray text\nFrom a@b Mon\nSubject: one\n\nx\n";
+    for eof in [false, true] {
+        let (r, consumed) = Framing::Mbox.frame(data, eof);
+        assert_eq!(r[0], (0, 11), "the preamble is a record of its own");
+        assert_eq!(consumed, if eof { data.len() } else { 11 });
+    }
+    let plain = b"Subject: no separator\n\nbody\n";
+    assert_eq!(
+        Framing::Mbox.frame(plain, false),
+        (vec![], 0),
+        "may still grow"
+    );
+    assert_eq!(
+        Framing::Mbox.frame(plain, true),
+        (vec![(0, plain.len())], plain.len())
+    );
+    assert_eq!(Framing::Mbox.frame(b"", true), (vec![], 0));
+}

@@ -1,5 +1,5 @@
 //! One forward archive traversal shared by compatible bindings.
-use super::{Container, DriverError, ExportArchive, Framing, file_name, is_tar};
+use super::{Container, DriverError, ExportArchive, Framing, TAR_HEAD, file_name, is_tar};
 mod records;
 use crate::drivers::{Acquired, MaterialSink, NewMaterial, StoredBytes};
 use crate::shared_pass::{SharedReadStart, StoredFile};
@@ -737,11 +737,11 @@ impl Opened {
                 Box::new(reader) as Box<dyn Read + Send>
             }
         };
-        let mut reader = BufReader::with_capacity(65536, reader);
-        let head = reader.fill_buf().map_err(DriverError::from)?;
+        let (head, reader) = read_head(reader).map_err(DriverError::from)?;
+        let reader = BufReader::with_capacity(65536, reader);
         let container = if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
             Container::Zip
-        } else if is_tar(head) {
+        } else if is_tar(&head) {
             Container::Tar
         } else if head.starts_with(&[0x1f, 0x8b]) {
             Container::Gzip
@@ -749,14 +749,12 @@ impl Opened {
             Container::Stateless
         };
         if container == Container::Gzip {
-            let mut decoded = BufReader::with_capacity(
-                65536,
-                Counted {
-                    reader: flate2::read::MultiGzDecoder::new(reader),
-                    count,
-                },
-            );
-            let container = if is_tar(decoded.fill_buf().map_err(DriverError::from)?) {
+            let (head, decoded) = read_head(Counted {
+                reader: flate2::read::MultiGzDecoder::new(reader),
+                count,
+            })
+            .map_err(DriverError::from)?;
+            let container = if is_tar(&head) {
                 Container::TarGzip
             } else {
                 Container::Gzip
@@ -764,7 +762,7 @@ impl Opened {
             Ok(Self {
                 container,
                 seekable: None,
-                reader: Box::new(decoded),
+                reader: Box::new(BufReader::with_capacity(65536, decoded)),
             })
         } else if container == Container::Zip {
             Ok(Self {
@@ -839,6 +837,21 @@ impl Opened {
         Ok(())
     }
 }
+/// A stream with its already read head put back in front.
+type Replayed<R> = std::io::Chain<std::io::Cursor<Vec<u8>>, R>;
+
+/// The first bytes of a stream, as many as recognising a container needs, and
+/// a reader that still yields them. One read of a pipe or a decoder can return
+/// fewer.
+fn read_head<R: Read>(mut reader: R) -> std::io::Result<(Vec<u8>, Replayed<R>)> {
+    let mut head = Vec::with_capacity(TAR_HEAD);
+    reader
+        .by_ref()
+        .take(TAR_HEAD as u64)
+        .read_to_end(&mut head)?;
+    Ok((head.clone(), std::io::Cursor::new(head).chain(reader)))
+}
+
 struct Counted<R> {
     reader: R,
     count: Arc<AtomicU64>,
