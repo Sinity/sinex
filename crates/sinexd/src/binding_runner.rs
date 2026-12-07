@@ -248,12 +248,10 @@ pub(crate) async fn backup_bindings(
                                         >(cursor.inner)
                                         .ok()
                                         .is_some_and(|inner| {
-                                            // A binding that follows after a
-                                            // waiting history starts past it.
                                             inner.material.is_none()
+                                                && inner.offset == 0
+                                                && inner.size == 0
                                                 && inner.part_index == 0
-                                                && (inner.history_waits
-                                                    || inner.offset == 0 && inner.size == 0)
                                         }))
                             }),
                         Origin::Input(Shape::Media) => cursor
@@ -372,7 +370,7 @@ impl Bindings {
     /// one that is not present yet (an export never staged) is waiting, not
     /// failing, and is observed only to replace a missing reading it had.
     ///
-    /// A binding with a committed position resumes it, and one whose history
+    /// A recorded binding resumes its accepted scope, and one whose history
     /// waits starts after that history or not at all. Returns the bindings
     /// seen for the first time, which [`Bindings::first_seen`] decides.
     fn extend(
@@ -498,20 +496,18 @@ impl Bindings {
                 }
                 continue;
             }
-            let mut start = None;
-            if !first.positioned.contains(&binding.name) {
-                match first.waiting.get(&binding.name) {
-                    Some(waiting) => match &waiting.follow_from {
-                        Some(cursor) => start = Some(cursor.clone()),
-                        // Nothing of it is read until its history is accepted.
-                        None => continue,
-                    },
-                    None => {
-                        unseen.push((format, binding));
-                        continue;
-                    }
+            let start = match first.waiting.get(&binding.name) {
+                Some(waiting) => match &waiting.follow_from {
+                    Some(cursor) => Some(cursor.clone()),
+                    // Nothing of it is read until its history is accepted.
+                    None => continue,
+                },
+                None if first.recorded.contains(&binding.name) => None,
+                None => {
+                    unseen.push((format, binding));
+                    continue;
                 }
-            }
+            };
             if let Some(mut reader) = self.reader(format, binding) {
                 reader.start_from(start);
                 self.readers.push(reader);
@@ -540,9 +536,10 @@ impl Bindings {
         }
     }
 
-    /// Decide how each binding seen for the first time starts. An input that
-    /// holds nothing yet, or whose file was created after Sinex began
-    /// following its source on this host, is new activity and is read whole.
+    /// Decide how each binding seen for the first time starts. A spool Sinex
+    /// writes, an input that holds nothing yet, or one whose file was created
+    /// after Sinex began following its source on this host, is new activity
+    /// and is read whole.
     /// Any other input's existing bytes wait for acceptance: the binding is
     /// recorded with them, and follows from their end when its format can
     /// make that cut, or reads nothing until they are accepted.
@@ -565,7 +562,18 @@ impl Bindings {
                         continue;
                     }
                 };
-            let new_activity = existing_bytes == 0
+            // A spool holds what Sinex itself captured and has not admitted.
+            let spool = matches!(
+                (format.specs)()
+                    .into_iter()
+                    .find(|spec| spec.name == binding.source)
+                    .map(|spec| spec.origin),
+                Some(sinex_source_core::Origin::Input(
+                    sinex_source_core::Shape::LiveStream | sinex_source_core::Shape::Media
+                ))
+            );
+            let new_activity = spool
+                || existing_bytes == 0
                 || created
                     .zip(first.followed_since.get(&binding.source))
                     .is_some_and(|(created, since)| created >= *since);

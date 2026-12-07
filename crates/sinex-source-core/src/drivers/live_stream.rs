@@ -244,47 +244,9 @@ pub struct Cursor {
     pub part_base: u32,
     /// The last part stored, so the first part of a new segment links to it.
     pub last_material: Option<MaterialId>,
-    /// Segments up to this one held the spool's bytes when its binding was
-    /// first seen; they wait for acceptance and stay in the spool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub history_through_segment: Option<u64>,
 }
 
 impl Reader for LiveStream {
-    /// Follow from the end of the newest segment's decided records; every
-    /// earlier segment, and the newest one's bytes before that end, wait.
-    fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
-        let present = match segments(&self.spool) {
-            Ok(present) => present,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            Err(e) => {
-                return Err(DriverError::Read(format!(
-                    "spool {}: {e}",
-                    self.spool.display()
-                )));
-            }
-        };
-        let Some(&newest) = present.last() else {
-            return Ok(Some(Value::Null));
-        };
-        let inner = AppendFile {
-            path: segment_path(&self.spool, newest),
-            host: self.input.host.clone(),
-            framer: crate::Framer::incremental(lines),
-        }
-        .follow_from()?;
-        Ok(Some(
-            serde_json::to_value(Cursor {
-                segment: newest,
-                inner,
-                part_base: 0,
-                last_material: None,
-                history_through_segment: Some(newest),
-            })
-            .expect("cursor serializes"),
-        ))
-    }
-
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
         let mut state: Cursor = if cursor.is_null() {
@@ -383,7 +345,6 @@ impl Reader for LiveStream {
                 inner: Value::Null,
                 part_base: state.part_base + if had_material { parts_here } else { 0 },
                 last_material: state.last_material,
-                history_through_segment: state.history_through_segment,
             };
         }
     }
@@ -409,10 +370,7 @@ impl Reader for LiveStream {
                             .is_ok_and(|keep| path.as_os_str().as_bytes() == keep.as_slice())
                     })
                 });
-                let waiting = state
-                    .history_through_segment
-                    .is_some_and(|through| index <= through);
-                if index < state.segment && !keep && !waiting {
+                if index < state.segment && !keep {
                     std::fs::remove_file(segment_path(&self.spool, index))?;
                     removed += 1;
                 }

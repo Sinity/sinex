@@ -7,10 +7,10 @@ fn config(json: Value) -> Config {
 }
 
 /// What a plan pass knows when every binding `config` plans, and every saved
-/// one, already has a committed position.
+/// one, was recorded by an earlier read.
 fn all_positioned(config: &Config, saved: &[Binding]) -> FirstSight {
     FirstSight {
-        positioned: plan(config, "h")
+        recorded: plan(config, "h")
             .unwrap()
             .into_iter()
             .map(|(_, binding)| binding.name)

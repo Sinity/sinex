@@ -28,11 +28,12 @@ An existing binding resumes its already accepted scope from its cursor
 after a gap. See [adopting existing files](operations.md#adopting-existing-files)
 for the plan and its acceptance.
 
-**Waiting histories.** A binding with no committed position is decided when
-discovery first proposes it. Its input is new activity, and is read whole, when
-it holds no bytes yet or when its file or directory was created after Sinex
-began following the source on this host (the earliest recorded binding of that
-source there). Any other input's existing bytes are a waiting history: the
+**Waiting histories.** A binding not yet recorded by a read or a stage is
+decided when discovery first proposes it. Its input is new activity, and is read
+whole, when it is a spool (Sinex's own capture, not yet admitted), when it holds
+no bytes yet, or when its file or directory was created after Sinex began
+following the source on this host (the earliest recorded binding of that source
+there). Any other input's existing bytes are a waiting history: the
 binding is recorded with the bytes the input held, and nothing of them is
 copied or read until they are accepted.
 
@@ -41,9 +42,7 @@ copied or read until they are accepted.
   completes. The cursor records that boundary and that history waits. While it
   waits, a rewrite of the file moves the boundary to the new revision's end
   instead of reading the file again.
-- A spool of a live stream follows from the end of its newest segment. Earlier
-  segments stay in the spool rather than being removed once passed.
-- Every other shape (SQLite rows, directory captures, export archives, media,
+- Every other shape (SQLite rows, directory captures, export archives,
   API cursors, and readers a source implements itself, such as mail) has no
   reliable cut between existing and new records yet: the binding reads nothing
   until its history is accepted, and its waiting history records that reason.

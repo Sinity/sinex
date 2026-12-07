@@ -85,8 +85,9 @@ pub async fn all(conn: &mut PgConnection) -> Result<Vec<Waiting>> {
 /// What decides how a binding seen for the first time starts.
 #[derive(Clone, Debug, Default)]
 pub struct FirstSight {
-    /// Bindings with a committed position: their accepted scope resumes.
-    pub positioned: BTreeSet<String>,
+    /// Bindings recorded by an earlier read or stage: their accepted scope
+    /// resumes, even before their first committed position.
+    pub recorded: BTreeSet<String>,
     /// Waiting histories by binding.
     pub waiting: BTreeMap<String, Waiting>,
     /// When Sinex began following each source on `host`: its earliest
@@ -96,7 +97,7 @@ pub struct FirstSight {
 
 impl FirstSight {
     pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Self> {
-        let positioned = sqlx::query_scalar!("SELECT binding FROM raw.positions")
+        let recorded = sqlx::query_scalar!("SELECT binding FROM raw.bindings")
             .fetch_all(&mut *conn)
             .await?
             .into_iter()
@@ -117,7 +118,7 @@ impl FirstSight {
         .map(|row| Ok((row.source, timestamp(row.found_at)?)))
         .collect::<Result<_>>()?;
         Ok(Self {
-            positioned,
+            recorded,
             waiting,
             followed_since,
         })
