@@ -322,8 +322,19 @@ impl Api for Repository {
         for reference in platform.all().map_err(error)? {
             let mut reference = reference.map_err(error)?;
             let name = reference.name().as_bstr().to_string();
-            // Refs that do not lead to a commit (a tag on a tree) have no history.
+            // Refs that do not lead to a readable commit (a tag on a tree, a
+            // missing object) have no history to walk. Such a ref still
+            // exists, so a compared one keeps the target it last had rather
+            // than reading as deleted.
             let Ok(commit) = reference.peel_to_commit() else {
+                if compared(&name)
+                    && let Some(id) = seen
+                        .refs
+                        .get(&name)
+                        .and_then(|hex| gix::ObjectId::from_hex(hex.as_bytes()).ok())
+                {
+                    targets.insert(name, id);
+                }
                 continue;
             };
             refs_at.entry(commit.id).or_default().push(name.clone());

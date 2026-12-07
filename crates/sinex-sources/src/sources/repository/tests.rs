@@ -369,3 +369,32 @@ fn a_non_utf8_message_does_not_drop_its_neighboring_commits() {
         .unwrap();
     assert_eq!(bad["original_bytes"]["/message"], "YmFk/wo=");
 }
+
+#[devkit::test]
+fn a_ref_whose_commit_cannot_be_read_is_not_reported_deleted() {
+    let dir = repository();
+    git(&dir, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    git(&dir, &["branch", "side"]);
+    let side = rev(&dir, "side");
+    let mut d = driver(dir.clone(), "h".into());
+    let first = d.poll(&Value::Null).unwrap();
+
+    // The ref still exists but names an object the repository does not have.
+    let path = dir.join(".git/refs/heads/side");
+    std::fs::write(&path, format!("{}\n", "1".repeat(40))).unwrap();
+    let broken = d.poll(&cursor(&first)).unwrap();
+    let next = match &broken.material {
+        Some(_) => {
+            assert!(updates(&broken).is_empty(), "{:?}", updates(&broken));
+            cursor(&broken)
+        }
+        None => broken.cursor_without_material.clone(),
+    };
+
+    // Once readable again at the same commit, nothing changed.
+    std::fs::write(&path, format!("{side}\n")).unwrap();
+    let repaired = d.poll(&next).unwrap();
+    if repaired.material.is_some() {
+        assert!(updates(&repaired).is_empty(), "{:?}", updates(&repaired));
+    }
+}
