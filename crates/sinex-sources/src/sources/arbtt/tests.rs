@@ -108,3 +108,25 @@ fn a_cut_sample_waits_and_a_bad_reference_fails() {
             .is_err()
     );
 }
+
+#[devkit::test]
+fn an_undecodable_sample_fails_with_the_rest_of_the_bytes() {
+    let mut file = MAGIC.to_vec();
+    file.extend(sample(&[(true, literal("t"), literal("p"))], literal("")));
+    let first = file.len();
+    let mut bad = sample(&[(true, literal("t"), literal("p"))], literal(""));
+    bad[0] = 9;
+    file.extend(bad);
+    file.extend(sample(&[(true, literal("t"), literal("p"))], literal("")));
+    let (records, covered) = frame(&file);
+    assert_eq!(records, vec![(MAGIC.len(), first), (first, file.len())]);
+    assert_eq!(covered, file.len());
+    let error = ArbttParser
+        .parse(
+            &&file[first..],
+            &vec![],
+            &sinex_source_core::RecordContext::none(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("sample tag 9"), "{error}");
+}

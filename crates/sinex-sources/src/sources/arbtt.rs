@@ -61,6 +61,7 @@ impl Parser for ArbttParser {
         let mut r = Reader {
             bytes: record,
             pos: 0,
+            short: false,
         };
         let (sample, strings) = r.sample(Some(previous))?;
         if r.pos != record.len() {
@@ -76,17 +77,19 @@ impl Parser for ArbttParser {
 struct Reader<'a> {
     bytes: &'a [u8],
     pos: usize,
+    /// Set when a read ran past the end: the sample may be cut off rather
+    /// than undecodable.
+    short: bool,
 }
 
 type Decoded = (Option<WindowSampled>, Vec<String>);
 
 impl Reader<'_> {
     fn take(&mut self, n: usize) -> Result<&[u8], RecordError> {
-        let end = self
-            .pos
-            .checked_add(n)
-            .filter(|e| *e <= self.bytes.len())
-            .record("truncated sample")?;
+        let Some(end) = self.pos.checked_add(n).filter(|e| *e <= self.bytes.len()) else {
+            self.short = true;
+            return Err(RecordError::new("truncated sample"));
+        };
         let out = &self.bytes[self.pos..end];
         self.pos = end;
         Ok(out)
@@ -132,7 +135,10 @@ impl Reader<'_> {
         let chars = usize::try_from(self.u64()?).record("huge string")?;
         let mut out = String::new();
         for _ in 0..chars {
-            let first = *self.bytes.get(self.pos).record("truncated string")?;
+            let Some(&first) = self.bytes.get(self.pos) else {
+                self.short = true;
+                return Err(RecordError::new("truncated string"));
+            };
             let len = match first {
                 0x00..=0x7f => 1,
                 0xc0..=0xdf => 2,
@@ -222,7 +228,9 @@ impl Reader<'_> {
 }
 
 /// Samples, each one record; the file header is not a record. A sample cut
-/// off at the end waits for the rest.
+/// off at the end waits for the rest. Samples have no delimiter to resume at,
+/// so an undecodable one and every byte after it are one record, which the
+/// parser fails by name.
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     let mut pos = if bytes.starts_with(MAGIC) {
         MAGIC.len()
@@ -234,13 +242,18 @@ pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
         let mut r = Reader {
             bytes: &bytes[pos..],
             pos: 0,
+            short: false,
         };
         match r.sample(None) {
             Ok(_) => {
                 records.push((pos, pos + r.pos));
                 pos += r.pos;
             }
-            Err(_) => break,
+            Err(_) if r.short => break,
+            Err(_) => {
+                records.push((pos, bytes.len()));
+                pos = bytes.len();
+            }
         }
     }
     (records, pos)
