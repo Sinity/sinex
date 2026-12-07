@@ -554,3 +554,18 @@ fn vacuum_keeps_the_observed_database_generation() {
         cursor["database_generation"]
     );
 }
+
+#[devkit::test]
+fn infinite_reals_keep_their_value() {
+    let path = db();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("CREATE TABLE r (id TEXT, n INTEGER, x REAL); INSERT INTO r VALUES ('up', 0, 1e999), ('down', 0, -1e999), ('plain', 0, 1.5);")
+        .unwrap();
+    let mut d = driver(path);
+    d.table = "r";
+    let rows = lines(&d.poll(&Value::Null, &mut RowState::default()).unwrap());
+    assert_eq!(rows[0]["x"], json!({"real": "inf"}));
+    assert_eq!(rows[1]["x"], json!({"real": "-inf"}));
+    assert_eq!(rows[2]["x"], json!(1.5));
+}

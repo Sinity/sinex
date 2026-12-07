@@ -335,7 +335,11 @@ impl SqliteRows {
                     let value = match row.get_ref(i).map_err(DriverError::from)? {
                         ValueRef::Null => Value::Null,
                         ValueRef::Integer(n) => json!(n),
-                        ValueRef::Real(f) => json!(f),
+                        ValueRef::Real(f) if f.is_finite() => json!(f),
+                        // JSON has no infinity (SQLite stores no NaN).
+                        ValueRef::Real(f) => {
+                            json!({"real": if f > 0.0 { "inf" } else { "-inf" }})
+                        }
                         ValueRef::Text(t) => match std::str::from_utf8(t) {
                             Ok(s) => json!(s),
                             Err(_) => json!({"invalid_utf8_hex": hex(t)}),
