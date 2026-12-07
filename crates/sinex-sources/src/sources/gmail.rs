@@ -146,14 +146,15 @@ fn parse_record(record: &Map<String, Value>) -> Result<Vec<GmailRecord>, RecordE
                 .get("labels")
                 .and_then(|l| l.get("labels"))
                 .and_then(Value::as_array);
+            // A label made after the page's label list has no known name; its
+            // ID stays on the provider record.
             message.labels = labels
                 .iter()
-                .map(|id| {
+                .filter_map(|id| {
                     names
                         .and_then(|labels| labels.iter().find(|l| l.str("id") == Some(id)))
                         .and_then(|l| l.str("name"))
-                        .unwrap_or(id)
-                        .to_owned()
+                        .map(str::to_owned)
                 })
                 .collect();
             let thread_id = required(response, "threadId")?.to_owned();

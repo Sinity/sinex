@@ -240,7 +240,7 @@ fn oversized_message_is_one_complete_record_with_its_full_text() {
 
 #[test]
 fn an_empty_raw_message_still_keeps_its_provider_and_draft_label() {
-    let record = json!({"account":"owner@example.test","kind":"message","response":{"id":"empty-draft","historyId":"history","threadId":"thread","labelIds":["DRAFT"],"raw":""}});
+    let record = json!({"account":"owner@example.test","kind":"message","response":{"id":"empty-draft","historyId":"history","threadId":"thread","labelIds":["DRAFT"],"raw":""},"labels":{"labels":[{"id":"DRAFT","name":"DRAFT"}]}});
     let records = parse_record(record.as_object().unwrap()).unwrap();
     let GmailRecord::Message(message) = &records[0] else {
         panic!()
@@ -325,4 +325,21 @@ fn discovery_waits_for_input_and_credentials_then_plans_the_account() {
         discover(&FORMAT, &context)[0].availability,
         Availability::Unavailable(Cause::AwaitingCredentials)
     );
+}
+
+/// A label created after the page's label list has no known name; its ID
+/// stays on the provider record only.
+#[test]
+fn a_label_missing_from_the_label_list_has_no_name() {
+    let mut record = message_record();
+    record.get_mut("response").unwrap()["labelIds"] = json!(["SENT", "Label_42"]);
+    let records = parse_record(&record).unwrap();
+    let GmailRecord::Message(mail) = &records[0] else {
+        panic!()
+    };
+    assert_eq!(mail.labels, ["Sent"]);
+    let GmailRecord::Provider(provider) = &records[1] else {
+        panic!()
+    };
+    assert_eq!(provider.labels, ["SENT", "Label_42"]);
 }
