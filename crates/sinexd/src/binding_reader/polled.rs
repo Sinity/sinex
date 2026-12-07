@@ -71,7 +71,7 @@ impl Reader for PolledReader {
         cursor: &Value,
         material: StoredMaterial,
     ) -> Result<bool, drivers::DriverError> {
-        self.0
+        self.reader
             .lock()
             .expect("reader state")
             .restore(cursor, material)
@@ -82,7 +82,7 @@ impl Reader for PolledReader {
         memory_part: Option<&sinex_model::MaterialRef>,
         admitted: Option<u64>,
     ) -> Result<bool, drivers::DriverError> {
-        self.0
+        self.reader
             .lock()
             .expect("reader state")
             .restore_memory(memory, memory_part, admitted)

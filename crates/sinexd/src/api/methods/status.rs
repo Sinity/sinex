@@ -195,7 +195,7 @@ pub(crate) async fn waiting_histories(conn: &mut sqlx::PgConnection) -> Result<V
                 "existing_bytes": waiting.existing_bytes,
                 "following": waiting.follow_from.is_some(),
                 "reason": waiting.reason,
-                "found_at": waiting.found_at.to_string(),
+                "found_at": waiting.found_at,
             })
         })
         .collect())
