@@ -221,7 +221,7 @@ impl Api {
         }
         s.unlock.check()?;
         for value in &mut values {
-            crate::material_access::sealing::unseal_in(value, &s.keys);
+            crate::material_access::sealing::unseal_in(value, &s.keys)?;
         }
         Ok(())
     }

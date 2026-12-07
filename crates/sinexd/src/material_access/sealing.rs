@@ -319,29 +319,41 @@ pub(crate) fn collect_sealed(value: &Value, out: &mut Vec<String>) {
     }
 }
 
+/// Replace each sealed value whose key is held with its plaintext. A value
+/// whose key is not held stays sealed; one whose held key does not decrypt
+/// it is an error naming the key.
 pub(crate) fn unseal_in(
     value: &mut Value,
     keys: &std::collections::HashMap<String, sinex_sealing::Zeroizing<[u8; 32]>>,
-) {
-    if let Some(r) = sinex_sealing::key_ref(value) {
-        if let Some(key) = keys.get(r)
-            && let Ok(plain) = sinex_sealing::unseal_payload(value, key)
-        {
+) -> Result<()> {
+    if let Some(r) = sinex_sealing::key_ref(value).map(str::to_owned) {
+        if let Some(key) = keys.get(&r) {
+            let plain = sinex_sealing::unseal_payload(value, key)
+                .map_err(|error| Error::refused(format!("sealed value under key {r}: {error}")))?;
             *value = plain;
         }
-        return;
+        return Ok(());
     }
     match value {
         Value::String(text) => {
             if let Some(mut sealed) = sinex_sealing::sealed_text(text) {
-                unseal_in(&mut sealed, keys);
+                unseal_in(&mut sealed, keys)?;
                 if !sinex_sealing::is_sealed(&sealed) {
                     *value = sealed;
                 }
             }
         }
-        Value::Array(items) => items.iter_mut().for_each(|v| unseal_in(v, keys)),
-        Value::Object(map) => map.values_mut().for_each(|v| unseal_in(v, keys)),
+        Value::Array(items) => {
+            for item in items {
+                unseal_in(item, keys)?;
+            }
+        }
+        Value::Object(map) => {
+            for item in map.values_mut() {
+                unseal_in(item, keys)?;
+            }
+        }
         _ => {}
     }
+    Ok(())
 }
