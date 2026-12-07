@@ -53,3 +53,25 @@ fn a_stored_segment_drains_to_one_event_from_its_manifest() {
     assert_eq!(events[0].payload["bytes"], 6);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[devkit::test]
+fn capture_intervals_must_be_positive_whole_seconds() {
+    let spool = std::env::temp_dir();
+    let plan = |options: Value| {
+        let mut settings = sinex_source_core::Settings::new("h");
+        settings.options = options;
+        (FORMAT.plan.unwrap())(&spool, &settings)
+    };
+    assert!(plan(json!({"kind": "screen", "every": 30})).is_ok());
+    assert!(plan(json!({"kind": "audio"})).is_ok());
+    assert!(plan(json!({"kind": "audio", "segment": "120"})).is_ok());
+    for options in [
+        json!({"kind": "screen", "every": 0}),
+        json!({"kind": "screen", "every": "0"}),
+        json!({"kind": "screen", "every": "often"}),
+        json!({"kind": "audio", "segment": 0}),
+        json!({"kind": "audio", "segment": -5}),
+    ] {
+        assert!(plan(options.clone()).is_err(), "{options}");
+    }
+}

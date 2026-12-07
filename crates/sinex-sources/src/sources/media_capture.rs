@@ -259,6 +259,35 @@ fn media(b: &sinex_source_core::binding::Binding) -> Result<&'static str, String
     }
 }
 
+/// The capture interval option `key` in seconds, `default` when unset. Zero
+/// would capture without pausing, so it is refused like any other value that
+/// is not a positive whole number.
+fn interval(
+    b: &sinex_source_core::binding::Binding,
+    key: &str,
+    default: u64,
+) -> Result<Duration, String> {
+    match b.settings.options.get(key) {
+        None => Ok(Duration::from_secs(default)),
+        // A command's key=value pair gives the number as text.
+        Some(value) => match value {
+            Value::String(text) => text.parse().ok(),
+            value => value.as_u64(),
+        }
+        .filter(|seconds| *seconds > 0)
+        .map(Duration::from_secs)
+        .ok_or_else(|| format!("media: {key} {value}; a positive number of seconds")),
+    }
+}
+
+/// The binding's capture interval: `every` for screens, `segment` for audio.
+fn capture_interval(b: &sinex_source_core::binding::Binding) -> Result<Duration, String> {
+    match media(b)? {
+        "screen" => interval(b, "every", 60),
+        _ => interval(b, "segment", 300),
+    }
+}
+
 super::input_format! {
     /// `stage --parser media SPOOL`: screen stills (option `kind: screen`, every
     /// `every` seconds, 60 by default) or audio segments (`kind: audio`,
@@ -285,6 +314,7 @@ super::input_format! {
     plan: |spool, settings| {
         let b = sinex_source_core::binding::Binding::of(&SPEC, spool, settings.clone());
         let kind = media(&b)?;
+        capture_interval(&b)?;
         Ok(vec![b.named(kind)])
     },
     reader: |b| {
@@ -295,10 +325,10 @@ super::input_format! {
         )))
     },
     capture: |b, _context, stop| {
-        let seconds = |key, default| Duration::from_secs(b.settings.number(key).unwrap_or(default));
+        let every = capture_interval(b)?;
         match media(b)? {
-            "screen" => capture_screen(&b.input, seconds("every", 60), stop),
-            _ => capture_audio(&b.input, seconds("segment", 300), stop),
+            "screen" => capture_screen(&b.input, every, stop),
+            _ => capture_audio(&b.input, every, stop),
         }
         .map_err(|e| e.to_string())
     },
