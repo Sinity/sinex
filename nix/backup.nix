@@ -43,11 +43,12 @@ let
     }
   '';
 
-  # Connects both repositories and refuses an alias.
+  # Connects both repositories, with Kopia's cache under $kopiaCache, and
+  # refuses an alias.
   connect = ''
     ${kopiaFunction}
     connect() {
-      kopia "$1" repository connect filesystem --path="$2" --cache-directory=${escapeShellArg cache}/"$1" >&2
+      kopia "$1" repository connect filesystem --path="$2" --cache-directory="$kopiaCache/$1" >&2
     }
     connect main ${escapeShellArg repositories.main}
     connect keys ${escapeShellArg repositories.keys}
@@ -69,6 +70,7 @@ in {
     script = ''
       set -euo pipefail
       # Both repositories must answer before a hold is taken.
+      kopiaCache=${escapeShellArg cache}
       ${connect}
       run=${escapeShellArg root}/$(uuidgen)
       ln -sfn -- "$(basename -- "$run")" ${escapeShellArg "${root}/latest-attempt.tmp"}
@@ -158,10 +160,13 @@ in {
     serviceConfig = serviceConfig "sinex-backup-restore-check";
     script = ''
       set -euo pipefail
-      ${connect}
       check=${escapeShellArg scratch}/$(date -u +%Y%m%dT%H%M%SZ)
       trap 'rm -rf -- "$check"' EXIT
       mkdir -p -- "$check"
+      # A cache of its own: contents cached by the backup runs would be read
+      # instead of the repositories this check is meant to read.
+      kopiaCache=$check/cache
+      ${connect}
       # The newest pair: the newest main snapshot whose hold also has exactly
       # one keys snapshot. A run whose keys snapshot failed is not a pair.
       kopia main snapshot list ${escapeShellArg (source "main")} --json > "$check/main.json"
