@@ -114,3 +114,11 @@ fn attachment_paths_strip_the_column_prefix() {
         "jsons/com.samsung.shealth.sleep/0/b.extra_data.json"
     ));
 }
+
+#[devkit::test]
+fn an_offset_with_other_than_four_digits_is_unreadable() {
+    assert_eq!(offset("UTC+0200"), Some(120));
+    assert_eq!(offset("UTC-0130"), Some(-90));
+    assert_eq!(offset("UTC+a\u{20ac}"), None);
+    assert_eq!(offset("UTC++130"), None);
+}

@@ -64,7 +64,7 @@ pub fn name(file: &str) -> Option<Name> {
     let (stamp, rest) = file.split_at_checked(16)?;
     let rest = rest.strip_prefix('-')?;
     let b = stamp.as_bytes();
-    if b[8] != b'T' || b[15] != b'Z' {
+    if !stamp.is_ascii() || b[8] != b'T' || b[15] != b'Z' {
         return None;
     }
     let iso = format!(

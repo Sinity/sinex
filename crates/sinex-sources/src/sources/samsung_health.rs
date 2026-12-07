@@ -190,7 +190,7 @@ fn offset(raw: &str) -> Option<i32> {
         b'-' => (-1, &body[1..]),
         _ => return None,
     };
-    if digits.len() != 4 {
+    if digits.len() != 4 || !digits.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let h: i32 = digits[..2].parse().ok()?;

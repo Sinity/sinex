@@ -181,3 +181,10 @@ fn the_selection_takes_snapshots_and_sidecars_only() {
     assert!(!select("20260101T000000Z-h-win1-x.html"));
     assert!(!select("INVENTORY.md"));
 }
+
+#[devkit::test]
+fn a_name_with_a_multibyte_character_in_its_stamp_is_not_a_snapshot_name() {
+    assert_eq!(name("abc\u{e9}xxxT123456Z-h-win1-t.ansi"), None);
+    assert_eq!(name("2024\u{e9}1xT123456Z-h-win1-t.ansi"), None);
+    assert!(name("20240105T123456Z-h-win1-t.ansi").is_some());
+}
