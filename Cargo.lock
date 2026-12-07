@@ -4570,6 +4570,7 @@ dependencies = [
  "futures",
  "hashed-blobs",
  "jiff",
+ "percent-encoding",
  "proptest",
  "rusqlite",
  "rustix",
