@@ -122,11 +122,13 @@ pub(crate) const STEPS: &[Step] = &[
 
 /// When each binding was first recorded, and the existing bytes of newly
 /// found inputs waiting to be accepted. Bindings recorded before this step
-/// count as found when it runs: everything they held was already read.
+/// count as found when it runs: everything they held was already read. Upgrade
+/// tests mark a current schema as older, so the step finds its objects present.
 fn waiting_histories() -> Vec<String> {
     vec![
-        "ALTER TABLE raw.bindings ADD COLUMN found_at timestamptz NOT NULL DEFAULT now()".into(),
-        crate::tables::WAITING_HISTORIES.into(),
+        "ALTER TABLE raw.bindings ADD COLUMN IF NOT EXISTS found_at timestamptz NOT NULL DEFAULT now()"
+            .into(),
+        crate::tables::WAITING_HISTORIES.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1),
     ]
 }
 
