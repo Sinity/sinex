@@ -100,25 +100,22 @@ fn publisher_completion_waits_for_archive_notices() {
             "CREATE SCHEMA core; CREATE SCHEMA audit;
              CREATE TABLE core.source_counts(events bigint NOT NULL);
              CREATE TABLE core.counters(name text PRIMARY KEY,value bigint NOT NULL);
-             CREATE TABLE core.consumer_positions(consumer text PRIMARY KEY,commit_seq bigint NOT NULL,change_seq bigint NOT NULL);
-             CREATE TABLE audit.archive_changes(change_seq bigint PRIMARY KEY);
+             CREATE TABLE core.consumer_positions(consumer text PRIMARY KEY,commit_seq bigint NOT NULL);
              INSERT INTO core.source_counts VALUES(17);
              INSERT INTO core.counters VALUES('commit_seq',11);
-             INSERT INTO core.consumer_positions VALUES('read.search_text',11,0),('publisher',11,1);
-             INSERT INTO audit.archive_changes VALUES(1),(7);",
+             INSERT INTO core.consumer_positions VALUES('read.search_text',11),('publisher/SYNTHETIC/1',9);",
         )
         .unwrap();
     let positions = consumer_positions(&cluster).unwrap();
-    assert_eq!(positions["publisher"], positions["final_commit"]);
-    assert_eq!(positions["publisher_change"], 1);
-    assert_eq!(positions["final_change"], 7);
+    assert_eq!(positions["search"], positions["final_commit"]);
+    assert_eq!(positions["publisher"], 9);
     assert!(!publisher_caught_up(&positions));
     cluster
-        .psql("UPDATE core.consumer_positions SET change_seq=7 WHERE consumer='publisher'")
+        .psql("UPDATE core.consumer_positions SET commit_seq=11 WHERE consumer LIKE 'publisher/%'")
         .unwrap();
     assert!(publisher_caught_up(&consumer_positions(&cluster).unwrap()));
     cluster
-        .psql("DELETE FROM core.consumer_positions WHERE consumer='publisher'")
+        .psql("DELETE FROM core.consumer_positions WHERE consumer LIKE 'publisher/%'")
         .unwrap();
     assert!(!publisher_caught_up(&consumer_positions(&cluster).unwrap()));
     cluster.stop().unwrap();

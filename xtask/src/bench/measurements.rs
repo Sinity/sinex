@@ -514,24 +514,17 @@ impl ConsumerCounts {
 fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
     query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts),
         'final_commit', (SELECT value FROM core.counters WHERE name='commit_seq'),
-        'final_change', (SELECT coalesce(max(change_seq),0) FROM audit.archive_changes),
         'search', coalesce((SELECT commit_seq FROM core.consumer_positions WHERE consumer='read.search_text'),0),
-        'publisher', coalesce((SELECT commit_seq FROM core.consumer_positions WHERE consumer='publisher'),0),
-        'publisher_change', coalesce((SELECT change_seq FROM core.consumer_positions WHERE consumer='publisher'),0))")
+        'publisher', (SELECT max(commit_seq) FROM core.consumer_positions WHERE consumer LIKE 'publisher/%'))")
 }
 
+/// The publisher's position names the confirmed stream it publishes to; a
+/// run has one.
 fn publisher_caught_up(positions: &Value) -> bool {
-    [
-        ("publisher", "final_commit"),
-        ("publisher_change", "final_change"),
-    ]
-    .into_iter()
-    .all(|(position, head)| {
-        positions[position]
-            .as_u64()
-            .zip(positions[head].as_u64())
-            .is_some_and(|(position, head)| position == head)
-    })
+    positions["publisher"]
+        .as_u64()
+        .zip(positions["final_commit"].as_u64())
+        .is_some_and(|(position, head)| position == head)
 }
 
 pub(super) fn with_consumers(
@@ -678,8 +671,7 @@ pub(super) fn with_consumers(
             }
             let count = positions["admitted"].as_u64().unwrap_or(0)
                 + positions["search"].as_u64().unwrap_or(0)
-                + positions["publisher"].as_u64().unwrap_or(0)
-                + positions["publisher_change"].as_u64().unwrap_or(0);
+                + positions["publisher"].as_u64().unwrap_or(0);
             if count != last_count {
                 last_count = count;
                 last_progress = Instant::now();
