@@ -1,8 +1,8 @@
 //! Curation requests, views, and curation imported from other applications'
 //! sidecar files. A request's acts are planned into curation records against
 //! one snapshot of the live records (`sinex_library::plan`), stored as the
-//! request's material, and admitted only if no curation record changed since
-//! that snapshot.
+//! request's material, and admitted only if they still place as planned
+//! inside the admitting transaction.
 use super::{Library, R, Stored, VIA_API};
 use crate::Error;
 use serde_json::{Value, json};
@@ -10,11 +10,33 @@ use sinex_library::plan::{self, Caller, Draft, Key, Outcome, Planned};
 use sinex_library::{import, items, reads};
 use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
-    Act, CurationKind, LibraryRecord, Target, ValueOrigin, View,
+    Act, Curation, CurationKind, LibraryRecord, Target, ValueOrigin, View,
 };
 use sinex_sources::sources::library as library_source;
 use sqlx::PgConnection;
 use std::path::{Path, PathBuf};
+
+/// What curation records are admitted under: inside the admitting
+/// transaction they still place as they were planned against the stored
+/// records. Another request that committed first refuses this one, which
+/// plans again.
+pub(super) fn still_places() -> crate::writer::Precondition {
+    std::sync::Arc::new(|conn, batch| {
+        Box::pin(async move {
+            let records: Vec<Curation> = batch
+                .events()
+                .filter(|event| event.event_type == sinex_library::curation::CURATION)
+                .map(|event| serde_json::from_value(event.payload.clone()))
+                .collect::<Result<_, _>>()
+                .map_err(|error| format!("a curation record: {error}"))?;
+            plan::verify(conn, &records).await.map_err(|reason| {
+                format!(
+                    "the library changed while this request was planned ({reason}); send the request again"
+                )
+            })
+        })
+    })
+}
 
 /// Imported values planned and admitted per request; an import continues
 /// over as many requests as it needs.
@@ -38,7 +60,6 @@ impl Library<'_> {
             author: actor.to_owned(),
             via: VIA_API.to_owned(),
         };
-        let _planning = self.writer.lock_curation().await;
         let at = Timestamp::now();
         match plan::plan(conn, request, acts, &caller, at).await? {
             Outcome::Repeat(records) => Ok(json!({
@@ -47,8 +68,7 @@ impl Library<'_> {
                 "written": plan::written(&records),
             })),
             Outcome::Written(planned) => {
-                self.store_planned(conn, planned, actor, at, "curate", &_planning)
-                    .await
+                self.store_planned(conn, planned, actor, at, "curate").await
             }
         }
     }
@@ -60,7 +80,6 @@ impl Library<'_> {
         actor: &str,
         at: Timestamp,
         action: &str,
-        turn: &crate::writer::CurationTurn,
     ) -> R<Value> {
         let placed: Vec<Value> = planned
             .placed
@@ -95,7 +114,7 @@ impl Library<'_> {
                     },
                     at,
                     cited: Vec::new(),
-                    curation: Some(turn),
+                    planned: true,
                 },
             )
             .await?;
@@ -152,7 +171,7 @@ impl Library<'_> {
                 via: VIA_API,
                 at: now,
                 cited: Vec::new(),
-                curation: None,
+                planned: false,
             },
         )
         .await?;
@@ -250,7 +269,6 @@ impl Library<'_> {
         let mut remaining = drafts;
         while !remaining.is_empty() {
             let rest = remaining.split_off(remaining.len().min(IMPORT_REQUEST_RECORDS));
-            let _planning = self.writer.lock_curation().await;
             let at = Timestamp::now();
             let planned = plan::plan_drafts(conn, remaining, &caller, at).await?;
             written += planned.records.len();
@@ -261,7 +279,7 @@ impl Library<'_> {
                 .count();
             if !planned.records.is_empty() {
                 let answer = self
-                    .store_planned(conn, planned, actor, at, "import", &_planning)
+                    .store_planned(conn, planned, actor, at, "import")
                     .await?;
                 requests.push(answer["request"].clone());
             }

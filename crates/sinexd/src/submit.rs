@@ -1,7 +1,7 @@
 //! One path from an acquisition to the writer, for bindings and API requests.
 use crate::stage::Totals;
 use crate::writer::{
-    AdmissionCheck, CurationTurn, Priority, SignalTurn, StageCheckpoint, WriterHandle,
+    AdmissionCheck, Precondition, Priority, SignalTurn, StageCheckpoint, WriterHandle,
 };
 use crate::{Error, Result};
 use serde_json::Value;
@@ -86,22 +86,25 @@ impl Submitter<'_> {
         .await
     }
 
-    /// Submit planned library curation records, verified in admission.
-    pub(crate) async fn submit_curation(
+    /// Submit planned records, admitted only while `precondition` holds.
+    pub(crate) async fn submit_planned(
         &self,
         acquired: drivers::Acquired,
-        turn: &CurationTurn,
+        precondition: Precondition,
     ) -> Result<Submission> {
         self.submit_using(
             acquired,
             Value::Null,
             &mut Totals::default(),
-            |batch, check, _| async move {
-                self.writer
-                    .submit_curation(turn, self.priority, batch, check)
-                    .await
-                    .map(|outcome| (outcome, None))
-                    .map_err(Error::from)
+            |batch, check, _| {
+                let precondition = precondition.clone();
+                async move {
+                    self.writer
+                        .submit_planned(self.priority, batch, check, Some(precondition))
+                        .await
+                        .map(|outcome| (outcome, None))
+                        .map_err(Error::from)
+                }
             },
         )
         .await
@@ -277,9 +280,9 @@ pub(crate) async fn request(
     .await
 }
 
-/// [`request`] for planned library curation records: admitted only if they
-/// still place as planned.
-pub(crate) async fn request_curation(
+/// [`request`] for records planned against the committed state:
+/// admitted only while `precondition` holds in the admitting transaction.
+pub(crate) async fn request_planned(
     conn: &mut PgConnection,
     writer: &WriterHandle,
     blobs: &Blobs,
@@ -287,7 +290,7 @@ pub(crate) async fn request_curation(
     binding: &str,
     host: &str,
     acquired: drivers::Acquired,
-    turn: &CurationTurn,
+    precondition: Precondition,
 ) -> Result<Submission> {
     request_inner(
         conn,
@@ -297,7 +300,7 @@ pub(crate) async fn request_curation(
         binding,
         host,
         acquired,
-        Admission::Curation(turn),
+        Admission::Planned(precondition),
     )
     .await
 }
@@ -330,7 +333,7 @@ pub(crate) async fn request_step(
 enum Admission<'a> {
     Plain,
     Signals(&'a SignalTurn, sinex_store::signals::Commit),
-    Curation(&'a CurationTurn),
+    Planned(Precondition),
     Request(crate::writer::RequestStep),
 }
 
@@ -434,7 +437,9 @@ async fn request_inner(
                     .submit_checkpoint(acquired, checkpoint, turn)
                     .await
             }
-            Admission::Curation(turn) => Ok(submitter.submit_curation(acquired, turn).await?),
+            Admission::Planned(precondition) => {
+                submitter.submit_planned(acquired, precondition).await
+            }
             Admission::Request(step) => submitter.submit_request(acquired, step).await,
             Admission::Plain => Ok(submitter
                 .submit(acquired, Value::Null, &mut Totals::default())
