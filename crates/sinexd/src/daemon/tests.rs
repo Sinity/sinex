@@ -73,6 +73,7 @@ fn shutdown_batch(tag: &str) -> sinex_model::Batch {
             declarations: vec![],
             source: None,
             event_types: vec![],
+            replace: None,
         })),
         records: vec![RecordOutcome::Events {
             location: None,

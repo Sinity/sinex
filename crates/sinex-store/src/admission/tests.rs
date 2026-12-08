@@ -825,6 +825,7 @@ async fn assigned_order_retry_and_rollback_share_the_admission_transaction(
             declarations: vec![],
             source: None,
             event_types: vec![],
+            replace: None,
         }));
         batch
     };
@@ -888,6 +889,7 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
             declarations: vec![],
             source: Some("atuin".into()),
             event_types: vec!["shell.command".into()],
+            replace: None,
         }));
         batch
     };
@@ -1043,6 +1045,7 @@ async fn built_in_sources_keep_labels_and_transport_provenance_on_first_insert(
             declarations: vec![],
             source: Some(declaration.source.name.clone()),
             event_types: vec!["command.executed".into()],
+            replace: None,
         }));
         let first = admit_one(&mut writer, &b).await;
         let retry = admit_one(&mut writer, &b).await;

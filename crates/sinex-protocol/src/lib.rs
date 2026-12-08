@@ -33,8 +33,9 @@ pub use nats::{
     Ingress, Lifecycle, MaterialChunk, MaterialFrame, Materials, MaterialsPage, PRODUCER_VERSION,
     ProducerEvent, ProducerFailure, ProducerHello, ProducerMaterial, ProducerReplay,
     ProducerWelcome, RecordedContinuation, RecordedContinuationRequest, RecordedHeaderUse,
-    RecordedHeaders, RecordedMaterialBinding, RecordedPage, RecordedQuery, ReplayBatch,
-    ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplaySelection, Restored, Subjects,
+    RecordedHeaders, RecordedMaterialBinding, RecordedPage, RecordedQuery, Replacement,
+    ReplayBatch, ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplaySelection, Restored,
+    Subjects,
 };
 pub use request::{Call, Reply, Request, deadline, stopped_early};
 pub use sinex_model::SourceRef;

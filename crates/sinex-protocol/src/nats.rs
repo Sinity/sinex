@@ -351,6 +351,10 @@ pub enum Ingress {
         events: Vec<ProducerEvent>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failures: Vec<ProducerFailure>,
+        /// The events are the complete outputs of this key, replacing the
+        /// key's earlier outputs; no events clears the key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        replace: Option<Replacement>,
     },
     /// Part of the bytes named `blob`, base64 in `data`, starting at `offset`
     /// of `total`, for the frame named `for_frame`: how a producer on another
@@ -391,6 +395,14 @@ impl Ingress {
             | Ingress::LargeFrame { frame, .. } => frame,
         }
     }
+}
+
+/// One key of a producer's derivation. The derivation's name lies under the
+/// producer's write prefixes; its outputs are derived readings with parents.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Replacement {
+    pub derivation: String,
+    pub key: Value,
 }
 
 /// The declarations a producer used while parsing a replacement, by hash.

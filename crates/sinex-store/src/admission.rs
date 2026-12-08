@@ -390,7 +390,9 @@ pub(crate) async fn admit(
             )
             .await?;
         }
-        if matches!(&batch.kind, BatchKind::Derived { .. }) {
+        if matches!(&batch.kind, BatchKind::Derived { .. })
+            || matches!(&batch.kind, BatchKind::Ingress(frame) if frame.replace.is_some())
+        {
             admitted_reading_order = classified
                 .admit
                 .iter()
@@ -418,6 +420,22 @@ pub(crate) async fn admit(
         .await?;
         outcome.dirty_keys += dirty;
         hold_change = held;
+    }
+    // A producer's planned replacement of one key, under the frame's receipt.
+    if let BatchKind::Ingress(frame) = &batch.kind
+        && let Some(replace) = &frame.replace
+    {
+        let (dirty, _) = derived::apply_derived(
+            conn,
+            &replace.derivation,
+            &replace.scope,
+            batch,
+            &resolved,
+            admitted_reading_order,
+            keys,
+        )
+        .await?;
+        outcome.dirty_keys += dirty;
     }
     outcome.timings.insert("derived", started.elapsed());
     let started = std::time::Instant::now();

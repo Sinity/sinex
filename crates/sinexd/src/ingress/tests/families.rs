@@ -343,6 +343,7 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
             ..event(&raw.kind, material, "c", text)
         }],
         failures: vec![],
+        replace: None,
     };
     let between = h
         .send(
@@ -432,5 +433,110 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
     assert_eq!(
         wide.refusal().map(|(kind, _)| kind),
         Some(FrameRefusal::Content)
+    );
+}
+
+/// A planned write can replace the complete outputs of one key of the
+/// producer's derivation: a new set archives the earlier one, an empty set
+/// clears the key, a retried frame changes nothing, and a derivation outside
+/// the producer's prefixes is refused.
+#[devkit::test]
+async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::TestDatabase) {
+    use sinex_model::planned_read::PlannedRead;
+    let mut writer = grant("example", true);
+    writer.kind_prefixes = vec!["example".into()];
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([("host-a".into(), writer)]),
+    )
+    .await;
+    let raw = declaration("example.raw", true);
+    let summary = declaration("example.summary", false);
+    assert_eq!(
+        h.send(
+            "host-a",
+            &Ingress::RegisterKinds {
+                frame: "definitions".into(),
+                declarations: vec![raw.clone(), summary.clone()],
+            },
+        )
+        .await
+        .refusal(),
+        None
+    );
+    let material = material(&h, "host-a").await;
+    let input = h
+        .send(
+            "host-a",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "input".into(),
+                events: vec![event(&raw.kind, material, "c", "input")],
+                failures: vec![],
+            },
+        )
+        .await;
+    let parent = input.admitted()[0];
+    let output = |id: &str| ProducerEvent {
+        kind: summary.kind.clone(),
+        payload: json!({"copy":"derived","id":id,"text":"summary"}),
+        location: None,
+        output_index: 0,
+        parents: vec![parent],
+        reading_order: None,
+        class: Class::Open,
+    };
+    let replace = |frame: &str, derivation: &str, outputs: Vec<ProducerEvent>| Ingress::Write {
+        frame: frame.into(),
+        source: Some(test_source("example")),
+        planned_read: PlannedRead::new(input.commit_seq().unwrap()),
+        events: outputs,
+        failures: vec![],
+        replace: Some(sinex_protocol::Replacement {
+            derivation: derivation.into(),
+            key: json!("k"),
+        }),
+    };
+    let live = "SELECT count(*) FROM core.events e WHERE e.event_type='example.summary' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)";
+    let members = "SELECT count(*) FROM derivation.outputs WHERE derivation='example.totals'";
+    let first = h
+        .send(
+            "host-a",
+            &replace("first", "example.totals", vec![output("s1")]),
+        )
+        .await;
+    assert_eq!(first.refusal(), None);
+    assert_eq!(h.count(live).await, 1);
+    let second = h
+        .send(
+            "host-a",
+            &replace("second", "example.totals", vec![output("s2"), output("s3")]),
+        )
+        .await;
+    assert_eq!(second.refusal(), None);
+    assert_eq!(h.count(live).await, 2, "the earlier output is archived");
+    assert_eq!(h.count(members).await, 3);
+    let cleared = h
+        .send("host-a", &replace("cleared", "example.totals", vec![]))
+        .await;
+    assert_eq!(cleared.refusal(), None);
+    assert_eq!(h.count(live).await, 0, "an empty set clears the key");
+    let retried = h
+        .send(
+            "host-a",
+            &replace("second", "example.totals", vec![output("s2"), output("s3")]),
+        )
+        .await;
+    assert_eq!(retried, second, "a retry is answered from the receipt");
+    assert_eq!(h.count(live).await, 0);
+    let foreign = h
+        .send(
+            "host-a",
+            &replace("foreign", "other.totals", vec![output("s4")]),
+        )
+        .await;
+    assert_eq!(
+        foreign.refusal().map(|(kind, _)| kind),
+        Some(FrameRefusal::Configuration)
     );
 }

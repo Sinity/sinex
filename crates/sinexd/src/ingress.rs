@@ -202,6 +202,7 @@ impl Ingest {
             .await?
         };
         let mut writer_read = None;
+        let mut replacement = None;
         let checked = if let Err(check) = registered_source {
             Err(check)
         } else if let Some(reason) = configuration {
@@ -248,13 +249,27 @@ impl Ingest {
                     planned_read,
                     events,
                     failures,
+                    replace,
                     ..
                 }) => match self.check_planned_read(producer, planned_read).await {
                     Ok(remainder) => {
                         writer_read = Some(remainder);
-                        self.events(producer, source.as_ref(), events, failures, false)
+                        match self
+                            .events(producer, source.as_ref(), events, failures, false)
                             .await
-                            .map(|records| (None, records))
+                        {
+                            Ok(records) => match replace {
+                                Some(replace) => self
+                                    .replacement(producer, replace, planned_read, records)
+                                    .await
+                                    .map(|(frame, records)| {
+                                        replacement = Some(frame);
+                                        (None, records)
+                                    }),
+                                None => Ok((None, records)),
+                            },
+                            Err(check) => Err(check),
+                        }
                     }
                     Err(check) => Err(check),
                 },
@@ -306,6 +321,7 @@ impl Ingest {
                     declarations,
                     source: frame_source(details),
                     event_types: frame_event_types(details),
+                    replace: replacement,
                 })),
                 records,
                 archive: vec![],
@@ -566,6 +582,63 @@ impl Ingest {
                 }),
             },
         }
+    }
+
+    /// A replacement's events as one key's complete outputs: derived
+    /// readings, one batch record, under a derivation the producer owns.
+    async fn replacement(
+        &mut self,
+        producer: &str,
+        replace: &sinex_protocol::Replacement,
+        read: &sinex_model::planned_read::PlannedRead,
+        records: Vec<RecordOutcome>,
+    ) -> Result<(sinex_model::FrameReplacement, Vec<RecordOutcome>), Check> {
+        let grant = write_access::write(&self.grants, producer)
+            .map_err(|error| Check::Configuration(error.to_string()))?;
+        if !write_access::matches(&grant.kind_prefixes, &replace.derivation) {
+            return Err(Check::Configuration(format!(
+                "derivation {} is outside the producer's write prefixes",
+                replace.derivation
+            )));
+        }
+        let mut outputs = Vec::new();
+        for record in records {
+            match record {
+                RecordOutcome::Events {
+                    location: None,
+                    events,
+                } => outputs.extend(events),
+                _ => {
+                    return Err(Check::Refused(
+                        "a replacement's outputs are derived readings with parents".into(),
+                    ));
+                }
+            }
+        }
+        let read_mark = sinex_store::ReadMark::now(&mut self.conn)
+            .await
+            .map_err(|error| Check::Unavailable(error.to_string()))?;
+        let scope = sinex_store::DerivedScope::Keys {
+            keys: vec![sinex_store::ComputedKey {
+                key: replace.key.clone(),
+                dirty_seq: read.position,
+                waiting: false,
+                refresh_at: None,
+                woken_by: None,
+            }],
+            read: read_mark,
+            replaces_at_most: None,
+        };
+        Ok((
+            sinex_model::FrameReplacement {
+                derivation: replace.derivation.clone(),
+                scope: scope.to_value(),
+            },
+            vec![RecordOutcome::Events {
+                location: None,
+                events: outputs,
+            }],
+        ))
     }
 
     /// The classes of readings the producer can read, as stored. Sealed
@@ -1160,6 +1233,7 @@ fn refusal(run: RunId, producer: &str, frame: &str, kind: FrameRefusal, reason: 
             source: None,
             event_types: vec![],
             declarations: vec![],
+            replace: None,
         })),
         records: vec![],
         archive: vec![],

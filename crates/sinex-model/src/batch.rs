@@ -104,6 +104,17 @@ pub struct IngressFrame {
     /// The source named at the start of a capture binding; otherwise unknown.
     pub source: Option<String>,
     pub event_types: Vec<String>,
+    /// A planned write's events replace the complete output set of one key
+    /// of the producer's derivation, as an in-daemon keyed batch does.
+    pub replace: Option<FrameReplacement>,
+}
+
+/// The key a frame's events are the complete outputs of: the derivation's
+/// name and the store's scope for that one key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrameReplacement {
+    pub derivation: String,
+    pub scope: serde_json::Value,
 }
 
 /// What a producer must do after a refused frame.

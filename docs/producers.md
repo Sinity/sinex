@@ -202,9 +202,16 @@ rest. A scope whose kind, path or values contain NUL, which stored text cannot
 hold, is refused as malformed; a check the database rejects for its data is
 refused, and only a database that cannot be reached delays the frame to its
 next delivery.
-Replacing a complete keyed result is not yet public: core derivations use a
-separate, in-daemon batch for that, and its availability in the daemon does
-not make it a public capability.
+
+A Write frame may also name a **replacement**: a derivation under the
+producer's write prefixes and one key. Its events are then that key's
+complete outputs, derived readings with parents, and admission replaces the
+key's earlier outputs in the same transaction, archiving those not produced
+again; an empty set clears the key. This is the in-daemon keyed batch's
+replacement, reached through the frame and its receipt. Sinex never
+recomputes an outside key: when inputs are archived or replayed, the
+outputs move with their chains, and the producer learns of it on the
+confirmed stream and writes the key again from a new planned read.
 
 The target public contract uses the existing admission and operation owners.
 An application reads a fixed context and submits its input references and

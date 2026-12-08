@@ -524,6 +524,7 @@ impl Ingest {
                     declarations: vec![],
                     source: None,
                     event_types: vec![],
+                    replace: None,
                 })),
                 records,
                 archive: vec![],
