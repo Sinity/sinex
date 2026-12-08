@@ -101,19 +101,26 @@ async fn decompress(conn: &mut PgConnection) {
         .unwrap();
 }
 
-/// Deletes these events the way a tombstone does.
+/// Deletes these events the way a tombstone does: in one transaction, each
+/// statement bounded by the IDs it deletes, so the chunks keep their other
+/// batches compressed.
 async fn tombstone(conn: &mut PgConnection, ids: &[Uuid]) {
     let mut tx = conn.begin().await.unwrap();
     sqlx::query("SELECT set_config('sinex.tombstone_operation', uuidv7()::text, true)")
         .execute(&mut *tx)
         .await
         .unwrap();
-    let deleted = sqlx::query("DELETE FROM core.events WHERE id = ANY($1)")
-        .bind(ids)
-        .execute(&mut *tx)
-        .await
-        .unwrap()
-        .rows_affected();
+    let mut deleted = 0;
+    for id in ids {
+        deleted +=
+            sqlx::query("DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $2")
+                .bind([*id])
+                .bind(id)
+                .execute(&mut *tx)
+                .await
+                .unwrap()
+                .rows_affected();
+    }
     assert_eq!(deleted, ids.len() as u64);
     tx.commit().await.unwrap();
 }
