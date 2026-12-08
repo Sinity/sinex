@@ -123,7 +123,10 @@ pub(super) async fn tombstone_events(
 /// for each of `delete_groups`.
 async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64> {
     // A chunk holds the IDs made before its end and not before its start,
-    // here in milliseconds, the precision of an ID's time.
+    // here in milliseconds, the precision of an ID's time. The caller has
+    // read these events in this transaction, and compression cannot finish
+    // a chunk while a reader's lock on it is held, so the states read here
+    // hold for the deletes.
     let chunks: Vec<(i64, bool)> = sqlx::query!(
         r#"SELECT (extract(epoch FROM range_end) * 1000)::bigint AS "end!", is_compressed AS "compressed!"
            FROM timescaledb_information.chunks
