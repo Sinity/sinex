@@ -20,6 +20,12 @@ One transaction admits a batch:
 6. writes dirty keys, record failures, cursors, carry and reader memory, frame acknowledgments and the operation row;
 7. checks cancellation once more, then commits.
 
+A caller that planned its batch against committed state (library curation,
+for one) supplies a precondition, which the writer runs inside this
+transaction before admitting the batch; a stale plan is refused, nothing
+commits, and the caller plans again. The writer holds no lock across a
+caller's planning.
+
 A producer is told success only after commit. Detector hits are not written here: they are a [read model](#read-models).
 Derived-parent checks deduplicate the requested IDs before forming
 SQL arrays, then read class and current membership in transfer pages of 256.

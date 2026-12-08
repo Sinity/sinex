@@ -160,8 +160,7 @@ enum WriterJob {
         Box<sinex_store::signals::Commit>,
         Reply<Outcome>,
     ),
-    Checked(Batch, AdmissionCheck, Reply<Outcome>),
-    Curation(Batch, AdmissionCheck, Reply<Outcome>),
+    Checked(Batch, AdmissionCheck, Option<Precondition>, Reply<Outcome>),
     Source(
         Batch,
         AdmissionCheck,
@@ -179,7 +178,7 @@ enum WriterJob {
         refusals: Vec<Refusal>,
         reply: Reply<()>,
     },
-    ReleaseLibraryCopy(Box<VerifiedLibraryCopy>, Reply<ReleasedLibraryCopy>),
+    ReleaseOwnedBlob(Box<OwnedBlobRelease>, Reply<ReleasedBlob>),
     RecordReplay {
         operation: OperationId,
         actor: String,
@@ -223,7 +222,6 @@ pub(crate) struct StageCheckpoint {
 enum Saved<'a> {
     Nothing,
     Stage(&'a StageCheckpoint),
-    Curation,
     Request(&'a RequestStep),
 }
 
@@ -284,9 +282,6 @@ struct Job {
 /// Held while signal decisions are planned and committed.
 pub(crate) struct SignalTurn(tokio::sync::OwnedMutexGuard<()>);
 
-/// Held while library curation is planned and committed.
-pub(crate) struct CurationTurn(tokio::sync::OwnedMutexGuard<()>);
-
 /// Where producers hand batches to the writer.
 #[derive(Clone)]
 pub(crate) struct WriterHandle {
@@ -294,7 +289,6 @@ pub(crate) struct WriterHandle {
     source_publication: sinex_transport::backup::Publication,
     derivations: Arc<tokio::sync::Mutex<()>>,
     signals: Arc<tokio::sync::Mutex<()>>,
-    curation: Arc<tokio::sync::Mutex<()>>,
     requests: Arc<
         tokio::sync::Mutex<
             std::collections::HashMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>,
@@ -310,6 +304,18 @@ pub(crate) struct WriterHandle {
 /// expiry); an error refuses the batch.
 pub(crate) type AdmissionCheck = Arc<dyn Fn() -> Result<()> + Send + Sync>;
 
+/// A check of the committed state a batch was planned against, run inside
+/// the admission transaction before the batch is admitted. A refusal names
+/// what changed; nothing commits and the caller plans again.
+pub(crate) type Precondition = Arc<
+    dyn for<'c> Fn(
+            &'c mut PgConnection,
+            &'c Batch,
+        ) -> futures::future::BoxFuture<'c, std::result::Result<(), String>>
+        + Send
+        + Sync,
+>;
+
 impl WriterHandle {
     pub(crate) fn source_publication(&self) -> sinex_transport::backup::Publication {
         self.source_publication.clone()
@@ -322,12 +328,6 @@ impl WriterHandle {
 
     pub(crate) async fn lock_signals(&self) -> SignalTurn {
         SignalTurn(self.signals.clone().lock_owned().await)
-    }
-
-    /// Held while a library curation request is planned and admitted, so
-    /// requests from this daemon never plan against each other's snapshot.
-    pub(crate) async fn lock_curation(&self) -> CurationTurn {
-        CurationTurn(self.curation.clone().lock_owned().await)
     }
 
     /// Concurrent retries share preparation; the persisted receipt remains the
@@ -404,21 +404,21 @@ impl WriterHandle {
         batch: Batch,
         check: AdmissionCheck,
     ) -> Result<Outcome, WriteError> {
-        self.ask(priority, |reply| WriterJob::Checked(batch, check, reply))
-            .await
+        self.submit_planned(priority, batch, check, None).await
     }
 
-    /// The turn spans planning and admission of the curation records.
-    pub(crate) async fn submit_curation(
+    /// A batch admitted only while `precondition` holds in its transaction.
+    pub(crate) async fn submit_planned(
         &self,
-        turn: &CurationTurn,
         priority: Priority,
         batch: Batch,
         check: AdmissionCheck,
+        precondition: Option<Precondition>,
     ) -> Result<Outcome, WriteError> {
-        let _ = &turn.0;
-        self.ask(priority, |reply| WriterJob::Curation(batch, check, reply))
-            .await
+        self.ask(priority, |reply| {
+            WriterJob::Checked(batch, check, precondition, reply)
+        })
+        .await
     }
 
     /// A source advances past refused content, retaining its bytes and failures.
@@ -585,12 +585,12 @@ impl WriterHandle {
         .await
     }
 
-    pub(crate) async fn release_library_copy(
+    pub(crate) async fn release_owned_blob(
         &self,
-        copy: VerifiedLibraryCopy,
-    ) -> Result<ReleasedLibraryCopy, WriteError> {
+        release: OwnedBlobRelease,
+    ) -> Result<ReleasedBlob, WriteError> {
         self.ask(Priority::Derived, |reply| {
-            WriterJob::ReleaseLibraryCopy(Box::new(copy), reply)
+            WriterJob::ReleaseOwnedBlob(Box::new(release), reply)
         })
         .await
     }
@@ -658,7 +658,6 @@ pub(crate) fn channels() -> (WriterHandle, Queues) {
             source_publication: Default::default(),
             derivations: Arc::new(tokio::sync::Mutex::new(())),
             signals: Arc::new(tokio::sync::Mutex::new(())),
-            curation: Arc::new(tokio::sync::Mutex::new(())),
             requests: Default::default(),
             live,
             derived,
@@ -801,6 +800,7 @@ pub(crate) async fn run_notifying(
                     keys.as_ref(),
                     store,
                     &*check,
+                    None,
                     false,
                     Saved::Request(&step),
                 )
@@ -845,7 +845,7 @@ pub(crate) async fn run_notifying(
                     .await
                 );
             }
-            WriterJob::Curation(batch, check, reply) => {
+            WriterJob::Checked(batch, check, precondition, reply) => {
                 batch_answer!(
                     reply,
                     Some(batch.event_count()),
@@ -855,26 +855,12 @@ pub(crate) async fn run_notifying(
                         keys.as_ref(),
                         store,
                         &*check,
+                        precondition.as_ref(),
                         false,
-                        Saved::Curation
+                        Saved::Nothing
                     )
                     .await
                     .map(|admitted| admitted.outcome)
-                );
-            }
-            WriterJob::Checked(batch, check, reply) => {
-                batch_answer!(
-                    reply,
-                    Some(batch.event_count()),
-                    admit_checked(
-                        &mut connection,
-                        &batch,
-                        keys.as_ref(),
-                        store,
-                        &*check,
-                        false
-                    )
-                    .await
                 );
             }
             WriterJob::Source(batch, check, stage, reply) => {
@@ -887,6 +873,7 @@ pub(crate) async fn run_notifying(
                         keys.as_ref(),
                         store,
                         &*check,
+                        None,
                         true,
                         stage.as_ref().map_or(Saved::Nothing, Saved::Stage)
                     )
@@ -936,10 +923,10 @@ pub(crate) async fn run_notifying(
                         .map(drop)
                 );
             }
-            WriterJob::ReleaseLibraryCopy(copy, reply) => {
+            WriterJob::ReleaseOwnedBlob(release, reply) => {
                 answer!(
                     reply,
-                    release_library_copy(&mut connection, store, *copy).await
+                    release_owned_blob(&mut connection, store, *release).await
                 );
             }
             WriterJob::BackupPause(operation, actor, reply) => {
@@ -1084,6 +1071,7 @@ async fn admit_checked(
         keys,
         store,
         check,
+        None,
         record_refusals,
         Saved::Nothing,
     )
@@ -1097,14 +1085,14 @@ async fn admit_with_checkpoint(
     keys: &dyn DirtyKeys,
     store: Option<&Blobs>,
     check: &(dyn Fn() -> Result<()> + Send + Sync),
+    precondition: Option<&Precondition>,
     record_refusals: bool,
     saved: Saved<'_>,
 ) -> Result<Admission, WriteError> {
     let stage = match saved {
         Saved::Stage(stage) => Some(stage),
-        Saved::Nothing | Saved::Curation | Saved::Request(_) => None,
+        Saved::Nothing | Saved::Request(_) => None,
     };
-    let curation = matches!(saved, Saved::Curation);
     let request = match saved {
         Saved::Request(step) => Some(step),
         _ => None,
@@ -1142,19 +1130,11 @@ async fn admit_with_checkpoint(
             request_reply: Some(recorded.reply),
         });
     }
-    if curation {
-        let records: Vec<sinex_model::event_types::library::Curation> = batch
-            .events()
-            .filter(|event| event.event_type == sinex_library::curation::CURATION)
-            .map(|event| serde_json::from_value(event.payload.clone()))
-            .collect::<Result<_, _>>()
-            .map_err(|error| WriteError::Refused(format!("a curation record: {error}")))?;
-        if let Err(reason) = sinex_library::plan::verify(&mut tx, &records).await {
-            tx.rollback().await?;
-            return Err(WriteError::Refused(format!(
-                "the library changed while this request was planned ({reason}); send the request again"
-            )));
-        }
+    if let Some(precondition) = precondition
+        && let Err(reason) = precondition(tx.connection(), batch).await
+    {
+        tx.rollback().await?;
+        return Err(WriteError::Refused(reason));
     }
     match tx.admit(batch, keys).await {
         Ok(mut outcome) => {
@@ -1585,43 +1565,48 @@ async fn stage_write(
     Ok(Outcome::default())
 }
 
-pub(crate) struct VerifiedLibraryCopy {
+/// Bytes a reading owns, released because an outside copy holds the same
+/// bytes. The copy is checked before the release and again inside its
+/// transaction, so the stored bytes go only while the copy is in place.
+pub(crate) struct OwnedBlobRelease {
     pub actor: String,
     pub event: EventId,
+    pub event_type: &'static str,
     pub payload: Value,
-    pub reading: FileCopy,
-    pub file: sinex_library::render::VerifiedFile,
+    pub blob: String,
+    /// The lifecycle operation's kind, as its log names it.
+    pub operation_kind: &'static str,
+    pub scope: Value,
+    pub still_present: Box<dyn Fn() -> bool + Send>,
 }
 
-pub(crate) struct ReleasedLibraryCopy {
+pub(crate) struct ReleasedBlob {
     pub operation: OperationId,
     pub bytes_removed: bool,
 }
 
-async fn release_library_copy(
+async fn release_owned_blob(
     connection: &mut AdmissionContext,
     store: Option<&Blobs>,
-    verified: VerifiedLibraryCopy,
-) -> Result<ReleasedLibraryCopy, WriteError> {
+    release: OwnedBlobRelease,
+) -> Result<ReleasedBlob, WriteError> {
     let store = store.ok_or_else(|| sinex_store::Error::Invalid("no content store".into()))?;
     let changed =
         || sinex_store::Error::Invalid("the verified original changed before release".into());
-    if !verified.file.still_present() {
+    if !(release.still_present)() {
         return Err(changed().into());
     }
     let mut tx = connection.begin().await?;
-    let scope = serde_json::json!({"event":verified.event,"blob":verified.reading.content,
-                                  "path":verified.reading.path});
     let operation = match lifecycle::release_owned_blob(
         tx.connection(),
         lifecycle::OwnedBlobRelease {
-            event: verified.event,
-            event_type: FileCopy::EVENT_TYPE,
-            payload: &verified.payload,
-            blob: &verified.reading.content,
-            actor: &verified.actor,
-            operation_kind: "library-release-copy",
-            scope: &scope,
+            event: release.event,
+            event_type: release.event_type,
+            payload: &release.payload,
+            blob: &release.blob,
+            actor: &release.actor,
+            operation_kind: release.operation_kind,
+            scope: &release.scope,
         },
     )
     .await
@@ -1632,15 +1617,14 @@ async fn release_library_copy(
             return Err(error.into());
         }
     };
-    if !verified.file.still_present() {
+    if !(release.still_present)() {
         tx.rollback().await?;
         return Err(changed().into());
     }
     tx.commit().await?;
     lifecycle::remove_unreferenced(connection, store).await?;
-    let bytes_removed =
-        lifecycle::owned_blob_removed(connection, &verified.reading.content).await?;
-    Ok(ReleasedLibraryCopy {
+    let bytes_removed = lifecycle::owned_blob_removed(connection, &release.blob).await?;
+    Ok(ReleasedBlob {
         operation,
         bytes_removed,
     })

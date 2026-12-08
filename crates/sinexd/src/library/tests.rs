@@ -76,6 +76,13 @@ pub(super) async fn world(db: devkit::pg::TestDatabase) -> World {
 }
 
 impl World {
+    /// A second database session, for requests sent side by side.
+    pub(super) async fn connect(&self) -> PgConnection {
+        <PgConnection as sqlx::Connection>::connect(&self._db.url(None))
+            .await
+            .unwrap()
+    }
+
     pub(super) async fn run(&mut self, request: Request) -> Result<Value> {
         self.run_as("operator", request).await
     }

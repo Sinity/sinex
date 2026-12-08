@@ -1,8 +1,8 @@
-//! The library's shown-value read model: for each target and tag or
-//! property, the value the library shows, its level and state, and the
-//! records supporting it. The writer keeps it equal to the precedence over
-//! the live curation records in every transaction that changes them
-//! (admission, replay, archive, restore); it is rebuildable from the events.
+//! The table that held the library's shown values: for each target and tag
+//! or property, the value the library shows, its level and state, and the
+//! records supporting it. Reads now compute these from the curation records
+//! and nothing writes or reads the table; its rows are rebuildable from the
+//! events, so dropping it loses nothing.
 
 pub(crate) const SHOWN: &str = "CREATE TABLE core.library_shown (
   item text NOT NULL,

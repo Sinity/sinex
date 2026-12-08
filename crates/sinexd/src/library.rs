@@ -6,7 +6,7 @@ use crate::{Error, Result};
 use serde_json::{Value, json};
 use sinex_library::reads;
 use sinex_model::event_types::library::{FileCopy, Item, LibraryRecord};
-use sinex_model::{EventId, Timestamp};
+use sinex_model::{EventId, EventPayload, Timestamp};
 use sinex_protocol::Request;
 use sinex_sources::sources::library as library_source;
 use sinex_store::Blobs;
@@ -44,7 +44,7 @@ struct Stored<'a> {
     cited: Vec<sinex_model::OwnedBlob>,
     /// Planned curation records, verified against the stored ones inside
     /// the admitting transaction.
-    curation: Option<&'a crate::writer::CurationTurn>,
+    planned: bool,
 }
 
 impl Library<'_> {
@@ -82,14 +82,18 @@ impl Library<'_> {
         })
         .await?
         .ok_or_else(|| Error::refused("the original file does not match the recorded bytes"))?;
+        let scope = json!({"event": event, "blob": reading.content, "path": reading.path});
         let result = self
             .writer
-            .release_library_copy(crate::writer::VerifiedLibraryCopy {
+            .release_owned_blob(crate::writer::OwnedBlobRelease {
                 actor: actor.to_owned(),
                 event,
+                event_type: FileCopy::EVENT_TYPE,
                 payload,
-                reading,
-                file,
+                blob: reading.content,
+                operation_kind: "library-release-copy",
+                scope,
+                still_present: Box::new(move || file.still_present()),
             })
             .await?;
         Ok(
@@ -134,9 +138,9 @@ impl Library<'_> {
         // inline it gave each caller's debug-build poll frame a ~15 KiB slot
         // per await site, enough to overflow a 2 MiB thread stack.
         let source = std::sync::Arc::new(library_source::request_source());
-        let result = match stored.curation {
-            Some(turn) => {
-                Box::pin(crate::submit::request_curation(
+        let result = match stored.planned {
+            true => {
+                Box::pin(crate::submit::request_planned(
                     conn,
                     self.writer,
                     self.blobs,
@@ -144,11 +148,11 @@ impl Library<'_> {
                     &binding,
                     self.host,
                     acquired,
-                    turn,
+                    curation::still_places(),
                 ))
                 .await?
             }
-            None => {
+            false => {
                 Box::pin(crate::submit::request(
                     conn,
                     self.writer,

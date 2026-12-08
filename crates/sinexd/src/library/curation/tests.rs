@@ -394,9 +394,8 @@ async fn a_plan_is_not_admitted_after_curation_changed_under_it(db: devkit::pg::
         time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .unwrap(),
     };
-    let turn = w.writer.lock_curation().await;
     let refused = library
-        .store_planned(&mut w.conn, stale, "operator", at, "curate", &turn)
+        .store_planned(&mut w.conn, stale, "operator", at, "curate")
         .await
         .unwrap_err();
     assert!(
@@ -410,6 +409,62 @@ async fn a_plan_is_not_admitted_after_curation_changed_under_it(db: devkit::pg::
         .unwrap()
         .len();
     assert_eq!(applied, 1, "only the request that planned on current state");
+}
+
+/// Two requests planned against the same records and sent to the writer
+/// together: the one admitted first commits; the other finds the slot taken
+/// inside its own transaction and commits nothing.
+#[devkit::test]
+async fn requests_planned_against_the_same_records_commit_once(db: devkit::pg::TestDatabase) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    let mut plans = Vec::new();
+    for value in ["left", "right"] {
+        let acts = serde_json::from_value::<Vec<_>>(
+            json!([{"act": "set", "target": t(&a), "property": "medium", "value": value}]),
+        )
+        .unwrap();
+        let at = Timestamp::now();
+        let Outcome::Written(planned) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+            .await
+            .unwrap()
+        else {
+            panic!("a new request")
+        };
+        plans.push((planned, at));
+    }
+    let mut other = w.connect().await;
+    let library = Library {
+        writer: &w.writer,
+        blobs: &w.blobs,
+        host: "h",
+        roots: &[],
+        cache: w.root.as_path(),
+        time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .unwrap(),
+    };
+    let (right, left) = (plans.pop().unwrap(), plans.pop().unwrap());
+    let (first, second) = tokio::join!(
+        library.store_planned(&mut w.conn, left.0, "operator", left.1, "curate"),
+        library.store_planned(&mut other, right.0, "operator", right.1, "curate"),
+    );
+    let refused = match (first, second) {
+        (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
+        (first, second) => panic!("exactly one commits: {first:?} {second:?}"),
+    };
+    assert!(
+        refused
+            .to_string()
+            .contains("changed while this request was planned"),
+        "{refused}"
+    );
+    let shown = view(&mut w, &a).await;
+    assert_eq!(shown["history"].as_array().unwrap().len(), 1, "{shown}");
+    assert_eq!(shown["properties"]["medium"]["state"], "value");
 }
 
 #[devkit::test]
@@ -456,9 +511,8 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
             time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .unwrap(),
         };
-        let turn = w.writer.lock_curation().await;
         let refused = library
-            .store_planned(&mut w.conn, stale, "operator", at, "curate", &turn)
+            .store_planned(&mut w.conn, stale, "operator", at, "curate")
             .await
             .unwrap_err();
         assert!(refused.to_string().contains("is not current"), "{refused}");
@@ -539,7 +593,7 @@ async fn store_raw(w: &mut World, records: Vec<Curation>) {
                 via: "test",
                 at: Timestamp::now(),
                 cited: Vec::new(),
-                curation: None,
+                planned: false,
             },
         )
         .await
