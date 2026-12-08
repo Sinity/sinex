@@ -5,7 +5,7 @@ use crate::Error;
 use serde_json::{Value, json};
 use sinex_library::curation::Snapshot;
 use sinex_library::plan::{Scale, entry_position};
-use sinex_library::{rank, reads, shown};
+use sinex_library::{rank, reads, shown, shown_view};
 use sinex_model::event_types::library::{Curation, CurationKind, Target};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,49 +67,9 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
         item: item.to_owned(),
         ..Target::default()
     };
-    // Tags and properties are the read model's rows; ratings and notes are
-    // each author's own and are listed from the current records.
-    let shown_rows = sinex_store::library_shown::of_item(conn, item).await?;
-    let mut targets: BTreeMap<String, (Vec<Value>, serde_json::Map<String, Value>)> =
-        BTreeMap::new();
-    for row in shown_rows {
-        let (tags, properties) = targets.entry(row.target.clone()).or_default();
-        match row.kind.as_str() {
-            "tag" => tags.push(json!({
-                "tag": row.key,
-                "state": row.state,
-                "level": row.level,
-                "applied_by": row.supporting_records["applied_by"],
-                "rejected_by": row.supporting_records["rejected_by"],
-            })),
-            _ => {
-                let mut shown = json!({ "state": row.state, "level": row.level });
-                if row.state == "conflict" {
-                    shown["values"] = row.supporting_records;
-                } else {
-                    shown["supporting_records"] = row.supporting_records;
-                }
-                if let Some(value) = row.value {
-                    shown["value"] = value;
-                }
-                properties.insert(row.key, shown);
-            }
-        }
-    }
     let values = shown::values(&current);
-    let whole_text = sinex_library::curation::target_text(&whole);
-    let (own_tags, own_properties) = targets.remove(&whole_text).unwrap_or_default();
     let own = values.iter().find(|v| v.target == whole);
-    let parts: Vec<Value> = targets
-        .into_iter()
-        .map(|(target, (tags, properties))| {
-            json!({
-                "target": serde_json::from_str::<Value>(&target).unwrap_or(Value::String(target)),
-                "tags": tags,
-                "properties": properties,
-            })
-        })
-        .collect();
+    let (own_tags, own_properties, parts) = shown_by_target(&whole, &values);
     let collections = entries_with_names(conn, &mut snapshot, current_entries).await?;
 
     let available: Vec<Value> = copies
@@ -153,6 +113,55 @@ pub(crate) async fn item_view(conn: &mut PgConnection, item: &str) -> R<Value> {
         "collections": collections,
         "history": history,
     }))
+}
+
+/// The item's tags and properties as shown: those of the whole item, and
+/// those of each of its parts, from the shown values of its current records.
+/// Ratings and notes are each author's own and are listed separately.
+pub(crate) fn shown_by_target(
+    whole: &Target,
+    values: &[shown::Values],
+) -> (Vec<Value>, serde_json::Map<String, Value>, Vec<Value>) {
+    let mut targets: BTreeMap<String, (Vec<Value>, serde_json::Map<String, Value>)> =
+        BTreeMap::new();
+    for row in shown_view::rows(values) {
+        let (tags, properties) = targets.entry(row.target.clone()).or_default();
+        match row.kind.as_str() {
+            "tag" => tags.push(json!({
+                "tag": row.key,
+                "state": row.state,
+                "level": row.level,
+                "applied_by": row.supporting_records["applied_by"],
+                "rejected_by": row.supporting_records["rejected_by"],
+            })),
+            _ => {
+                let mut shown = json!({ "state": row.state, "level": row.level });
+                if row.state == "conflict" {
+                    shown["values"] = row.supporting_records;
+                } else {
+                    shown["supporting_records"] = row.supporting_records;
+                }
+                if let Some(value) = row.value {
+                    shown["value"] = value;
+                }
+                properties.insert(row.key, shown);
+            }
+        }
+    }
+    let (own_tags, own_properties) = targets
+        .remove(&sinex_library::curation::target_text(whole))
+        .unwrap_or_default();
+    let parts = targets
+        .into_iter()
+        .map(|(target, (tags, properties))| {
+            json!({
+                "target": serde_json::from_str::<Value>(&target).unwrap_or(Value::String(target)),
+                "tags": tags,
+                "properties": properties,
+            })
+        })
+        .collect();
+    (own_tags, own_properties, parts)
 }
 
 /// Each current entry of the item, with its collection's current name.

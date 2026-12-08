@@ -124,7 +124,7 @@ Its reference is `sinex:curation/<root>@<rev>`. A revision's payload never chang
 
 ### Shown values
 
-The shown values are kept in the `library_shown` read model: one row per target and tag or property with its state, level, value and supporting records. The writer refreshes it inside every transaction that admits, archives or restores a curation record (a request, a replay, a lifecycle operation), for the items those records are about and every record their withdrawals reach, so it equals the precedence over the live records at every commit and needs no rebuild.
+A read computes the shown values from the current curation records it loads for the target: one value per target and tag or property with its state, level, value and supporting records. The library keeps any cache of them itself, rebuilt from Sinex reads at a named commit position; Sinex's writer maintains no library read model.
 
 The value the library shows for a property or tag is computed from the current curation records of its target by a precedence with two axes, both computed by the daemon:
 
@@ -138,7 +138,6 @@ The order is the operator's authored value (an explicit empty included), then an
 - A tag applies while its deciding level applies it: withdrawing the operator's application leaves an agent's or an import's. Reads show every supporting record and its author, even when the values agree.
 - Rejecting an imported or proposed tag is its own explicit record (`reject`: a tag record whose value is `false`), not a reserved leading character in a tag label; any label with text, punctuation included, is a tag.
 - Shown-value precedence is the library's own: Polylogue's assertions have no imported level to rank, while booru imports, catalog sidecars and reading-service tags make imported values the library's common case.
-- **The shown-value read model** (`library_shown`: item, target, tag or property, state, level, value, supporting records) is maintained by the writer in every transaction that admits, archives or restores curation records, through the common currency function, so reads never recompute currency over the archive.
 - Proposals (classifier or model output) are the lowest level and never overwrite an authored value. Model execution follows [the model output contract](derivations.md#the-contract-every-model-output-follows); imported model outputs are captured regardless.
 
 ## Items, locators and copies
