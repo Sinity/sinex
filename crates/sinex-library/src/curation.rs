@@ -12,6 +12,7 @@ use authored::{
 };
 use serde::de::DeserializeOwned;
 use sinex_model::event_types::library::{Curation, CurationKind, Target, ValueOrigin};
+use sinex_model::planned_read::{PlannedRead, Test};
 use sinex_store::Connection as Conn;
 use sinex_store::payloads::{self, RecordStates};
 use std::collections::{BTreeMap, BTreeSet};
@@ -190,11 +191,24 @@ pub struct Snapshot {
     pub history: History,
     records: BTreeMap<Revision, Curation>,
     loaded: BTreeSet<String>,
+    /// The readings every load selected, so a plan made from this snapshot
+    /// is admitted only while none of them changed.
+    read: Vec<(Vec<&'static str>, Vec<String>, Test)>,
 }
 
 impl Snapshot {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The state a plan made from this snapshot rests on: what it loaded,
+    /// read at or after `position`.
+    pub fn planned_read(&self, position: i64) -> PlannedRead {
+        let mut planned_read = PlannedRead::new(position);
+        for (field, values, test) in &self.read {
+            planned_read.read(CURATION, field, values, *test);
+        }
+        planned_read
     }
 
     /// Every loaded record, by revision.
@@ -227,6 +241,7 @@ impl Snapshot {
         while !pending.is_empty() {
             let asked: Vec<String> = std::mem::take(&mut pending).into_iter().collect();
             self.loaded.extend(asked.iter().cloned());
+            self.read.push((vec!["root"], asked.clone(), Test::Equals));
             let rows =
                 payloads::live_where(conn, CURATION, &["root"], &asked, RecordStates::Any).await?;
             let mut names = Vec::new();
@@ -240,6 +255,8 @@ impl Snapshot {
             if names.is_empty() {
                 continue;
             }
+            self.read
+                .push((vec!["withdraws"], names.clone(), Test::Contains));
             let rows = payloads::live_containing(
                 conn,
                 CURATION,
@@ -262,12 +279,14 @@ impl Snapshot {
     pub async fn load_where(
         &mut self,
         conn: &mut Conn,
-        field: &[&str],
+        field: &[&'static str],
         values: &[String],
     ) -> Result<BTreeSet<String>> {
         if values.is_empty() {
             return Ok(BTreeSet::new());
         }
+        self.read
+            .push((field.to_vec(), values.to_vec(), Test::Equals));
         let rows = payloads::live_where(conn, CURATION, field, values, RecordStates::Any).await?;
         let roots: BTreeSet<String> = decode::<Curation>(CURATION, rows)?
             .into_iter()
@@ -283,6 +302,8 @@ impl Snapshot {
         if digests.is_empty() {
             return Ok(());
         }
+        self.read
+            .push((vec!["slots"], digests.clone(), Test::Contains));
         let rows =
             payloads::live_containing(conn, CURATION, &["slots"], &digests, RecordStates::Any)
                 .await?;

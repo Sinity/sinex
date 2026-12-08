@@ -365,7 +365,7 @@ async fn a_retried_request_is_answered_without_writing_and_other_content_is_refu
 }
 
 #[devkit::test]
-async fn a_plan_is_not_admitted_after_curation_changed_under_it(db: devkit::pg::TestDatabase) {
+async fn a_plan_is_not_admitted_after_curation_changed_since_read_it(db: devkit::pg::TestDatabase) {
     let mut w = world(db).await;
     let a = item(&mut w, "a.txt", "a").await;
     let acts =
@@ -401,7 +401,7 @@ async fn a_plan_is_not_admitted_after_curation_changed_under_it(db: devkit::pg::
     assert!(
         refused
             .to_string()
-            .contains("changed while this request was planned"),
+            .contains("this write was planned on changed after commit"),
         "{refused}"
     );
     let applied = view(&mut w, &a).await["tags"][0]["applied_by"]
@@ -459,7 +459,7 @@ async fn requests_planned_against_the_same_records_commit_once(db: devkit::pg::T
     assert!(
         refused
             .to_string()
-            .contains("changed while this request was planned"),
+            .contains("this write was planned on changed after commit"),
         "{refused}"
     );
     let shown = view(&mut w, &a).await;
@@ -515,7 +515,12 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
             .store_planned(&mut w.conn, stale, "operator", at, "curate")
             .await
             .unwrap_err();
-        assert!(refused.to_string().contains("is not current"), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("this write was planned on changed after commit"),
+            "{refused}"
+        );
     }
     assert_eq!(
         view(&mut w, &a).await["properties"]["medium"]["value"],
@@ -593,7 +598,7 @@ async fn store_raw(w: &mut World, records: Vec<Curation>) {
                 via: "test",
                 at: Timestamp::now(),
                 cited: Vec::new(),
-                planned: false,
+                planned_read: None,
             },
         )
         .await

@@ -154,3 +154,40 @@ pub async fn history(
     .fetch_all(&mut *conn)
     .await?)
 }
+
+/// The readings in `read`'s scopes admitted, archived or restored after its
+/// position, in commit order: what changed under a plan made from that read.
+pub async fn changed_since_read(
+    conn: &mut PgConnection,
+    read: &sinex_model::planned_read::PlannedRead,
+) -> Result<Vec<sinex_model::EventId>> {
+    let mut changed = Vec::new();
+    for scope in &read.scopes {
+        let contains = scope.test == sinex_model::planned_read::Test::Contains;
+        let ids: Vec<uuid::Uuid> = sqlx::query_scalar!(
+            r#"WITH changed AS (
+                 SELECT e.id, e.commit_seq AS seq FROM core.events e
+                 WHERE e.commit_seq > $1 AND e.event_type = $2
+                 UNION ALL
+                 SELECT c.event_id, c.commit_seq FROM audit.archive_changes c
+                 WHERE c.commit_seq > $1
+               )
+               SELECT e.id AS "id!" FROM changed c JOIN core.events e ON e.id = c.id
+               WHERE e.event_type = $2
+                 AND CASE WHEN $5 THEN (e.payload #> $3::text[]) ?| $4::text[]
+                          ELSE e.payload #>> $3::text[] = ANY($4::text[]) END
+               GROUP BY e.id ORDER BY min(c.seq)"#,
+            read.position,
+            scope.kind,
+            &scope.field,
+            &scope.values,
+            contains
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        changed.extend(ids.into_iter().map(sinex_model::EventId));
+    }
+    changed.sort_unstable();
+    changed.dedup();
+    Ok(changed)
+}

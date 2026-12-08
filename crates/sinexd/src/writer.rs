@@ -54,7 +54,7 @@ pub(crate) enum WriteError {
     /// The inputs this write was computed from changed before it committed;
     /// the caller computes it again from the committed state.
     #[error("{0}; evaluate again")]
-    Stale(&'static str),
+    Stale(String),
     /// A batch of computed keys would archive more previous outputs than one
     /// transaction may: these. Nothing was written; the derivation runner
     /// archives them in earlier transactions and submits the batch again.
@@ -295,6 +295,28 @@ struct Job {
 /// Held while signal decisions are planned and committed.
 pub(crate) struct SignalTurn(tokio::sync::OwnedMutexGuard<()>);
 
+/// The precondition of a write planned on `read`: nothing in its scopes
+/// changed after its position. A stale plan is a conflict the caller
+/// resolves by reading again.
+pub(crate) fn unchanged_since(read: sinex_model::planned_read::PlannedRead) -> Precondition {
+    let read = Arc::new(read);
+    Arc::new(move |conn, _batch| {
+        let read = read.clone();
+        Box::pin(async move {
+            let changed = sinex_store::payloads::changed_since_read(conn, &read).await?;
+            if changed.is_empty() {
+                return Ok(());
+            }
+            let ids: Vec<String> = changed.iter().map(ToString::to_string).collect();
+            Err(WriteError::Stale(format!(
+                "the readings this write was planned on changed after commit {}: {}",
+                read.position,
+                ids.join(", ")
+            )))
+        })
+    })
+}
+
 /// Where producers hand batches to the writer.
 #[derive(Clone)]
 pub(crate) struct WriterHandle {
@@ -324,7 +346,7 @@ pub(crate) type Precondition = Arc<
     dyn for<'c> Fn(
             &'c mut PgConnection,
             &'c Batch,
-        ) -> futures::future::BoxFuture<'c, std::result::Result<(), String>>
+        ) -> futures::future::BoxFuture<'c, std::result::Result<(), WriteError>>
         + Send
         + Sync,
 >;
@@ -1089,10 +1111,10 @@ async fn admit_batch(
         });
     }
     if let Some(precondition) = &admit.precondition
-        && let Err(reason) = precondition(tx.connection(), batch).await
+        && let Err(refusal) = precondition(tx.connection(), batch).await
     {
         tx.rollback().await?;
-        return Err(WriteError::Refused(reason));
+        return Err(refusal);
     }
     match tx.admit(batch, keys).await {
         Ok(mut outcome) => {
@@ -1211,7 +1233,7 @@ async fn signal_step(
         && sinex_store::query::current_seq(tx).await? != expected
     {
         return Err(WriteError::Stale(
-            "signal evaluation input snapshot changed",
+            "signal evaluation input snapshot changed".into(),
         ));
     }
     if let Some(batch) = batch {
@@ -1245,7 +1267,7 @@ async fn signal_step(
             let admitted = tx.admit(&delivery, keys).await?;
             if admitted.superseded_input != 0 {
                 return Err(WriteError::Stale(
-                    "signal delivery inputs stopped being available",
+                    "signal delivery inputs stopped being available".into(),
                 ));
             }
             outcome += admitted;
@@ -1312,7 +1334,7 @@ impl From<sinex_store::Error> for WriteError {
         }
         match error {
             Error::RequestConflict => Self::RequestConflict,
-            Error::StaleCheckpoint => Self::Stale("signal checkpoint changed"),
+            Error::StaleCheckpoint => Self::Stale("signal checkpoint changed".into()),
             Error::ArchiveFirst(outputs) => Self::ArchiveFirst(outputs),
             Error::Blob(hashed_blobs::Error::Refused(_) | hashed_blobs::Error::Corrupt { .. }) => {
                 Self::StorageRefused(error.to_string())

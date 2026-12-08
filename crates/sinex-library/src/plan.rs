@@ -14,6 +14,7 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
     Act, Curation, CurationKind, PropertyType, TagRelation, Target, ValueOrigin,
 };
+use sinex_model::planned_read::PlannedRead;
 use sinex_store::Connection as Conn;
 use std::collections::BTreeMap;
 
@@ -103,6 +104,22 @@ pub struct Planned {
     pub records: Vec<Curation>,
     /// Where each draft went, in order.
     pub placed: Vec<Placed>,
+    /// What authored records were planned on: they are admitted only while
+    /// none of the records the plan read changed. Imported and proposed
+    /// records fork by design and have none.
+    pub planned_read: Option<PlannedRead>,
+}
+
+/// What these records were planned on, planned from `snapshot` at `position`.
+fn planned_read_of(
+    records: &[Curation],
+    snapshot: &Snapshot,
+    position: i64,
+) -> Option<PlannedRead> {
+    records
+        .iter()
+        .any(|record| record.origin == ValueOrigin::Authored)
+        .then(|| snapshot.planned_read(position))
 }
 
 pub enum Outcome {
@@ -156,6 +173,9 @@ pub async fn plan(
         None => new_request(),
     };
     let digest = digest_hex(acts);
+    let position = sinex_store::query::current_seq(conn)
+        .await
+        .map_err(curation::Error::from)?;
     let mut snapshot = Snapshot::new();
     snapshot
         .load_where(conn, &["request"], std::slice::from_ref(&id))
@@ -217,6 +237,7 @@ pub async fn plan(
     };
     let (records, placed) = place(&mut snapshot, &id, &digest, drafts, arrival, at)?;
     Ok(Outcome::Written(Planned {
+        planned_read: planned_read_of(&records, &snapshot, position),
         request: id,
         records,
         placed,
@@ -232,6 +253,9 @@ pub async fn plan_drafts(
     at: Timestamp,
 ) -> Result<Planned, PlanError> {
     let id = new_request();
+    let position = sinex_store::query::current_seq(conn)
+        .await
+        .map_err(curation::Error::from)?;
     let mut snapshot = Snapshot::new();
     let slots: Vec<_> = drafts
         .iter()
@@ -295,6 +319,7 @@ pub async fn plan_drafts(
         .collect::<Option<Vec<_>>>()
         .expect("one placement per draft");
     Ok(Planned {
+        planned_read: planned_read_of(&records, &snapshot, position),
         request: id,
         records,
         placed,
@@ -445,108 +470,6 @@ fn place(
         })
         .collect();
     Ok((records, planned.placed))
-}
-
-/// Check, inside the transaction that admits them, that planned authored
-/// records still place as they were planned: every withdrawal target exists,
-/// every base is current, and no other record holds a slot a record takes.
-/// Each record is checked against the stored records plus the request's
-/// earlier records. Imported and proposed records fork by design and are
-/// not checked.
-pub async fn verify(conn: &mut Conn, records: &[Curation]) -> Result<(), String> {
-    let error = |e: curation::Error| e.to_string();
-    let mut snapshot = Snapshot::new();
-    let mut roots: Vec<String> = Vec::new();
-    for record in records {
-        roots.push(record.root.clone());
-        for target in &record.withdraws {
-            roots.push(
-                Withdrawn::parse(target)
-                    .map_err(|e| e.to_string())?
-                    .root()
-                    .to_owned(),
-            );
-        }
-    }
-    snapshot.load_roots(conn, roots).await.map_err(error)?;
-    let slots: Vec<authored::UniqueSlot> = records
-        .iter()
-        .flat_map(|r| Statement::of(r).slots())
-        .collect();
-    snapshot.load_slots(conn, &slots).await.map_err(error)?;
-    for record in records {
-        let revision = curation::revision(record);
-        let statement_slots: Vec<String> = Statement::of(record)
-            .slots()
-            .iter()
-            .map(slot_digest)
-            .collect();
-        if statement_slots != record.slots {
-            return Err(format!(
-                "{revision}: its stored slots are not its statement's"
-            ));
-        }
-        if record.origin == ValueOrigin::Authored {
-            if let Some(expected) = record
-                .value
-                .as_ref()
-                .filter(|_| record.kind == CurationKind::Withdrawal)
-                .and_then(|value| value.get("expects"))
-                .and_then(Value::as_str)
-            {
-                let expected = Revision::parse(expected).map_err(|e| e.to_string())?;
-                let heads = snapshot.heads(&expected.root).map_err(error)?;
-                if !heads.contains(&expected) {
-                    return Err(format!(
-                        "{revision}: {expected} is not current; current: {}",
-                        list(&heads)
-                    ));
-                }
-            }
-            for target in &record.withdraws {
-                let target = Withdrawn::parse(target).map_err(|e| e.to_string())?;
-                let known = snapshot.records().keys().any(|r| match &target {
-                    Withdrawn::Root(root) => &r.root == root,
-                    Withdrawn::Revision(rev) => r == rev,
-                });
-                if !known {
-                    return Err(format!(
-                        "{revision}: withdrawal target {target} is not live"
-                    ));
-                }
-            }
-            let heads = snapshot.heads(&record.root).map_err(error)?;
-            for base in &record.revises {
-                let base = Revision::parse(base).map_err(|e| e.to_string())?;
-                if !heads.contains(&base) {
-                    return Err(format!(
-                        "{revision}: base {base} is not current; current: {}",
-                        list(&heads)
-                    ));
-                }
-                let same_statement = snapshot
-                    .record(&base)
-                    .is_some_and(|b| Statement::of(b).slots() == Statement::of(record).slots());
-                if !same_statement {
-                    return Err(format!("{revision}: base {base} is another statement"));
-                }
-            }
-            let slots = Statement::of(record).slots();
-            let holders = snapshot.holders(&slots).map_err(error)?;
-            let others: Vec<String> = holders
-                .into_keys()
-                .filter(|root| root != &record.root)
-                .collect();
-            if !others.is_empty() {
-                return Err(format!(
-                    "{revision}: its slot is now held by {}",
-                    others.join(", ")
-                ));
-            }
-        }
-        snapshot.add(record.clone()).map_err(error)?;
-    }
-    Ok(())
 }
 
 /// A defined scale, as a rating or comparison checks against it.

@@ -42,9 +42,9 @@ struct Stored<'a> {
     at: Timestamp,
     /// Stored bytes the records cite beyond their material (a preview).
     cited: Vec<sinex_model::OwnedBlob>,
-    /// Planned curation records, verified against the stored ones inside
-    /// the admitting transaction.
-    planned: bool,
+    /// What planned curation records rest on, checked inside the admitting
+    /// transaction.
+    planned_read: Option<sinex_model::planned_read::PlannedRead>,
 }
 
 impl Library<'_> {
@@ -138,8 +138,8 @@ impl Library<'_> {
         // inline it gave each caller's debug-build poll frame a ~15 KiB slot
         // per await site, enough to overflow a 2 MiB thread stack.
         let source = std::sync::Arc::new(library_source::request_source());
-        let result = match stored.planned {
-            true => {
+        let result = match stored.planned_read {
+            Some(planned_read) => {
                 Box::pin(crate::submit::request_planned(
                     conn,
                     self.writer,
@@ -148,11 +148,11 @@ impl Library<'_> {
                     &binding,
                     self.host,
                     acquired,
-                    curation::still_places(),
+                    crate::writer::unchanged_since(planned_read),
                 ))
                 .await?
             }
-            false => {
+            None => {
                 Box::pin(crate::submit::request(
                     conn,
                     self.writer,

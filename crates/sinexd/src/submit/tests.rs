@@ -689,7 +689,7 @@ async fn an_unavailable_request_finalizes_its_observed_source_run(db: devkit::pg
 fn a_stale_write_stays_stale_and_retryable_through_the_daemon_error() {
     // Whatever the words, the variant decides.
     for what in ["signal checkpoint changed", "inputs moved", ""] {
-        let error = crate::Error::from(WriteError::Stale(what));
+        let error = crate::Error::from(WriteError::Stale(what.into()));
         assert!(matches!(error, crate::Error::Write(WriteError::Stale(_))));
         let failure = error.failure();
         assert_eq!(failure.kind, command_surface::FailureKind::Conflict);

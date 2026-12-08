@@ -71,7 +71,7 @@ through the [public write contract](producers.md#application-writes). The
 current daemon plans and admits these requests internally.
 
 - Write *n* of a request of several writes gets the revision `<request>.<n>`; a request of one write uses the request ID. A request commits all its records or none.
-- Inside the admitting transaction the planned records are checked again against the stored ones, by the uniqueness keys and bases: every base still current, no other record holding a slot a record claims, every withdrawal target live. A stale plan is refused with the affected record or slot. The application
+- A request is planned from a read at a commit position, and the plan records what it read: the records of each root it loaded, the withdrawals naming them, and the holders of each slot it claims. Inside the admitting transaction Sinex refuses the request as a conflict if any reading in that planned read was admitted, archived or restored after the position, so a stale base, a newly held slot or a withdrawal target that left can never commit. The application
 can read again and plan a new request.
 - The caller may name the request ID and reuse it on retry: the same ID with the same content answers the original records without writing; the same ID with other content is refused.
 - The **author** of each record (the operator, an agent) and the channel are computed by the daemon from the caller and stored in the material's manifest, which the request parser reads; no request field names an author ([callers](interfaces.md#callers)).

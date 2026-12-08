@@ -78,3 +78,92 @@ fn index_visits(node: &Value, index: &str) -> f64 {
         .map(|child| index_visits(child, index))
         .sum::<f64>()
 }
+
+/// A planned read reports exactly the readings of its scopes admitted, archived or
+/// restored after its position: new matches, archived matches, and nothing
+/// of another kind, value or earlier position.
+#[devkit::test]
+async fn a_planned_read_reports_what_changed_in_its_scopes_after_its_position(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::planned_read::{PlannedRead, Test};
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    async fn reading(conn: &mut PgConnection, kind: &str, seq: i64, payload: Value) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash)
+             VALUES (uuidv7(),$1,'fixture.planned',uuidv7(),uuidv7(),0,'unknown',$2,$3,1,decode(repeat('01',32),'hex'))
+             RETURNING id",
+        )
+        .bind(kind)
+        .bind(seq)
+        .bind(payload)
+        .fetch_one(conn)
+        .await
+        .unwrap()
+    }
+    let kind = "fixture.note";
+    let first = reading(
+        &mut conn,
+        kind,
+        1,
+        serde_json::json!({"root":"a","slots":["s1"]}),
+    )
+    .await;
+    reading(
+        &mut conn,
+        kind,
+        2,
+        serde_json::json!({"root":"b","slots":["s2"]}),
+    )
+    .await;
+    let mut planned_read = PlannedRead::new(2);
+    planned_read.read(kind, &["root"], &["a".into()], Test::Equals);
+    planned_read.read(kind, &["slots"], &["s3".into()], Test::Contains);
+    assert_eq!(
+        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        []
+    );
+
+    let qualifying = reading(
+        &mut conn,
+        kind,
+        3,
+        serde_json::json!({"root":"c","slots":["s0","s3"]}),
+    )
+    .await;
+    reading(
+        &mut conn,
+        kind,
+        4,
+        serde_json::json!({"root":"z","slots":["s4"]}),
+    )
+    .await;
+    reading(
+        &mut conn,
+        "fixture.other",
+        5,
+        serde_json::json!({"root":"a","slots":["s3"]}),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) VALUES (1,$1,6,true,'archive')",
+    )
+    .bind(first)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let mut expected = vec![
+        sinex_model::EventId(first),
+        sinex_model::EventId(qualifying),
+    ];
+    expected.sort_unstable();
+    assert_eq!(
+        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        expected
+    );
+    planned_read.position = 6;
+    assert_eq!(
+        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        []
+    );
+}

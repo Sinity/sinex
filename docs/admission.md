@@ -20,10 +20,13 @@ One transaction admits a batch:
 6. writes dirty keys, record failures, cursors, carry and reader memory, frame acknowledgments and the operation row;
 7. checks cancellation once more, then commits.
 
-A caller that planned its batch against committed state (library curation,
-for one) supplies a precondition, which the writer runs inside this
-transaction before admitting the batch; a stale plan is refused, nothing
-commits, and the caller plans again. The writer holds no lock across a
+A caller that planned its batch against committed state supplies a
+precondition, which the writer runs inside this transaction before
+admitting the batch. The general one is a planned read: a commit position and
+the scopes of readings the plan read (readings of a kind selected by the text
+or array at a payload path); any reading in a scope admitted, archived or
+restored after the position refuses the batch as a conflict, nothing
+commits, and the caller plans again. Library curation is planned this way. The writer holds no lock across a
 caller's planning.
 
 A producer is told success only after commit. Detector hits are not written here: they are a [read model](#read-models).
