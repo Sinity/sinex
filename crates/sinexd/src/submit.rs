@@ -45,7 +45,7 @@ impl Submitter<'_> {
         self.submit_using(acquired, carry, totals, |batch, check, stage| async move {
             let result = if self.atomic {
                 self.writer
-                    .submit_checked(self.priority, batch, check)
+                    .submit_checked(self.priority, batch, check, None)
                     .await
             } else {
                 self.writer
@@ -100,7 +100,7 @@ impl Submitter<'_> {
                 let precondition = precondition.clone();
                 async move {
                     self.writer
-                        .submit_planned(self.priority, batch, check, Some(precondition))
+                        .submit_checked(self.priority, batch, check, Some(precondition))
                         .await
                         .map(|outcome| (outcome, None))
                         .map_err(Error::from)
@@ -126,7 +126,7 @@ impl Submitter<'_> {
                         .writer
                         .submit_request(self.priority, batch, step, check)
                         .await?;
-                    Ok((admitted.outcome, Some(admitted.reply)))
+                    Ok((admitted.outcome, admitted.reply))
                 }
             },
         )

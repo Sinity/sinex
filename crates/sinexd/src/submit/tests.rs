@@ -184,7 +184,7 @@ async fn submission_checks_again_inside_the_writer(db: devkit::pg::TestDatabase)
             let writer = &ctx.writer;
             async move {
                 writer
-                    .submit_checked(Priority::Bulk, batch, check)
+                    .submit_checked(Priority::Bulk, batch, check, None)
                     .await
                     .map(|outcome| (outcome, None))
                     .map_err(crate::Error::from)
@@ -525,7 +525,9 @@ async fn queued_submission(db: devkit::pg::TestDatabase, cancel: bool, source_pu
                                     .submit_source(Priority::Bulk, batch, check, None)
                                     .await
                             } else {
-                                writer.submit_checked(Priority::Bulk, batch, check).await
+                                writer
+                                    .submit_checked(Priority::Bulk, batch, check, None)
+                                    .await
                             }
                         });
                         if first {

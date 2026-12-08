@@ -192,6 +192,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
             Priority::Bulk,
             batch("revoked"),
             Arc::new(move || check_unlock.check()),
+            None,
         )
         .await
     });
@@ -224,6 +225,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
                     Err(Error::internal("capture canceled before commit"))
                 }
             }),
+            None,
         )
         .await;
     assert!(matches!(result, Err(WriteError::Refused(_))));
@@ -569,16 +571,15 @@ async fn temporary_database_errors_remain_retryable(db: devkit::pg::TestDatabase
         WriteError::from(sinex_store::Error::from(invalid)),
         WriteError::InvalidData(_)
     ));
-    let outcome = admit_checked(
+    let outcome = admit_batch(
         &mut conn,
-        &batch("after-timeout"),
+        &Admit::plain(Arc::new(batch("after-timeout"))),
         &sinex_store::NoDerivations,
         None,
-        &|| Ok(()),
-        false,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .outcome;
     assert_eq!(outcome.admitted, 1);
 }
 

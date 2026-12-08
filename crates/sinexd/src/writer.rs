@@ -145,7 +145,7 @@ pub(crate) struct ReplaySequence {
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
 
 enum WriterJob {
-    Admit(Arc<Batch>, Reply<Outcome>),
+    Admit(Box<Admit>, Reply<Admitted>),
     BeginRequest {
         caller: String,
         id: String,
@@ -153,18 +153,10 @@ enum WriterJob {
         arguments: Value,
         reply: Reply<sinex_store::requests::Accepted>,
     },
-    Request(Batch, RequestStep, AdmissionCheck, Reply<RequestAdmission>),
     FinishRequest(OperationId, bool, Reply<()>),
     Signals(
         Option<Batch>,
         Box<sinex_store::signals::Commit>,
-        Reply<Outcome>,
-    ),
-    Checked(Batch, AdmissionCheck, Option<Precondition>, Reply<Outcome>),
-    Source(
-        Batch,
-        AdmissionCheck,
-        Option<StageCheckpoint>,
         Reply<Outcome>,
     ),
     Replay(Box<ReplaySequence>, Reply<(Vec<Outcome>, Diff)>),
@@ -217,12 +209,37 @@ pub(crate) struct StageCheckpoint {
     pub accounting: sinex_model::Accounting,
 }
 
-/// What a commit saves beside its batch.
-#[derive(Clone, Copy)]
-enum Saved<'a> {
-    Nothing,
-    Stage(&'a StageCheckpoint),
-    Request(&'a RequestStep),
+/// One batch for admission: what must hold for it to commit, and what
+/// commits beside it in its transaction.
+pub(crate) struct Admit {
+    pub batch: Arc<Batch>,
+    /// Run before and after admission (cancellation, unlock expiry).
+    pub check: AdmissionCheck,
+    pub precondition: Option<Precondition>,
+    /// Content refused by admission becomes the source's recorded failures,
+    /// so the source advances past it.
+    pub record_refusals: bool,
+    pub side_write: Option<SideWrite>,
+}
+
+impl Admit {
+    fn plain(batch: Arc<Batch>) -> Self {
+        Self {
+            batch,
+            check: Arc::new(|| Ok(())),
+            precondition: None,
+            record_refusals: false,
+            side_write: None,
+        }
+    }
+}
+
+/// What a commit saves beside its batch, committed with it or not at all.
+pub(crate) enum SideWrite {
+    /// A staged binding's accounting with admission's decisions for the batch.
+    Stage(StageCheckpoint),
+    /// A request step's answer; a retry of the step is answered from it.
+    Request(RequestStep),
 }
 
 /// The committed answer is computed from admission's actual outcome.
@@ -233,14 +250,10 @@ pub(crate) struct RequestStep {
     pub response: Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>,
 }
 
-pub(crate) struct RequestAdmission {
+pub(crate) struct Admitted {
     pub outcome: Outcome,
-    pub reply: Value,
-}
-
-struct Admission {
-    outcome: Outcome,
-    request_reply: Option<Value>,
+    /// A request step's committed answer.
+    pub reply: Option<Value>,
 }
 
 /// What a stage operation writes besides its batches: its record in the
@@ -386,11 +399,23 @@ impl WriterHandle {
         batch: Batch,
         step: RequestStep,
         check: AdmissionCheck,
-    ) -> Result<RequestAdmission, WriteError> {
-        self.ask(priority, |reply| {
-            WriterJob::Request(batch, step, check, reply)
-        })
-        .await
+    ) -> Result<Admitted, WriteError> {
+        let admitted = self
+            .admit(
+                priority,
+                Admit {
+                    check,
+                    side_write: Some(SideWrite::Request(step)),
+                    ..Admit::plain(batch.into())
+                },
+            )
+            .await?;
+        if admitted.reply.is_none() {
+            return Err(WriteError::Internal(
+                "request admission omitted its reply".into(),
+            ));
+        }
+        Ok(admitted)
     }
 
     /// Shared by keyed computations in commands and the background runner.
@@ -398,27 +423,25 @@ impl WriterHandle {
         self.derivations.clone().lock_owned().await
     }
 
+    /// A batch admitted only while `check` passes and, when given,
+    /// `precondition` holds in its transaction.
     pub(crate) async fn submit_checked(
-        &self,
-        priority: Priority,
-        batch: Batch,
-        check: AdmissionCheck,
-    ) -> Result<Outcome, WriteError> {
-        self.submit_planned(priority, batch, check, None).await
-    }
-
-    /// A batch admitted only while `precondition` holds in its transaction.
-    pub(crate) async fn submit_planned(
         &self,
         priority: Priority,
         batch: Batch,
         check: AdmissionCheck,
         precondition: Option<Precondition>,
     ) -> Result<Outcome, WriteError> {
-        self.ask(priority, |reply| {
-            WriterJob::Checked(batch, check, precondition, reply)
-        })
+        self.admit(
+            priority,
+            Admit {
+                check,
+                precondition,
+                ..Admit::plain(batch.into())
+            },
+        )
         .await
+        .map(|admitted| admitted.outcome)
     }
 
     /// A source advances past refused content, retaining its bytes and failures.
@@ -431,10 +454,17 @@ impl WriterHandle {
     ) -> Result<Outcome, WriteError> {
         // Backup pauses publication before asking this writer for its snapshot.
         let _publication = self.source_publication.enter().await;
-        self.ask(priority, |reply| {
-            WriterJob::Source(batch, check, stage, reply)
-        })
+        self.admit(
+            priority,
+            Admit {
+                check,
+                record_refusals: true,
+                side_write: stage.map(SideWrite::Stage),
+                ..Admit::plain(batch.into())
+            },
+        )
         .await
+        .map(|admitted| admitted.outcome)
     }
 
     /// Signal records and their checkpoint commit together, under the planning turn.
@@ -457,8 +487,18 @@ impl WriterHandle {
         priority: Priority,
         batch: impl Into<Arc<Batch>>,
     ) -> Result<Outcome, WriteError> {
-        let batch = batch.into();
-        self.ask(priority, |reply| WriterJob::Admit(batch, reply))
+        self.admit(priority, Admit::plain(batch.into()))
+            .await
+            .map(|admitted| admitted.outcome)
+    }
+
+    /// Admit one batch with what it requires and what commits beside it.
+    pub(crate) async fn admit(
+        &self,
+        priority: Priority,
+        admit: Admit,
+    ) -> Result<Admitted, WriteError> {
+        self.ask(priority, |reply| WriterJob::Admit(Box::new(admit), reply))
             .await
     }
 
@@ -793,43 +833,20 @@ pub(crate) async fn run_notifying(
                 .await;
                 answer!(reply, result);
             }
-            WriterJob::Request(batch, step, check, reply) => {
-                let result = admit_with_checkpoint(
-                    &mut connection,
-                    &batch,
-                    keys.as_ref(),
-                    store,
-                    &*check,
-                    None,
-                    false,
-                    Saved::Request(&step),
-                )
-                .await
-                .and_then(|admitted| {
-                    let reply = admitted.request_reply.ok_or_else(|| {
-                        WriteError::Internal("request admission omitted its reply".into())
-                    })?;
-                    Ok(RequestAdmission {
-                        outcome: admitted.outcome,
-                        reply,
-                    })
-                });
-                answer!(reply, result);
-            }
-            WriterJob::Admit(batch, reply) => {
-                batch_answer!(
-                    reply,
-                    Some(batch.event_count()),
-                    admit_checked(
-                        &mut connection,
-                        &batch,
-                        keys.as_ref(),
-                        store,
-                        &|| Ok(()),
-                        false
+            WriterJob::Admit(admit, reply) => {
+                let events = admit.batch.event_count();
+                let result = admit_batch(&mut connection, &admit, keys.as_ref(), store).await;
+                let result = match result {
+                    Ok(Admitted { outcome, reply }) => batch_timings(
+                        Ok(outcome),
+                        Some(events),
+                        queue_time,
+                        service_started.elapsed(),
                     )
-                    .await
-                );
+                    .map(|outcome| Admitted { outcome, reply }),
+                    Err(error) => Err(error),
+                };
+                answer!(reply, result);
             }
             WriterJob::Signals(batch, checkpoint, reply) => {
                 batch_answer!(
@@ -843,42 +860,6 @@ pub(crate) async fn run_notifying(
                         &checkpoint
                     )
                     .await
-                );
-            }
-            WriterJob::Checked(batch, check, precondition, reply) => {
-                batch_answer!(
-                    reply,
-                    Some(batch.event_count()),
-                    admit_with_checkpoint(
-                        &mut connection,
-                        &batch,
-                        keys.as_ref(),
-                        store,
-                        &*check,
-                        precondition.as_ref(),
-                        false,
-                        Saved::Nothing
-                    )
-                    .await
-                    .map(|admitted| admitted.outcome)
-                );
-            }
-            WriterJob::Source(batch, check, stage, reply) => {
-                batch_answer!(
-                    reply,
-                    Some(batch.event_count()),
-                    admit_with_checkpoint(
-                        &mut connection,
-                        &batch,
-                        keys.as_ref(),
-                        store,
-                        &*check,
-                        None,
-                        true,
-                        stage.as_ref().map_or(Saved::Nothing, Saved::Stage)
-                    )
-                    .await
-                    .map(|admitted| admitted.outcome)
                 );
             }
             WriterJob::Replay(mut sequence, reply) => {
@@ -1057,44 +1038,21 @@ fn batch_timings(
     result
 }
 
-async fn admit_checked(
+/// Admit one batch in one transaction, with its precondition and side write.
+async fn admit_batch(
     connection: &mut AdmissionContext,
-    batch: &Batch,
+    admit: &Admit,
     keys: &dyn DirtyKeys,
     store: Option<&Blobs>,
-    check: &(dyn Fn() -> Result<()> + Send + Sync),
-    record_refusals: bool,
-) -> Result<Outcome, WriteError> {
-    admit_with_checkpoint(
-        connection,
-        batch,
-        keys,
-        store,
-        check,
-        None,
-        record_refusals,
-        Saved::Nothing,
-    )
-    .await
-    .map(|admitted| admitted.outcome)
-}
-
-async fn admit_with_checkpoint(
-    connection: &mut AdmissionContext,
-    batch: &Batch,
-    keys: &dyn DirtyKeys,
-    store: Option<&Blobs>,
-    check: &(dyn Fn() -> Result<()> + Send + Sync),
-    precondition: Option<&Precondition>,
-    record_refusals: bool,
-    saved: Saved<'_>,
-) -> Result<Admission, WriteError> {
-    let stage = match saved {
-        Saved::Stage(stage) => Some(stage),
-        Saved::Nothing | Saved::Request(_) => None,
+) -> Result<Admitted, WriteError> {
+    let batch = admit.batch.as_ref();
+    let check = &*admit.check;
+    let stage = match &admit.side_write {
+        Some(SideWrite::Stage(stage)) => Some(stage),
+        _ => None,
     };
-    let request = match saved {
-        Saved::Request(step) => Some(step),
+    let request = match &admit.side_write {
+        Some(SideWrite::Request(step)) => Some(step),
         _ => None,
     };
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
@@ -1125,12 +1083,12 @@ async fn admit_with_checkpoint(
         let recorded: sinex_store::requests::CommittedStep = serde_json::from_value(recorded)
             .map_err(|error| WriteError::Internal(format!("committed request outcome: {error}")))?;
         tx.rollback().await?;
-        return Ok(Admission {
+        return Ok(Admitted {
             outcome: recorded.outcome(),
-            request_reply: Some(recorded.reply),
+            reply: Some(recorded.reply),
         });
     }
-    if let Some(precondition) = precondition
+    if let Some(precondition) = &admit.precondition
         && let Err(reason) = precondition(tx.connection(), batch).await
     {
         tx.rollback().await?;
@@ -1148,7 +1106,7 @@ async fn admit_with_checkpoint(
                 tx.rollback().await?;
                 return Err(WriteError::from(error));
             }
-            let request_reply = if let Some(step) = request {
+            let reply = if let Some(step) = request {
                 let reply = (step.response)(&outcome)
                     .map_err(|error| WriteError::Internal(error.to_string()))?;
                 sinex_store::runs::end(tx.connection(), batch.run).await?;
@@ -1171,16 +1129,14 @@ async fn admit_with_checkpoint(
             outcome.timings.insert("commit", started.elapsed());
             outcome.timings.insert("checks", checks_time);
             outcome.timings.insert("begin", begin_time);
-            Ok(Admission {
-                outcome,
-                request_reply,
-            })
+            Ok(Admitted { outcome, reply })
         }
         Err(error) => {
             tx.rollback().await?;
             // An unsealed input requires a new material, rather than a
             // failed record attached to the old source cursor.
-            let may_record = record_refusals && !matches!(error, sinex_store::Error::Unsealed(_));
+            let may_record =
+                admit.record_refusals && !matches!(error, sinex_store::Error::Unsealed(_));
             let error = WriteError::from(error);
             if may_record
                 && let Some(reason) = error.content_refusal()
@@ -1194,9 +1150,9 @@ async fn admit_with_checkpoint(
                     save_stage(tx.connection(), &failed, stage, &outcome).await?;
                 }
                 tx.commit().await?;
-                return Ok(Admission {
+                return Ok(Admitted {
                     outcome,
-                    request_reply: None,
+                    reply: None,
                 });
             }
             Err(error)
