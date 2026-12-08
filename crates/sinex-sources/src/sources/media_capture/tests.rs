@@ -75,3 +75,143 @@ fn capture_intervals_must_be_positive_whole_seconds() {
         assert!(plan(options.clone()).is_err(), "{options}");
     }
 }
+
+/// Every segment in the spool, oldest first, read through the media driver
+/// and parser: the event type, the payload and the stored bytes of each.
+fn read_spool(spool: &std::path::Path) -> Vec<(String, Value, Vec<u8>)> {
+    let mut reader = driver(spool.to_owned(), "h".into(), "screen");
+    let mut cursor = Value::Null;
+    let mut out = Vec::new();
+    while let Some(m) = reader.poll(&cursor).unwrap().material {
+        let chunks = DeclaredSource {
+            spec: SPEC,
+            parser: Stateless(MediaParser),
+        }
+        .drain(DrainInput {
+            source: SPEC.name,
+            class: SPEC.class,
+            material: m.id,
+            bytes: m.bytes.as_slice().into(),
+            records: &m.records,
+            carry: Value::Null,
+            reading_order: &|a| ReadingOrder(a as i64),
+            limits: Limits::default(),
+            manifest: &m.manifest,
+        })
+        .unwrap();
+        for outcome in chunks.iter().flat_map(|c| &c.outcomes) {
+            match outcome {
+                RecordOutcome::Events { events, .. } => out.extend(
+                    events
+                        .iter()
+                        .map(|e| (e.event_type.clone(), e.payload.clone(), m.bytes.clone())),
+                ),
+                RecordOutcome::Failure { reason, .. } => panic!("{reason}"),
+            }
+        }
+        cursor = (m.cursor_at)(m.bytes.len()).unwrap();
+    }
+    out
+}
+
+/// One output's still fails while another's succeeds: the failure is a gap
+/// for that output holding the program's exit status and error text, the
+/// other still is kept, and the failed output's next still is kept too.
+#[devkit::test]
+fn a_failed_still_is_a_gap_for_its_output_and_the_next_still_is_kept() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    let refusing = dir.path().join("refuse-left");
+    std::fs::write(&refusing, b"").unwrap();
+    // Stands in for the screenshot program: `-o OUTPUT ... FILE`.
+    let still = dir.path().join("still");
+    std::fs::write(
+        &still,
+        format!(
+            "#!/bin/sh\noutput=$2\nfor last; do :; done\nif [ \"$output\" = left ] && [ -e '{}' ]; then\n  echo 'compositor refused the output' >&2\n  exit 3\nfi\nprintf 'still of %s' \"$output\" > \"$last\"\n",
+            refusing.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&still, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let outputs = |_: &sinex_source_core::capture::CaptureStop| {
+        vec![
+            ("left".to_owned(), 800, 600),
+            ("right".to_owned(), 800, 600),
+        ]
+    };
+    let programs = ScreenPrograms {
+        still: still.as_os_str(),
+        outputs: &outputs,
+    };
+    let published = |suffix: &str| {
+        media::complete(&spool)
+            .unwrap_or_default()
+            .iter()
+            .filter(|(stem, _)| stem.ends_with(suffix))
+            .count()
+    };
+    std::thread::scope(|scope| {
+        let capture =
+            scope.spawn(|| capture_screen(&spool, Duration::from_millis(20), &stop, &programs));
+        // The first cycle: a gap for the left output, a still of the right.
+        while published(".screen-left-gap") == 0 || published(".screen-right") == 0 {
+            std::thread::yield_now();
+        }
+        assert_eq!(published(".screen-left"), 0, "no still was completed");
+        // The output recovers: its next still is taken.
+        std::fs::remove_file(&refusing).unwrap();
+        while published(".screen-left") == 0 {
+            std::thread::yield_now();
+        }
+        stop.stop();
+        capture.join().unwrap().unwrap();
+    });
+    let read = read_spool(&spool);
+    let gaps: Vec<_> = read
+        .iter()
+        .filter(|(kind, _, _)| kind == "capture.gap")
+        .collect();
+    assert!(!gaps.is_empty());
+    for (_, gap, stored) in &gaps {
+        assert_eq!(gap["stream"], "session.media:screen:left");
+        assert_eq!(gap["reason"], "capture_failed");
+        assert!(gap["start"].is_string() && gap["start"] == gap["end"]);
+        let failure: Value = serde_json::from_slice(stored).unwrap();
+        assert_eq!(failure["exit_status"], 3);
+        assert_eq!(failure["stderr"], "compositor refused the output\n");
+    }
+    let stills = |target: &str| -> Vec<&Vec<u8>> {
+        read.iter()
+            .filter(|(kind, payload, _)| kind == "media.segment" && payload["target"] == target)
+            .map(|(_, _, stored)| stored)
+            .collect()
+    };
+    assert!(
+        stills("right").len() >= gaps.len(),
+        "the other output kept going"
+    );
+    assert!(
+        stills("right")
+            .iter()
+            .all(|still| *still == b"still of right")
+    );
+    assert!(
+        !stills("left").is_empty(),
+        "the recovered output is captured again"
+    );
+    assert!(
+        stills("left")
+            .iter()
+            .all(|still| *still == b"still of left")
+    );
+    // No leftovers of the failed attempts stay in the spool.
+    let leftovers: Vec<_> = std::fs::read_dir(&spool)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".partial"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}

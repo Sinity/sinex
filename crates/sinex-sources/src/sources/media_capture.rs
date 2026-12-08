@@ -5,6 +5,12 @@
 //! present). Each segment is one stored material and one `media.segment` event;
 //! reading text from screens and speech from audio are derivations over those
 //! events (the `screen-text` derivation in `sinexd`).
+//!
+//! A still or an audio segment that could not be taken (the program did not
+//! start, exited with a failure, or wrote nothing) is published to the same
+//! spool as a small gap segment holding what is known of the failure: one
+//! stored material and one `capture.gap` event for that output and time.
+//! Capture goes on with the other outputs and the next interval.
 use serde_json::{Value, json};
 use sinex_model::event_types::session::MediaSegment;
 use sinex_model::json::JsonExt;
@@ -31,8 +37,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Whatever was on screen or within the microphone's reach.
     class: Class::Guarded,
     parser: "media-segment",
-    parser_version: 2,
-    event_types: &["media.segment"],
+    parser_version: 3,
+    event_types: &["media.segment", "capture.gap"],
     framer: sinex_source_core::Framer::export(
         media::whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
@@ -41,6 +47,14 @@ pub const SPEC: SourceSpec = SourceSpec {
 };
 
 pub struct MediaParser;
+
+sinex_model::payload_enum! {
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum Captured {
+        Segment(MediaSegment),
+        Gap(sinex_model::event_types::capture::Gap),
+    }
+}
 
 fn ts(v: &Value) -> Option<Timestamp> {
     let ns: i128 = match v {
@@ -53,21 +67,40 @@ fn ts(v: &Value) -> Option<Timestamp> {
 
 impl StatelessParser for MediaParser {
     type Record<'a> = &'a [u8];
-    type Payload = MediaSegment;
+    type Payload = Captured;
 
     fn parse(
         &self,
         record: &&[u8],
 
         context: &RecordContext<'_>,
-    ) -> Result<Vec<MediaSegment>, RecordError> {
+    ) -> Result<Vec<Captured>, RecordError> {
         let m = &context.manifest.details;
         let started_at =
             ts(m.get("started_ns").unwrap_or(&Value::Null)).record("segment has no start")?;
         let ended_at = ts(m.get("ended_ns").unwrap_or(&Value::Null)).unwrap_or(started_at);
         let s = |k: &str| m.str(k).map(str::to_owned);
         let n = |k: &str| m.u64(k).and_then(|v| u32::try_from(v).ok());
-        Ok(vec![MediaSegment {
+        if m.str("kind") == Some(GAP) {
+            // The record is the failure as capture wrote it; the gap names
+            // the stream, output and interval it left empty.
+            serde_json::from_slice::<Value>(record).record("gap segment is not JSON")?;
+            return Ok(vec![Captured::Gap(
+                sinex_model::event_types::capture::Gap {
+                    stream: format!(
+                        "{}:{}:{}",
+                        SPEC.name,
+                        s("missing").record("gap segment names no kind of capture")?,
+                        s("target").record("gap segment names no target")?
+                    ),
+                    start: Some(started_at),
+                    end: Some(ended_at),
+                    reason: "capture_failed".into(),
+                    sequence: None,
+                },
+            )]);
+        }
+        Ok(vec![Captured::Segment(MediaSegment {
             kind: s("kind").record("segment has no kind")?,
             started_at,
             ended_at,
@@ -81,8 +114,75 @@ impl StatelessParser for MediaParser {
                 Some(Value::String(text)) => Some(text.clone()),
                 Some(_) => return Err(RecordError::new("accessibility_text is not text")),
             },
-        }])
+        })])
     }
+}
+
+/// The sidecar `kind` of a gap segment.
+const GAP: &str = "gap";
+
+/// Publish a gap segment: `missing` (`screen` or `audio`) could not be
+/// captured for `target` over the interval, for the reason `failure` holds.
+fn publish_gap(
+    spool: &Path,
+    missing: &str,
+    target: &str,
+    (start, end): (Timestamp, Timestamp),
+    failure: &Value,
+    reported: &mut Option<String>,
+) -> std::io::Result<()> {
+    // The unit's log says so once per distinct failure, not once per interval.
+    let report = format!("{missing} capture of {target} failed: {failure}");
+    if reported.as_ref() != Some(&report) {
+        eprintln!("{report}; recording a gap for each interval it misses");
+        *reported = Some(report);
+    }
+    let stem = stem(start, end, &format!("{missing}-{target}-gap"));
+    let partial = spool.join(format!("{stem}.gap.partial"));
+    std::fs::write(
+        &partial,
+        serde_json::to_vec(failure).expect("JSON serializes"),
+    )?;
+    media::publish_segment(
+        spool,
+        &partial,
+        &stem,
+        "gap",
+        &json!({
+            "kind": GAP, "missing": missing, "target": target,
+            "started_ns": start.unix_ns().to_string(), "ended_ns": end.unix_ns().to_string(),
+            "media_type": "application/json",
+        }),
+    )?;
+    Ok(())
+}
+
+/// What is known of a program that did not produce its output: how it ended
+/// and what it wrote to standard error.
+fn failure(
+    program: &str,
+    ended: &std::io::Result<std::process::ExitStatus>,
+    errors: &Path,
+) -> Value {
+    use std::os::unix::process::ExitStatusExt;
+    let stderr = std::fs::read(errors).unwrap_or_default();
+    let _ = std::fs::remove_file(errors);
+    let mut failure = json!({"program": program, "stderr": String::from_utf8_lossy(&stderr)});
+    match ended {
+        Ok(status) => {
+            failure["exit_status"] = json!(status.code());
+            failure["signal"] = json!(status.signal());
+        }
+        Err(error) => failure["error"] = json!(error.to_string()),
+    }
+    failure
+}
+
+/// The programs screen capture runs, so a test can stand in for them.
+pub(crate) struct ScreenPrograms<'a> {
+    pub still: &'a std::ffi::OsStr,
+    pub outputs:
+        &'a (dyn Fn(&sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> + Sync),
 }
 
 pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
@@ -121,18 +221,22 @@ fn outputs_until(stop: &sinex_source_core::capture::CaptureStop) -> Vec<(String,
         .collect()
 }
 
-/// Take a still of every output each `every`, until capture stops. Returns the stills written.
-fn capture_screen(
+/// Take a still of every output each `every`, until capture stops. Returns
+/// the stills written. An output whose still fails gets a gap segment, and
+/// the other outputs and later intervals are captured as usual.
+pub(crate) fn capture_screen(
     spool: &Path,
     every: Duration,
     stop: &sinex_source_core::capture::CaptureStop,
+    programs: &ScreenPrograms<'_>,
 ) -> std::io::Result<u64> {
     std::fs::create_dir_all(spool)?;
     let mut n = 0;
+    let mut reported = None;
     while !stop.stopped() {
         let tick = Instant::now();
         // Without Hyprland to name the outputs, one still of everything.
-        let mut targets: Vec<(Option<String>, u32, u32)> = outputs_until(stop)
+        let mut targets: Vec<(Option<String>, u32, u32)> = (programs.outputs)(stop)
             .into_iter()
             .map(|(n, w, h)| (Some(n), w, h))
             .collect();
@@ -144,20 +248,41 @@ fn capture_screen(
             let kind = format!("screen-{}", output.as_deref().unwrap_or("all"));
             let st = stem(at, at, &kind);
             let partial = spool.join(format!("{st}.jpg.partial"));
-            let mut grim = Command::new("grim");
+            let errors = spool.join(format!(".{st}.stderr.partial"));
+            let mut grim = Command::new(programs.still);
             if let Some(o) = &output {
                 grim.args(["-o", o]);
             }
             grim.args(["-t", "jpeg", "-q", "75"])
                 .arg(&partial)
-                .stderr(Stdio::null());
-            let ok = stop
-                .status(&mut grim)
-                .is_ok_and(|s| s.is_some_and(|s| s.success()));
-            if !ok {
+                .stderr(std::fs::File::create(&errors)?);
+            let ended = match stop.status(&mut grim) {
+                // Capture stopped before or while the still was taken.
+                Ok(None) => {
+                    let _ = std::fs::remove_file(&partial);
+                    let _ = std::fs::remove_file(&errors);
+                    break;
+                }
+                Ok(Some(status)) => Ok(status),
+                Err(error) => Err(error),
+            };
+            if !ended.as_ref().is_ok_and(|status| status.success()) || !partial.exists() {
                 let _ = std::fs::remove_file(&partial);
+                if stop.stopped() {
+                    let _ = std::fs::remove_file(&errors);
+                    break;
+                }
+                publish_gap(
+                    spool,
+                    "screen",
+                    output.as_deref().unwrap_or("all"),
+                    (at, at),
+                    &failure(&programs.still.to_string_lossy(), &ended, &errors),
+                    &mut reported,
+                )?;
                 continue;
             }
+            let _ = std::fs::remove_file(&errors);
             media::publish_segment(
                 spool,
                 &partial,
@@ -194,6 +319,7 @@ fn capture_audio(
         )
         .is_ok_and(|status| status.is_some_and(|s| s.success()));
     let mut n = 0;
+    let mut reported = None;
     while !stop.stopped() {
         let start = Timestamp::now();
         let wav = spool.join(format!(".{}.wav.partial", start.unix_ns()));
@@ -202,18 +328,42 @@ fn capture_audio(
             .args(["--rate", "16000", "--channels", "1", "--format", "s16"])
             .arg(&wav)
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        let Some(mut child) = stop.spawn(&mut command)? else {
-            break;
+            .stdout(Stdio::null());
+        let errors = spool.join(format!(".{}.stderr.partial", start.unix_ns()));
+        command.stderr(std::fs::File::create(&errors)?);
+        let ended = match stop.spawn(&mut command) {
+            Ok(None) => {
+                let _ = std::fs::remove_file(&errors);
+                break;
+            }
+            Ok(Some(mut child)) => {
+                stop.wait(segment);
+                child.interrupt();
+                child.wait()
+            }
+            // The recorder could not start: the interval is lost all the same.
+            Err(error) => {
+                stop.wait(segment);
+                Err(error)
+            }
         };
-        stop.wait(segment);
-        child.interrupt();
-        child.wait()?;
         let end = Timestamp::now();
         if !wav.exists() {
+            if stop.stopped() && ended.is_ok() {
+                let _ = std::fs::remove_file(&errors);
+                break;
+            }
+            publish_gap(
+                spool,
+                "audio",
+                "default",
+                (start, end),
+                &failure("pw-record", &ended, &errors),
+                &mut reported,
+            )?;
             continue;
         }
+        let _ = std::fs::remove_file(&errors);
         let st = stem(start, end, "audio");
         let (file, ext, mime) = if encode {
             let ogg = spool.join(format!(".{}.ogg.partial", start.unix_ns()));
@@ -327,7 +477,15 @@ super::input_format! {
     capture: |b, _context, stop| {
         let every = capture_interval(b)?;
         match media(b)? {
-            "screen" => capture_screen(&b.input, every, stop),
+            "screen" => capture_screen(
+                &b.input,
+                every,
+                stop,
+                &ScreenPrograms {
+                    still: "grim".as_ref(),
+                    outputs: &outputs_until,
+                },
+            ),
             _ => capture_audio(&b.input, every, stop),
         }
         .map_err(|e| e.to_string())

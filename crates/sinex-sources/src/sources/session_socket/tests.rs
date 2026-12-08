@@ -3,14 +3,17 @@ use serde_json::json;
 use sinex_source_core::Reader;
 use std::io::{Read, Write};
 
-fn parse(line: &str) -> Result<Produced, RecordError> {
-    let rec: Map<String, Value> = serde_json::from_slice(&live_stream::frame(
+fn rec(line: &str) -> Map<String, Value> {
+    serde_json::from_slice(&live_stream::frame(
         Timestamp::from_unix_ns(1).unwrap(),
         line.as_bytes(),
     ))
-    .unwrap();
+    .unwrap()
+}
+
+fn parse(line: &str) -> Result<Produced, RecordError> {
     SessionSocketParser
-        .parse(&rec, &sinex_source_core::RecordContext::none())
+        .parse(&rec(line), &sinex_source_core::RecordContext::none())
         .map(|mut v| v.remove(0))
 }
 
@@ -545,4 +548,37 @@ fn send_deadline_queues_the_complete_report() {
         line
     );
     assert_eq!(drain_reports(&socket, &writer).unwrap(), 0);
+}
+
+/// Rows kitty's history dropped before the integration read them are a gap
+/// in that window's text, ending at the capture that reports them.
+#[devkit::test]
+fn scrollback_rows_lost_before_a_read_are_a_gap() {
+    let line = r#"{"source":"kitty","event":"scrollback","window_id":7,"kitty_pid":9,"host":"box","lines":11,"from_line":0,"text":"row 19\r\n","rows_lost":15}"#;
+    let out = SessionSocketParser
+        .parse(&rec(line), &sinex_source_core::RecordContext::none())
+        .unwrap();
+    let [Produced::Gap(gap), Produced::Scrollback(captured)] = out.as_slice() else {
+        panic!("{out:?}")
+    };
+    assert_eq!(gap.stream, "kitty-scrollback:box:9:7");
+    assert_eq!(gap.reason, "overflow");
+    assert_eq!((gap.start, gap.end), (None, Some(captured.captured_at)));
+    assert_eq!(captured.extra["rows_lost"], 15);
+    assert_eq!(captured.text, "row 19");
+    // A capture that lost nothing has no gap.
+    let whole = line.replace(r#","rows_lost":15"#, "");
+    let out = SessionSocketParser
+        .parse(&rec(&whole), &sinex_source_core::RecordContext::none())
+        .unwrap();
+    assert!(
+        matches!(out.as_slice(), [Produced::Scrollback(_)]),
+        "{out:?}"
+    );
+    let invalid = line.replace("15", "\"many\"");
+    assert!(
+        SessionSocketParser
+            .parse(&rec(&invalid), &sinex_source_core::RecordContext::none())
+            .is_err()
+    );
 }
