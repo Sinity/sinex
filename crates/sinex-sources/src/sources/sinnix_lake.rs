@@ -78,7 +78,9 @@ const LAKE_SOURCES: &[LakeSource] = &[
     },
     LakeSource {
         spec: SourceSpec {
-            parser_version: 2,
+            // Advances together with the session bus reader of the same
+            // source name (`notifications::SPEC`).
+            parser_version: 5,
             ..spec(
                 "desktop.notifications",
                 "sinnix-lake:desktop.notifications",

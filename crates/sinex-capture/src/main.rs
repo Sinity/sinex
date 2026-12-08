@@ -111,8 +111,7 @@ async fn run(
         context.environment.contains_key("DBUS_SESSION_BUS_ADDRESS"),
         || {
             let mut plan = discovery::captures(&context, CapturedBy::System)?;
-            plan.bindings
-                .extend(discovery::captures(&context, CapturedBy::Session)?.bindings);
+            plan.extend(discovery::captures(&context, CapturedBy::Session)?);
             Ok(plan)
         },
         Duration::from_secs(cli.every),

@@ -720,3 +720,59 @@ fn an_unreadable_layout_fails_the_declared_locations_by_name() {
     let error = declared_locations(&context).unwrap_err();
     assert!(error.contains(&layout.display().to_string()), "{error}");
 }
+
+/// A capture unit without a stream's program says which stream it cannot
+/// run and why, once, and says when it can run it again.
+#[devkit::test]
+fn a_capture_stream_whose_program_is_missing_is_named_once_with_its_reason() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let bin = root.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    context
+        .environment
+        .insert("PATH".into(), bin.display().to_string());
+    let plan = captures(&context, CapturedBy::System).unwrap();
+    assert_eq!(
+        plan.unavailable
+            .get("machine.journald (journald)")
+            .map(String::as_str),
+        Some("capture requires journalctl")
+    );
+    assert!(
+        plan.bindings
+            .iter()
+            .all(|(_, binding)| binding.source != "machine.journald")
+    );
+    let said = plan.changes(&Default::default());
+    assert!(
+        said.contains(
+            &"machine.journald (journald) is not captured: capture requires journalctl".to_owned()
+        ),
+        "{said:?}"
+    );
+    // The same plan again says nothing.
+    assert_eq!(plan.changes(&plan.unavailable), Vec::<String>::new());
+
+    // The program appears: the stream is planned, and its return is said.
+    let program = bin.join("journalctl");
+    std::fs::write(&program, b"#!/bin/sh\n").unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let recovered = captures(&context, CapturedBy::System).unwrap();
+    assert!(
+        !recovered
+            .unavailable
+            .contains_key("machine.journald (journald)")
+    );
+    assert!(
+        recovered
+            .bindings
+            .iter()
+            .any(|(_, binding)| binding.source == "machine.journald")
+    );
+    assert!(
+        recovered
+            .changes(&plan.unavailable)
+            .contains(&"machine.journald (journald) can be captured again".to_owned())
+    );
+}

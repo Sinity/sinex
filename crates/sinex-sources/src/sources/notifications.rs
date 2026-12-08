@@ -40,7 +40,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Message bodies are anything any program chose to show.
     class: Class::Guarded,
     parser: "dbus-notifications",
-    parser_version: 4,
+    // The capture lake's notifications lane declares the same source name:
+    // the two advance together, to a number neither has used (2 and 4 are
+    // registered with other definitions).
+    parser_version: 5,
     event_types: &[
         "notification.shown",
         "notification.closed",

@@ -3,7 +3,7 @@ use crate::sources;
 use serde_json::json;
 pub use sinex_source_core::discovery::*;
 use sinex_source_core::{Binding, InputFormat, Settings};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[cfg(not(feature = "full"))]
@@ -423,6 +423,37 @@ fn capability(context: &DiscoveryContext, name: &str) -> bool {
 pub struct CapturePlan {
     pub bindings: Vec<(&'static InputFormat, Binding)>,
     pub exclude: BTreeSet<String>,
+    /// The capture streams this producer owns and cannot run, by source and
+    /// spool, each with the reason (a missing program or capability).
+    pub unavailable: BTreeMap<String, String>,
+}
+
+impl CapturePlan {
+    /// Add another capture kind's plan (a capture unit runs both).
+    pub fn extend(&mut self, other: CapturePlan) {
+        self.bindings.extend(other.bindings);
+        self.exclude.extend(other.exclude);
+        self.unavailable.extend(other.unavailable);
+    }
+
+    /// What to log after the plan that left `previous` unavailable: each
+    /// stream that became unavailable or whose reason changed, and each that
+    /// can run again. An unchanged plan says nothing.
+    pub fn changes(&self, previous: &BTreeMap<String, String>) -> Vec<String> {
+        let mut lines: Vec<String> = self
+            .unavailable
+            .iter()
+            .filter(|(stream, reason)| previous.get(*stream) != Some(reason))
+            .map(|(stream, reason)| format!("{stream} is not captured: {reason}"))
+            .collect();
+        lines.extend(
+            previous
+                .keys()
+                .filter(|stream| !self.unavailable.contains_key(*stream))
+                .map(|stream| format!("{stream} can be captured again")),
+        );
+        lines
+    }
 }
 
 /// The same spool names as explicit session selections, so positions survive discovery.
@@ -433,6 +464,24 @@ pub fn captures(
     validate(context)?;
     Ok(CapturePlan {
         bindings: select_captures(context, captured_by, sources::formats()),
+        unavailable: capture_inputs(context, captured_by, true)
+            .into_iter()
+            .filter(|input| matches!(input.availability, Availability::Unavailable(_)))
+            .map(|input| {
+                let spool = input
+                    .input
+                    .as_deref()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                (
+                    format!("{} ({spool})", input.source),
+                    input
+                        .reason
+                        .unwrap_or_else(|| "unavailable for an unstated reason".into()),
+                )
+            })
+            .collect(),
         exclude: context
             .exclude
             .iter()
