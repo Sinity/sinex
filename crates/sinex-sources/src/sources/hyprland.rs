@@ -40,8 +40,9 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Window titles are free text that can contain anything.
     class: Class::Guarded,
     parser: "hyprland-socket2",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &[
+        "capture.gap",
         "window.focused",
         "window.opened",
         "window.closed",
@@ -66,6 +67,7 @@ sinex_model::payload_enum! {
         Workspace(WorkspaceSwitched),
         Monitor(MonitorFocused),
         Other(DesktopOther),
+        Gap(sinex_source_core::gaps::Gap),
     }
 }
 
@@ -132,6 +134,27 @@ impl Carry {
 
 pub struct HyprlandParser;
 
+/// The first half of a focus change whose second half never came, read at
+/// its own time (`fallback` when it recorded none).
+fn waiting_focus(
+    p: &Pending,
+    context: &sinex_source_core::RecordContext<'_>,
+    fallback: Timestamp,
+) -> Desktop {
+    Desktop::Focused(WindowFocused {
+        host: context.manifest.detail("host").as_str().map(str::to_owned),
+        scope: context
+            .manifest
+            .detail("host")
+            .as_str()
+            .map(|host| serde_json::json!([host, context.manifest.detail("session")]).to_string()),
+        received_at: pending_time(p).unwrap_or(fallback),
+        window: None,
+        class: nonempty(&p.class),
+        title: nonempty(&p.title),
+    })
+}
+
 fn nonempty(s: &str) -> Option<String> {
     (!s.is_empty()).then(|| s.to_owned())
 }
@@ -148,6 +171,17 @@ impl Parser for HyprlandParser {
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<(Vec<Desktop>, Carry), RecordError> {
         let pending = &carry.pending;
+        if let Some(gap) = live_stream::gap(record) {
+            // The first half of a focus change that was waiting cannot be
+            // completed across the gap: keep what it said.
+            let gap = gap.map_err(RecordError::new)?;
+            let mut out: Vec<Desktop> = pending
+                .iter()
+                .filter_map(|p| Some(waiting_focus(p, _context, pending_time(p).or(gap.start)?)))
+                .collect();
+            out.push(Desktop::Gap(gap));
+            return Ok(carry.next(out, None));
+        }
         let (received_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
         let line = String::from_utf8(bytes).record("Hyprland event is not UTF-8")?;
         let mut out = Vec::new();
@@ -155,16 +189,7 @@ impl Parser for HyprlandParser {
         // half: keep what it said rather than drop it.
         let flush = |out: &mut Vec<Desktop>, pending: &Option<Pending>| {
             if let Some(p) = pending {
-                out.push(Desktop::Focused(WindowFocused {
-                    host: _context.manifest.detail("host").as_str().map(str::to_owned),
-                    scope: _context.manifest.detail("host").as_str().map(|host| {
-                        serde_json::json!([host, _context.manifest.detail("session")]).to_string()
-                    }),
-                    received_at: pending_time(p).unwrap_or(received_at),
-                    window: None,
-                    class: nonempty(&p.class),
-                    title: nonempty(&p.title),
-                }));
+                out.push(waiting_focus(p, _context, received_at));
             }
         };
         let Some((name, data)) = line.split_once(">>") else {
@@ -298,16 +323,48 @@ pub fn source() -> DeclaredSource<HyprlandParser> {
     }
 }
 
-/// The event socket of the Hyprland instance in this session's environment.
-fn socket_path(context: &sinex_source_core::discovery::DiscoveryContext) -> Option<PathBuf> {
-    Some(
-        context
-            .runtime_dir
-            .as_ref()?
-            .join("hypr")
-            .join(context.environment.get("HYPRLAND_INSTANCE_SIGNATURE")?)
-            .join(".socket2.sock"),
-    )
+/// The event sockets of the Hyprland instances under the runtime directory
+/// (`hypr/<instance signature>/.socket2.sock`), the one the environment
+/// names first, then the most recently started. The environment is the
+/// producer's own from its start, which can predate the desktop session, so
+/// it only orders the instances found; an instance that exited uncleanly
+/// leaves its socket file behind, which is why there can be several.
+pub(crate) fn event_sockets(
+    context: &sinex_source_core::discovery::DiscoveryContext,
+) -> Vec<PathBuf> {
+    let Some(instances) = context.runtime_dir.as_ref().map(|root| root.join("hypr")) else {
+        return Vec::new();
+    };
+    let named = context.environment.get("HYPRLAND_INSTANCE_SIGNATURE");
+    let mut found: Vec<(bool, std::time::SystemTime, PathBuf)> = std::fs::read_dir(&instances)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let socket = entry.path().join(".socket2.sock");
+            let started = std::fs::metadata(&socket).ok()?.modified().ok()?;
+            let named = named.is_some_and(|name| entry.file_name().to_str() == Some(name));
+            Some((named, started, socket))
+        })
+        .collect();
+    found.sort_by(|a, b| (b.0, b.1, &b.2).cmp(&(a.0, a.1, &a.2)));
+    found.into_iter().map(|(_, _, socket)| socket).collect()
+}
+
+/// Connect to the first instance that answers.
+fn connect(sockets: &[PathBuf]) -> Result<UnixStream, String> {
+    let mut refused = Vec::new();
+    for socket in sockets {
+        match UnixStream::connect(socket) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => refused.push(format!("{}: {error}", socket.display())),
+        }
+    }
+    Err(if refused.is_empty() {
+        "no Hyprland instance has an event socket under the runtime directory".into()
+    } else {
+        format!("no Hyprland instance answers ({})", refused.join("; "))
+    })
 }
 
 pub fn driver(spool: PathBuf, host: String) -> LiveStream {
@@ -321,17 +378,38 @@ pub fn driver(spool: PathBuf, host: String) -> LiveStream {
     )
 }
 
-/// Capture the socket into `spool` until the socket closes (Hyprland exited)
-/// or `stop`. Returns the number of lines captured.
+/// Capture the event socket of the running instance among `sockets` into
+/// `spool` until the socket closes (Hyprland exited) or `stop`. Returns the
+/// number of lines captured.
+///
+/// While no instance answers, the stream is marked unable to run with the
+/// reason. Once one does, the interval it could not run for is written to
+/// the spool as a gap before the first line. The end of a connection marks
+/// the stream unable again, so the time until the next connection is a gap
+/// too.
 fn capture(
-    socket: &Path,
+    sockets: &[PathBuf],
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
-) -> std::io::Result<u64> {
-    let stream = UnixStream::connect(socket)?;
-    let _woken_by_stop = stop.shutdown_on_stop(&stream)?;
-    let mut writer = SpoolWriter::open(spool, Rotation::default())?;
-    live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
+) -> Result<u64, String> {
+    let stream = connect(sockets).inspect_err(|reason| {
+        live_stream::mark_unable(spool, Timestamp::now(), reason);
+    })?;
+    let io = |error: std::io::Error| error.to_string();
+    let _woken_by_stop = stop.shutdown_on_stop(&stream).map_err(io)?;
+    let mut writer = SpoolWriter::open(spool, Rotation::default()).map_err(io)?;
+    writer.resume(SPEC.name, Timestamp::now()).map_err(io)?;
+    let lines =
+        live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
+            .map_err(io);
+    if !stop.stopped() {
+        live_stream::mark_unable(
+            spool,
+            Timestamp::now(),
+            "the Hyprland instance closed its event socket",
+        );
+    }
+    lines
 }
 
 super::input_format! {
@@ -347,12 +425,7 @@ super::input_format! {
     },
     plan: single,
     reader: polled(driver),
-    capture: |b, context, stop| {
-        let socket = socket_path(context).ok_or(
-            "no Hyprland instance in this environment (HYPRLAND_INSTANCE_SIGNATURE or XDG_RUNTIME_DIR unset)",
-        )?;
-        capture(&socket, &b.input, stop).map_err(|e| e.to_string())
-    },
+    capture: |b, context, stop| capture(&event_sockets(context), &b.input, stop),
 } }
 
 #[cfg(test)]

@@ -212,16 +212,11 @@ where
     let plan = select()?;
     // A stream this producer owns and cannot run is said so here: the
     // daemon learns of it only from the stream's silence.
-    for line in plan.changes(&Default::default()) {
-        eprintln!("{line}");
-    }
-    let mut unavailable = plan.unavailable.clone();
+    let mut unavailable = Default::default();
+    note_unavailable(&plan, &mut unavailable);
     let mut select = move || {
         let plan = select()?;
-        for line in plan.changes(&unavailable) {
-            eprintln!("{line}");
-        }
-        unavailable.clone_from(&plan.unavailable);
+        note_unavailable(&plan, &mut unavailable);
         Ok(plan)
     };
     let first_failed = failed.clone();
@@ -265,6 +260,48 @@ where
         live.capture.stop();
     }
     result
+}
+
+/// Log what changed in the streams this producer cannot run since the plan
+/// that left `previous`, and keep the health report's list of them: a
+/// stream the plan leaves out is marked unable to run from the first plan
+/// that found it so. Its mark is taken when its capture delivers a record
+/// (as a gap, for a capture that records one), or here when the stream is
+/// no longer planned at all.
+fn note_unavailable(
+    plan: &CapturePlan,
+    previous: &mut std::collections::BTreeMap<String, crate::discovery::UnavailableStream>,
+) {
+    use sinex_source_core::drivers::live_stream;
+    for line in plan.changes(previous) {
+        eprintln!("{line}");
+    }
+    let now = sinex_model::Timestamp::now();
+    for stream in plan.unavailable.values() {
+        live_stream::mark_unable(&stream.spool, now, &stream.reason);
+    }
+    for (name, before) in previous.iter() {
+        if plan.unavailable.contains_key(name) {
+            continue;
+        }
+        if plan
+            .bindings
+            .iter()
+            .any(|(_, binding)| binding.input == before.spool)
+        {
+            live_stream::mark_unable(
+                &before.spool,
+                now,
+                &format!(
+                    "{}; its capture has started and delivered no record yet",
+                    before.reason
+                ),
+            );
+        } else {
+            live_stream::clear_unable(&before.spool);
+        }
+    }
+    previous.clone_from(&plan.unavailable);
 }
 
 fn monitored(lives: &[Live]) -> Vec<(Binding, sinex_source_core::drivers::spool_health::Counter)> {

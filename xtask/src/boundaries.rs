@@ -431,27 +431,10 @@ fn runtime_dependencies(
 }
 
 fn metadata(root: &Path, features: &[String], host: &str) -> Result<Metadata, String> {
-    let output = devkit::cargo_command()
-        .args([
-            "metadata",
-            "--format-version",
-            "1",
-            "--locked",
-            "--filter-platform",
-            host,
-        ])
-        .args(features)
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("could not execute cargo metadata: {e}"))?;
-    if !output.status.success() {
-        return Err(format!(
-            "cargo metadata failed ({}): {}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr)
-        ));
-    }
-    serde_json::from_slice(&output.stdout).map_err(|e| format!("invalid cargo metadata: {e}"))
+    let mut arguments = vec!["--locked", "--filter-platform", host];
+    arguments.extend(features.iter().map(String::as_str));
+    serde_json::from_value(devkit::cargo_metadata(root, &arguments)?)
+        .map_err(|e| format!("invalid cargo metadata: {e}"))
 }
 
 #[cfg(test)]

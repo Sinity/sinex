@@ -109,14 +109,10 @@ pub(super) fn duration_decimal(word: &str) -> Option<String> {
         .strip_prefix('-')
         .map_or((false, word), |magnitude| (true, magnitude));
     let nanos = query_language::time::duration(magnitude)?.as_nanos();
-    let sign = if negative && nanos != 0 { "-" } else { "" };
-    let fraction = format!("{:09}", nanos % 1_000_000_000);
-    let fraction = fraction.trim_end_matches('0');
-    Some(if fraction.is_empty() {
-        format!("{sign}{}", nanos / 1_000_000_000)
-    } else {
-        format!("{sign}{}.{fraction}", nanos / 1_000_000_000)
-    })
+    Some(query_language::number::decimal_text(
+        if negative { -nanos } else { nanos },
+        9,
+    ))
 }
 
 pub fn date(word: &str) -> Option<Date> {

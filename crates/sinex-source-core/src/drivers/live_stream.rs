@@ -11,6 +11,14 @@
 //! `{"received_ns": "<ns>", "line": "<text>"}`, or `"line_hex"` when the
 //! captured bytes are not UTF-8, so the stored material keeps exactly what
 //! arrived.
+//!
+//! A stream that cannot run (its program or socket is missing, its source
+//! refuses the connection) is remembered per spool with the time it was
+//! first found so and the reason ([`mark_unable`]); the producer's health
+//! report lists these. When such a stream runs again, its capture records
+//! the interval in the spool as a gap record,
+//! `{"received_ns": "<ns>", "gap": {…}}` ([`SpoolWriter::resume`]), which its
+//! parser reads as a `capture.gap`.
 use super::append_file::{AppendFile, AppendState, lines};
 use super::{Acquired, DriverError};
 use crate::binding::Reader;
@@ -23,6 +31,52 @@ use std::io::{BufRead, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// A stream that cannot run: since when, and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Unable {
+    pub since: Timestamp,
+    pub reason: String,
+}
+
+fn unable_streams() -> &'static std::sync::Mutex<std::collections::BTreeMap<PathBuf, Unable>> {
+    static UNABLE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::BTreeMap<PathBuf, Unable>>,
+    > = std::sync::OnceLock::new();
+    UNABLE.get_or_init(Default::default)
+}
+
+/// Remember that the stream spooled at `spool` cannot run now. The first
+/// time stays; the reason follows the latest attempt.
+pub fn mark_unable(spool: &Path, at: Timestamp, reason: &str) {
+    let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
+    streams
+        .entry(spool.to_owned())
+        .and_modify(|unable| unable.reason = reason.to_owned())
+        .or_insert_with(|| Unable {
+            since: at,
+            reason: reason.to_owned(),
+        });
+}
+
+/// The stream spooled at `spool` runs: forget that it could not, returning
+/// what was remembered.
+pub fn clear_unable(spool: &Path) -> Option<Unable> {
+    unable_streams()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(spool)
+}
+
+/// Every stream that cannot run now, by spool.
+pub fn unable() -> Vec<(PathBuf, Unable)> {
+    unable_streams()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(spool, unable)| (spool.clone(), unable.clone()))
+        .collect()
+}
 
 /// When capture closes a segment and starts the next.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +148,23 @@ pub fn frame(received: Timestamp, line: &[u8]) -> Vec<u8> {
     bytes
 }
 
+/// A gap record as stored in the spool.
+fn gap_frame(received: Timestamp, gap: &crate::gaps::Gap) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(&json!({
+        "received_ns": received.unix_ns().to_string(),
+        "gap": gap,
+    }))
+    .expect("JSON object serializes");
+    bytes.push(b'\n');
+    bytes
+}
+
+/// The gap a spooled record holds, when it is a gap record and not a line.
+pub fn gap(record: &Map<String, Value>) -> Option<Result<crate::gaps::Gap, String>> {
+    let gap = record.get("gap")?;
+    Some(serde_json::from_value(gap.clone()).map_err(|e| format!("spooled gap record: {e}")))
+}
+
 impl SpoolWriter {
     /// Open the spool, continuing after its last segment. A capture restart
     /// never appends to a segment an earlier capture may have left with a
@@ -125,15 +196,43 @@ impl SpoolWriter {
         {
             self.rotate()?;
         }
-        let bytes = frame(received, line);
+        // A stream that delivers a line runs, whatever was thought before.
+        clear_unable(&self.dir);
+        self.write(&frame(received, line))
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         let mut health = self.health.as_ref().map(|counter| counter.lock().unwrap());
-        self.file.write_all(&bytes)?;
+        self.file.write_all(bytes)?;
         if let Some(health) = &mut health {
             health.captured_line(self.index, bytes.len() as u64);
         }
         self.written += bytes.len() as u64;
         self.unsynced += 1;
         Ok(())
+    }
+
+    /// The stream runs again at `now`. If it was marked unable to run, the
+    /// interval since then is recorded as a gap of `stream`, synced before
+    /// the first line that follows it. Returns the gap written.
+    pub fn resume(
+        &mut self,
+        stream: &str,
+        now: Timestamp,
+    ) -> std::io::Result<Option<crate::gaps::Gap>> {
+        let Some(unable) = clear_unable(&self.dir) else {
+            return Ok(None);
+        };
+        let gap = crate::gaps::Gap {
+            stream: stream.to_owned(),
+            start: Some(unable.since),
+            end: Some(now.max(unable.since)),
+            reason: "disconnected".into(),
+            sequence: None,
+        };
+        self.write(&gap_frame(now, &gap))?;
+        self.sync()?;
+        Ok(Some(gap))
     }
 
     /// Sync everything appended so far to disk.

@@ -193,6 +193,8 @@ pub fn publish_segment(
     let mut health = counter.as_ref().map(|counter| counter.lock().unwrap());
     let length = std::fs::metadata(partial)?.len() + std::fs::metadata(&side)?.len();
     sinex_transport::durable::place(partial, &data)?;
+    // A stream that publishes a segment runs, whatever was thought before.
+    super::live_stream::clear_unable(dir);
     if let Some(health) = &mut health {
         health.captured_media(stem.to_owned(), length);
     }
