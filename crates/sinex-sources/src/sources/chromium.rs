@@ -180,7 +180,9 @@ pub fn visits_driver(history: PathBuf, host: String) -> SqliteRows {
             "transition",
             "visit_duration",
         ],
-        changes: Changes::InPlace {
+        // Chromium expires history itself (`expires_after`): a visit or URL
+        // gone from the database was expired, not deleted.
+        changes: Changes::InPlaceWithExpiry {
             mutable: RECENT_VISIT,
             full_pass_secs: 3600,
         },
@@ -202,7 +204,9 @@ pub fn urls_driver(history: PathBuf, host: String) -> SqliteRows {
             "last_visit_time",
             "hidden",
         ],
-        changes: Changes::InPlace {
+        // Chromium expires history itself (`expires_after`): a visit or URL
+        // gone from the database was expired, not deleted.
+        changes: Changes::InPlaceWithExpiry {
             mutable: RECENT_URL,
             full_pass_secs: 3600,
         },

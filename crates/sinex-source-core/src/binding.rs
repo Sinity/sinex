@@ -474,7 +474,8 @@ impl Reader for Rows {
     /// An appended table needs only its cursor, so it reads no history.
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         match self.driver.changes {
-            crate::drivers::sqlite_rows::Changes::InPlace { .. } => {
+            crate::drivers::sqlite_rows::Changes::InPlace { .. }
+            | crate::drivers::sqlite_rows::Changes::InPlaceWithExpiry { .. } => {
                 crate::drivers::cursor_material(cursor).map(|(material, _)| material)
             }
             crate::drivers::sqlite_rows::Changes::Appended => None,
@@ -493,7 +494,7 @@ impl Reader for Rows {
             .bytes
             .read_exact_at(0, &mut bytes)
             .map_err(DriverError::from)?;
-        self.state.remember_rows(&bytes);
+        self.state.remember_rows(material.reference.id, &bytes);
         Ok(true)
     }
 
@@ -505,6 +506,11 @@ impl Reader for Rows {
     ) -> Result<bool, DriverError> {
         let _ = (memory_part, admitted);
         self.state.remember_saved(memory).map(|()| false)
+    }
+
+    fn restored(&mut self) -> Result<(), DriverError> {
+        self.state.restored();
+        Ok(())
     }
 
     fn committed(&mut self, cursor: &Value) -> Result<usize, DriverError> {

@@ -220,7 +220,7 @@ A database Sinex polls is captured as rows read in one committed read transactio
 - The database is opened read-only, never with the create flag, never with `immutable=1`, and never by copying the main file, WAL or `-shm`. A locked database reports `busy` for that poll and is retried without advancing the cursor.
 - Row values keep SQLite's value types: BLOBs stay bytes, integers keep their precision, and null differs from a missing column. Unknown columns and new tables are captured.
 - Mutable tables are read as open keys plus a periodic full pass. Reading a table as append-only needs a documented provider guarantee and a generation or reset check.
-- Rows deleted in the source are found by comparing keys and row hashes, because a cursor cannot see a deletion. This is the shape's declared change model, run at the source's `deletion_check` cadence (default daily); it is part of reading the source, not a repair pass.
+- Rows deleted in the source are found by comparing keys and row hashes, because a cursor cannot see a deletion. This is the shape's declared change model, run at the source's `deletion_check` cadence (default daily); it is part of reading the source, not a repair pass. In the current build the comparison is each completed full pass (the first read after a start, then at the reader's full-pass interval): a row the reader stored that the pass does not return gets a removed-at-source reading at its stored line, and the pass's material ends with one line naming the rows it found missing, outside its records. A read that is not a full pass, a pass cut short and an unavailable database infer nothing. A source whose provider expires its own rows (Chromium history) records nothing for a missing row.
 
 ### Imports kept as received
 

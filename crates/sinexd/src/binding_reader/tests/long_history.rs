@@ -116,6 +116,114 @@ async fn a_restarted_row_reader_remembers_every_stored_row(db: devkit::pg::TestD
     ctx.close().await.unwrap();
 }
 
+/// Each live Atuin reading's command and record state.
+async fn atuin_states(conn: &mut PgConnection) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT e.payload->>'command', e.record_state FROM core.live_equivalence l
+         JOIN core.events e ON e.id = l.event_id
+         WHERE e.source = 'terminal.atuin-history' ORDER BY 1",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+/// A row deleted from the provider's database: the next full pass (here the
+/// one a restart begins with) leaves the other row present and the deleted
+/// row's reading removed at source, and stores the pass's own line naming
+/// the row it found missing. Another restart and pass change nothing.
+#[devkit::test]
+async fn a_row_deleted_at_the_provider_is_removed_at_source_by_the_next_full_pass(
+    db: devkit::pg::TestDatabase,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    let sqlite = rusqlite::Connection::open(&path).unwrap();
+    sqlite
+        .execute_batch(
+            "CREATE TABLE history (id TEXT PRIMARY KEY, timestamp INTEGER, duration INTEGER, exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT, deleted_at INTEGER);
+             INSERT INTO history VALUES ('kept', 1600000000000000000, 1000, 0, 'stays', '/', 's', 'h', NULL);
+             INSERT INTO history VALUES ('gone', 1600000001000000000, 1000, 0, 'deleted later', '/', 's', 'h', NULL);",
+        )
+        .unwrap();
+    let mut ctx = ReaderContext::open(
+        &db.url(None),
+        &dir.path().join("store"),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    )
+    .await
+    .unwrap();
+    let binding = Binding::of(&atuin::SPEC, &path, Settings::new("synthetic"));
+    let mut readers = vec![BindingReader::new(&atuin::FORMAT, binding.clone()).unwrap()];
+    turn(&mut ctx, &mut readers).await;
+    let both = atuin_states(&mut ctx.read_conn).await;
+    assert_eq!(
+        both,
+        [("deleted later", "present"), ("stays", "present")]
+            .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+
+    sqlite
+        .execute_batch("DELETE FROM history WHERE id = 'gone'")
+        .unwrap();
+    // The running reader's next read is not a full pass: nothing changes.
+    turn(&mut ctx, &mut readers).await;
+    assert_eq!(atuin_states(&mut ctx.read_conn).await, both);
+
+    // A restart begins with a full pass.
+    let mut restarted = BindingReader::new(&atuin::FORMAT, binding.clone()).unwrap();
+    restore(&mut ctx, &mut restarted).await;
+    let mut readers = vec![restarted];
+    turn(&mut ctx, &mut readers).await;
+    let after = atuin_states(&mut ctx.read_conn).await;
+    assert_eq!(
+        after,
+        [("deleted later", "removed"), ("stays", "present")]
+            .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+    // The pass that found it is stored: its line names the missing row.
+    let pass: serde_json::Value = sqlx::query_scalar(
+        "SELECT manifest FROM raw.materials WHERE parser <> 'source-observation'
+         ORDER BY part_index DESC LIMIT 1",
+    )
+    .fetch_one(&mut ctx.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(pass["full_pass"], true, "{pass}");
+    assert_eq!(pass["records"], json!([]), "{pass}");
+    let events_before: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
+        .fetch_one(&mut ctx.read_conn)
+        .await
+        .unwrap();
+
+    // Another restart and full pass: no second removal, nothing new.
+    let mut again = BindingReader::new(&atuin::FORMAT, binding.clone()).unwrap();
+    restore(&mut ctx, &mut again).await;
+    let (cursor, _) = positions::load(&mut ctx.read_conn, &binding.name)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor["open"], serde_json::Value::Null);
+    let acquired = polled(&mut again).poll(&cursor).unwrap();
+    assert!(
+        acquired.material.is_none(),
+        "the row was reported gone again"
+    );
+    let removals: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE record_state = 'removed'")
+            .fetch_one(&mut ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(removals, 1);
+    let events_after: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
+        .fetch_one(&mut ctx.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(events_after, events_before);
+    ctx.close().await.unwrap();
+}
+
 #[devkit::test]
 async fn a_restarted_directory_reader_stores_nothing_unchanged_and_sees_old_removals(
     db: devkit::pg::TestDatabase,

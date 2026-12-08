@@ -27,12 +27,24 @@
 //! ([`RowState::remember_saved`], on the cadence of [`super::memory_due`])
 //! plus the stored parts after it ([`RowState::remember_rows`]), so a restart
 //! neither reads the whole part sequence nor stores every row again.
+//!
+//! A row deleted in the provider's database is found by a completed full
+//! pass and nowhere else: a row this driver stored and the pass did not
+//! return is gone. Its last reading is reported removed at source, located
+//! where it was stored, and the material of that pass ends with one line
+//! naming the rows the pass found missing (`_full_pass`), after its rows and
+//! outside its records. A pass cut short, a read that is not a full pass and
+//! an unavailable database infer nothing. Where the provider expires its own
+//! rows ([`Changes::InPlaceWithExpiry`]) a missing row is expiry: nothing is
+//! recorded and its reading stays.
 use super::{Acquired, DriverError, NewMaterial, StoredBytes, file_facts};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::json::JsonExt;
-use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
+use sinex_model::{
+    InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange, Timestamp,
+};
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -70,6 +82,13 @@ pub enum Changes {
         /// nanoseconds since the epoch.
         mutable: &'static str,
         /// How often every row is read and compared, in seconds.
+        full_pass_secs: i64,
+    },
+    /// Rows updated in place by a provider that also expires its own old
+    /// rows (a browser's history). A row gone from a full pass was expired:
+    /// its reading stays as it is, and it is only forgotten here.
+    InPlaceWithExpiry {
+        mutable: &'static str,
         full_pass_secs: i64,
     },
     /// Rows are only appended, in rowid order, and never change once
@@ -111,7 +130,36 @@ pub struct Cursor {
     pub changed_since_memory: u64,
 }
 
-type RowHashes = Vec<(i64, [u8; 32])>;
+/// A stored row: its ID, the hash of its line and the line's offset in the
+/// material that holds it.
+type RowHashes = Vec<(i64, [u8; 32], usize)>;
+
+/// What is remembered of a stored row. Kept small: there is one per row of
+/// the provider's table.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Row {
+    hash: [u8; 32],
+    /// Where its latest line was stored, which is where its reading is: the
+    /// material's place in [`RowState::materials`] and the line's offset.
+    /// [`UNLOCATED`] for a row restored from a memory saved without
+    /// locations.
+    material: u32,
+    offset: u64,
+    /// The last full pass that returned the row ([`RowState::pass`]).
+    seen: u32,
+}
+
+/// The `material` of a row whose location is unknown.
+const UNLOCATED: u32 = u32::MAX;
+
+/// The newest material, the rows it stores and the rows its full pass found
+/// gone: all take effect once the material is admitted.
+struct Held {
+    material: super::held::HeldMaterial,
+    id: MaterialId,
+    rows: RowHashes,
+    gone: Vec<i64>,
+}
 
 /// What this driver already stored: the hash of each row's stored line, by
 /// rowid. Kept for the life of the source task and rebuilt on a restart from
@@ -119,41 +167,121 @@ type RowHashes = Vec<(i64, [u8; 32])>;
 /// yet) triggers a full pass, whose repeats admission suppresses.
 #[derive(Debug, Default)]
 pub struct RowState {
-    hashes: HashMap<i64, [u8; 32]>,
+    hashes: HashMap<i64, Row>,
+    /// The materials rows are located in, named by their place here.
+    materials: Vec<MaterialId>,
+    /// The number of the current or last full pass.
+    pass: u32,
+    /// Rows a newer part recorded as gone, while a restart restores older
+    /// parts: their older lines are not remembered again.
+    gone: std::collections::HashSet<i64>,
     /// Whether this process has polled since the state was made: the first
     /// poll after a start is a full pass even when the hashes were rebuilt,
     /// so an update made while Sinex was down is seen.
     polled: bool,
-    /// The newest material and the row hashes it adds once admitted.
-    held: Option<(super::held::HeldMaterial, RowHashes)>,
+    /// The newest material and what it changes once admitted.
+    held: Option<Held>,
+}
+
+impl std::fmt::Debug for Held {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Held")
+            .field("material", &self.material)
+            .field("rows", &self.rows.len())
+            .field("gone", &self.gone)
+            .finish()
+    }
 }
 
 impl RowState {
     /// Once `cursor` admits the held material, keep its row hashes and drop
     /// its bytes.
     pub fn release_admitted(&mut self, cursor: &Value) {
-        if let Some((held, _)) = &self.held
-            && held.admitted(cursor)
+        if let Some(held) = &self.held
+            && held.material.admitted(cursor)
         {
-            let (_, hashes) = self.held.take().expect("checked");
-            self.hashes.extend(hashes);
+            let held = self.held.take().expect("checked");
+            for rowid in held.gone {
+                self.hashes.remove(&rowid);
+            }
+            let material = self.material(held.id);
+            let seen = self.pass;
+            self.hashes
+                .extend(held.rows.into_iter().map(|(rowid, hash, offset)| {
+                    (
+                        rowid,
+                        Row {
+                            hash,
+                            material,
+                            offset: offset as u64,
+                            seen,
+                        },
+                    )
+                }));
             self.polled = true;
         }
     }
 
-    /// Remember the rows of one stored part. Parts are offered newest
-    /// first, so a row already remembered keeps its newer line.
-    pub fn remember_rows(&mut self, bytes: &[u8]) {
-        for line in bytes.split(|b| *b == b'\n').filter(|l| !l.is_empty()) {
+    /// The place of `id` in the materials rows are located in.
+    fn material(&mut self, id: MaterialId) -> u32 {
+        if self.materials.last() != Some(&id) {
+            self.materials.push(id);
+        }
+        u32::try_from(self.materials.len() - 1).expect("fewer than four billion parts")
+    }
+
+    /// Where a remembered row's reading is, when known.
+    fn location(&self, row: &Row) -> Option<RecordLocation> {
+        (row.material != UNLOCATED).then(|| RecordLocation {
+            material: self.materials[row.material as usize],
+            record_offset: row.offset,
+        })
+    }
+
+    /// Remember the rows of one stored part, `material`. Parts are offered
+    /// newest first, so a row already remembered keeps its newer line, and a
+    /// row a newer part found gone stays forgotten.
+    pub fn remember_rows(&mut self, material: MaterialId, bytes: &[u8]) {
+        let material = self.material(material);
+        let mut offset = 0;
+        let mut gone_here = Vec::new();
+        for line in bytes.split_inclusive(|b| *b == b'\n') {
+            let at = offset;
+            offset += line.len();
+            let line = line.strip_suffix(b"\n").unwrap_or(line);
             let Ok(row) = serde_json::from_slice::<Map<String, Value>>(line) else {
                 continue;
             };
-            if let Some(rowid) = row.i64("_rowid") {
-                self.hashes
-                    .entry(rowid)
-                    .or_insert(*blake3::hash(line).as_bytes());
+            if let Some(pass) = row.get(FULL_PASS) {
+                gone_here.extend(
+                    pass.array("missing_rowids")
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_i64),
+                );
+            } else if let Some(rowid) = row.i64("_rowid")
+                && !self.gone.contains(&rowid)
+            {
+                self.hashes.entry(rowid).or_insert(Row {
+                    hash: *blake3::hash(line).as_bytes(),
+                    material,
+                    offset: at as u64,
+                    seen: 0,
+                });
             }
         }
+        // A row a newer part stored again came back after this pass found
+        // it gone: it stays remembered.
+        for rowid in gone_here {
+            if !self.hashes.contains_key(&rowid) {
+                self.gone.insert(rowid);
+            }
+        }
+    }
+
+    /// Every stored part and the saved memory have been offered.
+    pub fn restored(&mut self) {
+        self.gone = Default::default();
     }
 
     pub fn is_empty(&self) -> bool {
@@ -162,41 +290,114 @@ impl RowState {
 
     /// Remember the rows of a saved memory that no newer part decided.
     pub fn remember_saved(&mut self, memory: &[u8]) -> Result<(), DriverError> {
+        let damaged = || DriverError::Cursor("saved row memory is damaged".into());
+        if let Some(located) = memory.strip_prefix(MEMORY_WITH_LOCATIONS) {
+            let (entries, rest) = located.as_chunks::<LOCATED_ENTRY>();
+            if !rest.is_empty() {
+                return Err(damaged());
+            }
+            // Many rows share a material: each material is placed once.
+            let mut places: HashMap<uuid::Uuid, u32> = HashMap::new();
+            for entry in entries {
+                let rowid = i64::from_le_bytes(entry[..8].try_into().expect("eight bytes"));
+                if self.gone.contains(&rowid) || self.hashes.contains_key(&rowid) {
+                    continue;
+                }
+                let material = uuid::Uuid::from_bytes(entry[40..56].try_into().expect("16 bytes"));
+                let material = if material.is_nil() {
+                    UNLOCATED
+                } else {
+                    *places.entry(material).or_insert_with(|| {
+                        self.materials.push(MaterialId(material));
+                        u32::try_from(self.materials.len() - 1)
+                            .expect("fewer than four billion parts")
+                    })
+                };
+                self.hashes.insert(
+                    rowid,
+                    Row {
+                        hash: entry[8..40].try_into().expect("32 bytes"),
+                        material,
+                        offset: u64::from_le_bytes(entry[56..].try_into().expect("eight bytes")),
+                        seen: 0,
+                    },
+                );
+            }
+            return Ok(());
+        }
+        // A memory saved before locations were kept: IDs and hashes only.
         let (entries, rest) = memory.as_chunks::<MEMORY_ENTRY>();
         if !rest.is_empty() {
-            return Err(DriverError::Cursor("saved row memory is damaged".into()));
+            return Err(damaged());
         }
         for entry in entries {
             let (rowid, hash) = entry.split_at(8);
             let rowid = i64::from_le_bytes(rowid.try_into().expect("eight bytes"));
-            self.hashes
-                .entry(rowid)
-                .or_insert(hash.try_into().expect("32 bytes"));
+            if !self.gone.contains(&rowid) {
+                self.hashes.entry(rowid).or_insert(Row {
+                    hash: hash.try_into().expect("32 bytes"),
+                    material: UNLOCATED,
+                    offset: 0,
+                    seen: 0,
+                });
+            }
         }
         Ok(())
     }
 
-    /// The memory to save once `newer` (row hashes of a part not yet
-    /// admitted) is admitted: each row ID, eight bytes little-endian, and its
-    /// line hash, in row order.
-    fn memory_with(&self, newer: &[(i64, [u8; 32])]) -> Arc<[u8]> {
-        let mut rows: std::collections::BTreeMap<i64, &[u8; 32]> = self
+    /// The memory to save once the part `material` is admitted, with the
+    /// rows it stores (`newer`) and without the rows its pass found `gone`:
+    /// after [`MEMORY_WITH_LOCATIONS`], each row's ID (eight bytes
+    /// little-endian), line hash, material and offset, in row order. A row
+    /// whose location is unknown has the nil material.
+    fn memory_with(&self, material: MaterialId, newer: &RowHashes, gone: &[i64]) -> Arc<[u8]> {
+        let mut rows: std::collections::BTreeMap<i64, ([u8; 32], Option<RecordLocation>)> = self
             .hashes
             .iter()
-            .map(|(rowid, hash)| (*rowid, hash))
+            .map(|(rowid, row)| (*rowid, (row.hash, self.location(row))))
             .collect();
-        rows.extend(newer.iter().map(|(rowid, hash)| (*rowid, hash)));
-        let mut bytes = Vec::with_capacity(rows.len() * MEMORY_ENTRY);
-        for (rowid, hash) in rows {
+        for rowid in gone {
+            rows.remove(rowid);
+        }
+        rows.extend(newer.iter().map(|(rowid, hash, offset)| {
+            (
+                *rowid,
+                (
+                    *hash,
+                    Some(RecordLocation {
+                        material,
+                        record_offset: *offset as u64,
+                    }),
+                ),
+            )
+        }));
+        let mut bytes =
+            Vec::with_capacity(MEMORY_WITH_LOCATIONS.len() + rows.len() * LOCATED_ENTRY);
+        bytes.extend_from_slice(MEMORY_WITH_LOCATIONS);
+        for (rowid, (hash, at)) in rows {
             bytes.extend_from_slice(&rowid.to_le_bytes());
-            bytes.extend_from_slice(hash);
+            bytes.extend_from_slice(&hash);
+            let (material, offset) = at.map_or((uuid::Uuid::nil(), 0), |at| {
+                (at.material.0, at.record_offset)
+            });
+            bytes.extend_from_slice(material.as_bytes());
+            bytes.extend_from_slice(&offset.to_le_bytes());
         }
         bytes.into()
     }
 }
 
-/// One remembered row in a saved memory: its ID and line hash.
+/// One remembered row in a memory saved without locations: its ID and line
+/// hash.
 const MEMORY_ENTRY: usize = 8 + 32;
+/// What a saved memory with locations begins with. No memory saved without
+/// them starts so: its first eight bytes are a row ID.
+const MEMORY_WITH_LOCATIONS: &[u8] = b"sinex rows with locations\0";
+/// One remembered row with its location: ID, line hash, material, offset.
+const LOCATED_ENTRY: usize = 8 + 32 + 16 + 8;
+/// The key of the line a full pass that found rows gone ends its material
+/// with.
+const FULL_PASS: &str = "_full_pass";
 
 impl SqliteRows {
     fn input(&self) -> InputRef {
@@ -215,8 +416,8 @@ impl SqliteRows {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         state.release_admitted(cursor);
-        if let Some((held, _)) = &state.held {
-            return held.acquired(cursor);
+        if let Some(held) = &state.held {
+            return held.material.acquired(cursor);
         }
         let unavailable = |reason: String| Acquired {
             memory: None,
@@ -257,6 +458,10 @@ impl SqliteRows {
         };
         let (mutable, full) = match self.changes {
             Changes::InPlace {
+                mutable,
+                full_pass_secs,
+            }
+            | Changes::InPlaceWithExpiry {
                 mutable,
                 full_pass_secs,
             } => (
@@ -303,7 +508,7 @@ impl SqliteRows {
         };
         let open_column = mutable.map_or("0".to_string(), |m| format!("({m})"));
         let page = match self.changes {
-            Changes::InPlace { .. } => String::new(),
+            Changes::InPlace { .. } | Changes::InPlaceWithExpiry { .. } => String::new(),
             Changes::Appended => format!(" LIMIT {ROWS_PER_PART}"),
         };
         // Both parameters are always bound; this keeps every variant of the
@@ -320,6 +525,14 @@ impl SqliteRows {
         let mut records = Vec::new();
         let mut ends: Vec<(usize, i64)> = Vec::new();
         let mut max_rowid = previous.max_rowid;
+        // How many rows a full pass returns.
+        let mut returned = 0u64;
+        if full {
+            // The pass numbers itself and marks every stored row it returns.
+            state.pass = state.pass.wrapping_add(1).max(1);
+            // After a full pass the open rows are those it found open.
+            open.clear();
+        }
         {
             let mut rows = stmt
                 .query(rusqlite::params![
@@ -349,6 +562,12 @@ impl SqliteRows {
                     object.insert(name.clone(), value);
                 }
                 max_rowid = max_rowid.max(rowid);
+                if full {
+                    returned += 1;
+                    if let Some(row) = state.hashes.get_mut(&rowid) {
+                        row.seen = state.pass;
+                    }
+                }
                 if is_open != 0 {
                     open.insert(rowid);
                 } else {
@@ -357,10 +576,10 @@ impl SqliteRows {
                 let line = Value::Object(object).to_string();
                 if mutable.is_some() {
                     let hash = *blake3::hash(line.as_bytes()).as_bytes();
-                    if state.hashes.get(&rowid) == Some(&hash) {
+                    if state.hashes.get(&rowid).map(|row| &row.hash) == Some(&hash) {
                         continue;
                     }
-                    hashes.push((rowid, hash));
+                    hashes.push((rowid, hash, length));
                 }
                 let start = length;
                 staged
@@ -390,8 +609,42 @@ impl SqliteRows {
         } else {
             previous.last_full_pass_ns
         };
+        // The pass completed on one committed view of an unchanged file:
+        // a stored row it did not return was deleted.
+        let mut gone: Vec<i64> = if full {
+            state
+                .hashes
+                .iter()
+                .filter(|(_, row)| row.seen != state.pass)
+                .map(|(rowid, _)| *rowid)
+                .collect()
+        } else {
+            Vec::new()
+        };
+        gone.sort_unstable();
+        if matches!(self.changes, Changes::InPlaceWithExpiry { .. }) {
+            // Expired by the provider: nothing is recorded, and the rows are
+            // no longer compared.
+            for rowid in gone.drain(..) {
+                state.hashes.remove(&rowid);
+            }
+        }
+        let removed: Vec<RecordLocation> = gone
+            .iter()
+            .filter_map(|rowid| state.location(&state.hashes[rowid]))
+            .collect();
+        if !gone.is_empty() {
+            let line = json!({FULL_PASS: {"rows": returned, "missing_rowids": gone}}).to_string();
+            staged
+                .write_all(line.as_bytes())
+                .and_then(|_| staged.write_all(b"\n"))
+                .map_err(DriverError::from)?;
+            length = length
+                .checked_add(line.len() + 1)
+                .ok_or_else(|| DriverError::Read("row material exceeds addressable size".into()))?;
+        }
         let open: Vec<i64> = open.into_iter().collect();
-        if records.is_empty() {
+        if records.is_empty() && gone.is_empty() {
             state.polled = true;
             let unchanged = Cursor {
                 max_rowid,
@@ -417,9 +670,14 @@ impl SqliteRows {
         // never below what earlier polls gave out, so a row read again later
         // (in this poll or a later one) is always newer.
         let base = now_ns.max(previous.last_order.saturating_add(1));
-        let manifest = sinex_model::Manifest::from_json(
+        let mut manifest = sinex_model::Manifest::from_json(
             json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table, "from": self.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation}),
         );
+        if !gone.is_empty() {
+            // The pass's closing line is evidence, not a row: the records
+            // are listed so a replay frames exactly them.
+            manifest.records = Some(records.clone());
+        }
         let part_index = if previous.material.is_some() {
             previous.part_index + 1
         } else {
@@ -430,7 +688,7 @@ impl SqliteRows {
             .saturating_add(hashes.len() as u64);
         let added = hashes
             .iter()
-            .filter(|(rowid, _)| !state.hashes.contains_key(rowid))
+            .filter(|(rowid, _, _)| !state.hashes.contains_key(rowid))
             .count();
         // An appended table's reader remembers nothing but its cursor.
         let due = mutable.is_some()
@@ -440,7 +698,7 @@ impl SqliteRows {
                 changed,
                 (state.hashes.len() + added) as u64,
             );
-        let memory = due.then(|| state.memory_with(&hashes));
+        let memory = due.then(|| state.memory_with(id, &hashes, &gone));
         let scanned = Cursor {
             database_generation: Some(generation),
             max_rowid,
@@ -513,14 +771,19 @@ impl SqliteRows {
                 manifest,
                 cursor_at: Box::new(move |end| Ok(cursor_at(end))),
                 aligned: false,
-                removed: Vec::new(),
+                removed,
                 owned_files: Vec::new(),
             }),
             cursor_without_material: Value::Null,
         };
-        let held = super::held::HeldMaterial::hold(acquired, cursor)?;
-        let acquired = held.acquired(cursor)?;
-        state.held = Some((held, hashes));
+        let material = super::held::HeldMaterial::hold(acquired, cursor)?;
+        let acquired = material.acquired(cursor)?;
+        state.held = Some(Held {
+            material,
+            id,
+            rows: hashes,
+            gone,
+        });
         Ok(acquired)
     }
 }

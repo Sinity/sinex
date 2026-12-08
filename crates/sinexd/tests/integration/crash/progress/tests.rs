@@ -83,12 +83,14 @@ fn atuin() -> (Snapshot, Fixture) {
     let input = Uuid::from_u128(10);
     let mut bytes = Vec::new();
     let mut facts = Vec::new();
-    let mut memory = Vec::new();
+    let mut memory = b"sinex rows with locations\0".to_vec();
     for i in 0..2i64 {
         let row = json!({"_rowid":i+1,"id":format!("a{i:06}"),"timestamp":1_600_000_000_000_000_000i64+i*1_000_000_000,"duration":1000,"exit":0,"command":format!("atuin {i}"),"cwd":"/","session":"s","hostname":"h","deleted_at":null});
         let mut line = serde_json::to_vec(&row).unwrap();
         memory.extend((i + 1).to_le_bytes());
         memory.extend(blake3::hash(&line).as_bytes());
+        memory.extend(material.as_bytes());
+        memory.extend((bytes.len() as u64).to_le_bytes());
         line.push(b'\n');
         facts.push(Fact{material,record_offset:bytes.len() as u64,hash:*blake3::hash(&line).as_bytes(),payload:json!({"native_id":format!("a{i:06}"),"command":format!("atuin {i}"),"duration_ns":1000,"exit_code":0}),order:1});
         bytes.extend(line);

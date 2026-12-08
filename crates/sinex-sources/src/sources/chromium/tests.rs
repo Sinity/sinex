@@ -181,7 +181,7 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
     assert_eq!(visit[0].url.as_deref(), Some("https://a.example/"));
     let cursor = (m.cursor_at)(bytes.len()).unwrap();
     let mut restored = RowState::default();
-    restored.remember_rows(&bytes);
+    restored.remember_rows(m.id, &bytes);
     writer
         .execute_batch("BEGIN; UPDATE visits SET visit_duration=2500000 WHERE id=12")
         .unwrap();
