@@ -66,7 +66,7 @@ concepts an agent needs before opening it.
 |---|---|
 | `crates/sinex-process` | owned child process groups, cancellation and descendant reaping; no database |
 | `crates/sinex-macros` | the `EventPayload` and `DbCheck` derives |
-| `crates/sinex-model` | identifiers, the three clocks, record locations and keys, kinds as declarations with field hints, typed payloads, events and batches. No I/O |
+| `crates/sinex-model` | identifiers, the three clocks, record locations and keys, kinds as declarations with field hints, typed payloads, events and batches, and the presentation compiler that recall and applications render statements with. No I/O |
 | `crates/sinex-query` | query parsing, binding, completion and stored definition behaviour. No I/O |
 | `crates/sinex-protocol` | wire requests, replies and the producer protocol. No I/O |
 | `crates/sinex-commands` | operation and step declarations for runtime clients and the daemon; no database |

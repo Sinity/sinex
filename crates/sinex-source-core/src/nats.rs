@@ -58,28 +58,9 @@ fn split(url: &str) -> Result<(String, Option<String>), String> {
         Some(scheme) => format!("{scheme}://{host}"),
         None => host.to_owned(),
     };
-    Ok((server, Some(decode(user))))
-}
-
-/// Percent-decoding; an invalid escape is kept as written.
-fn decode(s: &str) -> String {
-    let bytes = s.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(byte) = u8::from_str_radix(hex, 16)
-        {
-            out.push(byte);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8_lossy(&out).into_owned()
+    // A `%` that starts no escape is kept as written.
+    let user = percent_encoding::percent_decode_str(user).decode_utf8_lossy();
+    Ok((server, Some(user.into_owned())))
 }
 
 #[cfg(test)]

@@ -13,7 +13,6 @@ pub mod finding;
 pub mod forecast;
 pub mod methods;
 pub mod panel;
-pub mod presentation;
 pub mod span;
 
 pub use cell::{Cell, Eligibility, Exclusion, Missing};

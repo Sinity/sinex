@@ -9,7 +9,9 @@ use sinex_analysis::coverage::{Completeness, Coverage};
 use sinex_analysis::finding::{self, Caveat, Finding, Template};
 use sinex_analysis::methods::correlation::family;
 use sinex_analysis::panel::PanelCell;
-use sinex_analysis::presentation::{self, Context as Presented, Presentation, Section};
+use sinex_model::presentation::{self, Context as Presented, Presentation};
+
+type Section = presentation::Section<Finding>;
 use sinex_derivations::figures::{METRICS, Metric};
 use sinex_query::Context;
 use sqlx::PgConnection;

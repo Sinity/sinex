@@ -89,8 +89,8 @@ impl Api {
             .map(sinex_model::EventId)
             .collect();
         let versions = sinex_store::derivations::producer_versions(&mut conn, &parents).await?;
-        let presentation = sinex_analysis::presentation::compile(
-            sinex_analysis::presentation::Context {
+        let presentation = sinex_model::presentation::compile(
+            sinex_model::presentation::Context {
                 citation: None,
                 producer_versions: Some(versions.clone()),
                 title: "Recorded context".into(),
@@ -98,7 +98,7 @@ impl Api {
                 as_of: read.resolved.commit_seq,
                 day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),
             },
-            crate::analysis::recall::sections(&answer, &parents),
+            crate::recall::sections(&answer),
             4000,
         );
         answer["machine"] = json!({"read_as":presentation.context.as_of,
@@ -120,7 +120,7 @@ impl Api {
         let selected = sinex_store::query::selected_page(conn, text, ctx, page).await?;
         let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
         let mut answer = serde_json::to_value(&selected.answer)?;
-        let sections = crate::analysis::recall::sections(&answer, &selected.parents);
+        let sections = crate::recall::sections(&answer);
         let day_setting = format!(
             "{} {}",
             selected.answer.resolved.day_start, selected.answer.resolved.zone
@@ -134,8 +134,8 @@ impl Api {
         )
         .to_hex()
         .to_string();
-        let presentation = sinex_analysis::presentation::compile(
-            sinex_analysis::presentation::Context {
+        let presentation = sinex_model::presentation::compile(
+            sinex_model::presentation::Context {
                 citation: None,
                 producer_versions: Some(versions.clone()),
                 title: "Historical context preview".into(),
