@@ -6,7 +6,7 @@ use std::sync::{Mutex, OnceLock, Weak};
 pub(super) struct Conversion {
     pub(super) facts: ObservationFacts,
     pub(super) version: String,
-    pub(super) files: Vec<PathBuf>,
+    pub(super) files: Vec<ConvertedFolder>,
     pub(super) empty: Option<PathBuf>,
     stage: tempfile::TempDir,
 }
