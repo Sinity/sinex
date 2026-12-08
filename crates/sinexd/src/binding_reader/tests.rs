@@ -765,6 +765,7 @@ async fn an_unchanged_append_only_file_is_not_polled_again(db: devkit::pg::TestD
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
+mod github;
 mod gmail;
 
 mod kestrel;

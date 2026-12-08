@@ -251,7 +251,7 @@ Family F11.
 **Forges.** GitHub, GitLab and Forgejo acquire issues, pull requests, comments, inline review threads, reviews, labels, milestones and assignees, commits, statuses and checks, Actions and pipeline jobs and attempts, complete available logs and artifacts, and provider events. A GitHub issue with no comment count keeps that count unknown.
 - The JSON, GraphQL or HTTP bodies received and binary artifacts are stored, never a chosen-field report.
 - Nested connections are paged to completion.
-- Update scans by the provider's update time must catch old workflow reruns and checks, reviews and comments that change without the pull request's `updatedAt`.
+- Update scans by the provider's update time must catch old workflow reruns and checks, reviews and comments that change without the pull request's `updatedAt`. GitHub lists workflow runs by creation time and a run that is run again keeps its ID and creation time, so the reader walks runs down to 30 days (the time GitHub allows a re-run) below the oldest unfinished or newest run, and records a run whenever its attempt, status, conclusion or update time differs from the last recorded; each attempt is a record of its own.
 - Log and artifact expiry is a provider loss shown in status, so they are fetched before they expire.
 - Capture makes no remote changes.
 

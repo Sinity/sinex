@@ -23,6 +23,10 @@ pub trait Api {
     fn input(&self) -> InputRef;
     /// Everything new since `cursor` (`Null` the first time).
     fn fetch(&self, cursor: &Value) -> Result<Page, DriverError>;
+    /// Whether the last `fetch` held off and asked nothing.
+    fn held(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -40,6 +44,10 @@ pub struct ApiCursor<A> {
 }
 
 impl<A: Api + Send> Reader for ApiCursor<A> {
+    fn looked(&self) -> bool {
+        !self.api.held()
+    }
+
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()

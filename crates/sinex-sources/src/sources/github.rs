@@ -328,8 +328,10 @@ impl Since {
     }
 }
 
-/// The workflow runs still being followed: those created at or after
-/// `floor`, each with its last recorded state.
+/// The workflow runs still being followed, each with its last recorded
+/// state (attempt, status, conclusion, update time): those created since
+/// `floor` (the oldest unfinished run, or the newest) less the time GitHub
+/// allows a run to be run again.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Runs {
     pub floor: Option<Timestamp>,
@@ -360,7 +362,15 @@ pub struct Github {
     agent: ureq::Agent,
     /// No ask before this instant (after a refusal or failure).
     wait_until: Mutex<Option<Instant>>,
+    /// Whether the last fetch held off and asked nothing.
+    held: std::sync::atomic::AtomicBool,
 }
+
+/// How long after a workflow run was created GitHub lets it be run again
+/// ([re-running workflows and jobs](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)).
+/// A new attempt keeps the run's ID and creation time, so runs this far
+/// below the newest are still looked at.
+const RERUN_WINDOW: Duration = Duration::from_secs(30 * 86_400);
 
 impl Github {
     pub fn new(
@@ -384,6 +394,7 @@ impl Github {
                 .build()
                 .into(),
             wait_until: Mutex::new(None),
+            held: std::sync::atomic::AtomicBool::new(false),
         }
     }
 }
@@ -911,6 +922,8 @@ impl Api for Github {
             now.unix_ns().saturating_sub(asked.unix_ns())
                 < i128::try_from(self.interval.as_nanos()).unwrap_or(i128::MAX)
         });
+        self.held
+            .store(held || recent, std::sync::atomic::Ordering::Release);
         if held || recent {
             return Ok(Page {
                 records: Vec::new(),
@@ -934,6 +947,10 @@ impl Api for Github {
             records,
             next: json!(position),
         })
+    }
+
+    fn held(&self) -> bool {
+        self.held.load(std::sync::atomic::Ordering::Acquire)
     }
 }
 
@@ -1006,7 +1023,13 @@ impl Github {
             }
         }
 
-        let runs = self.runs(&token, &repository, position.runs.floor)?;
+        // A run below the floor is finished, and can still get a new attempt
+        // for as long as GitHub lets it be run again.
+        let walk_floor = position.runs.floor.and_then(|floor| {
+            let window = i128::try_from(RERUN_WINDOW.as_nanos()).ok()?;
+            Timestamp::from_unix_ns(floor.unix_ns().checked_sub(window)?).ok()
+        });
+        let runs = self.runs(&token, &repository, walk_floor)?;
         let mut states = BTreeMap::new();
         let mut unfinished: Option<Timestamp> = None;
         let mut newest = position.runs.floor;
@@ -1029,17 +1052,12 @@ impl Github {
                 }
                 records.push(record("workflow_run", &repository, json!({"item": run})));
             }
-            states.insert(id, (created, state));
+            states.insert(id, state);
         }
         let floor = unfinished.or(newest);
-        position.runs = Runs {
-            floor,
-            states: states
-                .into_iter()
-                .filter(|(_, (created, _))| floor.is_none_or(|f| *created >= f))
-                .map(|(id, (_, state))| (id, state))
-                .collect(),
-        };
+        // Every run the next walk can reach keeps its state, so an unchanged
+        // run is not recorded again.
+        position.runs = Runs { floor, states };
         position.asked_at = Some(now);
         Ok(records)
     }

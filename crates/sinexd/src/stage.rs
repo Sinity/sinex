@@ -756,6 +756,8 @@ pub(crate) struct Totals {
     files_stored: u64,
     pass_decoded_bytes: u64,
     pass_record_bytes: u64,
+    /// The reader held off and did not look at its input in this read.
+    pub(crate) held: bool,
     /// A staged binding's accounting as it is committed, with its cursor.
     pub(crate) committed: Option<Committed>,
 }
@@ -887,6 +889,7 @@ pub(crate) async fn drive(
             }
             Ok(())
         });
+    let mut looked_before = false;
     let exhausted = loop {
         if *stop.borrow() {
             return Err(Error::new(
@@ -898,8 +901,16 @@ pub(crate) async fn drive(
             .await?
             .unwrap_or((serde_json::Value::Null, serde_json::Value::Null));
         let poll_started = Instant::now();
-        let (mut acquired, more) = reader.acquire(cursor.clone(), priority).await?;
+        let (mut acquired, more, looked) = reader.acquire(cursor.clone(), priority).await?;
         totals.poll_time += poll_started.elapsed();
+        if !looked {
+            // The reader held off and asked nothing: nothing was observed,
+            // so nothing is stored. When no poll of this read looked, the
+            // outcome on record stands.
+            totals.held = !looked_before;
+            break true;
+        }
+        looked_before = true;
         drivers::note_previous_through(&cursor, &mut acquired);
         let carry = material.carry(read_conn, binding, carry, &acquired).await?;
         if let Some(reason) = &acquired.observation.unavailable {

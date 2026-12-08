@@ -206,6 +206,14 @@ pub trait Reader: Send {
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError>;
 
+    /// Whether the last poll looked at its input. A reader that held off (a
+    /// provider's backoff, its own interval between requests) made no
+    /// observation: the binding's recorded outcome stays what the last look
+    /// left, a failure included.
+    fn looked(&self) -> bool {
+        true
+    }
+
     /// The last poll observed more already-captured input after its acquisition.
     /// A normal turn may continue within its work budget; an active input waits.
     fn has_more(&self) -> bool {

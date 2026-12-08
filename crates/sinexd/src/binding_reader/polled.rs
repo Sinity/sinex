@@ -37,7 +37,7 @@ impl PolledReader {
         &self,
         cursor: Value,
         priority: crate::writer::Priority,
-    ) -> Result<(drivers::Acquired, bool)> {
+    ) -> Result<(drivers::Acquired, bool, bool)> {
         let cursor = match (&self.start, cursor) {
             (Some(start), Value::Null) => start.clone(),
             (_, cursor) => cursor,
@@ -49,7 +49,7 @@ impl PolledReader {
                 .map_err(|_| Error::internal("the reader stopped in a panic"))?;
             let acquired = reader.poll(&cursor)?;
             let more = reader.has_more();
-            Ok::<_, Error>((acquired, more))
+            Ok::<_, Error>((acquired, more, reader.looked()))
         })
         .await?
     }
@@ -95,6 +95,9 @@ impl Reader for PolledReader {
     }
     fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
         self.reader.lock().expect("reader state").poll(cursor)
+    }
+    fn looked(&self) -> bool {
+        self.reader.lock().expect("reader state").looked()
     }
     fn has_more(&self) -> bool {
         self.reader.lock().expect("reader state").has_more()
