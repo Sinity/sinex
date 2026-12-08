@@ -50,6 +50,7 @@ fn mail_in(
             references: vec![],
             labels: vec![],
             thread_id: thread.map(str::to_owned),
+            flags: vec![],
             text: None,
             html_only: false,
             attachments: vec![],

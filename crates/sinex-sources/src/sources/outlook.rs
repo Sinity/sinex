@@ -31,7 +31,7 @@ pub const PST: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["mail.message"],
     framer: Framer::export(frame_mbox, Framing::Mbox),
     ..SourceSpec::DEFAULT
@@ -43,7 +43,7 @@ pub const CSV: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "outlook-csv",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["mail.message"],
     framer: Framer::export(frame_csv, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -140,6 +140,7 @@ impl Parser for CsvParser {
                 references: vec![],
                 labels,
                 thread_id: None,
+                flags: vec![],
                 text: column("Treść").map(str::to_owned),
                 html_only: false,
                 attachments: vec![],

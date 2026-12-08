@@ -357,6 +357,7 @@ fn world() -> Vec<Event> {
                     references: vec![],
                     labels: vec![],
                     thread_id: None,
+                    flags: vec![],
                     text: Some("hi".into()),
                     html_only: false,
                     attachments: vec![],

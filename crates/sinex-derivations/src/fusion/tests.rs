@@ -1132,6 +1132,7 @@ pub(crate) fn message(source: &str, id: &str, secs: f64) -> Event {
             references: vec![],
             labels: vec![],
             thread_id: None,
+            flags: vec![],
             text: None,
             html_only: false,
             attachments: vec![],

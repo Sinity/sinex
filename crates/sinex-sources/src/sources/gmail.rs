@@ -28,6 +28,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "mail and provider history",
     class: Class::Guarded,
     parser: "gmail",
+    parser_version: 2,
     event_types: &[
         "mail.message",
         "mail.provider_message",
