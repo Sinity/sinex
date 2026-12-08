@@ -80,7 +80,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
             format!("terminal.atuin-history:{}@{HOST}", inputs.atuin.display()),
             "terminal.atuin-history",
             "atuin-history",
-            1u32,
+            sinex_sources::sources::atuin::SPEC.parser_version,
             &inputs.atuin,
             Fixture::Atuin {
                 rows: inputs.atuin_rows,
@@ -91,7 +91,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
             inputs.zsh_binding(),
             "terminal.zsh-history",
             "zsh-extended-history",
-            3u32,
+            sinex_sources::sources::zsh::SPEC.parser_version,
             &inputs.zsh,
             Fixture::Zsh {
                 records: inputs.zsh_records,
@@ -428,7 +428,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
     )?;
     require(
         snapshot.scope["source"]
-            == json!({"name":if is_zsh {"terminal.zsh-history"} else {"terminal.atuin-history"},"version":if is_zsh {3} else {1}}),
+            == json!({"name":if is_zsh {"terminal.zsh-history"} else {"terminal.atuin-history"},"version":if is_zsh {sinex_sources::sources::zsh::SPEC.parser_version} else {sinex_sources::sources::atuin::SPEC.parser_version}}),
         "wrong source",
     )?;
     require(snapshot.scope["host"] == HOST, "wrong host scope")?;
