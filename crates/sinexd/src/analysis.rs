@@ -10,7 +10,6 @@ mod access;
 use sinex_sources::sources::analysis as request;
 mod brief;
 mod panel;
-pub(crate) mod recall;
 mod recipes;
 pub(crate) mod stored;
 

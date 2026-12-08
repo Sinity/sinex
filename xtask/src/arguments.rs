@@ -266,22 +266,15 @@ pub(crate) enum Cli {
     Shared(devkit::cli::Command),
 }
 
-/// Parses a command line. clap consumes the `--` that hands what follows to
-/// the test binaries; that part is appended to the pass-through as written.
-pub(crate) fn parse(mut args: Vec<String>) -> Result<Cli, clap::Error> {
-    if !matches!(args.get(1).map(String::as_str), Some("test" | "compile")) {
-        return Cli::try_parse_from(args);
-    }
-    let after = args
-        .iter()
-        .position(|arg| arg == "--")
-        .map(|separator| args.split_off(separator));
-    let attached: &[&str] = if args[1] == "test" {
-        &["-j"]
-    } else {
-        &["-p", "-F"]
+/// Parses a command line; `test` and `compile` hand what follows `--` to
+/// the test binaries or the compiler, appended to their pass-through.
+pub(crate) fn parse(args: Vec<String>) -> Result<Cli, clap::Error> {
+    let attached: &[&str] = match args.get(1).map(String::as_str) {
+        Some("test") => &["-j"],
+        Some("compile") => &["-p", "-F"],
+        _ => return Cli::try_parse_from(args),
     };
-    let mut cli = Cli::try_parse_from(separate_short_values(args, attached))?;
+    let (mut cli, after) = devkit::cli::parse_with_pass_through::<Cli>(args, attached)?;
     if let Some(after) = after {
         match &mut cli {
             Cli::Test { run, .. } => run.rest.extend(after),
@@ -290,27 +283,4 @@ pub(crate) fn parse(mut args: Vec<String>) -> Result<Cli, clap::Error> {
         }
     }
     Ok(cli)
-}
-
-/// Spells the short options `flags` with an attached value (`-pNAME`, `-jN`)
-/// as two words. With pass-through
-/// arguments allowed, clap reads a short option with an attached value as
-/// the first argument it does not interpret.
-fn separate_short_values(args: Vec<String>, flags: &[&str]) -> Vec<String> {
-    let mut separated = Vec::new();
-    for arg in args {
-        match flags.iter().find_map(|flag| {
-            Some((
-                *flag,
-                arg.strip_prefix(flag).filter(|value| !value.is_empty())?,
-            ))
-        }) {
-            Some((flag, value)) => {
-                separated.push(flag.to_owned());
-                separated.push(value.strip_prefix('=').unwrap_or(value).to_owned());
-            }
-            None => separated.push(arg),
-        }
-    }
-    separated
 }

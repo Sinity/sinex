@@ -25,6 +25,7 @@ mod material_access;
 mod public_context;
 mod publisher;
 mod reader_context;
+mod recall;
 mod replay;
 mod request_deadline;
 mod screen_text;

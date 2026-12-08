@@ -1,5 +1,6 @@
 use super::*;
 use serde_json::json;
+use sinex_model::EventId;
 
 #[devkit::test]
 fn recall_descriptions_keep_recorded_objectives_checks_and_source_states() {
@@ -24,15 +25,15 @@ fn recall_descriptions_keep_recorded_objectives_checks_and_source_states() {
 fn recall_presentation_uses_its_selected_zone_and_keeps_raw_utc_rows() {
     let parent = EventId::new();
     let answer = json!({"resolved":{"zone":"Europe/Warsaw"},"rows":[{"id":parent,"event_type":"command.executed","source":"synthetic.shell","when":"2026-09-14T08:00:00Z","payload":{"command":"synthetic command"}}]});
-    let sections = sections(&answer, &[parent]);
+    let sections = sections(&answer);
     let finding = &sections
         .iter()
         .find(|section| section.title == "Machine")
         .unwrap()
         .findings[0];
-    let Template::Observation {
+    let Recorded::Observation {
         when: Some(when), ..
-    } = &finding.template
+    } = finding
     else {
         panic!("recorded time is absent")
     };

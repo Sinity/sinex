@@ -41,7 +41,10 @@ fn a_user_needs_its_password_file_and_a_file_needs_a_user() {
 }
 
 #[devkit::test]
-fn a_bad_escape_is_kept() {
-    assert_eq!(decode("a%zzb%4"), "a%zzb%4");
-    assert_eq!(decode("%41"), "A");
+fn a_bad_escape_in_the_user_is_kept() {
+    let user = |url| split(url).unwrap().1.unwrap();
+    assert_eq!(user("nats://a%zzb%4@host:4222"), "a%zzb%4");
+    assert_eq!(user("nats://%41@host:4222"), "A");
+    // A sign is not a hex digit.
+    assert_eq!(user("nats://%+1@host:4222"), "%+1");
 }
