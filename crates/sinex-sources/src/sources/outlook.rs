@@ -13,7 +13,10 @@
 //! The CSV export carries no message ID and no date, only the people, subject,
 //! body and a few Outlook fields. Each row is identified by its record
 //! location; the same message in the PST is a separate record, and with no
-//! Message-ID mail fusion never joins the two.
+//! Message-ID mail fusion never joins the two. The header is the first row of
+//! each file or archive member and nothing else: a later row whose first
+//! cell is the header's label is a message with that subject. The header is
+//! carried with the member it belongs to, across the member's parts.
 use crate::sources::{fields, mail};
 use sinex_model::event_types::communication::MailMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -40,7 +43,7 @@ pub const CSV: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "outlook-csv",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["mail.message"],
     framer: Framer::export(frame_csv, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -54,8 +57,16 @@ pub fn pst_driver(mbox: PathBuf, host: String) -> ExportArchive {
 
 pub struct CsvParser;
 
-/// The header row's cells, decoded.
-type Header = Vec<String>;
+/// The column the reader needs every export to have: the subject.
+const SUBJECT: &str = "Temat";
+
+/// The header of the member being read: the cells of its first row.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Header {
+    /// The file or archive member the header belongs to.
+    member: Option<String>,
+    cells: Vec<String>,
+}
 
 impl Parser for CsvParser {
     type Record<'a> = &'a [u8];
@@ -66,18 +77,23 @@ impl Parser for CsvParser {
         &self,
         record: &&[u8],
         header: &Header,
-        _context: &sinex_source_core::RecordContext<'_>,
+        context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<(Vec<MailMessage>, Header), RecordError> {
         let (decoded, _, _) = encoding_rs::WINDOWS_1250.decode(record);
         let cells = fields::csv_cells(decoded.as_bytes())?;
-        if cells.first().map(String::as_str) == Some("Temat") {
-            return Ok((vec![], cells));
+        let member = context.path().map(str::to_owned);
+        if header.member != member || header.cells.is_empty() {
+            // The first row of a member is its header, whatever follows.
+            if !cells.iter().any(|cell| cell == SUBJECT) {
+                return Err(RecordError::new(format!(
+                    "the first row is not an Outlook header: it has no {SUBJECT} column"
+                )));
+            }
+            return Ok((vec![], Header { member, cells }));
         }
-        if header.is_empty() {
-            return Err(RecordError::new("a message row before the header row"));
-        }
+        let header_cells = &header.cells;
         let column = |name: &str| {
-            header
+            header_cells
                 .iter()
                 .position(|h| h == name)
                 .and_then(|i| cells.get(i))

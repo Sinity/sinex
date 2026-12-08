@@ -179,3 +179,57 @@ fn empty_conversion_still_binds_and_keeps_its_original_pst() {
     drop(reader);
     assert!(!stage.exists());
 }
+
+/// Folders whose names differ only after a dot are different folders: each
+/// keeps its own name in its binding, its own messages and the original
+/// store, and planning again from a new scratch directory names them the same.
+#[devkit::test]
+fn folders_named_alike_up_to_a_dot_keep_their_own_identity_and_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let converter = converter(root.path(), false);
+    let script = std::fs::read_to_string(&converter).unwrap().replace(
+        "mkdir -p \"$out/Inbox\"\ncat \"$input\" > \"$out/Inbox/mbox\"",
+        "mkdir -p \"$out/Invoices.2025\" \"$out/Invoices.2026\" \"$out/Invoices\"\nprintf 'From a@example.test Tue Sep 15 10:00:00 2026\\nSubject: 2025\\n\\nfirst year\\n' > \"$out/Invoices.2025/mbox\"\nprintf 'From a@example.test Tue Sep 15 10:00:00 2026\\nSubject: 2026\\n\\nsecond year\\n' > \"$out/Invoices.2026/mbox\"\nprintf 'From a@example.test Tue Sep 15 10:00:00 2026\\nSubject: plain\\n\\nno year\\n' > \"$out/Invoices/mbox\"",
+    );
+    assert!(
+        script.contains("Invoices.2026"),
+        "the fixture was rewritten"
+    );
+    std::fs::write(&converter, script).unwrap();
+    let input = root.path().join("archive.pst");
+    std::fs::write(&input, b"synthetic store").unwrap();
+    let bindings = plan_with(&input, &Settings::default(), &converter).unwrap();
+    let folders: Vec<PathBuf> = bindings.iter().map(|b| folder(b).unwrap()).collect();
+    assert_eq!(
+        folders,
+        ["Invoices.2025.mbox", "Invoices.2026.mbox", "Invoices.mbox"].map(PathBuf::from)
+    );
+    let read = |binding: &Binding| {
+        let Reading::Shared(reader) = reader_with(binding, &converter).unwrap() else {
+            panic!("shared reader");
+        };
+        let acquisition = reader.acquisition().unwrap();
+        assert_eq!(acquisition.path, input);
+        (
+            String::from_utf8(std::fs::read(reader.path()).unwrap()).unwrap(),
+            acquisition.manifest.detail("acquisition")["folder"].clone(),
+            reader.path().parent().unwrap().to_owned(),
+        )
+    };
+    let (first, first_folder, stage) = read(&bindings[0]);
+    assert!(first.ends_with("first year\n"), "{first}");
+    assert_eq!(first_folder, "Invoices.2025.mbox");
+    let (second, second_folder, _) = read(&bindings[1]);
+    assert!(second.ends_with("second year\n"), "{second}");
+    assert_eq!(second_folder, "Invoices.2026.mbox");
+    let (third, _, _) = read(&bindings[2]);
+    assert!(third.ends_with("no year\n"), "{third}");
+    // Every reader is closed: the conversion is gone, and a new plan from a
+    // new scratch directory gives the same bindings.
+    assert!(!stage.exists());
+    let again = plan_with(&input, &Settings::default(), &converter).unwrap();
+    assert_eq!(again, bindings);
+    let (first_again, _, new_stage) = read(&again[0]);
+    assert_eq!(first_again, first);
+    assert_ne!(new_stage, stage);
+}

@@ -11,11 +11,26 @@ use std::process::Command;
 use std::sync::Arc;
 mod cache;
 
-fn convert(pst: &Path, out: &Path, converter: &Path) -> Result<Vec<PathBuf>, String> {
-    // The caller owns this new directory; no existing conversion is removed.
+/// One folder of a converted store.
+pub(super) struct ConvertedFolder {
+    /// The folder's path in the store, with `.mbox` after its last
+    /// component (`root.mbox` for messages outside any folder). This names
+    /// the folder in its binding; it is never a scratch path.
+    pub(super) identity: PathBuf,
+    /// The file holding the folder's messages.
+    pub(super) file: PathBuf,
+}
+
+/// Convert `pst` inside `stage`, a new directory the caller owns. The
+/// converter writes its folder tree under `converted/`; each folder's
+/// messages are then moved to a numbered file beside it, so no folder name
+/// can collide with another folder's file.
+fn convert(pst: &Path, stage: &Path, converter: &Path) -> Result<Vec<ConvertedFolder>, String> {
+    let out = stage.join("converted");
+    std::fs::create_dir(&out).map_err(|error| format!("{}: {error}", out.display()))?;
     let status = Command::new(converter)
         .args(["-r", "-8", "-q", "-b", "-o"])
-        .arg(out)
+        .arg(&out)
         .arg(pst)
         .status()
         .map_err(|error| {
@@ -27,35 +42,55 @@ fn convert(pst: &Path, out: &Path, converter: &Path) -> Result<Vec<PathBuf>, Str
     if !status.success() {
         return Err(format!("readpst failed on {}: {status}", pst.display()));
     }
-    let mut folders = Vec::new();
-    collect(out, out, &mut folders)?;
-    folders.sort();
-    Ok(folders)
+    let mut found = Vec::new();
+    collect(&out, &out, &mut found)?;
+    found.sort();
+    if let Some(pair) = found.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!(
+            "two converted folders have the identity {}",
+            pair[0].0.display()
+        ));
+    }
+    found
+        .into_iter()
+        .enumerate()
+        .map(|(index, (identity, messages))| {
+            let file = stage.join(format!("{index}.mbox"));
+            std::fs::rename(&messages, &file)
+                .map_err(|error| format!("{}: {error}", file.display()))?;
+            Ok(ConvertedFolder { identity, file })
+        })
+        .collect()
 }
 
-fn collect(root: &Path, directory: &Path, folders: &mut Vec<PathBuf>) -> Result<(), String> {
+/// Every folder's identity and the file the converter wrote for it.
+fn collect(
+    root: &Path,
+    directory: &Path,
+    found: &mut Vec<(PathBuf, PathBuf)>,
+) -> Result<(), String> {
     for entry in
         std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
     {
         let path = entry.map_err(|error| error.to_string())?.path();
         if path.is_dir() {
-            collect(root, &path, folders)?;
+            collect(root, &path, found)?;
         } else if path.file_name().is_some_and(|name| name == "mbox") {
             let folder = path.parent().expect("a converted file has a parent");
-            let named = if folder == root {
-                root.join("root.mbox")
+            let identity = if folder == root {
+                PathBuf::from("root.mbox")
             } else {
-                folder.with_extension("mbox")
+                // Appended, never substituted for an extension: `Invoices.2025`
+                // and `Invoices.2026` are different folders.
+                let mut name = folder
+                    .strip_prefix(root)
+                    .map_err(|error| error.to_string())?
+                    .as_os_str()
+                    .to_owned();
+                name.push(".mbox");
+                PathBuf::from(name)
             };
-            if named.exists() {
-                return Err(format!(
-                    "converted folder paths collide at {}",
-                    named.display()
-                ));
-            }
-            std::fs::rename(&path, &named)
-                .map_err(|error| format!("{}: {error}", named.display()))?;
-            folders.push(named);
+            found.push((identity, path));
         }
     }
     Ok(())
@@ -130,14 +165,11 @@ fn plan_with(input: &Path, settings: &Settings, converter: &Path) -> Result<Vec<
                 blake3::hash(pst.as_os_str().as_bytes()).to_hex()
             )));
         }
-        for mbox in &conversion.files {
-            let relative = mbox
-                .strip_prefix(conversion.root())
-                .map_err(|error| error.to_string())?;
+        for folder in &conversion.files {
             let identity = format!(
                 "{}:{}",
                 blake3::hash(pst.as_os_str().as_bytes()).to_hex(),
-                encode(relative)
+                encode(&folder.identity)
             );
             bindings.push(Binding::of(&PST, &pst, settings.clone()).named(&identity));
         }
@@ -162,11 +194,12 @@ fn build_folder(binding: &Binding, converter: &Path) -> Result<Folder, String> {
             .clone()
             .ok_or_else(|| format!("{}: empty conversion became nonempty", binding.name))?
     } else {
-        let mbox = conversion.root().join(&folder);
-        if !conversion.files.contains(&mbox) {
-            return Err(format!("{}: converted folder disappeared", binding.name));
-        }
-        mbox
+        conversion
+            .files
+            .iter()
+            .find(|converted| converted.identity == folder)
+            .map(|converted| converted.file.clone())
+            .ok_or_else(|| format!("{}: converted folder disappeared", binding.name))?
     };
     let acquisition = Acquisition {
         path: binding.input.clone(),

@@ -649,3 +649,58 @@ fn a_notification_image_is_described_and_its_pixels_stay_in_the_record() {
     assert_eq!(again.record_hash, event.record_hash);
     assert_eq!(again.payload, event.payload);
 }
+
+/// The same visit seen through the browser's history API and in its
+/// database is two readings of two sources. The API reading holds what the
+/// API gave (a transition label); the stored duration and the transition's
+/// qualifier bits belong to the database row alone.
+#[devkit::test]
+fn an_api_visit_and_its_database_row_keep_separate_provenance() {
+    use crate::sources::chromium;
+    use sinex_model::EventPayload;
+    use sinex_model::event_types::browser::BrowserVisit;
+    let api_payload = json!({
+        "installation": "synthetic-installation",
+        "url": "https://example.org/page",
+        "visit": {"id": "7", "visitId": "42", "referringVisitId": "41",
+                  "visitTime": 1_760_000_000_250.0, "transition": "link", "isLocal": true}
+    });
+    let LakeEvent::Observation(api) = one(
+        "browser.chromium-history-api",
+        "chromium-history-api",
+        api_payload.clone(),
+    ) else {
+        panic!("expected browser API observation")
+    };
+    let api_source = &lake_source("browser.chromium-history-api").unwrap().spec;
+    assert_ne!(api_source.name, chromium::VISITS.name);
+    assert!(!api_source.event_types.contains(&BrowserVisit::EVENT_TYPE));
+    assert!(!chromium::VISITS.event_types.contains(&"lake.observed"));
+    // The API reading is the API's record, unchanged: a label, no duration.
+    assert_eq!(api.payload, api_payload);
+    assert_eq!(api.payload["visit"]["transition"], "link");
+    let api_text = api.payload.to_string();
+    assert!(!api_text.contains("duration"), "{api_text}");
+
+    // The database row of the same visit: link (0) with the chain-start and
+    // chain-end qualifiers, and a duration written when the page closed.
+    let manifest = sinex_model::Manifest::from_json(json!({
+        "path": "browser/Default/History", "database_generation": "fixture-host:1:2"}));
+    let row = json!({"_rowid": 42, "id": 42, "url": 7, "visit_time": 13_404_473_600_250_000_i64,
+        "from_visit": 41, "transition": 805_306_368, "segment_id": 0,
+        "visit_duration": 4_000_000, "opener_visit": 0,
+        "_url": "https://example.org/page", "_title": "Page"});
+    let database = sinex_source_core::StatelessParser::parse(
+        &chromium::VisitParser,
+        row.as_object().unwrap(),
+        &sinex_source_core::RecordContext {
+            manifest: &manifest,
+            member: None,
+        },
+    )
+    .unwrap()
+    .remove(0);
+    assert_eq!(database.visit_id, 42);
+    assert_eq!(database.transition, 805_306_368);
+    assert_eq!(database.duration_us, Some(4_000_000));
+}

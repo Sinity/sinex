@@ -6,6 +6,9 @@
 //! #[event(
 //!     type = "command.executed",   // stored event type
 //!     key = ["native_id"],         // or `key = location`
+//!     key_when_nonempty(field = message_id, fields = ["service", "message_id"]),
+//!                                  // optional: these fields identify a record whose `Option<String>`
+//!                                  // field holds text; `key` identifies the others
 //!     replace = newer,             // or `replace = repeat`
 //!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown
 //!     quality = intrinsic,         // TimeQuality variant, snake_case
@@ -174,6 +177,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
     let mut index_text: Option<Ident> = None;
     let mut text_fields: Vec<LitStr> = Vec::new();
     let mut key: Option<Key> = None;
+    let mut key_when_nonempty: Option<(Ident, Vec<LitStr>)> = None;
     let mut replace: Option<Ident> = None;
     let mut time: Option<Ident> = None;
     let mut quality: Option<Ident> = None;
@@ -236,6 +240,29 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 syn::bracketed!(content in value);
                 let list = content.parse_terminated(|p| p.parse::<LitStr>(), syn::Token![,])?;
                 keep_known = list.into_iter().collect();
+            } else if meta.path.is_ident("key_when_nonempty") {
+                let (mut field, mut fields) = (None, Vec::new());
+                meta.parse_nested_meta(|inner| {
+                    if inner.path.is_ident("field") {
+                        field = Some(inner.value()?.parse::<Ident>()?);
+                    } else if inner.path.is_ident("fields") {
+                        let value = inner.value()?;
+                        let content;
+                        syn::bracketed!(content in value);
+                        fields = content
+                            .parse_terminated(|p| p.parse::<LitStr>(), syn::Token![,])?
+                            .into_iter()
+                            .collect();
+                    } else {
+                        return Err(inner.error("key_when_nonempty takes `field` and `fields`"));
+                    }
+                    Ok(())
+                })?;
+                let field = field.ok_or_else(|| meta.error("key_when_nonempty needs `field`"))?;
+                if fields.is_empty() {
+                    return Err(meta.error("key_when_nonempty needs `fields`"));
+                }
+                key_when_nonempty = Some((field, fields));
             } else if meta.path.is_ident("owns") {
                 let (mut field, mut size, mut when) = (None, None, None);
                 meta.parse_nested_meta(|inner| {
@@ -279,6 +306,23 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 field_type(&Ident::new(&field.value(), field.span()))?;
             }
             quote!(::sinex_model::KeyKind::Fields(&[#(#list),*]))
+        }
+    };
+    let key_kind_tokens = match &key_when_nonempty {
+        None => quote!(),
+        Some((field, fields)) => {
+            for name in fields {
+                field_type(&Ident::new(&name.value(), name.span()))?;
+            }
+            quote! {
+                fn key_kind(&self) -> ::sinex_model::KeyKind {
+                    if self.#field.as_deref().is_some_and(|text| !text.trim().is_empty()) {
+                        ::sinex_model::KeyKind::Fields(&[#(#fields),*])
+                    } else {
+                        Self::KEY
+                    }
+                }
+            }
         }
     };
     let replace_tokens = match replace.to_string().as_str() {
@@ -389,6 +433,20 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             fields: ::std::vec![#(#fields.to_string()),*]
         }),
     };
+    let key_rule = match &key_when_nonempty {
+        None => key_rule,
+        Some((field, fields)) => {
+            let field = field.to_string();
+            quote!(::sinex_model::kinds::KeyRule::WhenNonempty {
+                field: #field.to_string(),
+                trim: true,
+                then: ::std::boxed::Box::new(::sinex_model::kinds::KeyRule::Fields {
+                    fields: ::std::vec![#(#fields.to_string()),*]
+                }),
+                otherwise: ::std::boxed::Box::new(#key_rule),
+            })
+        }
+    };
     let time_rule = match &time {
         None => quote!(::sinex_model::kinds::TimeRule::Unknown),
         Some(field) => {
@@ -480,6 +538,8 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             const REPLACE: ::sinex_model::ReplaceRule = #replace_tokens;
             const KEEP_KNOWN: &'static [&'static str] = &[#(#keep_known),*];
             const FIELD_HINTS: &'static [(&'static str, ::sinex_model::Class)] = &[#(#hints),*];
+
+            #key_kind_tokens
 
             fn ts_orig(&self) -> ::sinex_model::TsOrig {
                 #time_tokens

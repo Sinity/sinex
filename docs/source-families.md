@@ -94,7 +94,9 @@ Family F05.
 
 **Mail** covers every folder and label of the operator's accounts, including sent, archive, Spam and Trash: complete RFC 5322 and MIME bytes, attachments, duplicate headers, threading, flags, provider IDs, dates and received or internal dates. MIME bytes survive an invalid body encoding. Mbox delimiter quoting and Maildir renames keep message ranges and identity. PST and Outlook CSV are explicit inputs in their original formats; a converter is a recorded acquisition tool, not an intermediate format. Message-ID alone is not record identity; a message without one is identified by its real provider or file identity, never a shared empty key. Mail fusion matches Message-ID only within one account and keeps every provider observation.
 
-Outlook conversion keeps the PST as an original material with the acquisition tool, its version and folder identity. Converted mbox materials and their record parts cite that acquisition material. Bindings identify the original PST and folder; private directories under managed scratch belong to their folder readers and are removed when the last reader closes, including after conversion failure. Conversion and storage check the original input's revision, and the next read converts a changed revision again. The PST itself is never rewritten.
+Outlook conversion keeps the PST as an original material with the acquisition tool, its version and folder identity. Converted mbox materials and their record parts cite that acquisition material. Bindings identify the original PST and folder; private directories under managed scratch belong to their folder readers and are removed when the last reader closes, including after conversion failure. Conversion and storage check the original input's revision, and the next read converts a changed revision again. The PST itself is never rewritten. A folder is named in its binding by its path in the store, whole: folders whose names differ only after a dot (`Invoices.2025`, `Invoices.2026`) are different folders, and no scratch file name stands for a folder.
+
+An Outlook CSV export's header is the first row of each file or archive member and nothing else. A later row whose first cell equals a header label is a message, and each member's rows are read with that member's own header, carried across the member's parts. A member whose first row has no subject column fails row by row.
 
 **IMAP** uses IDLE where supported, UIDVALIDITY and UID, flags and explicit EXPUNGE and VANISHED observations. A sparse or incomplete UID response never implies deletion.
 
@@ -208,6 +210,7 @@ Family F09.
 **Providers.** APIs and raw exports of Reddit, Wykop, The Motte, X, Mastodon, Hacker News, Messenger, WeeChat, Teams, Matrix, Discord, Telegram, Signal, WhatsApp and Google Chat.
 - A record keeps posts, comments and messages with their revisions and deletion markers, conversation and parent IDs, senders and participants, timestamps and edits, replies, reactions and votes, attachments and media, links, forwards, account settings, bookmarks and notifications.
 - A reaction list or an attachment body is never replaced by a count.
+- A message the service gave an ID is identified by that ID within the service, so messages one sender sends to one thread in the same millisecond stay distinct. A message without one is identified by its thread, time and sender.
 - Original message encodings and emoji are kept. Local log times need an explicit zone.
 - Encrypted values stay encrypted unless the normal authorized client supplies plaintext.
 

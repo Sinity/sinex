@@ -23,7 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "facebook-messenger",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Whole),
     ..SourceSpec::DEFAULT

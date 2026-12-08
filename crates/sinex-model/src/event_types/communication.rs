@@ -180,14 +180,15 @@ pub struct MailAttachment {
 }
 
 /// A message in a direct or group conversation of a messaging service
-/// (Facebook Messenger, SMS). Exports carry no thread or message ID that
-/// survives between them, so a message is the thread (its participants), its
-/// time and its sender; the same message read from another export or input is
-/// given the same identity.
+/// (Facebook Messenger, SMS). A message the service gave an ID is that ID
+/// within the service, so two messages one sender sends in one millisecond
+/// stay two. A message without one is the thread (its participants), its
+/// time and its sender.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "conversation.message",
+#[event(version = 4, type = "conversation.message",
     index_text = words_and_trigram,
     key = ["service", "thread", "sent_at", "sender"],
+    key_when_nonempty(field = message_id, fields = ["service", "message_id"]),
     replace = newer,
     time = sent_at,
     quality = intrinsic,

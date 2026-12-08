@@ -211,3 +211,47 @@ fn binding_errors_are_reported_with_the_reason_and_capture_failure_count() {
         "three identical byte refusals"
     );
 }
+
+/// A stream that cannot run is in the report whether or not it has a
+/// capture: listed by spool with its reason and since when, and a planned
+/// binding's state says so until its capture delivers a record.
+#[devkit::test]
+fn streams_that_cannot_run_are_reported_with_their_reason() {
+    use sinex_source_core::drivers::live_stream;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("hyprland");
+    let unplanned = dir.path().join("screen");
+    std::fs::create_dir(&spool).unwrap();
+    let positions = dir.path().join("positions");
+    let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
+    let counter = initialize(&positions, &binding).unwrap();
+    let since = sinex_model::Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    live_stream::mark_unable(&spool, since, "no Hyprland instance answers");
+    live_stream::mark_unable(&unplanned, since, "capture requires wayland, grim");
+    let report = || -> Value {
+        snapshot(&positions, &[(binding.clone(), counter.clone())]).unwrap();
+        serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap()).unwrap()
+    };
+    let first = report();
+    assert_eq!(
+        first["spools"][0]["state"],
+        "unable to run: no Hyprland instance answers"
+    );
+    assert_eq!(
+        first["unable_to_run"],
+        json!([
+            {"spool": spool.to_string_lossy(), "since": "2027-01-15T08:00:00Z",
+             "reason": "no Hyprland instance answers"},
+            {"spool": unplanned.to_string_lossy(), "since": "2027-01-15T08:00:00Z",
+             "reason": "capture requires wayland, grim"},
+        ])
+    );
+    // The stream delivers a line: it runs.
+    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    writer
+        .append(sinex_model::Timestamp::now(), b"workspacev2>>1,a")
+        .unwrap();
+    let second = report();
+    assert_eq!(second["spools"][0]["state"], "capturing");
+    assert_eq!(second["unable_to_run"].as_array().unwrap().len(), 1);
+}

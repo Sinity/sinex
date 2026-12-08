@@ -238,7 +238,7 @@ fn a_finished_connection_leaves_no_socket_registered_with_stop() {
                     .write_all(format!("workspace>>{round}\n").as_bytes())
                     .unwrap();
             });
-            let lines = capture(&socket, &spool, &stop).unwrap();
+            let lines = capture(std::slice::from_ref(&socket), &spool, &stop).unwrap();
             serve.join().unwrap();
             lines
         });
@@ -259,7 +259,7 @@ fn stop_wakes_a_capture_blocked_on_a_silent_socket() {
     let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
     let stop = sinex_source_core::capture::CaptureStop::new(None);
     std::thread::scope(|scope| {
-        let attempt = scope.spawn(|| capture(&socket, &spool, &stop));
+        let attempt = scope.spawn(|| capture(std::slice::from_ref(&socket), &spool, &stop));
         let (mut connection, _) = listener.accept().unwrap();
         connection.write_all(b"activewindow>>kitty,one\n").unwrap();
         // The connection stays open and silent: only stop can end the read.
@@ -271,4 +271,240 @@ fn stop_wakes_a_capture_blocked_on_a_silent_socket() {
         drop(connection);
     });
     assert_eq!(stop.woken_readers(), 0);
+}
+
+/// A session whose runtime directory is `runtime`, with whatever the
+/// producer's own environment held at its start.
+fn session(
+    runtime: &Path,
+    environment: &[(&str, &str)],
+) -> sinex_source_core::discovery::DiscoveryContext {
+    sinex_source_core::discovery::DiscoveryContext {
+        host: "fixture".into(),
+        runtime_dir: Some(runtime.to_owned()),
+        spool: runtime.join("spool"),
+        environment: environment
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect(),
+        ..Default::default()
+    }
+}
+
+/// An instance's event socket, listening.
+fn instance(runtime: &Path, signature: &str) -> (PathBuf, std::os::unix::net::UnixListener) {
+    let dir = runtime.join("hypr").join(signature);
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join(".socket2.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    (socket, listener)
+}
+
+/// The records of every segment of `spool`, in order.
+fn spooled(spool: &Path) -> Vec<Map<String, Value>> {
+    live_stream::segments(spool)
+        .unwrap()
+        .into_iter()
+        .flat_map(|index| {
+            std::fs::read(spool.join(format!("{index:012}.ndjson")))
+                .unwrap()
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(|line| serde_json::from_slice(line).unwrap())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The producer started before the desktop session existed: nothing in its
+/// environment names an instance. The stream is planned once an instance's
+/// socket appears under the runtime directory, and until then the plan says
+/// it cannot run and why.
+#[devkit::test]
+fn an_instance_that_starts_after_the_producer_is_found_under_the_runtime_directory() {
+    use crate::discovery::{CapturedBy, captures};
+    let dir = tempfile::tempdir().unwrap();
+    let context = session(dir.path(), &[]);
+    let planned = |context: &sinex_source_core::discovery::DiscoveryContext| {
+        let plan = captures(context, CapturedBy::Session).unwrap();
+        (
+            plan.bindings
+                .iter()
+                .any(|(_, binding)| binding.source == SPEC.name),
+            plan.unavailable
+                .get("desktop.hyprland (hyprland)")
+                .map(|stream| stream.reason.clone()),
+        )
+    };
+    assert_eq!(
+        planned(&context),
+        (false, Some("capture requires hyprland".into()))
+    );
+    let (socket, _listener) = instance(dir.path(), "instance-started-later");
+    assert_eq!(event_sockets(&context), [socket]);
+    assert_eq!(planned(&context), (true, None));
+}
+
+/// The instance the environment names comes first; otherwise the most
+/// recently started. A socket file an instance left behind is passed over
+/// for one that answers.
+#[devkit::test]
+fn the_running_instance_is_chosen_among_those_under_the_runtime_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (stale, listener) = instance(dir.path(), "exited-instance");
+    drop(listener);
+    assert!(stale.exists(), "an unclean exit leaves the socket file");
+    let (running, _listener) = instance(dir.path(), "running-instance");
+    // A socket cannot be opened as a file: its times are set by path.
+    let times = |path: &Path, seconds: i64| {
+        let at = rustix::fs::Timespec {
+            tv_sec: seconds,
+            tv_nsec: 0,
+        };
+        rustix::fs::utimensat(
+            rustix::fs::CWD,
+            path,
+            &rustix::fs::Timestamps {
+                last_access: at,
+                last_modification: at,
+            },
+            rustix::fs::AtFlags::empty(),
+        )
+        .unwrap()
+    };
+    times(&stale, 2_000_000_000);
+    times(&running, 1_000_000_000);
+    assert_eq!(
+        event_sockets(&session(dir.path(), &[])),
+        [stale.clone(), running.clone()],
+        "most recently started first"
+    );
+    assert_eq!(
+        event_sockets(&session(
+            dir.path(),
+            &[("HYPRLAND_INSTANCE_SIGNATURE", "running-instance")]
+        )),
+        [running.clone(), stale.clone()],
+        "the named instance first"
+    );
+    let stream = connect(&[stale.clone(), running]).unwrap();
+    drop(stream);
+    let refused = connect(std::slice::from_ref(&stale)).unwrap_err();
+    assert!(
+        refused.starts_with("no Hyprland instance answers (")
+            && refused.contains("exited-instance"),
+        "{refused}"
+    );
+    assert_eq!(
+        connect(&[]).unwrap_err(),
+        "no Hyprland instance has an event socket under the runtime directory"
+    );
+}
+
+/// While no instance answers, the stream is marked unable to run with the
+/// reason. When one answers, the interval is the first record of the spool,
+/// a gap, and the parser reads it as a capture.gap before the events. When
+/// the instance goes away the stream is unable to run again.
+#[devkit::test]
+fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let context = session(dir.path(), &[]);
+    let before = Timestamp::now();
+    let refused = capture(&event_sockets(&context), &spool, &stop).unwrap_err();
+    assert_eq!(
+        refused,
+        "no Hyprland instance has an event socket under the runtime directory"
+    );
+    let unable = live_stream::unable();
+    assert_eq!(unable.len(), 1);
+    assert_eq!(unable[0].0, spool);
+    assert_eq!(unable[0].1.reason, refused);
+    let since = unable[0].1.since;
+    assert!(since >= before);
+    // A second failed attempt keeps the first time.
+    capture(&event_sockets(&context), &spool, &stop).unwrap_err();
+    assert_eq!(live_stream::unable()[0].1.since, since);
+
+    let (_socket, listener) = instance(dir.path(), "instance-started-later");
+    let lines = std::thread::scope(|scope| {
+        let serve = scope.spawn(|| {
+            let (mut connection, _) = listener.accept().unwrap();
+            connection
+                .write_all(b"workspacev2>>2,two\nopenwindow>>abc,2,kitty,shell\n")
+                .unwrap();
+        });
+        let lines = capture(&event_sockets(&context), &spool, &stop).unwrap();
+        serve.join().unwrap();
+        lines
+    });
+    assert_eq!(lines, 2);
+    let records = spooled(&spool);
+    assert_eq!(records.len(), 3);
+    let gap = live_stream::gap(&records[0]).unwrap().unwrap();
+    assert_eq!(gap.stream, "desktop.hyprland");
+    assert_eq!(gap.reason, "disconnected");
+    assert_eq!(gap.start, Some(since));
+    assert!(gap.end >= gap.start);
+    let mut carry = Carry::default();
+    let mut kinds = Vec::new();
+    for record in &records {
+        let (events, next) = HyprlandParser
+            .parse(record, &carry, &sinex_source_core::RecordContext::none())
+            .unwrap();
+        kinds.extend(events.iter().map(|event| match event {
+            Desktop::Gap(read) => {
+                assert_eq!(read, &gap);
+                "gap"
+            }
+            Desktop::Workspace(_) => "workspace",
+            Desktop::Opened(_) => "opened",
+            other => panic!("{other:?}"),
+        }));
+        carry = next;
+    }
+    assert_eq!(kinds, ["gap", "workspace", "opened"]);
+    // The instance closed its socket: the stream cannot run again, from now.
+    let unable = live_stream::unable();
+    assert_eq!(unable.len(), 1);
+    assert_eq!(
+        unable[0].1.reason,
+        "the Hyprland instance closed its event socket"
+    );
+    assert!(unable[0].1.since >= gap.end.unwrap());
+}
+
+/// The first half of a focus change that was waiting when capture stopped
+/// is kept, read before the gap.
+#[devkit::test]
+fn a_waiting_focus_half_is_read_before_a_gap() {
+    let (_, carry) = HyprlandParser
+        .parse(
+            &rec("activewindow>>kitty,one", 1_000_000_000),
+            &Carry::default(),
+            &sinex_source_core::RecordContext::none(),
+        )
+        .unwrap();
+    assert!(carry.pending.is_some());
+    let gap: Map<String, Value> = serde_json::from_value(serde_json::json!({
+        "received_ns": "9000000000",
+        "gap": {"stream": "desktop.hyprland", "start": "1970-01-01T00:00:02Z",
+                "end": "1970-01-01T00:00:09Z", "reason": "disconnected"}
+    }))
+    .unwrap();
+    let (events, carry) = HyprlandParser
+        .parse(&gap, &carry, &sinex_source_core::RecordContext::none())
+        .unwrap();
+    assert!(carry.pending.is_none());
+    let [Desktop::Focused(focused), Desktop::Gap(read)] = events.as_slice() else {
+        panic!("{events:?}")
+    };
+    assert_eq!(focused.class.as_deref(), Some("kitty"));
+    assert_eq!(
+        focused.received_at,
+        Timestamp::from_unix_ns(1_000_000_000).unwrap()
+    );
+    assert_eq!(read.reason, "disconnected");
 }
