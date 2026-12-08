@@ -6,6 +6,7 @@ use crate::cell::Cell;
 use crate::methods::MethodResult;
 use crate::panel::PanelCell;
 use serde::{Deserialize, Serialize};
+use sinex_model::presentation::{Statement, not_found_text, observation_text, one_line};
 use std::fmt::Write as _;
 
 /// A typed caveat that travels with its finding.
@@ -157,12 +158,7 @@ impl Finding {
                 source,
                 when,
                 description,
-            } => format!(
-                "{description} ({event_type}, {source}{})",
-                when.as_ref()
-                    .map(|at| format!(", {at}"))
-                    .unwrap_or_default()
-            ),
+            } => observation_text(event_type, source, when.as_deref(), description),
             Template::MetricValue {
                 metric,
                 unit,
@@ -234,7 +230,7 @@ impl Finding {
                 number(*value),
                 number(*median)
             ),
-            Template::NotFound { what, scope } => format!("No {what} in {scope}"),
+            Template::NotFound { what, scope } => not_found_text(what, scope),
             Template::Missing {
                 metric,
                 unit,
@@ -310,19 +306,14 @@ impl Finding {
     }
 }
 
-fn one_line(text: &str) -> String {
-    let mut output = String::with_capacity(text.len());
-    for character in text.chars() {
-        match character {
-            '\r' => output.push_str("\\r"),
-            '\n' => output.push_str("\\n"),
-            '\u{85}' => output.push_str("\\u{85}"),
-            '\u{2028}' => output.push_str("\\u{2028}"),
-            '\u{2029}' => output.push_str("\\u{2029}"),
-            character => output.push(character),
-        }
+impl Statement for Finding {
+    fn rank(&self) -> (u8, i64) {
+        Finding::rank(self)
     }
-    output
+
+    fn markdown(&self) -> String {
+        Finding::markdown(self)
+    }
 }
 
 /// Integers stay whole; small nonzero values keep three significant digits.

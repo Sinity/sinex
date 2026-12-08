@@ -1,20 +1,95 @@
-//! The one presentation compiler: a brief, a context pack and a "what did I do"
-//! answer are sections of findings compiled against one evaluation context.
-//! Within a byte budget whole findings are dropped, never parts of one, and
+//! The one presentation compiler: a brief, a context pack and a recall answer
+//! are sections of statements compiled against one evaluation context.
+//! Within a byte budget whole statements are dropped, never parts of one, and
 //! each section says how many it dropped; a section whose sources had no
-//! coverage is shown absent with the reason.
-use crate::finding::Finding;
+//! coverage is shown absent with the reason. Recall's own statements (a
+//! recorded observation, a source with nothing found) are declared here;
+//! applications supply their own statement kinds.
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 
+/// What the compiler needs of a statement: where it ranks within its
+/// section, and its one-line Markdown, rendered whole or not at all.
+pub trait Statement {
+    /// Lower ranks first; ties keep their given order.
+    fn rank(&self) -> (u8, i64);
+    fn markdown(&self) -> String;
+}
+
 /// One section to compile.
 #[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Section {
+pub struct Section<S> {
     pub title: String,
-    pub findings: Vec<Finding>,
+    pub findings: Vec<S>,
     /// Set when the section has nothing to say because its sources could not
     /// observe the window; shown instead of omitted.
     pub absent: Option<String>,
+}
+
+/// A statement about recorded events, as recall presents them.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Recorded {
+    /// One recorded event, described from its fields.
+    Observation {
+        event_type: String,
+        source: String,
+        when: Option<String>,
+        description: String,
+    },
+    /// Nothing of `what` was found in `scope`.
+    NotFound { what: String, scope: String },
+}
+
+impl Statement for Recorded {
+    fn rank(&self) -> (u8, i64) {
+        (0, 0)
+    }
+
+    fn markdown(&self) -> String {
+        one_line(&match self {
+            Self::Observation {
+                event_type,
+                source,
+                when,
+                description,
+            } => observation_text(event_type, source, when.as_deref(), description),
+            Self::NotFound { what, scope } => not_found_text(what, scope),
+        })
+    }
+}
+
+/// The text of a recorded observation.
+pub fn observation_text(
+    event_type: &str,
+    source: &str,
+    when: Option<&str>,
+    description: &str,
+) -> String {
+    format!(
+        "{description} ({event_type}, {source}{})",
+        when.map(|at| format!(", {at}")).unwrap_or_default()
+    )
+}
+
+/// The text of a search that found nothing.
+pub fn not_found_text(what: &str, scope: &str) -> String {
+    format!("No {what} in {scope}")
+}
+
+/// One line of Markdown: line breaks inside a statement are escaped.
+pub fn one_line(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\r' => output.push_str("\\r"),
+            '\n' => output.push_str("\\n"),
+            '\u{85}' => output.push_str("\\u{85}"),
+            '\u{2028}' => output.push_str("\\u{2028}"),
+            '\u{2029}' => output.push_str("\\u{2029}"),
+            character => output.push(character),
+        }
+    }
+    output
 }
 
 /// What every section of one presentation shares.
@@ -51,11 +126,15 @@ pub struct Presentation {
 /// Compile sections into a presentation of at most `budget` bytes of
 /// findings. Findings rank observed before partly observed before unknown,
 /// then by effect size; ties keep their given order.
-pub fn compile(ctx: Context, sections: Vec<Section>, budget: usize) -> Presentation {
+pub fn compile<S: Statement>(
+    ctx: Context,
+    sections: Vec<Section<S>>,
+    budget: usize,
+) -> Presentation {
     let mut used = 0usize;
     let mut sections = sections;
     for section in &mut sections {
-        section.findings.sort_by_key(Finding::rank);
+        section.findings.sort_by_key(Statement::rank);
     }
     let mut rendered: Vec<_> = sections
         .iter()
@@ -181,6 +260,3 @@ pub fn compile(ctx: Context, sections: Vec<Section>, budget: usize) -> Presentat
         markdown: md,
     }
 }
-
-#[cfg(test)]
-mod tests;
