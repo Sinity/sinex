@@ -22,7 +22,31 @@ struct CaptureStatus {
 struct Inner {
     stopped: bool,
     children: Vec<Weak<Control>>,
-    readers: Vec<std::os::unix::net::UnixStream>,
+    /// Sockets of running capture attempts, by registration number.
+    readers: Vec<(u64, std::os::unix::net::UnixStream)>,
+    next_reader: u64,
+}
+
+/// One capture attempt's socket, registered to be woken by stop. Dropping it
+/// closes the registered descriptor, so a capture that reconnects for the
+/// lifetime of its service holds one descriptor per live connection.
+#[must_use = "the reader is woken by stop only while this is held"]
+pub struct WokenReader {
+    state: Weak<CaptureStatus>,
+    reader: u64,
+}
+
+impl Drop for WokenReader {
+    fn drop(&mut self) {
+        if let Some(state) = self.state.upgrade() {
+            state
+                .inner
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .readers
+                .retain(|(reader, _)| *reader != self.reader);
+        }
+    }
 }
 
 impl CaptureStop {
@@ -98,14 +122,35 @@ impl CaptureStop {
     }
 
     /// Wake a blocked socket reader when capture stops, keeping queued bytes.
-    pub fn shutdown_on_stop(&self, reader: &std::os::unix::net::UnixStream) -> io::Result<()> {
+    /// The registration lasts as long as the returned value: hold it for the
+    /// capture attempt that reads the socket.
+    pub fn shutdown_on_stop(
+        &self,
+        reader: &std::os::unix::net::UnixStream,
+    ) -> io::Result<WokenReader> {
         let mut inner = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let registration = inner.next_reader;
         if inner.stopped {
-            reader.shutdown(std::net::Shutdown::Read)
+            reader.shutdown(std::net::Shutdown::Read)?;
         } else {
-            inner.readers.push(reader.try_clone()?);
-            Ok(())
+            let clone = reader.try_clone()?;
+            inner.next_reader += 1;
+            inner.readers.push((registration, clone));
         }
+        Ok(WokenReader {
+            state: Arc::downgrade(&self.state),
+            reader: registration,
+        })
+    }
+
+    /// How many capture sockets are registered to be woken by stop.
+    pub fn woken_readers(&self) -> usize {
+        self.state
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .readers
+            .len()
     }
 }
 
@@ -145,7 +190,7 @@ impl CaptureStatus {
                 std::mem::take(&mut inner.readers),
             )
         };
-        for reader in readers {
+        for (_, reader) in readers {
             let _ = reader.shutdown(std::net::Shutdown::Read);
         }
         for child in &children {

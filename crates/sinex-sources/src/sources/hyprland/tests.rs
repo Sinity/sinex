@@ -214,3 +214,61 @@ fn an_unsaved_mark_and_a_reopened_window_are_changes() {
         ]
     );
 }
+
+fn open_descriptors() -> usize {
+    std::fs::read_dir("/proc/self/fd").unwrap().count()
+}
+
+/// One service-lifetime stop across reconnects: each finished connection
+/// gives back its descriptors and its stop registration.
+#[devkit::test]
+fn a_finished_connection_leaves_no_socket_registered_with_stop() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("socket2");
+    let spool = dir.path().join("spool");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    let before = open_descriptors();
+    for round in 0..8 {
+        let server = std::thread::scope(|scope| {
+            let serve = scope.spawn(|| {
+                let (mut connection, _) = listener.accept().unwrap();
+                connection
+                    .write_all(format!("workspace>>{round}\n").as_bytes())
+                    .unwrap();
+            });
+            let lines = capture(&socket, &spool, &stop).unwrap();
+            serve.join().unwrap();
+            lines
+        });
+        assert_eq!(server, 1);
+        assert_eq!(stop.woken_readers(), 0, "after connection {round}");
+        assert_eq!(open_descriptors(), before, "after connection {round}");
+    }
+}
+
+/// Stop wakes a capture blocked reading a silent socket, and the attempt
+/// returns the lines it had.
+#[devkit::test]
+fn stop_wakes_a_capture_blocked_on_a_silent_socket() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("socket2");
+    let spool = dir.path().join("spool");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let stop = sinex_source_core::capture::CaptureStop::new(None);
+    std::thread::scope(|scope| {
+        let attempt = scope.spawn(|| capture(&socket, &spool, &stop));
+        let (mut connection, _) = listener.accept().unwrap();
+        connection.write_all(b"activewindow>>kitty,one\n").unwrap();
+        // The connection stays open and silent: only stop can end the read.
+        while stop.woken_readers() == 0 {
+            std::thread::yield_now();
+        }
+        stop.stop();
+        assert_eq!(attempt.join().unwrap().unwrap(), 1);
+        drop(connection);
+    });
+    assert_eq!(stop.woken_readers(), 0);
+}

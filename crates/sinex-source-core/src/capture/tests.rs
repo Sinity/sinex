@@ -78,7 +78,7 @@ fn a_blocked_socket_is_woken_and_keeps_queued_bytes() {
     use std::io::{Read, Write};
     let (reader, mut writer) = std::os::unix::net::UnixStream::pair().unwrap();
     let stop = CaptureStop::new(None);
-    stop.shutdown_on_stop(&reader).unwrap();
+    let _woken_by_stop = stop.shutdown_on_stop(&reader).unwrap();
     writer.write_all(b"queued exact bytes").unwrap();
     stop.stop();
     let mut bytes = Vec::new();
@@ -110,4 +110,17 @@ fn a_leader_exit_reaps_descendants_and_stops_later_output_before_returning() {
     let before = std::fs::read(&heartbeat).unwrap_or_default();
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(std::fs::read(&heartbeat).unwrap_or_default(), before);
+}
+
+#[devkit::test]
+fn a_finished_socket_attempt_leaves_no_registration() {
+    let stop = CaptureStop::new(None);
+    for _ in 0..3 {
+        let (reader, writer) = std::os::unix::net::UnixStream::pair().unwrap();
+        let attempt = stop.shutdown_on_stop(&reader).unwrap();
+        assert_eq!(stop.woken_readers(), 1);
+        drop(writer);
+        drop(attempt);
+        assert_eq!(stop.woken_readers(), 0);
+    }
 }
