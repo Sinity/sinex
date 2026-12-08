@@ -18,6 +18,11 @@ that scrolled into its history every $SINEX_KITTY_SCROLLBACK_SECONDS (180 by
 default), and the rest, the screen included, when the window closes or kitty
 quits. A window showing its alternate screen (an editor, a pager) has no
 history to send then. What was sent is remembered only while kitty runs.
+
+Kitty keeps a bounded history. When more rows entered a window's history
+since the last send than the history holds, the oldest of them scrolled out
+unread: the scrollback event then carries their count as `rows_lost`, which
+Sinex records as a gap.
 """
 
 import json
@@ -133,8 +138,11 @@ def _scrollback(window, final):
     history = min(screen.historybuf.count, len(rows))
     start = history - min(added - last, history)
     end = len(rows) if final else history
+    # Rows that entered the history since the last send and left it again
+    # before this one.
+    lost = max(0, added - last - history)
     _sent[window.id] = added
-    if end <= start:
+    if end <= start and not lost:
         return
     _send(
         "scrollback",
@@ -145,6 +153,7 @@ def _scrollback(window, final):
         lines=len(rows),
         from_line=start,
         text="".join(rows[start:end]),
+        rows_lost=lost or None,
     )
 
 

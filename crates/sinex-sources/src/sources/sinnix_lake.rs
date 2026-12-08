@@ -77,12 +77,20 @@ const LAKE_SOURCES: &[LakeSource] = &[
         material_only: None,
     },
     LakeSource {
-        spec: spec(
-            "desktop.notifications",
-            "sinnix-lake:desktop.notifications",
-            "recall, interruption analysis",
-            &["lake.observed", "capture.gap"],
-        ),
+        spec: SourceSpec {
+            // The session bus reader declares the same source name with other
+            // kinds (`notifications::SPEC`). One version number is one
+            // immutable declaration, so the two readers never share a
+            // number, and neither reuses one the other has had: 1 to 5 are
+            // taken.
+            parser_version: 6,
+            ..spec(
+                "desktop.notifications",
+                "sinnix-lake:desktop.notifications",
+                "recall, interruption analysis",
+                &["lake.observed", "capture.gap"],
+            )
+        },
         dirs: &["activity/desktop/notification"],
         lane_values: &["notifications"],
         material_only: None,

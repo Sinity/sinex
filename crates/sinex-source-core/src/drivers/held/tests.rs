@@ -151,3 +151,189 @@ fn an_admitted_material_is_released_without_another_poll() {
     reader.committed(&end).unwrap();
     assert!(!kept(), "the admitted material's bytes are released");
 }
+
+/// Entries begin with `- ` at the start of a line; a line without it
+/// continues the entry before it. The last entry runs to the last complete
+/// line.
+fn entries(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+    let mut starts: Vec<usize> = Vec::new();
+    if bytes.starts_with(b"- ") {
+        starts.push(0);
+    }
+    starts.extend(
+        bytes
+            .windows(3)
+            .enumerate()
+            .filter(|(_, w)| w == b"\n- ")
+            .map(|(i, _)| i + 1),
+    );
+    let complete = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |p| p + 1);
+    let mut out: Vec<(usize, usize)> = starts.windows(2).map(|w| (w[0], w[1])).collect();
+    match starts.last() {
+        Some(&last) if complete > last => {
+            out.push((last, complete));
+            (out, complete)
+        }
+        Some(&last) => (out, last),
+        None => (out, complete),
+    }
+}
+
+fn entry_reader(path: &Path) -> Box<dyn Reader> {
+    crate::binding::appended(AppendFile {
+        path: path.to_owned(),
+        host: "h".into(),
+        framer: Framer::incremental_with_growing_tail(entries),
+    })
+    .into_polled()
+    .unwrap()
+}
+
+fn texts(acquired: &Acquired) -> Vec<String> {
+    let m = acquired.material.as_ref().unwrap();
+    m.records
+        .iter()
+        .map(|&(s, e)| {
+            String::from_utf8(m.record_bytes().record(s, e).unwrap().into_owned()).unwrap()
+        })
+        .collect()
+}
+
+fn end(acquired: &Acquired) -> Value {
+    let m = acquired.material.as_ref().unwrap();
+    (m.cursor_at)(m.records.last().unwrap().1).unwrap()
+}
+
+fn append(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(path)
+        .unwrap()
+        .write_all(bytes)
+        .unwrap();
+}
+
+#[devkit::test]
+fn a_last_record_that_grows_is_read_again_and_replaces_its_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log");
+    std::fs::write(&path, b"- one\n- two\n").unwrap();
+    let mut reader = entry_reader(&path);
+    let first = reader.poll(&Value::Null).unwrap();
+    assert_eq!(texts(&first), ["- one\n", "- two\n"]);
+    let first_id = first.material.as_ref().unwrap().id;
+    let after_first = end(&first);
+    assert_eq!(
+        after_first["offset"], 6,
+        "resting at the last entry's start"
+    );
+    assert!(reader.poll(&after_first).unwrap().material.is_none());
+
+    // A continuation line: the entry is read whole again, and the shorter
+    // reading is removed.
+    append(&path, b"  more\n");
+    let second = reader.poll(&after_first).unwrap();
+    assert_eq!(texts(&second), ["- two\n  more\n"]);
+    let m = second.material.as_ref().unwrap();
+    assert_eq!(second.revision, RevisionChange::Appended);
+    assert_eq!(m.manifest.file_offset, Some(6));
+    assert_eq!(
+        m.removed,
+        vec![RecordLocation {
+            material: first_id,
+            record_offset: 6
+        }]
+    );
+    let second_id = m.id;
+    let after_second = end(&second);
+
+    // A line still being written is not part of any entry yet.
+    append(&path, b"- thr");
+    let waiting = reader.poll(&after_second).unwrap();
+    assert!(waiting.material.is_none());
+    append(&path, b"ee\n");
+    let third = reader.poll(&waiting.cursor_without_material).unwrap();
+    assert_eq!(
+        texts(&third),
+        ["- three\n"],
+        "the unchanged entry is not read again"
+    );
+    let m = third.material.as_ref().unwrap();
+    assert!(m.removed.is_empty());
+    assert_eq!(m.manifest.file_offset, Some(19));
+    let third_id = m.id;
+    let after_third = end(&third);
+    assert!(reader.poll(&after_third).unwrap().material.is_none());
+
+    // After a restart the stored parts are remembered without the reading
+    // that was replaced: a rewrite dropping the first entry removes exactly
+    // that entry, and the last entry keeps the place it was read at.
+    let mut restarted = entry_reader(&path);
+    for (part, cursor) in [
+        (&third, &after_third),
+        (&second, &after_second),
+        (&first, &after_first),
+    ] {
+        assert!(
+            restarted
+                .restore(&after_third, stored(part, cursor))
+                .unwrap()
+        );
+    }
+    restarted.restored().unwrap();
+    assert!(restarted.poll(&after_third).unwrap().material.is_none());
+    std::fs::write(&path, b"- two\n  more\n- three\n").unwrap();
+    let rewritten = restarted.poll(&after_third).unwrap();
+    let m = rewritten.material.as_ref().unwrap();
+    assert!(m.aligned);
+    assert!(
+        m.records.is_empty(),
+        "every remaining entry was read before"
+    );
+    assert_eq!(
+        m.removed,
+        vec![RecordLocation {
+            material: first_id,
+            record_offset: 0
+        }]
+    );
+    let resting = (m.cursor_at)(21).unwrap();
+    assert_eq!(resting["offset"], 13);
+    assert_eq!(
+        resting["open_record"]["material"],
+        serde_json::json!(third_id)
+    );
+    assert_eq!(resting["open_record"]["record_offset"], 0);
+    let _ = second_id;
+}
+
+/// The entry the cursor rests at is deleted in place: the file is read as a
+/// new revision, and that entry's reading is removed.
+#[devkit::test]
+fn a_last_record_deleted_in_place_is_removed() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("log");
+    std::fs::write(&path, b"- one\n- two\n").unwrap();
+    let mut reader = entry_reader(&path);
+    let first = reader.poll(&Value::Null).unwrap();
+    let first_id = first.material.as_ref().unwrap().id;
+    let after_first = end(&first);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_len(6)
+        .unwrap();
+    let shortened = reader.poll(&after_first).unwrap();
+    let m = shortened.material.as_ref().unwrap();
+    assert_eq!(shortened.revision, RevisionChange::Rewritten);
+    assert!(m.records.is_empty());
+    assert_eq!(
+        m.removed,
+        vec![RecordLocation {
+            material: first_id,
+            record_offset: 6
+        }]
+    );
+}

@@ -11,6 +11,11 @@
 //! no answer within D-Bus's default reply timeout (25 seconds) of a later
 //! message, is recorded without an id. Closing and actions are recorded by
 //! id.
+//!
+//! A notification can carry an image as raw pixels in a hint. The reading
+//! keeps the image's description and the count of its pixel bytes
+//! ([`describe_image_hints`]); the pixels stay in the stored record the
+//! reading cites.
 use super::dbus::{self, Message};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -35,7 +40,11 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Message bodies are anything any program chose to show.
     class: Class::Guarded,
     parser: "dbus-notifications",
-    parser_version: 3,
+    // The capture lake's notifications lane declares the same source name
+    // with other kinds. One version number is one immutable declaration, so
+    // the two readers never share a number, and neither reuses one the
+    // other has had: 1 to 4 and 6 are taken.
+    parser_version: 5,
     event_types: &[
         "notification.shown",
         "notification.closed",
@@ -84,6 +93,46 @@ fn closed_reason(code: u64) -> &'static str {
         2 => "dismissed",
         3 => "closed",
         _ => "undefined",
+    }
+}
+
+/// The hints that hold an image as raw pixels: `image-data`, and the two
+/// names earlier versions of the notification specification gave it.
+const IMAGE_HINTS: [&str; 3] = ["image-data", "image_data", "icon_data"];
+
+/// Replace each raw image hint, `(width, height, rowstride, has_alpha,
+/// bits_per_sample, channels, pixel bytes)`, by its description and the
+/// number of pixel bytes. A megabyte of pixels written as a JSON array of
+/// numbers is not something a reading's payload should hold: the stored
+/// record keeps them, at the reading's location. A hint of another shape is
+/// left as sent.
+pub(crate) fn describe_image_hints(hints: &mut Map<String, Value>) {
+    for name in IMAGE_HINTS {
+        let Some(Value::Array(image)) = hints.get(name) else {
+            continue;
+        };
+        let [
+            width,
+            height,
+            rowstride,
+            has_alpha,
+            bits_per_sample,
+            channels,
+            Value::Array(pixels),
+        ] = image.as_slice()
+        else {
+            continue;
+        };
+        let described = serde_json::json!({
+            "width": width,
+            "height": height,
+            "rowstride": rowstride,
+            "has_alpha": has_alpha,
+            "bits_per_sample": bits_per_sample,
+            "channels": channels,
+            "pixel_bytes": pixels.len(),
+        });
+        hints.insert(name.into(), described);
     }
 }
 
@@ -152,7 +201,8 @@ impl Parser for NotificationsParser {
                     .and_then(|n| u32::try_from(n).ok())
                     .filter(|n| *n != 0);
                 let icon = text(a.get(2));
-                let hints = a[6].as_object().cloned().unwrap_or_default();
+                let mut hints = a[6].as_object().cloned().unwrap_or_default();
+                describe_image_hints(&mut hints);
                 let mut extra = Map::new();
                 if let Some((product, delivery)) = signals::notifications::signal_origin(
                     hints

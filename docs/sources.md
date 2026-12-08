@@ -203,7 +203,7 @@ One driver per shape, shared by every source of that shape:
 
 | Shape | How change is detected | Material |
 |---|---|---|
-| append-only file | the change classifier: `statx` key, head hash, sampled windows and the racy-clean check; a full read only at start and after a watcher overflow, never on a schedule | appended bytes up to the last complete record as a new part; a rewritten, replaced or truncated file as a fresh revision, earlier material kept |
+| append-only file | the change classifier: `statx` key, head hash, sampled windows and the racy-clean check; a full read only at start and after a watcher overflow, never on a schedule | appended bytes up to the last complete record as a new part; a rewritten, replaced or truncated file as a fresh revision, earlier material kept. Where a format's last record can still grow (a log entry taking continuation lines), the cursor rests at that record's start and remembers its bytes' hash: a later read passes over it unchanged, or reads it again grown and removes the earlier reading |
 | SQLite database | one read-only read transaction per poll, committed WAL frames included; rows after the cursor plus open keys; deletions by the declared deletion check | the rows read, one line per row with its table and rowid, in a rows part |
 | directory capture | per file, the change classifier; a path missing from a completed scan is recorded apart from any move | each changed file, or the whole selection, as a [PAX tar material](#directory-captures) |
 | journal | the journal cursor | journal export-format bytes in rotating parts |
@@ -295,7 +295,7 @@ The session producer uses one dedicated async scheduler worker so transport task
 - **Declared priority.** Normal inputs declared as live streams use the existing Live acquisition, parser and writer lane; other polled inputs use Bulk. Explicit staging and replay remain Bulk even when their source can also capture a live stream.
 - **Cursors.** A cursor records admitted progress: it never moves past data that has not been read, an empty fetch is not "caught up", and positions are saved only with committed rows. Bytes being stored does not mean their records were read.
 - **Restarts** resume from committed progress and stored material, including CSV headers, JSON context and partially read archive parts. A reader holds an acquired material while admission retries.
-- **Child processes** run with interruptible lifetimes and a recorded exit status; a nonzero exit is a failed attempt, never an empty reading.
+- **Child processes** run with interruptible lifetimes and a recorded exit status; a nonzero exit is a failed attempt, never an empty reading. A screen still or audio segment that fails is published to the media spool as a gap segment for its output and interval, and capture continues with the other outputs and the next interval.
 - **Upgrades** may pause capture briefly; the spool covers the pause. A deploy that drops nothing is welcome but not required, and is not a reason for process topology.
 
 Capture records a product delivery as `extra.signal_origin`, containing the sending product and delivery identifier. Desktop notification capture obtains this marker from the sender's delivery hint. Standing rules exclude marked events before grouping or aggregation, so a product's own delivery cannot trigger another notice.
@@ -309,6 +309,7 @@ Every interval in which a stream may have missed data is one `capture.gap` event
 | `overflow` | a local queue or kernel buffer overflowed |
 | `disconnected` | the stream's source or broker connection dropped |
 | `encoder` | an encoder dropped frames or samples |
+| `capture_failed` | a capture program did not start, exited with a failure or wrote nothing for one interval (a screen still, an audio segment); the gap's stored record holds its exit status and error output |
 | `provider` | an expired sync token, a failed or partial page, a history 404 |
 | `sequence` | a gap in the source's own sequence numbers |
 | `stalled` | a continuous source silent past its `silent_after` (decided target) |

@@ -21,7 +21,7 @@ replaces their original bytes.
 
 **Terminal sessions** are captured automatically.
 - Asciicast v2 and v3 keep the full header and one event per recorded input, output, resize, marker and exit record. V2 absolute offsets and v3 relative intervals resolve with exact decimal arithmetic. No command-span framing replaces the recorded records; plain-text rendering and command spans are derivations.
-- Kitty records ANSI bytes of all buffers and windows, geometry, modes, session identity, cwd and title, and OSC 133 command facts. Poll snapshots and continuous terminal output are distinct observations. Repeated full snapshots may share content storage, and equal snapshots taken at different times are separate observations of the buffer. Kitty's complete ANSI snapshot stays readable even when a derived tail is empty; computing a tail never erases the full original.
+- Kitty records ANSI bytes of all buffers and windows, geometry, modes, session identity, cwd and title, and OSC 133 command facts. Poll snapshots and continuous terminal output are distinct observations. Repeated full snapshots may share content storage, and equal snapshots taken at different times are separate observations of the buffer. Kitty's complete ANSI snapshot stays readable even when a derived tail is empty; computing a tail never erases the full original. The kitty integration sends each window's new history rows on a timer. Kitty's history is bounded, so rows that entered and left it between two sends were never read: the next send carries their count, kept on the capture, and the interval before it is a `capture.gap` with reason `overflow` for that window.
 - Tmux, WezTerm and foot logging read each tool's own record shape.
 - A closed window and an interrupted recorder are different facts.
 
@@ -37,7 +37,7 @@ Family F02: window managers, desktop activity trackers, clipboard and notificati
 
 **Activity trackers.** ActivityWatch is read from its own rows: every mutable row, bucket metadata and heartbeat revision; archive, API and built-in exports keep their source identity. It is a stopgap whose data is still captured whole. (ruling 2026-03-17, cc:6c1674bb-e912-438c-9de4-62658fb48cf4:41d66e2e-0047-4e0f-b937-56044c511122). Archive databases are opened read-only and never written. Coding agents animate kitty window titles with a spinner glyph, which defeats ActivityWatch's heartbeat merging; the reader strips the glyph and joins adjacent identical events into one span, and the stored row stays as written. Arbtt is read from its binary log or the tool's lossless dump.
 
-**Clipboard and notification archives** are application records independent of the live streams: Clipse and archive exports, Cliphist and CopyQ through their own store interfaces, and mako, swaync or dunst history. They keep MIME bytes, source IDs, actions and lifecycle fields. Repeated bytes stay distinct records.
+**Clipboard and notification archives** are application records independent of the live streams: Clipse and archive exports, Cliphist and CopyQ through their own store interfaces, and mako, swaync or dunst history. They keep MIME bytes, source IDs, actions and lifecycle fields. Repeated bytes stay distinct records. A notification's image sent as raw pixels (the `image-data` hint and its two older names) stays in the stored record; its reading holds the image's dimensions, format and pixel byte count, and the pixels are read from the record the reading cites.
 
 **Idle, displays and peripherals.** Idle and inhibitor facts describe what the compositor or protocol reported, not attention; an unknown idle state does not imply active. Monitor (DDC/CI) and peripheral queries keep complete replies, units, raw numeric codes, device identifiers, receipt time and errors. Query cadence is declared and visible, and identical samples are legitimate timed observations. Bluetooth and UPower state comes from the bus stream, not from a second capture of its own. Declared compositor key bindings are captured as configuration snapshots.
 
@@ -352,7 +352,7 @@ JSON transcript imports index cues by their original byte ranges in each retaine
 
 Family F17: the operator's journal, moment marks, self-reports, requests made through the interfaces, steering, and source status.
 
-**The raw journal** is authored primary text. Entries keep surrounding source text and time evidence, including corrections and unknown dates. Claims extracted from it are derived assertions; they do not show that the described act occurred.
+**The raw journal** is authored primary text. Entries keep surrounding source text and time evidence, including corrections and unknown dates. An entry is read as soon as its first line is complete. Lines added to the last entry afterwards belong to it: the entry is read again whole, as one reading with its own time, and the shorter reading is removed at source. Claims extracted from it are derived assertions; they do not show that the described act occurred.
 
 **Moment marks** take one keystroke and persist a small material with the press time, optional text or audio and the observed context. Linking a mark to context is a derivation; missing focus or terminal context never blocks the mark. Repeated marks are distinct.
 

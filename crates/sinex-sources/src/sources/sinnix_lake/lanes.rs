@@ -76,6 +76,12 @@ pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError>
                 // clipboard bytes are still available through the citation.
                 fields.remove("text");
             }
+            if lane == "notifications"
+                && let Some(Value::Object(hints)) = payload.get_mut("hints")
+            {
+                // An image sent as raw pixels: the stored record keeps them.
+                crate::sources::notifications::describe_image_hints(hints);
+            }
             vec![LakeEvent::Observation(LakeObservation {
                 observed_at: at,
                 lane: envelope.lane.clone(),

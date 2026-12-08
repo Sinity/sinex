@@ -14,6 +14,14 @@
 //! would come back as a new event at a new location. Records the previous
 //! revision contained and the rewrite dropped are reported by where they were read,
 //! and become removed-at-source readings.
+//!
+//! Some formats let their last record grow (a log entry that takes
+//! continuation lines until the next entry begins). For a framer that says
+//! so, the last record is read as it stands and the cursor rests at its
+//! start, remembering where it was read and its bytes' hash. When the file
+//! grows, that record is looked at again: unchanged, it is passed over;
+//! grown or edited, it is read as a new record and the earlier reading is
+//! removed, the way a rewrite replaces an edited record.
 use super::{Acquired, DriverError, NewMaterial, file_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -69,6 +77,28 @@ pub struct Cursor {
     /// revision's end instead of reading the file again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub history_waits: bool,
+    /// The last record read, when its format lets it grow: `offset` rests at
+    /// its start so the next read sees it whole again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_record: Option<OpenRecord>,
+}
+
+/// A record that can still grow: where it was read and what its bytes were.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenRecord {
+    pub material: MaterialId,
+    pub record_offset: u64,
+    /// BLAKE3 of the record's bytes as read, in hex.
+    pub hash: String,
+}
+
+impl OpenRecord {
+    fn location(&self) -> RecordLocation {
+        RecordLocation {
+            material: self.material,
+            record_offset: self.record_offset,
+        }
+    }
 }
 
 /// How much of the current revision the state keeps: its newest records, at
@@ -168,14 +198,25 @@ impl AppendState {
         }
     }
 
-    /// Whether an equal record was remembered, consuming one copy of it.
-    fn take(&mut self, record: &[u8]) -> bool {
-        match self.records.get_mut(blake3::hash(record).as_bytes()) {
-            Some(locations) if !locations.is_empty() => {
-                locations.pop_front();
-                true
+    /// Where an equal record was remembered, consuming one copy of it.
+    fn take(&mut self, record: &[u8]) -> Option<RecordLocation> {
+        self.records
+            .get_mut(blake3::hash(record).as_bytes())?
+            .pop_front()
+    }
+
+    /// Forget the record read at `location`: its reading was replaced.
+    fn forget(&mut self, location: RecordLocation) {
+        let Some(at) = self.order.iter().position(|(_, l, _)| *l == location) else {
+            return;
+        };
+        let (hash, _, length) = self.order.remove(at).expect("position is in range");
+        self.bytes -= length;
+        if let Some(locations) = self.records.get_mut(&hash) {
+            locations.retain(|l| *l != location);
+            if locations.is_empty() {
+                self.records.remove(&hash);
             }
-            _ => false,
         }
     }
 
@@ -252,6 +293,7 @@ impl AppendFile {
             part_index: 0,
             through: 0,
             history_waits: true,
+            open_record: None,
         })
         .expect("cursor serializes"))
     }
@@ -266,6 +308,19 @@ impl AppendFile {
         cursor: &Value,
         state: &mut AppendState,
         part: u64,
+    ) -> Result<Acquired, DriverError> {
+        self.read(cursor, state, part, false)
+    }
+
+    /// One look at the file. `rewritten_in_place` reads it as a new revision
+    /// although the bytes before the cursor are unchanged: the record the
+    /// cursor rests at is gone.
+    fn read(
+        &self,
+        cursor: &Value,
+        state: &mut AppendState,
+        part: u64,
+        rewritten_in_place: bool,
     ) -> Result<Acquired, DriverError> {
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()
@@ -333,7 +388,11 @@ impl AppendFile {
         }
         let mut file =
             std::fs::File::open(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
-        let kept = if !cursor.is_null() && previous.inode == inode && previous.offset <= size {
+        let kept = if !cursor.is_null()
+            && !rewritten_in_place
+            && previous.inode == inode
+            && previous.offset <= size
+        {
             let prefix = Prefix::read(&mut file, previous.offset)?;
             (Some(prefix.digest()) == previous.window).then_some(prefix)
         } else {
@@ -385,7 +444,7 @@ impl AppendFile {
             available.min(part.max(1))
         };
         let mut data = Vec::new();
-        let (records, consumed) = loop {
+        let (mut records, mut consumed) = loop {
             data.clear();
             // Exactly the bytes asked for: growing by doubling would hold
             // up to twice a part.
@@ -438,6 +497,55 @@ impl AppendFile {
             }
         }
         let read_to_end = start + consumed as u64 == size || want >= available;
+        // The record the cursor rests at, read again from its start.
+        let mut kept = kept;
+        let mut start = start;
+        let mut replaced = None;
+        if let (Some(open), true) = (&previous.open_record, intact) {
+            match records.first() {
+                Some(&(0, end))
+                    if blake3::hash(&data[..end]).to_hex().as_str() == open.hash.as_str() =>
+                {
+                    if records.len() == 1 {
+                        // Nothing but the record already read: the file may
+                        // hold the start of a line that is not complete yet.
+                        return Ok(Acquired {
+                            memory: None,
+                            input: self.input(),
+                            observation: facts,
+                            revision: RevisionChange::Same,
+                            material: None,
+                            cursor_without_material: serde_json::to_value(Cursor {
+                                size,
+                                mtime_ns: mtime,
+                                ctime_ns: ctime,
+                                inode,
+                                looked_ns: looked,
+                                ..previous
+                            })
+                            .expect("cursor serializes"),
+                        });
+                    }
+                    // Unchanged and no longer last: its reading stands, and
+                    // the new material begins after it.
+                    kept.as_mut()
+                        .expect("an appended prefix was checked")
+                        .0
+                        .update(&data[..end]);
+                    data.drain(..end);
+                    records.remove(0);
+                    for record in &mut records {
+                        *record = (record.0 - end, record.1 - end);
+                    }
+                    consumed -= end;
+                    start += end as u64;
+                }
+                // Grown or edited: read as a new record below.
+                Some(&(0, _)) => replaced = Some(open.location()),
+                // The record is no longer there to read.
+                _ => return self.read(cursor, state, part, true),
+            }
+        }
         let restarted = start == 0 && !cursor.is_null();
         let base = Cursor {
             offset: start,
@@ -451,6 +559,7 @@ impl AppendFile {
             part_index: previous.part_index,
             through: previous.through,
             history_waits: previous.history_waits,
+            open_record: None,
             unrecorded_rewrite: if restarted
                 && matches!(
                     revision,
@@ -497,22 +606,49 @@ impl AppendFile {
         // the new revision's records.
         let restarted_records = start == 0 && !cursor.is_null();
         let id = MaterialId::new();
+        // The last record of a file read to its end, when it can still grow:
+        // where its reading is.
+        let mut open = (self.framer.last_record_grows() && read_to_end)
+            .then(|| records.last().copied())
+            .flatten()
+            .map(|(s, e)| {
+                (
+                    s,
+                    OpenRecord {
+                        material: id,
+                        record_offset: s as u64,
+                        hash: blake3::hash(&data[s..e]).to_hex().to_string(),
+                    },
+                )
+            });
         let (records, aligned, removed) = if restarted_records {
             let mut previous = std::mem::take(state);
             let aligning = !previous.is_empty();
             let mut fresh = Vec::new();
             for &(s, e) in &records {
-                if !previous.take(&data[s..e]) {
-                    fresh.push((s, e));
+                match previous.take(&data[s..e]) {
+                    // Read before: an open record keeps that reading.
+                    Some(read_at) => {
+                        if let Some((at, open)) = &mut open
+                            && *at == s
+                        {
+                            open.material = read_at.material;
+                            open.record_offset = read_at.record_offset;
+                        }
+                    }
+                    None => fresh.push((s, e)),
                 }
                 state.insert(&data[s..e], id, s);
             }
             (fresh, aligning, previous.remaining())
         } else {
+            if let Some(replaced) = replaced {
+                state.forget(replaced);
+            }
             for &(s, e) in &records {
                 state.insert(&data[s..e], id, s);
             }
-            (records, false, Vec::new())
+            (records, false, replaced.into_iter().collect())
         };
         let part_index = if base.material.is_some() {
             base.part_index + 1
@@ -532,8 +668,14 @@ impl AppendFile {
         let material_len = bytes.len();
         let history_waits = base.history_waits;
         let cursor_at = move |end: usize| -> Value {
+            // Once everything read is admitted the cursor rests at the start
+            // of a record that can still grow.
+            let (rest, open_record) = match &open {
+                Some((at, open)) if end == material_len => (*at, Some(open.clone())),
+                _ => (end, None),
+            };
             serde_json::to_value(Cursor {
-                offset: start + end as u64,
+                offset: start + rest as u64,
                 // Only a cursor that covers everything this poll read may
                 // skip an unchanged file. One left between two batches of the
                 // same read has records after it, so it records no file size
@@ -547,12 +689,13 @@ impl AppendFile {
                 ctime_ns: ctime,
                 inode,
                 looked_ns: looked,
-                window: Some(prefix.digest_after(&tail_source[..end])),
+                window: Some(prefix.digest_after(&tail_source[..rest])),
                 material: Some(id),
                 part_index,
                 through: end,
                 unrecorded_rewrite: None,
                 history_waits,
+                open_record,
             })
             .expect("cursor serializes")
         };

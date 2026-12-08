@@ -41,12 +41,13 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Paths, command lines and terminal output.
     class: Class::Guarded,
     parser: "session-socket",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &[
         "editor.reported",
         "terminal.reported",
         "scrollback.captured",
         "command.reported",
+        "capture.gap",
     ],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -59,6 +60,7 @@ sinex_model::payload_enum! {
         Terminal(TerminalReport),
         Scrollback(ScrollbackCaptured),
         Command(CommandReported),
+        Gap(sinex_model::event_types::capture::Gap),
     }
 }
 
@@ -315,7 +317,37 @@ impl StatelessParser for SessionSocketParser {
                 pid: take_i64(&mut m, "pid").and_then(|p| u32::try_from(p).ok()),
                 extra: m,
             }),
-            "kitty" if event == "scrollback" => Produced::Scrollback(scrollback(received_at, m)?),
+            "kitty" if event == "scrollback" => {
+                let captured = scrollback(received_at, m)?;
+                // Rows that left kitty's bounded history before the
+                // integration read them: their count stays on the capture,
+                // and the interval before it is a gap in the window's text.
+                let lost = match captured.extra.get("rows_lost") {
+                    None | Some(Value::Null) => 0,
+                    Some(count) => count.as_u64().record("`rows_lost` is not a row count")?,
+                };
+                let gap = (lost > 0).then(|| {
+                    Produced::Gap(sinex_model::event_types::capture::Gap {
+                        stream: format!(
+                            "kitty-scrollback:{}:{}:{}",
+                            captured.host.as_deref().unwrap_or_default(),
+                            captured
+                                .kitty_pid
+                                .map(|pid| pid.to_string())
+                                .unwrap_or_default(),
+                            captured.window_id
+                        ),
+                        start: None,
+                        end: Some(received_at),
+                        reason: "overflow".into(),
+                        sequence: None,
+                    })
+                });
+                return Ok(gap
+                    .into_iter()
+                    .chain([Produced::Scrollback(captured)])
+                    .collect());
+            }
             "kitty" => Produced::Terminal(TerminalReport {
                 received_at,
                 terminal: source,

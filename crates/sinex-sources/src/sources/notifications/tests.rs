@@ -230,3 +230,28 @@ fn reused_id_closes_are_two_events() {
     }
     assert_ne!(events[0].location(), events[1].location());
 }
+
+/// An image sent as raw pixels is described in the reading; other hints, and
+/// an image hint of another shape, stay as sent.
+#[devkit::test]
+fn a_raw_image_hint_is_described_without_its_pixels() {
+    let pixels: Vec<u8> = (0..64 * 64 * 4).map(|i| (i % 251) as u8).collect();
+    let line = serde_json::json!({"type": "method_call", "sender": ":1.9",
+        "interface": "org.freedesktop.Notifications", "member": "Notify",
+        "payload": {"type": "susssasa{sv}i", "data": ["synthetic-app", 0, "", "Backup finished", "all files copied", [],
+            {"urgency": {"type": "y", "data": 1},
+             "image-data": {"type": "(iiibiiay)", "data": [64, 64, 256, true, 8, 4, pixels]},
+             "icon_data": {"type": "s", "data": "not an image structure"}},
+            -1]}})
+    .to_string();
+    let out = parse(&line);
+    let Notification::Shown(shown) = &out[0] else {
+        panic!()
+    };
+    assert_eq!(
+        Value::Object(shown.hints.clone()),
+        serde_json::json!({"urgency": 1, "icon_data": "not an image structure",
+            "image-data": {"width": 64, "height": 64, "rowstride": 256, "has_alpha": true,
+                "bits_per_sample": 8, "channels": 4, "pixel_bytes": 16384}})
+    );
+}

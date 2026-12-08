@@ -284,8 +284,11 @@ fn short_records_are_bounded_by_count_within_one_material() {
         .map(|locations| locations.len())
         .sum();
     assert_eq!(remembered, SMALL.records);
-    assert!(state.take(b"999\n"), "the newest record is remembered");
-    assert!(!state.take(b"0\n"), "the oldest is not");
+    assert!(
+        state.take(b"999\n").is_some(),
+        "the newest record is remembered"
+    );
+    assert!(state.take(b"0\n").is_none(), "the oldest is not");
 }
 
 #[devkit::test]

@@ -210,6 +210,20 @@ where
     let (failed, mut failures) = tokio::sync::mpsc::unbounded_channel();
     let state_positions = positions.to_owned();
     let plan = select()?;
+    // A stream this producer owns and cannot run is said so here: the
+    // daemon learns of it only from the stream's silence.
+    for line in plan.changes(&Default::default()) {
+        eprintln!("{line}");
+    }
+    let mut unavailable = plan.unavailable.clone();
+    let mut select = move || {
+        let plan = select()?;
+        for line in plan.changes(&unavailable) {
+            eprintln!("{line}");
+        }
+        unavailable.clone_from(&plan.unavailable);
+        Ok(plan)
+    };
     let first_failed = failed.clone();
     let first_context = context.clone();
     let mut lives = tokio::task::spawn_blocking(move || {

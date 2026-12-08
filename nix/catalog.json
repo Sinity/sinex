@@ -4288,7 +4288,8 @@
         "editor.reported",
         "terminal.reported",
         "scrollback.captured",
-        "command.reported"
+        "command.reported",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
@@ -4348,7 +4349,8 @@
         }
       ],
       "eventTypes": [
-        "media.segment"
+        "media.segment",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
