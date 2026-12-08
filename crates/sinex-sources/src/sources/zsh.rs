@@ -24,9 +24,9 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "command fusion and shell recall",
     parser: "zsh-extended-history",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["command.imported"],
-    framer: sinex_source_core::Framer::incremental(frame),
+    framer: sinex_source_core::Framer::incremental(frame).dropped_records_expire(),
     ..SourceSpec::DEFAULT
 };
 
@@ -140,7 +140,7 @@ pub fn driver(path: PathBuf, host: String) -> AppendFile {
     AppendFile {
         path,
         host,
-        framer: sinex_source_core::Framer::incremental(frame),
+        framer: SPEC.framer,
     }
 }
 

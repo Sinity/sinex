@@ -323,6 +323,100 @@ async fn a_rewritten_history_file_is_aligned_and_replays_without_duplicates(
     );
 }
 
+/// Each live reading's command and record state, in start order.
+async fn live_states(conn: &mut PgConnection) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT e.payload->>'command', e.record_state FROM (SELECT event_id FROM core.live_locations
+           UNION ALL SELECT event_id FROM core.live_equivalence) l
+         JOIN core.events e ON e.id = l.event_id ORDER BY (e.payload->>'started_at'), e.id",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+/// A restarted zsh reader, its state restored from the stored materials.
+async fn restarted(f: &mut Fixture, path: &Path) -> Box<dyn sinex_source_core::Reader> {
+    let mut reader = sinex_source_core::binding::appended(zsh::driver(path.to_owned(), "h".into()))
+        .into_polled()
+        .unwrap();
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    crate::binding_reader::restore_reader(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        reader.as_mut(),
+        "zsh@h",
+        None,
+        &stop,
+    )
+    .await
+    .unwrap();
+    reader
+}
+
+/// zsh trims its own history. A line a rewrite no longer holds was expired,
+/// not deleted: its reading stays visible and gets no removal, through the
+/// rewrite and through restarts before and after it.
+#[devkit::test]
+async fn an_expired_history_line_keeps_its_reading_through_a_rewrite_and_restarts(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;old\n: 2:0;kept\n: 3:0;kept\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    let first_ids = live_ids(&mut f.ctx.read_conn).await;
+    assert_eq!(first_ids.len(), 3);
+
+    // The shell expires the oldest line and appends a new command.
+    std::fs::write(&path, ": 2:0;kept\n: 3:0;kept\n: 4:0;new\n").unwrap();
+    let mut reader = restarted(&mut f, &path).await;
+    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    assert_eq!(
+        live_states(&mut f.ctx.read_conn).await,
+        [
+            ("old", "present"),
+            ("kept", "present"),
+            ("kept", "present"),
+            ("new", "present")
+        ]
+        .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+    let after_rewrite = live_ids(&mut f.ctx.read_conn).await;
+    assert!(
+        first_ids.iter().all(|id| after_rewrite.contains(id)),
+        "the readings from before the rewrite are the same readings"
+    );
+
+    // A restart after the rewrite, then one more command: read once.
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b": 5:0;later\n")
+        .unwrap();
+    let mut reader = restarted(&mut f, &path).await;
+    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    assert_eq!(
+        live_states(&mut f.ctx.read_conn).await,
+        [
+            ("old", "present"),
+            ("kept", "present"),
+            ("kept", "present"),
+            ("new", "present"),
+            ("later", "present")
+        ]
+        .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+    let removed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE record_state = 'removed'")
+            .fetch_one(&mut f.ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(removed, 0);
+}
+
 #[devkit::test]
 async fn a_later_material_read_failure_rolls_back_the_entire_replay_sequence(
     db: devkit::pg::TestDatabase,

@@ -14,7 +14,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     class: Class::Guarded,
     parser: "text-history",
     event_types: &["command.imported"],
-    framer: sinex_source_core::Framer::incremental(frame),
+    parser_version: 2,
+    framer: sinex_source_core::Framer::incremental(frame).dropped_records_expire(),
     ..SourceSpec::DEFAULT
 };
 
@@ -25,6 +26,9 @@ pub struct TextHistoryParser {
 impl StatelessParser for TextHistoryParser {
     type Record<'a> = &'a [u8];
     type Payload = CommandImported;
+    /// A line of spaces is a command here; only the parser can tell it from
+    /// an empty line.
+    const READS_BLANK_RECORDS: bool = true;
 
     fn parse(
         &self,

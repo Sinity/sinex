@@ -13,7 +13,15 @@
 //! read as new. The file has no record IDs, so without this every record
 //! would come back as a new event at a new location. Records the previous
 //! revision contained and the rewrite dropped are reported by where they were read,
-//! and become removed-at-source readings.
+//! and become removed-at-source readings, unless the format's writer trims
+//! its own file (a shell expiring old history,
+//! `Framer::dropped_records_expire`): then nothing is reported and the
+//! readings stay.
+//!
+//! Where a record ends only when the next begins (the formats whose last
+//! record can grow, below), a read window that ends before the end of the
+//! file can cut a record, which the framer would take for a whole one. The
+//! last record of such a window is left for the next read.
 //!
 //! Some formats let their last record grow (a log entry that takes
 //! continuation lines until the next entry begins). For a framer that says
@@ -259,13 +267,19 @@ impl AppendFile {
                 .take(PART)
                 .read_to_end(&mut pending)
                 .map_err(DriverError::from)?;
-            if read == 0 {
-                break;
-            }
-            let (_, consumed) = self.framer.frame(&pending);
+            let (records, consumed) = self.framer.frame(&pending);
+            // Until the end of the file is reached the last record may be
+            // cut: it is decided with the bytes that follow.
+            let consumed = match records.last() {
+                Some(&(last, _)) if read > 0 && self.framer.last_record_grows() => last,
+                _ => consumed,
+            };
             prefix.0.update(&pending[..consumed]);
             offset += consumed as u64;
             pending.drain(..consumed);
+            if read == 0 {
+                break;
+            }
         }
         let after = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
         if after.inode != facts.inode
@@ -455,8 +469,19 @@ impl AppendFile {
                 .take(want)
                 .read_to_end(&mut data)
                 .map_err(DriverError::from)?;
-            let framed = self.framer.frame(&data);
-            if framed.1 > 0 || want >= available {
+            let mut framed = self.framer.frame(&data);
+            if want >= available {
+                break framed;
+            }
+            // The window ends before the file does: where a record ends only
+            // when the next begins, its last record may be one that the rest
+            // of the file continues.
+            if self.framer.last_record_grows()
+                && let Some((last, _)) = framed.0.pop()
+            {
+                framed.1 = last;
+            }
+            if framed.1 > 0 {
                 break framed;
             }
             want = (want * 2).min(available);
@@ -640,7 +665,15 @@ impl AppendFile {
                 }
                 state.insert(&data[s..e], id, s);
             }
-            (fresh, aligning, previous.remaining())
+            // A record the writer expired keeps its reading; the record
+            // the cursor rested at was read again grown, and its earlier
+            // reading goes either way.
+            let dropped = if self.framer.rewrites_expire() {
+                replaced.into_iter().collect()
+            } else {
+                previous.remaining()
+            };
+            (fresh, aligning, dropped)
         } else {
             if let Some(replaced) = replaced {
                 state.forget(replaced);

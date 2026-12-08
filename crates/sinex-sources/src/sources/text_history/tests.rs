@@ -170,3 +170,70 @@ fn binding_reader_retries_held_bytes_before_reading_an_append() {
     assert_eq!(body(&next), b"pwd\n");
     assert_ne!(next.id, first.id);
 }
+
+/// Through the binding's own reader: an empty line is no command, lines of
+/// spaces are commands with their exact text, and a second read of the
+/// stored bytes gives the same commands.
+#[devkit::test]
+fn lines_of_spaces_are_commands_and_empty_lines_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history");
+    std::fs::write(&path, "\n   \n  \r\necho hi\n").unwrap();
+    let binding = (FORMAT.plan.unwrap())(&path, &binding::Settings::new("example-host"))
+        .unwrap()
+        .remove(0);
+    let mut reader = (FORMAT.reader.unwrap())(&binding)
+        .unwrap()
+        .into_polled()
+        .unwrap();
+    let material = reader
+        .poll(&serde_json::Value::Null)
+        .unwrap()
+        .material
+        .unwrap();
+    let read = || -> Vec<(u64, String, Option<String>)> {
+        sinex_source_core::drain(
+            &Stateless(TextHistoryParser {
+                host: "example-host".into(),
+            }),
+            DrainInput {
+                source: SPEC.name,
+                class: Class::Guarded,
+                material: material.id,
+                bytes: body(&material).into(),
+                records: &material.records,
+                carry: serde_json::Value::Null,
+                reading_order: &|offset| ReadingOrder(offset as i64),
+                limits: Limits::default(),
+                manifest: &material.manifest,
+            },
+        )
+        .unwrap()
+        .iter()
+        .flat_map(|chunk| &chunk.outcomes)
+        .flat_map(|outcome| match outcome {
+            RecordOutcome::Events { location, events } => events
+                .iter()
+                .map(|event| {
+                    (
+                        location.unwrap().record_offset,
+                        event.payload["command"].as_str().unwrap().to_owned(),
+                        event.payload["started_at"].as_str().map(str::to_owned),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            RecordOutcome::Failure { reason, .. } => panic!("{reason}"),
+        })
+        .collect()
+    };
+    let first = read();
+    assert_eq!(
+        first,
+        [
+            (1, "   ".to_owned(), None),
+            (5, "  ".to_owned(), None),
+            (9, "echo hi".to_owned(), None)
+        ]
+    );
+    assert_eq!(read(), first);
+}

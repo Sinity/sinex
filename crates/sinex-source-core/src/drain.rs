@@ -346,7 +346,7 @@ impl<'a, P: Parser> Drainer<'a, P> {
         }));
         // A failed decode can stop before EOF. Finish the bounded read for blank classification and IO faults.
         std::io::copy(&mut reader, &mut std::io::sink())?;
-        if reader.get_ref().blank && reader.get_ref().bytes > 0 {
+        if !P::READS_BLANK_RECORDS && reader.get_ref().blank && reader.get_ref().bytes > 0 {
             return Ok(None);
         }
         let raw_hash = *reader.get_ref().hash.finalize().as_bytes();
@@ -543,7 +543,8 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                 };
                 // Only spaces and newlines: no record is there, so nothing is
                 // read and nothing fails.
-                if !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
+                if !P::READS_BLANK_RECORDS
+                    && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
                     && is_blank(&raw)
                 {
                     current.end = end;

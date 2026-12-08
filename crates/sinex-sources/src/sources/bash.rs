@@ -24,8 +24,12 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "command fusion and shell recall",
     parser: "bash-history",
+    parser_version: 2,
     event_types: &["command.imported"],
-    framer: sinex_source_core::Framer::incremental(frame),
+    // A command of several lines can be caught half written: the last
+    // record is read as it stands and again when the file grows.
+    framer: sinex_source_core::Framer::incremental_with_growing_tail(frame)
+        .dropped_records_expire(),
     ..SourceSpec::DEFAULT
 };
 
