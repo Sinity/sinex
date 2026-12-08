@@ -1,15 +1,23 @@
 -- Readings of one scope admitted, archived or restored after a position.
--- Both branches read only rows after the position through their commit-order
--- indexes, so the cost follows the number of changes since then.
-WITH changed AS (
-  SELECT e.id, e.commit_seq AS seq FROM core.events e
-  WHERE e.commit_seq > $1 AND e.event_type = $2
-  UNION ALL
-  SELECT c.event_id, c.commit_seq FROM audit.archive_changes c
+-- Both branches start from rows after the position through their
+-- commit-order indexes; an archive change finds its reading by ID, one
+-- lookup per change. The cost follows the number of changes since the
+-- position, never the size of the kind.
+WITH archived AS MATERIALIZED (
+  SELECT c.event_id AS id, c.commit_seq AS seq FROM audit.archive_changes c
   WHERE c.commit_seq > $1
 )
-SELECT e.id AS "id!" FROM changed c JOIN core.events e ON e.id = c.id
-WHERE e.event_type = $2 AND ($6::text[] IS NULL OR e.class = ANY($6))
-  AND CASE WHEN $5 THEN (e.payload #> $3::text[]) ?| $4::text[]
-           ELSE e.payload #>> $3::text[] = ANY($4::text[]) END
-GROUP BY e.id ORDER BY min(c.seq)
+SELECT q.id AS "id!" FROM (
+  SELECT e.id, e.commit_seq AS seq, e.class, e.payload FROM core.events e
+  WHERE e.commit_seq > $1 AND e.event_type = $2
+  UNION ALL
+  SELECT a.id, a.seq, e.class, e.payload FROM archived a
+  CROSS JOIN LATERAL (
+    SELECT e.class, e.payload FROM core.events e
+    WHERE e.id = a.id AND e.event_type = $2 OFFSET 0
+  ) e
+) q
+WHERE ($6::text[] IS NULL OR q.class = ANY($6))
+  AND CASE WHEN $5 THEN (q.payload #> $3::text[]) ?| $4::text[]
+           ELSE q.payload #>> $3::text[] = ANY($4::text[]) END
+GROUP BY q.id ORDER BY min(q.seq)
