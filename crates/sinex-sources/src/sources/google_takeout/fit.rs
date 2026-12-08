@@ -9,7 +9,6 @@ use crate::sources::fields;
 use serde_json::{Map, Value};
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
-use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
 use sinex_source_core::{
@@ -23,7 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "steps, activity, heart and location samples Fit recorded",
     parser: "google-fit",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::JsonArray("/Data Points")),
     ..SourceSpec::DEFAULT
@@ -46,17 +45,24 @@ impl StatelessParser for FitParser {
             .unwrap_or_default()
             .trim_end_matches(".json")
             .to_owned();
-        let nanos = |name: &str| -> Result<Option<Timestamp>, RecordError> {
-            point
-                .i64(name)
-                .map(|n| {
-                    Timestamp::from_unix_ns(i128::from(n))
-                        .record_with(|| format!("{name} out of range"))
-                })
-                .transpose()
+        // A bound the point does not carry stays unknown. One it carries
+        // must be whole nanoseconds, as a number or as the decimal text
+        // Google's JSON uses for 64-bit integers; anything else fails the
+        // point at its own bytes instead of reading as zero.
+        let bound = |name: &str| -> Result<Option<(i64, Timestamp)>, RecordError> {
+            let nanos = match point.get(name) {
+                None | Some(Value::Null) => return Ok(None),
+                Some(Value::Number(n)) => n.as_i64(),
+                Some(Value::String(text)) => text.parse().ok(),
+                Some(_) => None,
+            }
+            .record_with(|| format!("{name} is not whole nanoseconds: {}", point[name]))?;
+            let at = Timestamp::from_unix_ns(i128::from(nanos))
+                .record_with(|| format!("{name} out of range"))?;
+            Ok(Some((nanos, at)))
         };
-        let start_ns = point.i64("startTimeNanos");
-        let end_ns = point.i64("endTimeNanos");
+        let start = bound("startTimeNanos")?;
+        let end = bound("endTimeNanos")?;
         let category = fields::text(point, "dataTypeName")?;
         let mut values = Map::new();
         for (k, v) in point {
@@ -73,11 +79,11 @@ impl StatelessParser for FitParser {
                 category,
                 format!(
                     "{file}:{}:{}",
-                    start_ns.unwrap_or_default(),
-                    end_ns.unwrap_or_default()
+                    start.map_or(0, |(nanos, _)| nanos),
+                    end.map_or(0, |(nanos, _)| nanos)
                 ),
-                nanos("startTimeNanos")?,
-                nanos("endTimeNanos")?,
+                start.map(|(_, at)| at),
+                end.map(|(_, at)| at),
                 None,
                 values,
                 vec![],

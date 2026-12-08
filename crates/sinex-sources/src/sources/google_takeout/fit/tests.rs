@@ -55,3 +55,75 @@ fn direct_fit_values_keep_large_integers_and_extensions() {
         json!(["/values/fitValue/0/extra", "/values/new_column"])
     );
 }
+
+/// Each point's outcome by its byte offset in `file`: the reading's native
+/// ID, or the failure's reason.
+fn outcomes(file: &[u8]) -> Vec<(usize, Result<String, String>)> {
+    use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
+    let manifest =
+        sinex_model::Manifest::from_json(json!({"path":"Takeout/Fit/All Data/synthetic.json"}));
+    let (records, covered) = frame(file);
+    assert_eq!(covered, file.len());
+    let chunks = sinex_source_core::drain(
+        &source().parser,
+        sinex_source_core::DrainInput {
+            manifest: &manifest,
+            source: SPEC.name,
+            class: sinex_model::Class::Open,
+            material: MaterialId(uuid::Uuid::nil()),
+            bytes: file.into(),
+            records: &records,
+            carry: serde_json::Value::Null,
+            reading_order: &|offset| ReadingOrder(offset as i64),
+            limits: sinex_source_core::Limits::default(),
+        },
+    )
+    .unwrap();
+    chunks
+        .iter()
+        .flat_map(|chunk| &chunk.outcomes)
+        .map(|outcome| match outcome {
+            RecordOutcome::Events { location, events } => (
+                location.unwrap().record_offset as usize,
+                Ok(events[0].payload["native_id"].as_str().unwrap().to_owned()),
+            ),
+            RecordOutcome::Failure { location, reason } => {
+                (location.record_offset as usize, Err(reason.clone()))
+            }
+        })
+        .collect()
+}
+
+#[devkit::test]
+fn an_unreadable_bound_fails_its_own_point_and_the_next_point_is_read() {
+    let file = br#"{"Data Source":"synthetic","Data Points":[
+{"dataTypeName":"synthetic.steps","startTimeNanos":"yesterday","endTimeNanos":1627859940000000000,"fitValue":[{"value":{"intVal":1}}]},
+{"dataTypeName":"synthetic.steps","startTimeNanos":1627859880000000000,"endTimeNanos":{"nanos":5},"fitValue":[{"value":{"intVal":2}}]},
+{"dataTypeName":"synthetic.steps","startTimeNanos":1627859880000000000,"endTimeNanos":"1627859940000000000","fitValue":[{"value":{"intVal":3}}]}
+]}"#;
+    let text = std::str::from_utf8(file).unwrap();
+    let starts: Vec<usize> = text
+        .match_indices("{\"dataTypeName\"")
+        .map(|(at, _)| at)
+        .collect();
+    let read = outcomes(file);
+    assert_eq!(
+        read,
+        vec![
+            (
+                starts[0],
+                Err("startTimeNanos is not whole nanoseconds: \"yesterday\"".to_owned())
+            ),
+            (
+                starts[1],
+                Err("endTimeNanos is not whole nanoseconds: {\"nanos\":5}".to_owned())
+            ),
+            (
+                starts[2],
+                Ok("synthetic:1627859880000000000:1627859940000000000".to_owned())
+            ),
+        ]
+    );
+    // The stored bytes read the same way again: same locations and outcomes.
+    assert_eq!(outcomes(file), read);
+}

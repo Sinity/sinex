@@ -155,3 +155,58 @@ fn an_unknown_zone_is_a_record_failure() {
         .unwrap_err();
     assert!(error.to_string().contains("unknown TZID"), "{error}");
 }
+
+fn ends(start: &str, rest: &str) -> (Timestamp, Timestamp) {
+    let e = read(&format!(
+        "BEGIN:VEVENT\nUID:d\nDTSTART;TZID=Europe/Warsaw:{start}\n{rest}\nEND:VEVENT\n"
+    ));
+    (e.start.unwrap(), e.end.unwrap())
+}
+
+/// RFC 5545, 3.3.6: a duration's days and weeks are calendar days in the
+/// start's zone; its hours are elapsed time. Warsaw moved its clocks forward
+/// on 2025-03-30 and back on 2025-10-26.
+#[devkit::test]
+fn day_durations_keep_the_clock_time_and_hour_durations_the_elapsed_time() {
+    let hour = 3_600_000_000_000_i128;
+    let at = |text: &str| crate::sources::fields::rfc3339(text).unwrap();
+    // Noon the day before the clocks go forward: the next noon is 23 hours on.
+    let (start, end) = ends("20250329T120000", "DURATION:P1D");
+    assert_eq!(start, at("2025-03-29T11:00:00Z"));
+    assert_eq!(end, at("2025-03-30T10:00:00Z"));
+    assert_eq!(
+        end,
+        ends(
+            "20250329T120000",
+            "DTEND;TZID=Europe/Warsaw:20250330T120000"
+        )
+        .1
+    );
+    // Noon the day before the clocks go back: the next noon is 25 hours on.
+    let (start, end) = ends("20251025T120000", "DURATION:P1D");
+    assert_eq!(start, at("2025-10-25T10:00:00Z"));
+    assert_eq!(end, at("2025-10-26T11:00:00Z"));
+    assert_eq!(
+        end,
+        ends(
+            "20251025T120000",
+            "DTEND;TZID=Europe/Warsaw:20251026T120000"
+        )
+        .1
+    );
+    // Twenty-four hours stay twenty-four hours, ending at 13:00 local.
+    let (start, end) = ends("20250329T120000", "DURATION:PT24H");
+    assert_eq!(end.unix_ns() - start.unix_ns(), 24 * hour);
+    assert_eq!(
+        end,
+        ends(
+            "20250329T120000",
+            "DTEND;TZID=Europe/Warsaw:20250330T130000"
+        )
+        .1
+    );
+    // A week is seven calendar days; the time part is added after them.
+    let (start, end) = ends("20250324T120000", "DURATION:P1WT1H");
+    assert_eq!(end.unix_ns() - start.unix_ns(), (7 * 24 - 1 + 1) * hour);
+    assert_eq!(end, at("2025-03-31T11:00:00Z"));
+}

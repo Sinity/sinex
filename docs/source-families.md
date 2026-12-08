@@ -81,7 +81,7 @@ Family F04: Google Takeout and other account archives, and the acquisition of ex
 **Readers.** Chrome history, My Activity service cells, YouTube watches, searches, subscriptions and playlists, Keep notes and lists, Tasks hierarchies, purchases, installs and library records, Calendar, contacts, Photos sidecars and assets, Drive files, Google Chat, Assistant notes and lists, and Fit points.
 - My Activity keeps service, URLs, titles, products, locations and supplied details; the verb and title are not an invented identity. Export-day CET/CEST labels resolve to instants, and duplicate multiplicity survives.
 - Keep prefers a supplied stable ID. Creation time alone is not unique, so without an ID the export and source identity with explicit correspondence identify the note, and colliding notes stay distinct.
-- Tasks keep lists, parent links, status and schedules.
+- Tasks keep lists, parent links, status and schedules. The export document is kept whole; each task is a record at its own bytes, read with the ID and title of the list it sits in, so a malformed task fails alone and its siblings are read. A list whose opening gives no ID is unreadable, and each of its tasks fails saying so.
 - Purchases unwrap every documented variant and keep the exact currency and amount text.
 - Contacts are records.
 - Spotify's own short and account history stays in scope with its coarse time precision recorded; relating it to extended plays never deletes the source readings.
@@ -128,7 +128,7 @@ After a history 404, capture admits the gap, saves a new profile baseline, lists
 
 Provider references: [raw message retrieval and scopes](https://developers.google.com/workspace/gmail/api/reference/rest/v1/users.messages/get), [offline OAuth consent and refresh](https://developers.google.com/identity/protocols/oauth2/web-server).
 
-**Calendars.** ICS and CalDAV keep VEVENT, VTODO, VJOURNAL, recurrence rules, exceptions, UIDs and RECURRENCE-ID, VTIMEZONE, all-day dates, floating times, invitations, cancellations and unknown properties. Definitions are stored; occurrences are expanded over a bounded range at query time, so an infinite recurrence is valid. Sync tokens, ETags and explicit tombstones drive changes.
+**Calendars.** ICS and CalDAV keep VEVENT, VTODO, VJOURNAL, recurrence rules, exceptions, UIDs and RECURRENCE-ID, VTIMEZONE, all-day dates, floating times, invitations, cancellations and unknown properties. Definitions are stored; occurrences are expanded over a bounded range at query time, so an infinite recurrence is valid. A `DURATION`'s weeks and days are calendar days in the start's zone and its hours, minutes and seconds are elapsed time after them (RFC 5545, 3.3.6), so a one-day event ends at the same clock time across a clock change. Sync tokens, ETags and explicit tombstones drive changes.
 
 **Contacts.** vCard, CardDAV and phone contacts keep groups, structured fields, photos, provider IDs, repeated properties and unknown extensions. Calendar and contact imports and live sync are one family with format-specific readers.
 
@@ -162,7 +162,7 @@ Family F07.
 - Every binned point, sample and stage is independently queryable and cites its original row or bin range. Vendor classifications are vendor statements, not diagnoses and not Sinex certainty.
 - Samsung in-app and GDPR records are separate observations.
 - Sleep as Android's per-session header and event columns are read whole; the start ID and local time resolve offsets, and the raw Tz is kept when inconsistent. Long sleep is not capped.
-- Fit is one event per point; no day or run replaces the points.
+- Fit is one event per point; no day or run replaces the points. A point's start or end bound that is present but is not whole nanoseconds fails that point at its bytes; it never reads as zero.
 - Xiaomi cloud acquisition keeps the original server responses. A failed vendor request is an acquisition failure and a gap, not an empty health record.
 - Gadgetbridge's database is a row source; its exported GPX and XML members are files in their original formats.
 

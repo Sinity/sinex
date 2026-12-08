@@ -30,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "planned events beside what happened",
     parser: "icalendar",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["calendar.event"],
     framer: Framer::export(frame, Framing::Delimited(EVENT)),
     ..SourceSpec::DEFAULT
@@ -175,6 +175,17 @@ impl CalendarParser {
     /// One date or date-time value of `prop`, read with its `VALUE` and
     /// `TZID` parameters.
     fn value(&self, prop: &Prop, raw: &str) -> Result<Moment, RecordError> {
+        let (civil, zone, label, date_only) = self.local(prop, raw)?;
+        let at = instant(civil, &zone).record_with(|| format!("{}: {raw:?}", prop.name))?;
+        Ok((at, label, date_only))
+    }
+
+    /// The civil time, zone, zone label and whole-day flag of one value.
+    fn local(
+        &self,
+        prop: &Prop,
+        raw: &str,
+    ) -> Result<(jiff::civil::DateTime, jiff::tz::TimeZone, String, bool), RecordError> {
         let date_only =
             prop.param("VALUE") == Some("DATE") || (raw.len() == 8 && !raw.contains('T'));
         let (civil, zone, label) = if date_only {
@@ -202,13 +213,23 @@ impl CalendarParser {
                 (dt, self.zone.clone(), "floating".to_owned())
             }
         };
-        let zoned = zone
-            .to_ambiguous_zoned(civil)
-            .compatible()
-            .record_with(|| format!("{}: {raw:?}", prop.name))?;
-        let at = Timestamp::from_unix_ns(zoned.timestamp().as_nanosecond())
-            .record_with(|| format!("{}: {raw:?} out of range", prop.name))?;
-        Ok((at, label, date_only))
+        Ok((civil, zone, label, date_only))
+    }
+
+    /// `DTSTART` plus an RFC 5545 duration (`PT1H30M`, `P1D`, `P2W`). Weeks
+    /// and days are calendar days in the start's zone, so a one-day event
+    /// ends at the same clock time the next day across a clock change; hours,
+    /// minutes and seconds are elapsed time after that (RFC 5545, 3.3.6).
+    fn after(&self, start: &Prop, raw: &str) -> Result<Timestamp, RecordError> {
+        let bad = || format!("invalid DURATION {raw:?}");
+        let (civil, zone, _, _) = self.local(start, start.value.trim())?;
+        let (days, seconds) = duration(raw)?;
+        let day = civil
+            .checked_add(jiff::Span::new().try_days(days).record_with(bad)?)
+            .record_with(bad)?;
+        let elapsed = i128::from(seconds) * 1_000_000_000;
+        Timestamp::from_unix_ns(instant(day, &zone).record_with(bad)?.unix_ns() + elapsed)
+            .record_with(bad)
     }
 
     /// Every start a list property (`EXDATE`, `RDATE`) names: each property
@@ -292,9 +313,9 @@ impl StatelessParser for CalendarParser {
         };
         let uid = text("UID").record("VEVENT without a UID")?;
         let start = get("DTSTART").map(|p| self.moment(p)).transpose()?;
-        let end = match (get("DTEND"), get("DURATION"), &start) {
+        let end = match (get("DTEND"), get("DURATION"), get("DTSTART")) {
             (Some(p), _, _) => Some(self.moment(p)?.0),
-            (None, Some(d), Some((s, _, _))) => Some(add_duration(*s, &d.value)?),
+            (None, Some(d), Some(s)) => Some(self.after(s, d.value.trim())?),
             _ => None,
         };
         let status = text("STATUS");
@@ -348,15 +369,26 @@ impl StatelessParser for CalendarParser {
     }
 }
 
-/// `start` plus an RFC 5545 duration (`PT1H30M`, `P1D`, `P2W`).
-fn add_duration(start: Timestamp, raw: &str) -> Result<Timestamp, RecordError> {
+/// The instant a civil time names in `zone`.
+fn instant(civil: jiff::civil::DateTime, zone: &jiff::tz::TimeZone) -> Result<Timestamp, String> {
+    let zoned = zone
+        .to_ambiguous_zoned(civil)
+        .compatible()
+        .map_err(|e| e.to_string())?;
+    Timestamp::from_unix_ns(zoned.timestamp().as_nanosecond())
+        .map_err(|e| format!("out of range: {e}"))
+}
+
+/// An RFC 5545 duration as signed whole days (weeks included) and signed
+/// seconds of the time part.
+fn duration(raw: &str) -> Result<(i64, i64), RecordError> {
     let bad = || format!("invalid DURATION {raw:?}");
-    let (negative, body) = match raw.strip_prefix('-') {
-        Some(b) => (true, b),
-        None => (false, raw.strip_prefix('+').unwrap_or(raw)),
+    let (sign, body) = match raw.strip_prefix('-') {
+        Some(b) => (-1, b),
+        None => (1, raw.strip_prefix('+').unwrap_or(raw)),
     };
     let body = body.strip_prefix('P').record_with(bad)?;
-    let mut secs: i64 = 0;
+    let (mut days, mut seconds): (i64, i64) = (0, 0);
     let mut number = String::new();
     for c in body.chars() {
         match c {
@@ -365,19 +397,25 @@ fn add_duration(start: Timestamp, raw: &str) -> Result<Timestamp, RecordError> {
             unit => {
                 let n: i64 = number.parse().record_with(bad)?;
                 number.clear();
-                secs += n * match unit {
-                    'W' => 604_800,
-                    'D' => 86_400,
-                    'H' => 3_600,
-                    'M' => 60,
-                    'S' => 1,
+                let (part, scale) = match unit {
+                    'W' => (&mut days, 7),
+                    'D' => (&mut days, 1),
+                    'H' => (&mut seconds, 3_600),
+                    'M' => (&mut seconds, 60),
+                    'S' => (&mut seconds, 1),
                     _ => return Err(RecordError::new(bad())),
                 };
+                *part = n
+                    .checked_mul(scale)
+                    .and_then(|n| part.checked_add(n))
+                    .record_with(bad)?;
             }
         }
     }
-    let delta = i128::from(if negative { -secs } else { secs }) * 1_000_000_000;
-    Timestamp::from_unix_ns(start.unix_ns() + delta).record_with(bad)
+    if !number.is_empty() {
+        return Err(RecordError::new(bad()));
+    }
+    Ok((sign * days, sign * seconds))
 }
 
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
