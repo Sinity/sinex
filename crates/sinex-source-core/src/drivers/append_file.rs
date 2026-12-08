@@ -18,6 +18,13 @@
 //! `Framer::dropped_records_expire`): then nothing is reported and the
 //! readings stay.
 //!
+//! A record a rewrite keeps has its reading where it was first read, in an
+//! earlier revision's material, and that is where the reader goes on
+//! remembering it: a later rewrite that drops it removes the reading there.
+//! The rewrite's own material says so for a restart, in its manifest's `kept`
+//! ([`Kept`]): the runs of its bytes whose records were read before, each with
+//! the material and offset of the first one's reading.
+//!
 //! Where a record ends only when the next begins (the formats whose last
 //! record can grow, below), a read window that ends before the end of the
 //! file can cut a record, which the framer would take for a whole one. The
@@ -185,10 +192,18 @@ impl AppendState {
         material: MaterialId,
         record_offset: usize,
     ) {
-        let location = RecordLocation {
-            material,
-            record_offset: record_offset as u64,
-        };
+        self.insert_at(
+            hash,
+            length,
+            RecordLocation {
+                material,
+                record_offset: record_offset as u64,
+            },
+        );
+    }
+
+    /// Remember a record by where its reading is.
+    fn insert_at(&mut self, hash: [u8; 32], length: usize, location: RecordLocation) {
         self.records.entry(hash).or_default().push_back(location);
         self.order.push_back((hash, location, length));
         self.bytes = self.bytes.saturating_add(length);
@@ -646,13 +661,15 @@ impl AppendFile {
                     },
                 )
             });
+        let mut kept_runs = Vec::new();
         let (records, aligned, removed) = if restarted_records {
             let mut previous = std::mem::take(state);
             let aligning = !previous.is_empty();
             let mut fresh = Vec::new();
             for &(s, e) in &records {
-                match previous.take(&data[s..e]) {
-                    // Read before: an open record keeps that reading.
+                let read_at = match previous.take(&data[s..e]) {
+                    // Read before: the record keeps that reading, and so
+                    // does an open record.
                     Some(read_at) => {
                         if let Some((at, open)) = &mut open
                             && *at == s
@@ -660,10 +677,18 @@ impl AppendFile {
                             open.material = read_at.material;
                             open.record_offset = read_at.record_offset;
                         }
+                        Kept::note(&mut kept_runs, s, e, read_at);
+                        read_at
                     }
-                    None => fresh.push((s, e)),
-                }
-                state.insert(&data[s..e], id, s);
+                    None => {
+                        fresh.push((s, e));
+                        RecordLocation {
+                            material: id,
+                            record_offset: s as u64,
+                        }
+                    }
+                };
+                state.insert_at(*blake3::hash(&data[s..e]).as_bytes(), e - s, read_at);
             }
             // A record the writer expired keeps its reading; the record
             // the cursor rested at was read again grown, and its earlier
@@ -737,6 +762,9 @@ impl AppendFile {
         );
         if aligned {
             manifest.records = Some(records.clone());
+            if !kept_runs.is_empty() {
+                manifest.details.insert("kept".into(), json!(kept_runs));
+            }
         }
         Ok(Acquired {
             memory: None,
@@ -763,6 +791,50 @@ impl AppendFile {
             }),
             cursor_without_material: Value::Null,
         })
+    }
+}
+
+/// A run of a rewrite's bytes whose records were read before: the record
+/// that starts `n` bytes into the run has its reading `n` bytes after
+/// `record_offset` in `material`. Stored in the rewrite's manifest as
+/// `[start, end, material, record_offset]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Kept(usize, usize, MaterialId, u64);
+
+impl Kept {
+    /// Add the record at `start..end`, read before at `read_at`, to the runs.
+    fn note(runs: &mut Vec<Kept>, start: usize, end: usize, read_at: RecordLocation) {
+        if let Some(Kept(first, through, material, first_at)) = runs.last_mut()
+            && *through == start
+            && *material == read_at.material
+            && first_at.checked_add((start - *first) as u64) == Some(read_at.record_offset)
+        {
+            *through = end;
+            return;
+        }
+        runs.push(Kept(start, end, read_at.material, read_at.record_offset));
+    }
+
+    /// The runs a stored rewrite's manifest names; none for a material that
+    /// is no rewrite, or one stored before rewrites named them.
+    pub fn of(manifest: &sinex_model::Manifest) -> Result<Vec<Kept>, DriverError> {
+        match manifest.detail("kept") {
+            Value::Null => Ok(Vec::new()),
+            runs => serde_json::from_value(runs.clone()).map_err(|_| {
+                DriverError::InvalidMaterial("a rewrite names invalid kept records".into())
+            }),
+        }
+    }
+
+    /// Where the reading of the record that starts at `start` is, when a run
+    /// holds it.
+    pub fn reading(runs: &[Kept], start: usize) -> Option<RecordLocation> {
+        runs.iter()
+            .find(|Kept(first, through, ..)| (*first..*through).contains(&start))
+            .map(|Kept(first, _, material, at)| RecordLocation {
+                material: *material,
+                record_offset: at + (start - first) as u64,
+            })
     }
 }
 

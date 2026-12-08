@@ -139,6 +139,51 @@ fn a_rewrite_reads_only_records_the_previous_revision_did_not_hold() {
 }
 
 #[devkit::test]
+fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
+    let path = temp("h");
+    std::fs::write(&path, b"a\nb\nc\n").unwrap();
+    let d = AppendFile {
+        path: path.clone(),
+        host: "h".into(),
+        framer: crate::Framer::incremental(lines),
+    };
+    let mut state = AppendState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap().material.unwrap();
+    let cursor = (first.cursor_at)(crate::test_support::body(&first).len()).unwrap();
+    let at = |material: MaterialId, record_offset: u64| RecordLocation {
+        material,
+        record_offset,
+    };
+
+    // The middle record changes: its reading goes, the others stay where
+    // they are, and the rewrite's manifest says where that is.
+    std::fs::write(&path, b"a\nBB\nc\n").unwrap();
+    let second = d.poll(&cursor, &mut state).unwrap().material.unwrap();
+    assert_eq!(second.removed, vec![at(first.id, 2)]);
+    assert_eq!(second.records, vec![(2, 5)]);
+    assert_eq!(
+        second.manifest.detail("kept"),
+        &json!([[0, 2, first.id, 0], [5, 7, first.id, 4]])
+    );
+    let kept = Kept::of(&second.manifest).unwrap();
+    assert_eq!(Kept::reading(&kept, 5), Some(at(first.id, 4)));
+    assert_eq!(Kept::reading(&kept, 2), None, "read in the rewrite itself");
+    let cursor = (second.cursor_at)(crate::test_support::body(&second).len()).unwrap();
+
+    // A later rewrite drops a record the first one kept, and the one it
+    // read: each is removed where its reading is.
+    std::fs::write(&path, b"c\n").unwrap();
+    let third = d.poll(&cursor, &mut state).unwrap().material.unwrap();
+    assert_eq!(third.removed, vec![at(first.id, 0), at(second.id, 2)]);
+    assert!(third.records.is_empty());
+    assert_eq!(
+        third.manifest.detail("kept"),
+        &json!([[0, 2, first.id, 4]]),
+        "a kept record still names its first reading, two rewrites on"
+    );
+}
+
+#[devkit::test]
 fn rewritten_prefix_is_read_again_as_a_new_revision() {
     let path = temp("h");
     std::fs::write(&path, b"a\nb\n").unwrap();
