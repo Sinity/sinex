@@ -1843,5 +1843,6 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
     );
 }
 
+mod compressed;
 mod source;
 mod status_readings;

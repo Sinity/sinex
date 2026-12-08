@@ -22,8 +22,9 @@ pub(super) async fn tombstone_events(
     if events.is_empty() {
         return Ok(Vec::new());
     }
-    let first = events.iter().min();
-    let last = events.iter().max();
+    let mut ordered = events.to_vec();
+    ordered.sort_unstable();
+    let (first, last) = (ordered.first(), ordered.last());
     sqlx::query!(
         r#"INSERT INTO core.event_tombstones (event_id, source, event_type, ts_orig, ts_quality, operation_id,
              commit_seq, original_commit_seq, class, reason, material_id, record_offset, output_index, key_hash)
@@ -83,15 +84,21 @@ pub(super) async fn tombstone_events(
     )
     .fetch_one(&mut *conn)
     .await?;
-    let deleted = sqlx::query!(
-        "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
-        events,
-        first,
-        last,
-    )
-    .execute(&mut *conn)
-    .await?
-    .rows_affected();
+    // On a compressed chunk TimescaleDB decompresses every batch that holds
+    // a row between a delete's bounds; the array narrows nothing. Bounds
+    // around consecutive IDs enclose only the events being deleted.
+    let mut deleted = 0;
+    for group in consecutive(&ordered) {
+        deleted += sqlx::query!(
+            "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
+            group,
+            group.first(),
+            group.last(),
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    }
     sqlx::query!("SELECT set_config('sinex.tombstone_operation', '', true)")
         .fetch_one(&mut *conn)
         .await?;
@@ -124,6 +131,21 @@ pub(super) async fn tombstone_events(
         }
     }
     Ok(remove)
+}
+
+/// TimescaleDB refuses a statement that decompresses more than 100,000 rows
+/// (`timescaledb.max_tuples_decompressed_per_dml_transaction`, which counts
+/// per statement). A batch holds at most 1,000 rows and an event is in one
+/// batch, so a delete of this many events stays within it.
+const EVENTS_PER_DELETE: usize = 100;
+
+/// Sorted `ids` split into groups with no other ID between a group's first
+/// and last, each of at most `EVENTS_PER_DELETE`. IDs are UUIDv7 with a
+/// counter above 32 random bits, so two IDs whose upper 96 bits are equal or
+/// one apart were made one after the other; any other pair starts a new group.
+pub(super) fn consecutive(ids: &[Uuid]) -> impl Iterator<Item = &[Uuid]> {
+    ids.chunk_by(|a, b| (b.as_u128() >> 32) - (a.as_u128() >> 32) <= 1)
+        .flat_map(|group| group.chunks(EVENTS_PER_DELETE))
 }
 
 pub(super) async fn mark_removing(conn: &mut PgConnection, blob: &str) -> Result<()> {
