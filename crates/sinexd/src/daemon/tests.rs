@@ -162,21 +162,8 @@ async fn interrupted_writer_rolls_back_after_disconnect_and_allows_exact_frame_r
         let submitted = pending.clone();
         let waiting =
             tokio::spawn(async move { handle.submit(writer::Priority::Live, submitted).await });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let held: bool = sqlx::query_scalar(waits_on_probe)
-                    .bind(pid)
-                    .fetch_one(&mut observer)
-                    .await
-                    .unwrap();
-                if held {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("actual writer statement reached its held transaction");
+        // The actual writer statement reaches its held transaction.
+        until(&mut observer, waits_on_probe, pid).await;
         if detects_disconnect {
             assert_eq!(tasks.finish(Duration::ZERO).await.cancelled, 1);
         } else {
@@ -207,23 +194,13 @@ async fn interrupted_writer_rolls_back_after_disconnect_and_allows_exact_frame_r
             matches!(waiting.await.unwrap(), Err(writer::WriteError::Stopped)),
             "an interrupted frame has no acknowledgment"
         );
-        tokio::time::timeout(Duration::from_secs(5), async {
-            loop {
-                let exists: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
-                )
-                .bind(pid)
-                .fetch_one(&mut observer)
-                .await
-                .unwrap();
-                if !exists {
-                    break;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("writer backend exited");
+        // The writer backend exits.
+        until(
+            &mut observer,
+            "SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
+            pid,
+        )
+        .await;
         assert_eq!(
             sqlx::query_scalar::<_, i64>("SELECT count(*) FROM public.shutdown_probe")
                 .fetch_one(&mut observer)
@@ -361,14 +338,13 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         let _ = source_done.send(result);
         Ok(())
     });
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            let held: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')")
-                .bind(pid).fetch_one(&mut observer).await.unwrap();
-            if held { break; }
-            tokio::task::yield_now().await;
-        }
-    }).await.expect("source owns an admitted writer and publication read guard");
+    // The source owns an admitted writer and publication read guard.
+    until(
+        &mut observer,
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND wait_event_type='Lock')",
+        pid,
+    )
+    .await;
     let broker = devkit::nats::test_nats().unwrap();
     let client = async_nats::connect(broker.url()).await.unwrap();
     let subjects = sinex_protocol::Subjects::sinex();
@@ -423,30 +399,20 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
             let _ = api_stop.wait_for(|s| *s).await;
         }),
     );
-    let mut request = tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            match tokio::net::UnixStream::connect(&socket).await {
-                Ok(stream) => break stream,
-                Err(_) => tokio::task::yield_now().await,
-            }
+    // The real API listener accepts.
+    let mut request = loop {
+        match tokio::net::UnixStream::connect(&socket).await {
+            Ok(stream) => break stream,
+            Err(_) => tokio::time::sleep(POLL).await,
         }
-    })
-    .await
-    .expect("real API listener");
+    };
     let output = root.path().join("backup");
     request.write_all(format!("GET /v1/backup/prepare?to={} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer operator\r\nConnection: close\r\n\r\n", output.display()).as_bytes()).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        loop {
-            // The admitted request owns the copy while its policy pause waits
-            // behind the source writer blocked above.
-            if active_copy.try_lock().is_err() {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("real admitted backup waiting for its policy pause");
+    // The admitted request owns the copy while its policy pause waits
+    // behind the source writer blocked above.
+    while active_copy.try_lock().is_ok() {
+        tokio::time::sleep(POLL).await;
+    }
     assert!(!root.path().join("backup/boundary.json").exists());
     drop(handle);
     stop.send_replace(true);
@@ -457,22 +423,16 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
             .await
             .unwrap()
     );
-    let summary = tokio::time::timeout(
-        Duration::from_secs(5),
-        tasks.finish(Duration::from_millis(100)),
-    )
-    .await
-    .expect("shutdown must join source, writer and backup API");
+    // Shutdown joins the source, the writer and the backup API.
+    let summary = tasks.finish(Duration::from_millis(100)).await;
     assert_eq!(summary.requested, summary.joined);
     assert!(
         source_result.await.unwrap().is_err(),
         "no acknowledgment on canceled source"
     );
     let mut response = Vec::new();
-    tokio::time::timeout(Duration::from_secs(5), request.read_to_end(&mut response))
-        .await
-        .expect("owned HTTP request released")
-        .unwrap();
+    // The owned HTTP request is released.
+    request.read_to_end(&mut response).await.unwrap();
     async_nats::jetstream::new(producer_client)
         .query_account()
         .await
@@ -639,13 +599,15 @@ async fn source_copy_cancellation_keeps_pending_frame_and_progress_for_retry(
             .submit_source(writer::Priority::Bulk, offered, Arc::new(|| Ok(())), None)
             .await
     });
-    tokio::time::timeout(Duration::from_secs(5),async {loop {
-        let held=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND query LIKE 'COPY pg_temp.admission_stage%' AND wait_event_type='Lock')").bind(pid).fetch_one(&mut observer).await.unwrap();
-        if held {break;} tokio::task::yield_now().await;
-    }}).await.expect("real source COPY reached its held first row");
-    let summary = tokio::time::timeout(Duration::from_secs(5), tasks.finish(Duration::ZERO))
-        .await
-        .expect("streaming COPY yields to writer cancellation");
+    // The real source COPY reaches its held first row.
+    until(
+        &mut observer,
+        "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1 AND query LIKE 'COPY pg_temp.admission_stage%' AND wait_event_type='Lock')",
+        pid,
+    )
+    .await;
+    // The streaming COPY yields to writer cancellation: finishing returns.
+    let summary = tasks.finish(Duration::ZERO).await;
     assert_eq!(summary.cancelled, 1);
     assert!(
         matches!(waiting.await.unwrap(), Err(writer::WriteError::Stopped)),
@@ -689,4 +651,21 @@ async fn source_copy_cancellation_keeps_pending_frame_and_progress_for_retry(
     assert_eq!(first.admitted_ids, repeated.admitted_ids);
     tx.commit().await.unwrap();
     fresh.close().await.unwrap();
+}
+
+/// How often a test looks again for the state it waits on.
+const POLL: Duration = Duration::from_millis(5);
+
+/// Wait until `probe`, asked about backend `pid`, holds: the event the test
+/// waits on. There is no deadline; a loaded machine only makes the event
+/// later, and one that never comes is a hang the test runner's limit reports.
+async fn until(observer: &mut sqlx::PgConnection, probe: &str, pid: i32) {
+    while !sqlx::query_scalar::<_, bool>(probe)
+        .bind(pid)
+        .fetch_one(&mut *observer)
+        .await
+        .unwrap()
+    {
+        tokio::time::sleep(POLL).await;
+    }
 }

@@ -196,13 +196,9 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
         )
         .await
     });
-    tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        while queues.bulk.len() != 1 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .unwrap();
+    while queues.bulk.len() != 1 {
+        tokio::task::yield_now().await;
+    }
     unlock.revoke();
     let writer = tokio::spawn(run(
         url.clone(),

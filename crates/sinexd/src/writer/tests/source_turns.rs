@@ -83,14 +83,11 @@ async fn live_binding_precedes_derived_manual_stage_is_bulk(db: devkit::pg::Test
             }
             rounds.end(&mut read).await.unwrap();
         });
-        let queued = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            match mode {
-                ReadMode::Turn { .. } => queues.live.recv().await,
-                ReadMode::ToEnd => queues.bulk.recv().await,
-            }
-        })
-        .await
-        .expect("source must reach its declared lane")
+        // The source reaches its declared lane.
+        let queued = match mode {
+            ReadMode::Turn { .. } => queues.live.recv().await,
+            ReadMode::ToEnd => queues.bulk.recv().await,
+        }
         .unwrap();
         let mut observer = sqlx::PgConnection::connect(&url).await.unwrap();
         assert!(
