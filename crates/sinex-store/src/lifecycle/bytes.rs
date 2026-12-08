@@ -119,16 +119,12 @@ pub(super) async fn tombstone_events(
     Ok(remove)
 }
 
-/// Delete the event rows `ordered` names, given in ID order. On a compressed
-/// chunk TimescaleDB decompresses every batch that holds a row between a
-/// delete's bounds; the array narrows nothing. So each statement stays within
-/// one chunk, and on a compressed chunk its bounds enclose consecutive IDs
-/// only. A chunk that is not compressed takes one statement, as its bounds
-/// decompress nothing.
+/// Delete the event rows `ordered` names, given in ID order, one statement
+/// for each of `delete_groups`.
 async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64> {
-    // A chunk holds the IDs made in [its start, its end), here in
-    // milliseconds, the precision of an ID's time.
-    let chunks = sqlx::query!(
+    // A chunk holds the IDs made before its end and not before its start,
+    // here in milliseconds, the precision of an ID's time.
+    let chunks: Vec<(i64, bool)> = sqlx::query!(
         r#"SELECT (extract(epoch FROM range_end) * 1000)::bigint AS "end!", is_compressed AS "compressed!"
            FROM timescaledb_information.chunks
            WHERE hypertable_schema = 'core' AND hypertable_name = 'events'
@@ -138,24 +134,12 @@ async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64>
         ordered.last(),
     )
     .fetch_all(&mut *conn)
-    .await?;
-    let chunk_of = |id: &Uuid| {
-        let made = (id.as_u128() >> 80) as i64;
-        chunks.partition_point(|chunk| chunk.end <= made)
-    };
-    let mut groups = Vec::new();
-    for held in ordered.chunk_by(|a, b| chunk_of(a) == chunk_of(b)) {
-        if chunks
-            .get(chunk_of(&held[0]))
-            .is_none_or(|chunk| chunk.compressed)
-        {
-            groups.extend(consecutive(held));
-        } else {
-            groups.push(held);
-        }
-    }
+    .await?
+    .into_iter()
+    .map(|chunk| (chunk.end, chunk.compressed))
+    .collect();
     let mut deleted = 0;
-    for group in groups {
+    for group in delete_groups(ordered, &chunks) {
         deleted += sqlx::query!(
             "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
             group,
@@ -175,13 +159,40 @@ async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64>
 /// batch, so a delete of this many events stays within it.
 const EVENTS_PER_DELETE: usize = 100;
 
-/// Sorted `ids` split into groups with no other ID between a group's first
-/// and last, each of at most `EVENTS_PER_DELETE`. IDs are UUIDv7 with a
-/// counter above 32 random bits, so two IDs whose upper 96 bits are equal or
-/// one apart were made one after the other; any other pair starts a new group.
-pub(super) fn consecutive(ids: &[Uuid]) -> impl Iterator<Item = &[Uuid]> {
-    ids.chunk_by(|a, b| (b.as_u128() >> 32) - (a.as_u128() >> 32) <= 1)
-        .flat_map(|group| group.chunks(EVENTS_PER_DELETE))
+/// Sorted `ids` split into the groups one delete statement each covers,
+/// bounded by its group's first and last ID. `chunks` are the events table's
+/// chunks that can hold them, in order, as (end in milliseconds of ID time,
+/// whether compressed).
+///
+/// On a compressed chunk TimescaleDB decompresses every batch that holds a
+/// row between a delete's bounds; the array of IDs narrows nothing. So a
+/// group stays within one chunk, and on a compressed chunk it has no other
+/// ID between its first and last and at most `EVENTS_PER_DELETE` members. IDs
+/// are UUIDv7 with a counter above 32 random bits, so two whose upper 96
+/// bits are equal or one apart were made one after the other; any other pair
+/// starts a new group. A chunk that is not compressed takes one group, as
+/// bounds decompress nothing there.
+pub(super) fn delete_groups<'a>(ids: &'a [Uuid], chunks: &[(i64, bool)]) -> Vec<&'a [Uuid]> {
+    let chunk_of = |id: &Uuid| {
+        let made = (id.as_u128() >> 80) as i64;
+        chunks.partition_point(|(end, _)| *end <= made)
+    };
+    let mut groups = Vec::new();
+    for in_chunk in ids.chunk_by(|a, b| chunk_of(a) == chunk_of(b)) {
+        if chunks
+            .get(chunk_of(&in_chunk[0]))
+            .is_none_or(|(_, compressed)| *compressed)
+        {
+            groups.extend(
+                in_chunk
+                    .chunk_by(|a, b| (b.as_u128() >> 32) - (a.as_u128() >> 32) <= 1)
+                    .flat_map(|consecutive| consecutive.chunks(EVENTS_PER_DELETE)),
+            );
+        } else {
+            groups.push(in_chunk);
+        }
+    }
+    groups
 }
 
 pub(super) async fn mark_removing(conn: &mut PgConnection, blob: &str) -> Result<()> {

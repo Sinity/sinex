@@ -115,6 +115,18 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
     );
     // A batch for each source of each day, and one for the outputs.
     assert_eq!(compressed(&mut conn).await, (13, 51));
+    // A chunk holds one day of IDs by their creation time.
+    let ends: Vec<i64> = sqlx::query_scalar(
+        "SELECT (extract(epoch FROM range_end) * 1000)::bigint FROM timescaledb_information.chunks
+         WHERE hypertable_schema = 'core' AND hypertable_name = 'events' ORDER BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        ends,
+        [1u64, 2, 3].map(|day| (FIRST_DAY_MS + day * DAY_MS) as i64)
+    );
 
     // A fourth day, read after the policy ran, so its chunk is not
     // compressed.
@@ -155,7 +167,7 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
 }
 
 #[test]
-fn deletes_cover_consecutive_ids_only() {
+fn a_delete_covers_one_chunk_and_on_a_compressed_one_consecutive_ids() {
     let id = |ms: u64, counter: u64, random: u32| {
         Uuid::from_u128(
             u128::from(ms) << 80
@@ -165,20 +177,50 @@ fn deletes_cover_consecutive_ids_only() {
                 | u128::from(random),
         )
     };
-    // Made one after the other; then one made later in the same
-    // millisecond, and one in the next.
+    // Chunks ending at 100 ms (compressed), 200 ms (not) and 300 ms
+    // (compressed).
+    let chunks = [(100, true), (200, false), (300, true)];
     let ids = [
+        // Made one after the other; then one made later in the same
+        // millisecond, and one in the next.
         id(5, 10, 7),
         id(5, 10, 9),
         id(5, 11, 3),
         id(5, 12, 8),
         id(5, 14, 0),
         id(6, 0, 0),
+        // The second chunk starts at the first one's end.
+        id(100, 0, 0),
+        id(150, 9, 0),
+        id(199, 0, 0),
+        // The third chunk: two made one after the other.
+        id(200, 0, 1),
+        id(200, 1, 1),
+        // Past every chunk listed.
+        id(300, 0, 0),
+        id(300, 5, 0),
     ];
-    let groups: Vec<&[Uuid]> = bytes::consecutive(&ids).collect();
-    assert_eq!(groups, [&ids[..4], &ids[4..5], &ids[5..]]);
-    // A long stretch is split so no statement covers more than a hundred.
+    assert_eq!(
+        bytes::delete_groups(&ids, &chunks),
+        [
+            &ids[..4],
+            &ids[4..5],
+            &ids[5..6],
+            &ids[6..9],
+            &ids[9..11],
+            &ids[11..12],
+            &ids[12..]
+        ]
+    );
+    // A long stretch on a compressed chunk is split so no statement covers
+    // more than a hundred events; on a chunk that is not, it is one.
     let long: Vec<Uuid> = (0..250).map(|n| id(5, n, 1)).collect();
-    let sizes: Vec<usize> = bytes::consecutive(&long).map(<[Uuid]>::len).collect();
-    assert_eq!(sizes, [100, 100, 50]);
+    let sizes = |chunks: &[(i64, bool)]| -> Vec<usize> {
+        bytes::delete_groups(&long, chunks)
+            .into_iter()
+            .map(<[Uuid]>::len)
+            .collect()
+    };
+    assert_eq!(sizes(&[(100, true)]), [100, 100, 50]);
+    assert_eq!(sizes(&[(100, false)]), [250]);
 }
