@@ -63,21 +63,47 @@ pub(super) fn initialize(positions: &Path, binding: &Binding) -> Result<Counter,
 }
 
 fn snapshot(positions: &Path, bindings: &[(Binding, Counter)]) -> Result<(), String> {
-    let spools: Vec<_> = bindings.iter().map(|(binding, counter)| {
-        let counter = counter.lock().unwrap();
-        serde_json::json!({
-            "binding": binding.name,
-            "spool": binding.input.to_string_lossy(),
-            "error": counter.error,
-            "state": counter.error.as_ref().map(|reason| format!("error: {reason}")).unwrap_or_else(|| "capturing".into()),
-            "capture_failures": counter.capture_failures,
-            "last_capture_failure": counter.last_capture_failure,
-            "unpublished": {"bytes": counter.bytes, "frames": counter.frames},
+    // Streams that cannot run, planned or not: a stream whose program or
+    // socket is missing has no capture and no spool counter, and reads as
+    // quiet everywhere else.
+    let unable = sinex_source_core::drivers::live_stream::unable();
+    let unable_to_run: Vec<_> = unable
+        .iter()
+        .map(|(spool, unable)| {
+            serde_json::json!({
+                "spool": spool.to_string_lossy(),
+                "since": unable.since,
+                "reason": unable.reason,
+            })
         })
-    }).collect();
+        .collect();
+    let spools: Vec<_> = bindings
+        .iter()
+        .map(|(binding, counter)| {
+            let counter = counter.lock().unwrap();
+            let unable = unable
+                .iter()
+                .find(|(spool, _)| *spool == binding.input)
+                .map(|(_, unable)| unable);
+            serde_json::json!({
+                "binding": binding.name,
+                "spool": binding.input.to_string_lossy(),
+                "error": counter.error,
+                "state": match (&counter.error, unable) {
+                    (Some(reason), _) => format!("error: {reason}"),
+                    (None, Some(unable)) => format!("unable to run: {}", unable.reason),
+                    (None, None) => "capturing".into(),
+                },
+                "capture_failures": counter.capture_failures,
+                "last_capture_failure": counter.last_capture_failure,
+                "unpublished": {"bytes": counter.bytes, "frames": counter.frames},
+            })
+        })
+        .collect();
     let report = serde_json::json!({
         "observed_at": sinex_model::Timestamp::now(),
         "spools": spools,
+        "unable_to_run": unable_to_run,
     });
     let root = positions
         .parent()

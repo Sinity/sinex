@@ -734,10 +734,11 @@ fn a_capture_stream_whose_program_is_missing_is_named_once_with_its_reason() {
         .insert("PATH".into(), bin.display().to_string());
     let plan = captures(&context, CapturedBy::System).unwrap();
     assert_eq!(
-        plan.unavailable
-            .get("machine.journald (journald)")
-            .map(String::as_str),
-        Some("capture requires journalctl")
+        plan.unavailable.get("machine.journald (journald)"),
+        Some(&UnavailableStream {
+            spool: context.spool.join("journald"),
+            reason: "capture requires journalctl".into()
+        })
     );
     assert!(
         plan.bindings

@@ -1409,3 +1409,57 @@ fn a_failed_spool_directory_names_the_binding_and_path() {
     assert!(error.contains(spool.to_str().unwrap()), "{error}");
     assert_eq!(std::fs::read(spool).unwrap(), b"synthetic blocker");
 }
+
+/// A stream the plan cannot run is marked unable to run from the first plan
+/// that says so; the mark follows it into a plan that starts its capture
+/// and is dropped when the stream is no longer planned at all.
+#[devkit::test]
+fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
+    use crate::discovery::UnavailableStream;
+    use sinex_source_core::drivers::live_stream;
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("hyprland");
+    let unavailable = |reason: &str| CapturePlan {
+        unavailable: [(
+            "desktop.hyprland (hyprland)".to_owned(),
+            UnavailableStream {
+                spool: spool.clone(),
+                reason: reason.to_owned(),
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let mut previous = Default::default();
+    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
+    let marked = live_stream::unable();
+    assert_eq!(marked.len(), 1);
+    assert_eq!(marked[0].0, spool);
+    assert_eq!(marked[0].1.reason, "capture requires hyprland");
+    let since = marked[0].1.since;
+    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
+    assert_eq!(
+        live_stream::unable()[0].1.since,
+        since,
+        "the first time stays"
+    );
+
+    // The stream is planned: the mark waits for its capture's first record.
+    let planned = CapturePlan {
+        bindings: vec![super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap()],
+        ..Default::default()
+    };
+    note_unavailable(&planned, &mut previous);
+    let marked = live_stream::unable();
+    assert_eq!(marked[0].1.since, since);
+    assert_eq!(
+        marked[0].1.reason,
+        "capture requires hyprland; its capture has started and delivered no record yet"
+    );
+    assert!(previous.is_empty());
+
+    // Unavailable again, then gone from the plan (excluded): nothing to report.
+    note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
+    note_unavailable(&CapturePlan::default(), &mut previous);
+    assert_eq!(live_stream::unable(), []);
+}

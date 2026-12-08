@@ -1852,6 +1852,7 @@
         }
       ],
       "eventTypes": [
+        "capture.gap",
         "window.focused",
         "window.opened",
         "window.closed",
