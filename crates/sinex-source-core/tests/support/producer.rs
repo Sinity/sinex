@@ -152,6 +152,7 @@ pub(crate) async fn refusing(
                 ),
                 Ingress::Chunk { .. }
                 | Ingress::Signals { .. }
+                | Ingress::Write { .. }
                 | Ingress::LargeFrame { .. }
                 | Ingress::RegisterKinds { .. }
                 | Ingress::ReplaySequence { .. } => (None, vec![]),

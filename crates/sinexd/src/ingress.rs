@@ -242,6 +242,19 @@ impl Ingest {
                     .events(producer, source.as_ref(), events, failures, false)
                     .await
                     .map(|records| (None, records)),
+                Ok(Ingress::Write {
+                    source,
+                    planned_read,
+                    events,
+                    failures,
+                    ..
+                }) => match self.readable_scopes(producer, planned_read) {
+                    Ok(()) => self
+                        .events(producer, source.as_ref(), events, failures, false)
+                        .await
+                        .map(|records| (None, records)),
+                    Err(check) => Err(check),
+                },
                 Ok(chunk @ Ingress::Chunk { .. }) => self
                     .receive_chunk(producer, chunk)
                     .await
@@ -302,8 +315,41 @@ impl Ingest {
         if let BatchKind::Ingress(frame) = &mut batch.kind {
             frame.content_hash = Some(content_hash.clone());
         }
-        match self.writer.submit(Priority::Live, batch).await {
+        let precondition = match decoded.as_ref() {
+            Ok(Ingress::Write { planned_read, .. }) if matches!(&batch.kind, BatchKind::Ingress(frame) if frame.refusal.is_none()) => {
+                Some(crate::writer::unchanged_since(
+                    planned_read.clone(),
+                    Some(self.readable_classes(producer)),
+                ))
+            }
+            _ => None,
+        };
+        let submitted = match precondition {
+            Some(precondition) => {
+                self.writer
+                    .submit_checked(
+                        Priority::Live,
+                        batch,
+                        std::sync::Arc::new(|| Ok(())),
+                        Some(precondition),
+                    )
+                    .await
+            }
+            None => self.writer.submit(Priority::Live, batch).await,
+        };
+        match submitted {
             Ok(_) => {}
+            // A planned write whose read changed: recorded as a conflict, so a
+            // retry of this frame gets the same answer and commits nothing.
+            Err(WriteError::Stale(reason)) if precondition_frame(decoded.as_ref().ok()) => {
+                let mut refused = self
+                    .refusal(run, producer, &name, details, Check::Stale(reason))
+                    .await?;
+                if let BatchKind::Ingress(frame) = &mut refused.kind {
+                    frame.content_hash = Some(content_hash.clone());
+                }
+                self.writer.submit(Priority::Live, refused).await?;
+            }
             Err(
                 error @ (WriteError::Unavailable(_)
                 | WriteError::StorageRefused(_)
@@ -386,6 +432,7 @@ impl Ingest {
             Check::Bytes(reason) => (FrameRefusal::Bytes, reason),
             Check::Malformed(reason) => (FrameRefusal::Malformed, reason),
             Check::Configuration(reason) => (FrameRefusal::Configuration, reason),
+            Check::Stale(reason) => (FrameRefusal::Conflict, reason),
             Check::Unavailable(reason) => {
                 return Err(Error::new(command_surface::FailureKind::NotRunning, reason));
             }
@@ -396,9 +443,14 @@ impl Ingest {
             details.event_types = frame_event_types(frame);
         }
         if kind == FrameRefusal::Content
-            && let Some(Ingress::Events {
-                events, failures, ..
-            }) = frame
+            && let Some(
+                Ingress::Events {
+                    events, failures, ..
+                }
+                | Ingress::Write {
+                    events, failures, ..
+                },
+            ) = frame
         {
             let mut locations: Vec<_> = events
                 .iter()
@@ -442,6 +494,43 @@ impl Ingest {
             }
         }
         Ok(batch)
+    }
+
+    /// A planned read may only name kinds the producer can read.
+    fn readable_scopes(
+        &self,
+        producer: &str,
+        read: &sinex_model::planned_read::PlannedRead,
+    ) -> Result<(), Check> {
+        let grant = self.grants.get(producer);
+        for scope in &read.scopes {
+            if !grant.is_some_and(|grant| grant.kind(&scope.kind)) {
+                return Err(Check::Configuration(format!(
+                    "the planned read names {}, which the producer cannot read",
+                    scope.kind
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// The classes of readings the producer can read, as stored.
+    fn readable_classes(&self, producer: &str) -> Vec<String> {
+        self.grants
+            .get(producer)
+            .map(|grant| {
+                grant
+                    .classes
+                    .iter()
+                    .map(|class| {
+                        serde_json::to_value(class)
+                            .ok()
+                            .and_then(|value| value.as_str().map(str::to_owned))
+                            .unwrap_or_default()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn configuration(&mut self, producer: &str) -> Result<Option<String>> {
@@ -825,8 +914,13 @@ impl Ingest {
     }
 }
 
+/// Whether a frame's admission carries a planned read.
+fn precondition_frame(frame: Option<&Ingress>) -> bool {
+    matches!(frame, Some(Ingress::Write { .. }))
+}
+
 fn assigned_orders(frame: Option<&Ingress>, records: &[RecordOutcome]) -> Vec<EventId> {
-    let Some(Ingress::Events { events, .. }) = frame else {
+    let Some(Ingress::Events { events, .. } | Ingress::Write { events, .. }) = frame else {
         return Vec::new();
     };
     let stored = records.iter().flat_map(|record| match record {
@@ -854,7 +948,7 @@ fn sealed(privacy: &sinex_store::privacy::RuleSet) -> bool {
 fn built_in_source(frame: Option<&Ingress>) -> Option<&sinex_model::SourceRef> {
     match frame? {
         Ingress::Material { material, .. } => Some(&material.source),
-        Ingress::Events { source, .. } => source.as_ref(),
+        Ingress::Events { source, .. } | Ingress::Write { source, .. } => source.as_ref(),
         Ingress::ReplaySequence { sequence, .. } => Some(&sequence.source),
         _ => None,
     }
@@ -875,7 +969,7 @@ fn frame_event_types(frame: Option<&Ingress>) -> Vec<String> {
                 vec![<sinex_model::event_types::signal::ReportReceived as sinex_model::EventPayload>::EVENT_TYPE.into()]
             }
         }
-        Some(Ingress::Events { events, .. }) => events
+        Some(Ingress::Events { events, .. } | Ingress::Write { events, .. }) => events
             .iter()
             // PostgreSQL JSONB cannot represent NUL; diagnostic names use a visible escape.
             .map(|event| event.kind.name.replace('\0', "\\0"))
@@ -898,6 +992,9 @@ pub(crate) enum Check {
     Malformed(String),
     #[error("{0}")]
     Configuration(String),
+    /// What a planned write read changed under it; recorded as a conflict.
+    #[error("{0}")]
+    Stale(String),
     /// Sinex could not check it now; it is delivered again.
     #[error("{0}")]
     Unavailable(String),
@@ -943,6 +1040,7 @@ impl Check {
             | Self::Bytes(reason)
             | Self::Malformed(reason)
             | Self::Configuration(reason) => WriteError::Refused(reason),
+            Self::Stale(reason) => WriteError::Stale(reason),
             Self::Unavailable(error) => WriteError::Unavailable(error),
         }
     }

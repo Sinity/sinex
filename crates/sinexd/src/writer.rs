@@ -296,14 +296,20 @@ struct Job {
 pub(crate) struct SignalTurn(tokio::sync::OwnedMutexGuard<()>);
 
 /// The precondition of a write planned on `read`: nothing in its scopes
-/// changed after its position. A stale plan is a conflict the caller
-/// resolves by reading again.
-pub(crate) fn unchanged_since(read: sinex_model::planned_read::PlannedRead) -> Precondition {
-    let read = Arc::new(read);
+/// changed after its position, counting only readings of `classes` when
+/// given (what the writing caller can read). A stale plan is a conflict the
+/// caller resolves by reading again.
+pub(crate) fn unchanged_since(
+    read: sinex_model::planned_read::PlannedRead,
+    classes: Option<Vec<String>>,
+) -> Precondition {
+    let read = Arc::new((read, classes));
     Arc::new(move |conn, _batch| {
         let read = read.clone();
         Box::pin(async move {
-            let changed = sinex_store::payloads::changed_since_read(conn, &read).await?;
+            let (read, classes) = &*read;
+            let changed =
+                sinex_store::payloads::changed_since_read(conn, read, classes.as_deref()).await?;
             if changed.is_empty() {
                 return Ok(());
             }

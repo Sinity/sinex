@@ -148,7 +148,7 @@ impl Library<'_> {
                     &binding,
                     self.host,
                     acquired,
-                    crate::writer::unchanged_since(planned_read),
+                    crate::writer::unchanged_since(planned_read, None),
                 ))
                 .await?
             }

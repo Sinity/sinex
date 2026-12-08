@@ -978,6 +978,7 @@ fn retry(frame: &mut Ingress) {
         | Ingress::ReplaySequence { frame, .. }
         | Ingress::Material { frame, .. }
         | Ingress::Events { frame, .. }
+        | Ingress::Write { frame, .. }
         | Ingress::Signals { frame, .. }
         | Ingress::LargeFrame { frame, .. }
         | Ingress::Chunk { frame, .. } => *frame = name,

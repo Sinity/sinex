@@ -156,10 +156,12 @@ pub async fn history(
 }
 
 /// The readings in `read`'s scopes admitted, archived or restored after its
-/// position, in commit order: what changed under a plan made from that read.
+/// position: what changed under a plan made from that read. With `classes`,
+/// only readings of those classes count.
 pub async fn changed_since_read(
     conn: &mut PgConnection,
     read: &sinex_model::planned_read::PlannedRead,
+    classes: Option<&[String]>,
 ) -> Result<Vec<sinex_model::EventId>> {
     let mut changed = Vec::new();
     for scope in &read.scopes {
@@ -173,7 +175,7 @@ pub async fn changed_since_read(
                  WHERE c.commit_seq > $1
                )
                SELECT e.id AS "id!" FROM changed c JOIN core.events e ON e.id = c.id
-               WHERE e.event_type = $2
+               WHERE e.event_type = $2 AND ($6::text[] IS NULL OR e.class = ANY($6))
                  AND CASE WHEN $5 THEN (e.payload #> $3::text[]) ?| $4::text[]
                           ELSE e.payload #>> $3::text[] = ANY($4::text[]) END
                GROUP BY e.id ORDER BY min(c.seq)"#,
@@ -181,7 +183,8 @@ pub async fn changed_since_read(
             scope.kind,
             &scope.field,
             &scope.values,
-            contains
+            contains,
+            classes as Option<&[String]>
         )
         .fetch_all(&mut *conn)
         .await?;

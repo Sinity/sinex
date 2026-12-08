@@ -439,6 +439,7 @@ impl Ingest {
                     Check::Configuration(reason) => {
                         (sinex_model::FrameRefusal::Configuration, reason)
                     }
+                    Check::Stale(reason) => (sinex_model::FrameRefusal::Conflict, reason),
                 };
                 self.writer
                     .submit(

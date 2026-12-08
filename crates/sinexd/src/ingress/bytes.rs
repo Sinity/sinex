@@ -84,6 +84,7 @@ impl Ingest {
         match inner {
             Ingress::Material { .. }
             | Ingress::Events { .. }
+            | Ingress::Write { .. }
             | Ingress::Signals { .. }
             | Ingress::RegisterKinds { .. }
             | Ingress::ReplaySequence { .. } => {

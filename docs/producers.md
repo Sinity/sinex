@@ -165,11 +165,18 @@ It then behaves as follows:
 
 ### Application writes
 
-The current ingress registers kinds and materials, admits frames of readings
-with parent citations, and records frame receipts. Frame retry by itself cannot
-replace a complete keyed result or prove that a read used to plan a write is
-still current. Core derivations use a separate, in-daemon batch for that
-purpose. Its availability in the daemon does not make it a public capability.
+The ingress registers kinds and materials, admits frames of readings with
+parent citations, and records frame receipts. A **Write** frame carries the
+[planned read](vocabulary.md#admission-and-storage) its events were computed
+from: a commit position and the scopes of readings the producer read, each a
+kind it may read selected by the text or array at a payload path. Admission
+refuses the frame as a conflict, committing nothing, when a reading of a class
+the producer can read was admitted, archived or restored in a scope after the
+position; the refusal is the frame's recorded answer, so a retry of the same
+frame gets it again and the producer reads again under a new frame name.
+Replacing a complete keyed result is not yet public: core derivations use a
+separate, in-daemon batch for that, and its availability in the daemon does
+not make it a public capability.
 
 The target public contract uses the existing admission and operation owners.
 An application reads a fixed context and submits its input references and

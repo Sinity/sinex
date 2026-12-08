@@ -290,3 +290,97 @@ async fn historical_material_family_is_unknown_until_explicitly_mapped(
         .contains("family that wrote the material")
     );
 }
+
+/// A write planned from a read commits only while nothing it read changed:
+/// a stale write is refused as a conflict, commits nothing, and a retry of
+/// the same frame gets the same answer; a write planned from the current
+/// state commits; a planned read may name only kinds the producer reads.
+#[devkit::test]
+async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg::TestDatabase) {
+    use sinex_model::planned_read::{PlannedRead, Test};
+    let mut writer = grant("example", false);
+    writer.kind_prefixes = vec!["example".into()];
+    let capabilities = std::collections::BTreeMap::from([
+        ("host-a".into(), writer),
+        ("other".into(), grant("other", false)),
+    ]);
+    let h = Harness::start_with_grants(db, capabilities).await;
+    let raw = declaration("example.raw", true);
+    let registered = h
+        .send(
+            "host-a",
+            &Ingress::RegisterKinds {
+                frame: "definitions".into(),
+                declarations: vec![raw.clone()],
+            },
+        )
+        .await;
+    assert_eq!(registered.refusal(), None);
+    let material = material(&h, "host-a").await;
+    let first = h
+        .send(
+            "host-a",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "first".into(),
+                events: vec![event(&raw.kind, material, "c", "first text")],
+                failures: vec![],
+            },
+        )
+        .await;
+    let read_at = first.commit_seq().expect("the first reading committed");
+    let mut read = PlannedRead::new(read_at);
+    read.read("example.raw", &["copy"], &["c".into()], Test::Equals);
+    let write = |frame: &str, read: PlannedRead, text: &str| Ingress::Write {
+        frame: frame.into(),
+        source: Some(test_source("example")),
+        planned_read: read,
+        events: vec![ProducerEvent {
+            payload: json!({"copy":"c","id":"two","text":text}),
+            ..event(&raw.kind, material, "c", text)
+        }],
+        failures: vec![],
+    };
+    let between = h
+        .send(
+            "host-a",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "between".into(),
+                events: vec![ProducerEvent {
+                    payload: json!({"copy":"c","id":"three","text":"another record"}),
+                    ..event(&raw.kind, material, "c", "another record")
+                }],
+                failures: vec![],
+            },
+        )
+        .await;
+    assert_eq!(between.refusal(), None);
+    let count = "SELECT count(*) FROM core.events WHERE event_type='example.raw'";
+    let before = h.count(count).await;
+    for _ in 0..2 {
+        let stale = h
+            .send("host-a", &write("stale", read.clone(), "planned"))
+            .await;
+        let (kind, reason) = stale.refusal().expect("a stale write is refused");
+        assert_eq!(kind, FrameRefusal::Conflict, "{reason}");
+        assert!(reason.contains("planned on changed"), "{reason}");
+        assert_eq!(
+            h.count(count).await,
+            before,
+            "a stale write commits nothing"
+        );
+    }
+    let mut current = PlannedRead::new(between.commit_seq().unwrap());
+    current.read("example.raw", &["copy"], &["c".into()], Test::Equals);
+    let fresh = h.send("host-a", &write("fresh", current, "planned")).await;
+    assert_eq!(fresh.refusal(), None);
+    assert_eq!(h.count(count).await, before + 1);
+    let mut foreign = PlannedRead::new(read_at);
+    foreign.read("other.raw", &["copy"], &["c".into()], Test::Equals);
+    let refused = h.send("host-a", &write("foreign", foreign, "x")).await;
+    assert_eq!(
+        refused.refusal().map(|(kind, _)| kind),
+        Some(FrameRefusal::Configuration)
+    );
+}

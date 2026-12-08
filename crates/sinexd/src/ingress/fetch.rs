@@ -72,7 +72,7 @@ impl Grants {
                 .to_string();
         (filters, scope)
     }
-    fn kind(&self, name: &str) -> bool {
+    pub(crate) fn kind(&self, name: &str) -> bool {
         self.kind_prefixes.iter().any(|prefix| {
             let prefix = prefix.trim_end_matches('*').trim_end_matches('.');
             name == prefix

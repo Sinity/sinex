@@ -339,6 +339,19 @@ pub enum Ingress {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         failures: Vec<ProducerFailure>,
     },
+    /// Events planned from a read, admitted only while no reading in the
+    /// planned read's scopes was admitted, archived or restored after its
+    /// position. A stale write is refused as a conflict and commits nothing;
+    /// the producer reads again and sends a new frame. Scopes name kinds the
+    /// producer may read, and only readings of its classes count.
+    Write {
+        frame: String,
+        source: Option<SourceRef>,
+        planned_read: sinex_model::planned_read::PlannedRead,
+        events: Vec<ProducerEvent>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failures: Vec<ProducerFailure>,
+    },
     /// Part of the bytes named `blob`, base64 in `data`, starting at `offset`
     /// of `total`, for the frame named `for_frame`: how a producer on another
     /// host fills that frame's directory. Chunks are sent in order;
@@ -372,6 +385,7 @@ impl Ingress {
             | Ingress::ReplaySequence { frame, .. }
             | Ingress::Material { frame, .. }
             | Ingress::Events { frame, .. }
+            | Ingress::Write { frame, .. }
             | Ingress::Signals { frame, .. }
             | Ingress::Chunk { frame, .. }
             | Ingress::LargeFrame { frame, .. } => frame,

@@ -120,7 +120,9 @@ async fn a_planned_read_reports_what_changed_in_its_scopes_after_its_position(
     planned_read.read(kind, &["root"], &["a".into()], Test::Equals);
     planned_read.read(kind, &["slots"], &["s3".into()], Test::Contains);
     assert_eq!(
-        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        changed_since_read(&mut conn, &planned_read, None)
+            .await
+            .unwrap(),
         []
     );
 
@@ -158,12 +160,23 @@ async fn a_planned_read_reports_what_changed_in_its_scopes_after_its_position(
     ];
     expected.sort_unstable();
     assert_eq!(
-        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        changed_since_read(&mut conn, &planned_read, None)
+            .await
+            .unwrap(),
         expected
+    );
+    // Readings of classes the caller cannot read do not count.
+    assert_eq!(
+        changed_since_read(&mut conn, &planned_read, Some(&["guarded".into()]))
+            .await
+            .unwrap(),
+        []
     );
     planned_read.position = 6;
     assert_eq!(
-        changed_since_read(&mut conn, &planned_read).await.unwrap(),
+        changed_since_read(&mut conn, &planned_read, None)
+            .await
+            .unwrap(),
         []
     );
 }
