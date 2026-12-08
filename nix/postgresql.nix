@@ -9,6 +9,11 @@
 # timescaledb.enable_compressor_batch_limit closes a batch at 64 MiB of one
 # column's values, so a run of large payloads cannot hold gigabytes in one
 # batch. Remove that patch once the pinned compressor bounds batches by bytes.
+# With the limit on, split_chunk() fails with "batch is full" on a compressed
+# batch it must divide whose part passes 64 MiB, or that holds one value over
+# 64 MiB and a null: its re-compressor refuses a full batch instead of closing
+# it. Sinex does not call split_chunk(); a caller turns the limit off for its
+# session or flushes full batches in chunk_split.c.
 
 {
   postgresql,

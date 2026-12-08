@@ -4513,6 +4513,7 @@ dependencies = [
  "blake3",
  "devkit",
  "jsonschema",
+ "proptest",
  "serde_json",
  "sinex-model",
  "sqlx",

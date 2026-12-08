@@ -496,6 +496,7 @@ async fn copy_fields_upgrade_indexes_only_copy_payloads_including_archived_readi
     );
 }
 
+mod compression;
 mod live_intervals;
 mod output_ranges;
 mod positions;

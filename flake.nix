@@ -63,7 +63,7 @@
         postgresql-array-receive = import ./nix/tests/postgresql-array-receive.nix {
           inherit pkgs postgres;
         };
-        postgresql-compression-memory = import ./nix/tests/postgresql-compression-memory.nix {
+        postgresql-compression = import ./nix/tests/postgresql-compression.nix {
           inherit pkgs postgres;
         };
         module = import ./nix/tests/module.nix self pkgs;

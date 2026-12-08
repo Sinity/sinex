@@ -149,9 +149,17 @@ and with `timescaledb.enable_compressor_batch_limit`, which the module turns
 on, a batch closes before one column's values pass 64 MiB. Without both, a
 batch of 1,000 rows holds several copies of every value at once, so a run of
 large payloads took the compressing backend past PostgreSQL's memory limit.
-Run `nix build .#checks.x86_64-linux.postgresql-compression-memory` for a
+Run `nix build .#checks.x86_64-linux.postgresql-compression` for a
 synthetic batch of large JSONB values: the patched build splits it, keeps
-every row, and peaks at a third or less of the unpatched build's memory.
+every row, and peaks at a third or less of the unpatched build's memory. The
+same check compresses values over 64 MiB, dictionary-compressed values split
+by bytes and null columns in batches closed early, and reads every row back
+unchanged with the build without the patch, from the same data directory
+and from a dump. The `sinex-schema` tests `compression::` do the same on the
+events table as the schema declares it, through the compression policy's
+job, tombstones, recompression, decompression and the backup's dump and
+restore, with generated rows; `SINEX_COMPRESSION_SEED` reproduces a failed
+run's rows and `PROPTEST_CASES` lengthens it.
 
 ## Published package
 
