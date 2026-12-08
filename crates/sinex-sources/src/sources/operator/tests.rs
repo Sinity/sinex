@@ -190,3 +190,138 @@ fn unknown_steering_shapes_are_accounted_without_losing_later_coordinates() {
         }
     }
 }
+
+/// The log as the store would show it after each read: the live entries by
+/// where they were read, with removed readings taken out.
+struct Log {
+    reader: Box<dyn sinex_source_core::Reader>,
+    cursor: Value,
+    live: std::collections::BTreeMap<(sinex_model::MaterialId, u64), LogEntry>,
+    materials: Vec<Vec<u8>>,
+}
+
+impl Log {
+    fn open(path: &std::path::Path) -> Self {
+        let settings = sinex_source_core::Settings {
+            class: None,
+            host: "h".into(),
+            zone: Some("Europe/Warsaw".into()),
+            options: Value::Null,
+        };
+        let binding = (RAW_LOG_FORMAT.plan.unwrap())(path, &settings)
+            .unwrap()
+            .remove(0);
+        Self {
+            reader: (RAW_LOG_FORMAT.reader.unwrap())(&binding)
+                .unwrap()
+                .into_polled()
+                .unwrap(),
+            cursor: Value::Null,
+            live: Default::default(),
+            materials: Vec::new(),
+        }
+    }
+
+    /// A restarted reader continuing from the committed cursor.
+    fn restarted(self, path: &std::path::Path) -> Self {
+        Self {
+            reader: Self::open(path).reader,
+            ..self
+        }
+    }
+
+    fn poll(&mut self) {
+        let read = self.reader.poll(&self.cursor).unwrap();
+        let Some(material) = read.material else {
+            self.cursor = read.cursor_without_material;
+            return;
+        };
+        let bytes = sinex_source_core::test_support::body(&material).to_vec();
+        for removed in &material.removed {
+            self.live
+                .remove(&(removed.material, removed.record_offset))
+                .expect("a removed reading was live");
+        }
+        let parser = RawLogParser {
+            zone: jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+        };
+        for &(start, end) in &material.records {
+            let entry = parser
+                .parse(
+                    &&bytes[start..end],
+                    &sinex_source_core::RecordContext::none(),
+                )
+                .unwrap()
+                .remove(0);
+            self.live.insert((material.id, start as u64), entry);
+        }
+        self.cursor = (material.cursor_at)(bytes.len()).unwrap();
+        self.materials.push(bytes);
+    }
+
+    fn entries(&self) -> Vec<(Option<Timestamp>, &str)> {
+        let mut entries: Vec<_> = self
+            .live
+            .values()
+            .map(|e| (e.written_at, e.text.as_str()))
+            .collect();
+        entries.sort();
+        entries
+    }
+}
+
+/// A line appended to the last entry after it was read belongs to that
+/// entry: the entry is read again whole, once, with its own time.
+#[devkit::test]
+fn a_continuation_appended_after_the_last_entry_was_read_joins_it() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("raw-log.md");
+    std::fs::write(
+        &path,
+        "---\nid: logs.raw-log\n---\n\n- **2025-04-15 23:33:35** first line\n",
+    )
+    .unwrap();
+    let append = |text: &str| {
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap()
+            .write_all(text.as_bytes())
+            .unwrap();
+    };
+    let first_at = fields::rfc3339("2025-04-15T21:33:35Z").ok();
+    let second_at = fields::rfc3339("2025-04-15T21:40:13Z").ok();
+    let mut log = Log::open(&path);
+    log.poll();
+    assert_eq!(log.entries(), [(first_at, "first line")]);
+
+    append("  second line\n");
+    log.poll();
+    assert_eq!(log.entries(), [(first_at, "first line\n  second line")]);
+    log.poll();
+    assert_eq!(log.entries().len(), 1, "an unchanged file reads nothing");
+
+    append("- **2025-04-15 23:40:13** another entry\n");
+    let mut log = log.restarted(&path);
+    log.poll();
+    assert_eq!(
+        log.entries(),
+        [
+            (first_at, "first line\n  second line"),
+            (second_at, "another entry")
+        ]
+    );
+    log.poll();
+    assert_eq!(log.entries().len(), 2);
+    // Every byte of the file is in some stored material, the first reading
+    // of the first entry included.
+    assert_eq!(
+        log.materials,
+        [
+            b"---\nid: logs.raw-log\n---\n\n- **2025-04-15 23:33:35** first line\n".to_vec(),
+            b"- **2025-04-15 23:33:35** first line\n  second line\n".to_vec(),
+            b"- **2025-04-15 23:40:13** another entry\n".to_vec(),
+        ]
+    );
+}

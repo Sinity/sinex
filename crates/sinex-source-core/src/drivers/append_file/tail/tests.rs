@@ -14,9 +14,9 @@ fn newest_first_tail_preserves_duplicate_locations() {
     let mut state = tail.into_state().unwrap();
     let expected = std::collections::VecDeque::from([location(0), location(8)]);
     assert_eq!(state.records[blake3::hash(b"same").as_bytes()], expected);
-    assert!(state.take(b"same"));
-    assert!(state.take(b"same"));
-    assert!(!state.take(b"same"));
+    assert!(state.take(b"same").is_some());
+    assert!(state.take(b"same").is_some());
+    assert!(state.take(b"same").is_none());
 }
 
 #[devkit::test]

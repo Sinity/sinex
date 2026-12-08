@@ -354,6 +354,9 @@ pub struct Appended {
     state: AppendState,
     /// The tail rebuilt during a restart, newest record first.
     tail: Option<crate::drivers::append_file::AppendTail>,
+    /// Where in the file the part restored before this one (the next newer
+    /// part) begins.
+    newer_part_begins: Option<u64>,
 }
 
 pub fn appended(driver: AppendFile) -> Reading {
@@ -362,6 +365,7 @@ pub fn appended(driver: AppendFile) -> Reading {
         driver,
         state: AppendState::default(),
         tail: None,
+        newer_part_begins: None,
     }))
 }
 
@@ -381,10 +385,15 @@ impl Reader for Appended {
             crate::drivers::tail_ranges(material.bytes.as_ref(), self.driver.framer, admitted)
                 .map_err(DriverError::from)?;
         let tail = self.tail.get_or_insert_with(Default::default);
+        // A newer part that begins inside this one read its last record
+        // again, grown: that part holds the record's reading.
+        let begins = reference.manifest.file_offset;
+        let newer_begins = std::mem::replace(&mut self.newer_part_begins, begins);
+        let replaced = |start: usize| matches!((begins, newer_begins), (Some(begins), Some(newer)) if begins + start as u64 >= newer);
         for (start, end) in records
             .into_iter()
             .rev()
-            .filter(|&(_, end)| end as u64 <= admitted)
+            .filter(|&(start, end)| end as u64 <= admitted && !replaced(start))
         {
             let mut raw = vec![0; end - start];
             material
@@ -403,6 +412,7 @@ impl Reader for Appended {
     }
 
     fn restored(&mut self) -> Result<(), DriverError> {
+        self.newer_part_begins = None;
         if let Some(tail) = self.tail.take() {
             self.state = tail.into_state()?;
         }

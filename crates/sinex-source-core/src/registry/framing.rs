@@ -8,6 +8,7 @@ type SliceFramer = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 pub struct Framer {
     slice: SliceFramer,
     reader: ReaderFraming,
+    last_record_grows: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -26,13 +27,31 @@ impl Framer {
         Self {
             slice,
             reader: ReaderFraming::Incremental,
+            last_record_grows: false,
         }
+    }
+
+    /// Append framing whose last record can still grow after it is read: a
+    /// log entry that takes continuation lines until the next entry begins.
+    /// The append reader reads that record as it stands and looks at it
+    /// again when the file grows.
+    pub const fn incremental_with_growing_tail(slice: SliceFramer) -> Self {
+        Self {
+            slice,
+            reader: ReaderFraming::Incremental,
+            last_record_grows: true,
+        }
+    }
+
+    pub const fn last_record_grows(self) -> bool {
+        self.last_record_grows
     }
 
     pub const fn export(slice: SliceFramer, framing: Framing) -> Self {
         Self {
             slice,
             reader: ReaderFraming::Export(framing),
+            last_record_grows: false,
         }
     }
 
@@ -41,6 +60,7 @@ impl Framer {
         Self {
             slice,
             reader: ReaderFraming::Detected(detect),
+            last_record_grows: false,
         }
     }
 

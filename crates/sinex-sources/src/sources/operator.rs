@@ -4,7 +4,9 @@
 //! The raw log (`raw-log.md`) is a Markdown list, one entry per item,
 //! `- **YYYY-MM-DD HH:MM:SS** text`, local time, continued on following lines.
 //! The operator edits it, so it is read on `AppendFile`, whose alignment keeps
-//! an entry's place across rewrites. The steering store is a SQLite file of
+//! an entry's place across rewrites. The last entry is read as soon as its
+//! first line is complete; lines added to it later make a new reading of the
+//! whole entry, and the shorter one is removed. The steering store is a SQLite file of
 //! commitments, activities and reviews, read on `SqliteRows`, one table per
 //! binding; every row can change (a commitment's status), so each poll
 //! compares them all.
@@ -31,14 +33,16 @@ pub const RAW_LOG: SourceSpec = SourceSpec {
     parser: "operator-raw-log",
     parser_version: 2,
     event_types: &["operator_log.entry"],
-    framer: Framer::incremental(frame_log),
+    framer: Framer::incremental_with_growing_tail(frame_log),
     ..SourceSpec::DEFAULT
 };
 
 const ENTRY: &[u8] = b"\n- **";
 
 /// One record per entry. Front matter and anything before the first entry is
-/// not a record; the last entry is read up to its last complete line.
+/// not a record; the last entry is read up to its last complete line. It can
+/// still take continuation lines, so the reader looks at it again when the
+/// file grows (`Framer::incremental_with_growing_tail`).
 pub fn frame_log(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     let mut starts = Vec::new();
     if bytes.starts_with(&ENTRY[1..]) {
@@ -177,7 +181,7 @@ input_format! {
     specs: [RAW_LOG], parser: |b| Stateless(RawLogParser { zone: b.settings.zone()? }),
     discovery: DiscoverySpec::system(&[Location::new("declared", "raw-log")]),
     plan: |input, settings| Ok(binding::single(&RAW_LOG, input, &settings.clone().with_zone()?)),
-    reader: |b| Ok(binding::appended(AppendFile { path: b.input.clone(), host: b.settings.host.clone(), framer: Framer::incremental(frame_log) })),
+    reader: |b| Ok(binding::appended(AppendFile { path: b.input.clone(), host: b.settings.host.clone(), framer: Framer::incremental_with_growing_tail(frame_log) })),
 } }
 
 /// The steering table a binding reads, from its spec name.
