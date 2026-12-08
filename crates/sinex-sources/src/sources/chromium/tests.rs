@@ -207,3 +207,67 @@ fn committed_wal_visits_survive_restart_and_in_place_duration_updates() {
     assert_eq!(updated[0].duration_us, Some(2_500_000));
     assert_eq!(updated[0].database_generation, visit[0].database_generation);
 }
+
+/// A database another connection holds exclusively is unavailable for that
+/// poll with SQLite's reason, and the cursor stays where it was. Once the
+/// lock is released the committed snapshot is read with its native values.
+#[devkit::test]
+fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
+    use std::os::unix::fs::FileExt;
+    let path = history();
+    let d = visits_driver(path.clone(), "fixture-host".into());
+    let mut state = RowState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let m = first.material.as_ref().unwrap();
+    let sinex_source_core::drivers::StoredBytes::FramedFile(file) = m.stored.as_ref().unwrap()
+    else {
+        panic!("stored row bytes")
+    };
+    let cursor = (m.cursor_at)(file.metadata().unwrap().len() as usize).unwrap();
+
+    let holder = Connection::open(&path).unwrap();
+    holder
+        .execute_batch(&format!(
+            "BEGIN EXCLUSIVE; INSERT INTO visits VALUES(12,1,{},11,805306376,0,3000000,0)",
+            NOW_WEBKIT + 2
+        ))
+        .unwrap();
+    let locked = d.poll(&cursor, &mut state).unwrap();
+    assert!(locked.material.is_none());
+    let reason = locked.observation.unavailable.as_deref().unwrap();
+    assert!(reason.contains("database is locked"), "{reason}");
+    assert_eq!(
+        locked.cursor_without_material, cursor,
+        "the cursor does not move"
+    );
+
+    holder.execute_batch("COMMIT").unwrap();
+    let read = d.poll(&cursor, &mut state).unwrap();
+    let next = read.material.as_ref().unwrap();
+    let sinex_source_core::drivers::StoredBytes::FramedFile(file) = next.stored.as_ref().unwrap()
+    else {
+        panic!("stored row bytes")
+    };
+    let visits: Vec<_> = next
+        .records
+        .iter()
+        .map(|&(start, end)| {
+            let mut bytes = vec![0; end - start];
+            file.read_exact_at(&mut bytes, start as u64).unwrap();
+            let row: Map<String, Value> = serde_json::from_slice(&bytes).unwrap();
+            VisitParser
+                .parse(&row, &context(&next.manifest))
+                .unwrap()
+                .remove(0)
+        })
+        .collect();
+    let committed = visits.iter().find(|visit| visit.visit_id == 12).unwrap();
+    assert_eq!(
+        (
+            committed.from_visit,
+            committed.transition,
+            committed.duration_us
+        ),
+        (Some(11), 805_306_376, Some(3_000_000))
+    );
+}

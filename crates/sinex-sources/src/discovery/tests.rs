@@ -776,3 +776,67 @@ fn a_capture_stream_whose_program_is_missing_is_named_once_with_its_reason() {
             .contains(&"machine.journald (journald) can be captured again".to_owned())
     );
 }
+
+/// A browser data directory declared outside the default locations, with two
+/// profiles, and a History file declared on its own: each profile is bound
+/// once per source, and a roster that cannot be listed is unavailable with
+/// its reason.
+#[devkit::test]
+fn declared_chromium_roots_bind_each_profile_once_and_an_unlistable_roster_is_unavailable() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let data = root.path().join("browsers/work-data");
+    for profile in ["Default", "Profile 3"] {
+        std::fs::create_dir_all(data.join(profile)).unwrap();
+        std::fs::write(data.join(profile).join("History"), b"").unwrap();
+    }
+    std::fs::create_dir_all(data.join("Crashpad")).unwrap();
+    let copy = root.path().join("preserved/history-2026.sqlite");
+    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
+    std::fs::write(&copy, b"").unwrap();
+    context
+        .inputs
+        .insert("chromium".into(), vec![data.clone(), copy.clone()]);
+    for source in ["browser.chromium-visits", "browser.chromium-urls"] {
+        let bound = binding(&context, source);
+        let mut inputs: Vec<&Path> = bound.iter().map(|b| b.input.as_path()).collect();
+        inputs.sort();
+        assert_eq!(
+            inputs,
+            [
+                data.join("Default/History").as_path(),
+                data.join("Profile 3/History").as_path(),
+                copy.as_path()
+            ],
+            "{source}"
+        );
+        let names: BTreeSet<&str> = bound.iter().map(|b| b.name.as_str()).collect();
+        assert_eq!(names.len(), 3, "{source}: {names:?}");
+    }
+
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o0)).unwrap();
+    let unlistable: Vec<_> = discover(&context)
+        .unwrap()
+        .into_iter()
+        .filter(|input| input.format == "chromium" && input.input.as_deref() == Some(&data))
+        .collect();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // One entry for each source the roster would have fed.
+    let sources: BTreeSet<&str> = unlistable.iter().map(|i| i.source.as_str()).collect();
+    assert_eq!(
+        sources,
+        BTreeSet::from(["browser.chromium-urls", "browser.chromium-visits"])
+    );
+    for input in &unlistable {
+        assert_eq!(
+            input.availability,
+            Availability::Unavailable(Cause::PermissionDenied)
+        );
+        assert!(input.bindings.is_empty());
+        let reason = input.reason.as_deref().unwrap_or_default();
+        assert!(
+            reason.contains("work-data") && reason.contains("Permission denied"),
+            "{reason}"
+        );
+    }
+}
