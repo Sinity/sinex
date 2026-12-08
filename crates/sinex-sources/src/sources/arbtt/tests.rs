@@ -130,3 +130,126 @@ fn an_undecodable_sample_fails_with_the_rest_of_the_bytes() {
         .unwrap_err();
     assert!(error.to_string().contains("sample tag 9"), "{error}");
 }
+
+/// What one poll of the file read: the stored bytes, and each record's file
+/// offset with its sample's active title or its failure.
+fn poll(
+    path: &std::path::Path,
+    cursor: &mut serde_json::Value,
+    state: &mut sinex_source_core::drivers::append_file::AppendState,
+    carry: &mut serde_json::Value,
+) -> (Vec<u8>, Vec<(usize, Result<Option<String>, String>)>) {
+    use sinex_model::{ReadingOrder, RecordOutcome};
+    use sinex_source_core::drivers::StoredBytes;
+    let read = driver(path.to_owned(), "h".into())
+        .poll(cursor, state)
+        .unwrap();
+    let Some(material) = read.material else {
+        *cursor = read.cursor_without_material;
+        return (Vec::new(), Vec::new());
+    };
+    let Some(StoredBytes::FramedMemory(bytes)) = &material.stored else {
+        panic!("append materials are held in memory")
+    };
+    let base = material.manifest.file_offset.unwrap() as usize;
+    let chunks = sinex_source_core::drain(
+        &ArbttParser,
+        sinex_source_core::DrainInput {
+            manifest: &material.manifest,
+            source: SPEC.name,
+            class: sinex_model::Class::Open,
+            material: material.id,
+            bytes: bytes.as_slice().into(),
+            records: &material.records,
+            carry: carry.clone(),
+            reading_order: &|offset| ReadingOrder(offset as i64),
+            limits: sinex_source_core::Limits::default(),
+        },
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    for chunk in &chunks {
+        for outcome in &chunk.outcomes {
+            out.push(match outcome {
+                RecordOutcome::Events { location, events } => (
+                    base + location.unwrap().record_offset as usize,
+                    Ok(events[0].payload["active_title"]
+                        .as_str()
+                        .map(str::to_owned)),
+                ),
+                RecordOutcome::Failure { location, reason } => {
+                    (base + location.record_offset as usize, Err(reason.clone()))
+                }
+            });
+        }
+        *carry = chunk.carry.clone();
+    }
+    *cursor = (material.cursor_at)(bytes.len()).unwrap();
+    (bytes.to_vec(), out)
+}
+
+/// Through the append driver: the samples before a malformed one are read,
+/// the malformed one and every byte after it are stored and fail at their
+/// offset, and samples appended later are read.
+#[devkit::test]
+fn a_malformed_sample_is_stored_and_fails_where_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.log");
+    let good = |title: &str| sample(&[(true, literal(title), literal("p"))], literal(""));
+    let mut file = MAGIC.to_vec();
+    file.extend(good("one"));
+    let bad_at = file.len();
+    let mut bad = good("two");
+    bad[0] = 9;
+    file.extend(bad);
+    file.extend(good("three"));
+    std::fs::write(&path, &file).unwrap();
+    let (mut cursor, mut state, mut carry) = (
+        serde_json::Value::Null,
+        Default::default(),
+        serde_json::Value::Null,
+    );
+    let (stored, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(stored, file, "every byte is kept, the unreadable ones too");
+    assert_eq!(
+        read,
+        vec![
+            (MAGIC.len(), Ok(Some("one".to_owned()))),
+            (bad_at, Err("sample tag 9".to_owned())),
+        ]
+    );
+    // A later append starts at a sample boundary and is read.
+    let appended_at = file.len();
+    file.extend(good("four"));
+    std::fs::write(&path, &file).unwrap();
+    let (stored, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(stored, file[appended_at..]);
+    assert_eq!(read, vec![(appended_at, Ok(Some("four".to_owned())))]);
+}
+
+/// A sample still being written waits for its remaining bytes and is then
+/// read once, with no failure for the incomplete look.
+#[devkit::test]
+fn a_sample_cut_by_a_live_write_is_read_once_when_it_completes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("capture.log");
+    let mut file = MAGIC.to_vec();
+    file.extend(sample(&[(true, literal("one"), literal("p"))], literal("")));
+    let second_at = file.len();
+    file.extend(sample(&[(true, literal("two"), literal("p"))], literal("")));
+    std::fs::write(&path, &file[..file.len() - 3]).unwrap();
+    let (mut cursor, mut state, mut carry) = (
+        serde_json::Value::Null,
+        Default::default(),
+        serde_json::Value::Null,
+    );
+    let (_, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(read, vec![(MAGIC.len(), Ok(Some("one".to_owned())))]);
+    let (_, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(read, vec![], "the cut sample is still waiting");
+    std::fs::write(&path, &file).unwrap();
+    let (_, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(read, vec![(second_at, Ok(Some("two".to_owned())))]);
+    let (_, read) = poll(&path, &mut cursor, &mut state, &mut carry);
+    assert_eq!(read, vec![]);
+}

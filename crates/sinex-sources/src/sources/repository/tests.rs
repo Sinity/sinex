@@ -379,22 +379,42 @@ fn a_ref_whose_commit_cannot_be_read_is_not_reported_deleted() {
     let mut d = driver(dir.clone(), "h".into());
     let first = d.poll(&Value::Null).unwrap();
 
+    // One poll from `cursor`: its ref updates and the cursor after it.
+    let mut step = |cursor: &Value| -> (Vec<GitRefUpdated>, Value) {
+        let read = d.poll(cursor).unwrap();
+        match &read.material {
+            Some(_) => (updates(&read), self::cursor(&read)),
+            None => (Vec::new(), read.cursor_without_material.clone()),
+        }
+    };
+
     // The ref still exists but names an object the repository does not have.
     let path = dir.join(".git/refs/heads/side");
     std::fs::write(&path, format!("{}\n", "1".repeat(40))).unwrap();
-    let broken = d.poll(&cursor(&first)).unwrap();
-    let next = match &broken.material {
-        Some(_) => {
-            assert!(updates(&broken).is_empty(), "{:?}", updates(&broken));
-            cursor(&broken)
-        }
-        None => broken.cursor_without_material.clone(),
-    };
+    let (broken, next) = step(&cursor(&first));
+    assert!(broken.is_empty(), "{broken:?}");
 
-    // Once readable again at the same commit, nothing changed.
+    // Once readable again at the same commit, nothing changed: the saved
+    // target survived the unreadable poll.
     std::fs::write(&path, format!("{side}\n")).unwrap();
-    let repaired = d.poll(&next).unwrap();
-    if repaired.material.is_some() {
-        assert!(updates(&repaired).is_empty(), "{:?}", updates(&repaired));
-    }
+    let (repaired, next) = step(&next);
+    assert!(repaired.is_empty(), "{repaired:?}");
+
+    // A tag on a tree never had a commit: it is neither an update nor a
+    // deletion, at its creation or afterwards.
+    let tree = rev(&dir, "HEAD^{tree}");
+    git(&dir, &["update-ref", "refs/tags/tree-tag", &tree]);
+    let (tagged, next) = step(&next);
+    assert!(tagged.is_empty(), "{tagged:?}");
+
+    // A ref that is really gone is a deletion from the target last read.
+    git(&dir, &["branch", "-q", "-D", "side"]);
+    let (deleted, next) = step(&next);
+    assert_eq!(deleted.len(), 1, "{deleted:?}");
+    assert_eq!(deleted[0].ref_name, "refs/heads/side");
+    assert_eq!(deleted[0].change, RefChange::Deleted);
+    assert_eq!(deleted[0].before.as_deref(), Some(side.as_str()));
+    assert_eq!(deleted[0].after, None);
+    let (after, _) = step(&next);
+    assert!(after.is_empty(), "{after:?}");
 }
