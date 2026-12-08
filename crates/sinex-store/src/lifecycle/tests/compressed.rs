@@ -64,13 +64,18 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
         }
     }
     // Two readings of the first day made one after the other, in different
-    // sources, and three outputs made on the third day, one of them derived
+    // sources; a third made later that day, with rows of every source
+    // between; and three outputs made on the third day, one of them derived
     // from the first of those readings.
     readings[9].id = id_at(0, 1_001, 1);
-    let (root, next) = (readings[5].clone(), readings[9].clone());
+    let (root, next, later) = (
+        readings[5].clone(),
+        readings[9].clone(),
+        readings[14].clone(),
+    );
     assert_eq!(
-        (root.source.as_str(), next.source.as_str()),
-        ("spread.source1", "spread.source2")
+        [&root, &next, &later].map(|event| event.source.as_str()),
+        ["spread.source1", "spread.source2", "spread.source3"]
     );
     let mut outputs = Vec::new();
     for (n, parent) in [&readings[0], &root, &readings[3]].into_iter().enumerate() {
@@ -111,7 +116,17 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
     // A batch for each source of each day, and one for the outputs.
     assert_eq!(compressed(&mut conn).await, (13, 51));
 
-    let scope = events(&[&root, &next]);
+    // A fourth day, read after the policy ran, so its chunk is not
+    // compressed.
+    let mut recent = Vec::new();
+    for n in 0..3u64 {
+        let mut event = reading(&format!("spread.source{n}"), 100, 1, MaterialId::new(), n);
+        event.id = id_at(3, 1_000 * n, 0);
+        recent.push(event);
+    }
+    admit(&mut conn, &batch(recent.clone())).await;
+
+    let scope = events(&[&root, &next, &later, &recent[0], &recent[2]]);
     operate(&mut conn, Act::Archive, scope.clone(), 16).await;
     assert_eq!(
         compressed(&mut conn).await,
@@ -119,24 +134,24 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
         "archiving changes no event row"
     );
     // As in production, a statement that decompresses more rows than the
-    // limit fails; the two readings' batches hold eight.
+    // limit fails; the two consecutive readings' batches hold eight.
     sqlx::query("SET timescaledb.max_tuples_decompressed_per_dml_transaction = 8")
         .execute(&mut *conn)
         .await
         .unwrap();
     let ended = operate(&mut conn, Act::Tombstone, scope, 16).await;
     assert!(matches!(ended, Ended::Ok { .. }), "{ended:?}");
-    for event in [&root, &next, &outputs[1]] {
+    for event in [&root, &next, &later, &outputs[1], &recent[0], &recent[2]] {
         assert_eq!(state(&mut conn, event).await, "tombstoned");
     }
     assert_eq!(
         count(&mut conn, "SELECT count(*) FROM core.events").await,
         48
     );
-    // The members' IDs span all three days. Only the three batches that held
-    // them were decompressed: the two sources' of the first day and the
-    // outputs' of the third, eleven rows.
-    assert_eq!(compressed(&mut conn).await, (10, 40));
+    // The members' IDs span all four days. Only the four batches that held
+    // them were decompressed: three sources' of the first day and the
+    // outputs' of the third, fifteen rows.
+    assert_eq!(compressed(&mut conn).await, (9, 36));
 }
 
 #[test]

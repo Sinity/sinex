@@ -84,21 +84,7 @@ pub(super) async fn tombstone_events(
     )
     .fetch_one(&mut *conn)
     .await?;
-    // On a compressed chunk TimescaleDB decompresses every batch that holds
-    // a row between a delete's bounds; the array narrows nothing. Bounds
-    // around consecutive IDs enclose only the events being deleted.
-    let mut deleted = 0;
-    for group in consecutive(&ordered) {
-        deleted += sqlx::query!(
-            "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
-            group,
-            group.first(),
-            group.last(),
-        )
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-    }
+    let deleted = delete_events(conn, &ordered).await?;
     sqlx::query!("SELECT set_config('sinex.tombstone_operation', '', true)")
         .fetch_one(&mut *conn)
         .await?;
@@ -131,6 +117,56 @@ pub(super) async fn tombstone_events(
         }
     }
     Ok(remove)
+}
+
+/// Delete the event rows `ordered` names, given in ID order. On a compressed
+/// chunk TimescaleDB decompresses every batch that holds a row between a
+/// delete's bounds; the array narrows nothing. So each statement stays within
+/// one chunk, and on a compressed chunk its bounds enclose consecutive IDs
+/// only. A chunk that is not compressed takes one statement, as its bounds
+/// decompress nothing.
+async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64> {
+    // A chunk holds the IDs made in [its start, its end), here in
+    // milliseconds, the precision of an ID's time.
+    let chunks = sqlx::query!(
+        r#"SELECT (extract(epoch FROM range_end) * 1000)::bigint AS "end!", is_compressed AS "compressed!"
+           FROM timescaledb_information.chunks
+           WHERE hypertable_schema = 'core' AND hypertable_name = 'events'
+             AND range_end > uuid_extract_timestamp($1) AND range_start <= uuid_extract_timestamp($2)
+           ORDER BY range_end"#,
+        ordered.first(),
+        ordered.last(),
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let chunk_of = |id: &Uuid| {
+        let made = (id.as_u128() >> 80) as i64;
+        chunks.partition_point(|chunk| chunk.end <= made)
+    };
+    let mut groups = Vec::new();
+    for held in ordered.chunk_by(|a, b| chunk_of(a) == chunk_of(b)) {
+        if chunks
+            .get(chunk_of(&held[0]))
+            .is_none_or(|chunk| chunk.compressed)
+        {
+            groups.extend(consecutive(held));
+        } else {
+            groups.push(held);
+        }
+    }
+    let mut deleted = 0;
+    for group in groups {
+        deleted += sqlx::query!(
+            "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
+            group,
+            group.first(),
+            group.last(),
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+    }
+    Ok(deleted)
 }
 
 /// TimescaleDB refuses a statement that decompresses more than 100,000 rows
