@@ -185,13 +185,13 @@ pub struct MailAttachment {
 /// time and its sender; the same message read from another export or input is
 /// given the same identity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "conversation.message",
+#[event(version = 3, type = "conversation.message",
     index_text = words_and_trigram,
     key = ["service", "thread", "sent_at", "sender"],
     replace = newer,
     time = sent_at,
     quality = intrinsic,
-    removed_when = unsent_at
+    removed_if = unsent
 )]
 pub struct ConversationMessage {
     pub service: String,
@@ -210,8 +210,10 @@ pub struct ConversationMessage {
     pub reactions: Vec<serde_json::Value>,
     /// The service's message ID, when the export has one.
     pub message_id: Option<String>,
-    /// When the sender unsent it; the export gives no time, so the send time
-    /// stands for it.
+    /// The sender took it back: removed at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unsent: bool,
+    /// When it was taken back, where the service says; unknown otherwise.
     pub unsent_at: Option<Timestamp>,
 }
 

@@ -61,10 +61,46 @@ fn api_lines_and_the_trash() {
             &sinex_source_core::RecordContext::none(),
         )
         .unwrap();
-    assert!(p[0].trashed_at.is_some());
+    assert!(p[0].trashed);
+    assert_eq!(p[0].trashed_at, None, "the export gives no trash time");
     assert_eq!(
         sinex_model::EventPayload::record_state(&p[0]),
         sinex_model::RecordState::Removed
+    );
+}
+
+/// A trashed bookmark has no trash time in the export: the time stays
+/// unknown, the update time stays an update, and reading the same bytes
+/// later gives the same reading.
+#[devkit::test]
+fn a_trashed_bookmark_reads_the_same_at_any_time() {
+    let read = |line: &str| {
+        RaindropParser
+            .parse(
+                &line.as_bytes(),
+                &vec![],
+                &sinex_source_core::RecordContext::none(),
+            )
+            .unwrap()
+            .0
+            .remove(0)
+    };
+    let without_update = "{\"_id\":7,\"link\":\"https://example.org/a\",\"created\":\"2024-04-03T10:00:00.000Z\",\"removed\":true}\n";
+    let first = read(without_update);
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    assert_eq!(read(without_update), first);
+    assert!(first.trashed);
+    assert_eq!((first.trashed_at, first.updated_at), (None, None));
+    assert_eq!(
+        sinex_model::EventPayload::record_state(&first),
+        sinex_model::RecordState::Removed
+    );
+    let with_update = "{\"_id\":7,\"link\":\"https://example.org/a\",\"created\":\"2024-04-03T10:00:00.000Z\",\"lastUpdate\":\"2024-04-04T10:00:00.000Z\",\"removed\":true}\n";
+    let updated = read(with_update);
+    assert_eq!(updated.trashed_at, None);
+    assert_eq!(
+        updated.updated_at,
+        fields::rfc3339("2024-04-04T10:00:00Z").ok()
     );
 }
 

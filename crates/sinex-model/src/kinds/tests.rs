@@ -387,3 +387,39 @@ fn declared_payload_uses_the_shared_unstorable_character_check() {
     );
     assert!(!error.failure_reason().contains("private"));
 }
+
+/// A kind removed by a boolean marker: true is removed, false or absent is
+/// present, and the removal time may stay unknown.
+#[test]
+fn a_true_removal_marker_is_removed_with_or_without_a_time() {
+    use crate::event_types::media::BookmarkSaved;
+    let declaration = BookmarkSaved::declaration();
+    assert_eq!(
+        declaration.removed_rule,
+        Some(RemovedRule::WhenTrue {
+            field: "trashed".into()
+        })
+    );
+    let state = |extra: Value| {
+        let mut payload = json!({"service": "s", "native_id": "1", "url": "https://example.org/",
+            "title": null, "note": null, "excerpt": null, "folder": null, "tags": [],
+            "created_at": null, "updated_at": null, "cover": null, "highlights": null,
+            "favorite": null, "trashed_at": null});
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        declaration
+            .evaluate(&payload, Class::Open)
+            .map(|evaluated| evaluated.record_state)
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(state(json!({})), Ok(RecordState::Present));
+    assert_eq!(state(json!({"trashed": false})), Ok(RecordState::Present));
+    assert_eq!(state(json!({"trashed": true})), Ok(RecordState::Removed));
+    assert_eq!(
+        state(json!({"trashed": true, "trashed_at": "2024-04-04T10:00:00Z"})),
+        Ok(RecordState::Removed)
+    );
+    assert!(state(json!({"trashed": "yes"})).is_err());
+}

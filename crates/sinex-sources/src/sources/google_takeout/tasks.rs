@@ -36,7 +36,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "tasks and their completion",
     parser: "google-tasks",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["task.revised"],
     framer: Framer::export(frame, FRAMING),
     ..SourceSpec::DEFAULT
@@ -194,15 +194,9 @@ fn task_revised(task: &Map<String, Value>, list: &TaskList) -> Result<TaskRevise
         updated_at,
         due: fields::optional_text(task, "due"),
         completed_at: time("completed")?,
-        // Removed at the source; the export gives no time of
-        // deletion, so the last update stands for it.
-        deleted_at: if deleted {
-            updated_at
-                .or(created_at)
-                .or_else(|| sinex_model::Timestamp::from_unix_secs(0).ok())
-        } else {
-            None
-        },
+        deleted,
+        // The export marks a task deleted, not when.
+        deleted_at: None,
         priority: None,
         labels: Vec::new(),
         assignee: None,

@@ -17,7 +17,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "text messages sent and received",
     parser: "samsung-sms",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -89,6 +89,7 @@ impl Parser for SmsParser {
                 media: vec![],
                 reactions: vec![],
                 message_id: text("_id"),
+                unsent: false,
                 unsent_at: None,
             }],
             header.clone(),

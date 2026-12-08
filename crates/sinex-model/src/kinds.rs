@@ -129,7 +129,15 @@ pub enum TimeRule {
 #[serde(tag = "rule", rename_all = "snake_case")]
 pub enum RemovedRule {
     Never,
-    WhenPresent { field: String },
+    /// Removed when the field holds the removal's time.
+    WhenPresent {
+        field: String,
+    },
+    /// Removed when the boolean field is true: the source marks the removal
+    /// and may give no time for it.
+    WhenTrue {
+        field: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +339,11 @@ impl KindDeclaration {
             .ok_or("historical declaration has no rules")?
         {
             RemovedRule::WhenPresent { field } if present(field).is_some() => RecordState::Removed,
+            RemovedRule::WhenTrue { field } => match present(field) {
+                None | Some(Value::Bool(false)) => RecordState::Present,
+                Some(Value::Bool(true)) => RecordState::Removed,
+                _ => return Err(format!("expected boolean at /{field}")),
+            },
             _ => RecordState::Present,
         };
         let mut owned_blobs = Vec::new();

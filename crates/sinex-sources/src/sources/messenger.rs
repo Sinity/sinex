@@ -23,6 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "facebook-messenger",
+    parser_version: 2,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Whole),
     ..SourceSpec::DEFAULT
@@ -126,7 +127,9 @@ impl StatelessParser for MessengerParser {
                 media,
                 reactions: m.array("reactions").cloned().unwrap_or_default(),
                 message_id: fields::optional_text(m, "messageId"),
-                unsent_at: unsent.then_some(sent_at),
+                unsent,
+                // The export marks a message taken back, not when.
+                unsent_at: None,
             });
         }
         Ok(out)

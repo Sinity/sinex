@@ -22,6 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "tasks and their completion",
     parser: "taskwarrior-export",
+    parser_version: 2,
     event_types: &["task.revised"],
     framer: sinex_source_core::Framer::export(frame, Framing::JsonArray("")),
     ..SourceSpec::DEFAULT
@@ -87,6 +88,7 @@ impl StatelessParser for TaskwarriorParser {
                 _ => None,
             }),
             completed_at: end.filter(|_| status.as_deref() == Some("completed")),
+            deleted: status.as_deref() == Some("deleted"),
             deleted_at: end.filter(|_| status.as_deref() == Some("deleted")),
             status,
             priority: fields::optional_text(task, "priority"),

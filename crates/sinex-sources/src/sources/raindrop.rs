@@ -20,6 +20,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "saved reading and URL recall",
     parser: "raindrop-export",
+    parser_version: 2,
     event_types: &["bookmark.saved"],
     framer: Framer::detected(frame, framing),
     ..SourceSpec::DEFAULT
@@ -117,6 +118,7 @@ fn csv_row(
         cover: t("cover"),
         highlights: t("highlights").map(Value::String),
         favorite: t("favorite").map(|f| f == "true"),
+        trashed: false,
         trashed_at: None,
         extra: fields::extra(&object, CSV_KNOWN),
     };
@@ -180,12 +182,9 @@ fn api_row(row: &Map<String, Value>) -> Result<BookmarkSaved, RecordError> {
             .filter(|h| h.as_array().is_none_or(|a| !a.is_empty()))
             .cloned(),
         favorite: fields::optional_bool(row, "important"),
-        trashed_at: if trashed {
-            // The export gives no trash time; the last update stands for it.
-            Some(updated_at.unwrap_or_else(sinex_model::Timestamp::now))
-        } else {
-            None
-        },
+        trashed,
+        // The export says a bookmark is in the trash, not when it went there.
+        trashed_at: None,
         extra: fields::extra(row, API_KNOWN),
     })
 }

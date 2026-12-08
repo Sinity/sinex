@@ -150,6 +150,8 @@ It is computed over source bytes, before and independent of any privacy rule, so
 
 When the source reports a deletion (a soft delete, a row gone from a full pass, a mail deleted on the server), admission records a newer reading in state `removed`, ordered like any revision, so an older export cannot bring the record back. It is never ignored, never turned into an addition, and never a lifecycle act. Views and counts leave out records whose live reading is removed, and show `removed at source` on request. A later reading where the record reappears is a newer `present` reading. A line missing after a shell rewrote its history file is expiry, not removal.
 
+A kind declares what marks a reading removed: a field holding the removal's time, or a boolean marker where sources report that a record is removed without always saying when (a trashed bookmark or note, a withdrawn vote, a deleted task, a cancelled calendar event, an unsent message). With a marker the removal time is a separate optional field, and it stays unknown unless the source states it: no update time, creation time, send time, read time or epoch stands in for it.
+
 ### Alignment of rewritten histories
 
 A rewritten revision's records are aligned with the previous revision's. A matched record keeps its key; an unmatched one gets a new key; ambiguity only ever creates records, never merges them. Alignment covers the whole history at any length, with no tail window. The alignment procedure per input shape is in [sources](sources.md).

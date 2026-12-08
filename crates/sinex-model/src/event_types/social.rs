@@ -36,12 +36,12 @@ pub struct PostPublished {
 /// time they were cast, so the event time is unknown; the target's own time is
 /// a field.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "vote.cast",
+#[event(version = 3, type = "vote.cast",
     key = ["service", "target_kind", "target_id"],
     replace = newer,
     time = cast_at,
     quality = intrinsic,
-    removed_when = withdrawn_at
+    removed_if = withdrawn
 )]
 pub struct VoteCast {
     pub service: String,
@@ -54,7 +54,11 @@ pub struct VoteCast {
     pub target_title: Option<String>,
     pub target_url: Option<String>,
     pub target_author: Option<String>,
-    /// Set when the export records the vote as withdrawn (Reddit's `none`).
+    /// The export records the vote as taken back (Reddit's `none`): removed
+    /// at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub withdrawn: bool,
+    /// When it was taken back, where the service says; unknown otherwise.
     pub withdrawn_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,

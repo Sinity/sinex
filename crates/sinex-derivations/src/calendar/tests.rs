@@ -30,6 +30,7 @@ fn event(uid: &str) -> CalendarEvent {
         created_at: None,
         last_modified: None,
         sequence: None,
+        cancelled: false,
         cancelled_at: None,
         extra: serde_json::Map::new(),
     }
@@ -127,7 +128,7 @@ fn excluded_added_and_changed_instances() {
         recurrence_start: Some(at("2024-04-08T07:00:00Z")),
         start: Some(at("2024-04-08T07:00:00Z")),
         status: Some("CANCELLED".into()),
-        cancelled_at: Some(at("2024-04-01T00:00:00Z")),
+        cancelled: true,
         ..event("w")
     };
     let inputs = [stored(&series), stored(&moved), stored(&cancelled)];
@@ -225,7 +226,7 @@ fn an_unread_rule_gives_the_first_start_and_says_why() {
 fn a_cancelled_series_plans_nothing() {
     let series = CalendarEvent {
         status: Some("CANCELLED".into()),
-        cancelled_at: Some(at("2024-03-01T00:00:00Z")),
+        cancelled: true,
         ..weekly("FREQ=WEEKLY;COUNT=3")
     };
     assert!(compute(&[stored(&series)], "2024-03-01T00:00:00Z").is_empty());
