@@ -49,12 +49,12 @@ pub struct MusicPlayed {
 /// the identity, so an edited or moved bookmark is a newer reading; one in the
 /// trash is removed at the source.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "bookmark.saved",
+#[event(version = 3, type = "bookmark.saved",
     key = ["service", "native_id"],
     replace = newer,
     time = created_at,
     quality = intrinsic,
-    removed_when = trashed_at
+    removed_if = trashed
 )]
 pub struct BookmarkSaved {
     pub service: String,
@@ -72,8 +72,10 @@ pub struct BookmarkSaved {
     /// Highlighted passages, as the service exported them.
     pub highlights: Option<Value>,
     pub favorite: Option<bool>,
-    /// When it went to the trash. The trash export gives no time, so the last
-    /// update stands for it.
+    /// In the service's trash: removed at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
+    /// When it went to the trash, where the service says; unknown otherwise.
     pub trashed_at: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,

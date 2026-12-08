@@ -18,7 +18,12 @@ fn gdpr_threads_key_by_participants() {
     assert_eq!(out[0].thread, "A|B");
     assert_eq!(out[0].reactions.len(), 1);
     assert_eq!(out[1].media, vec!["media/a.webp"]);
-    assert_eq!(out[1].unsent_at, Some(out[1].sent_at));
+    assert!(out[1].unsent);
+    assert_eq!(out[1].unsent_at, None, "the export gives no time for it");
+    assert_eq!(
+        sinex_model::EventPayload::record_state(&out[1]),
+        sinex_model::RecordState::Removed
+    );
     assert_eq!(out[1].text, None);
 }
 

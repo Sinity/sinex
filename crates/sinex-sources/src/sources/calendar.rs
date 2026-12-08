@@ -30,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "planned events beside what happened",
     parser: "icalendar",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["calendar.event"],
     framer: Framer::export(frame, Framing::Delimited(EVENT)),
     ..SourceSpec::DEFAULT
@@ -344,11 +344,10 @@ impl StatelessParser for CalendarParser {
             end,
             all_day: start.as_ref().is_some_and(|(_, _, d)| *d),
             zone: start.map_or_else(|| "unknown".into(), |(_, z, _)| z),
-            cancelled_at: if status.as_deref() == Some("CANCELLED") {
-                last_modified.or_else(|| Timestamp::from_unix_secs(0).ok())
-            } else {
-                None
-            },
+            cancelled: status.as_deref() == Some("CANCELLED"),
+            // The export gives no time of cancellation; `LAST-MODIFIED` is
+            // its own field.
+            cancelled_at: None,
             local_zone: self.zone.iana_name().map(str::to_owned),
             status,
             rrule: get("RRULE").map(|p| p.value.clone()),

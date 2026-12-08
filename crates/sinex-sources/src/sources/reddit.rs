@@ -22,6 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator wrote, voted on, saved and sent at Reddit",
     parser: "reddit-gdpr",
+    parser_version: 2,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -140,9 +141,8 @@ impl Parser for RedditParser {
                     .into(),
                     target_id: need("id")?,
                     // `none` is a vote taken back; the export gives no time.
-                    withdrawn_at: (direction == "none")
-                        .then(|| sinex_model::Timestamp::from_unix_secs(0).ok())
-                        .flatten(),
+                    withdrawn: direction == "none",
+                    withdrawn_at: None,
                     direction,
                     cast_at: None,
                     target_created_at: None,
@@ -172,6 +172,7 @@ impl Parser for RedditParser {
                     cover: None,
                     highlights: None,
                     favorite: None,
+                    trashed: false,
                     trashed_at: None,
                     extra: Default::default(),
                 })
@@ -194,6 +195,7 @@ impl Parser for RedditParser {
                     media: vec![],
                     reactions: vec![],
                     message_id: get("id"),
+                    unsent: false,
                     unsent_at: None,
                 })
             }
@@ -211,6 +213,7 @@ impl Parser for RedditParser {
                 media: vec![],
                 reactions: vec![],
                 message_id: get("message_id"),
+                unsent: false,
                 unsent_at: None,
             }),
             _ => return Ok((vec![], carry.clone())),

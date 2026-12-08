@@ -18,7 +18,13 @@ fn notes_lists_and_trash() {
     assert_eq!(n.items.len(), 2);
     assert!(n.items[0].checked);
     assert_eq!(n.labels, vec!["home"]);
-    assert_eq!(n.trashed_at, n.edited_at);
+    assert!(n.trashed);
+    assert_eq!(n.trashed_at, None, "the export gives no time of trashing");
+    assert!(n.edited_at.is_some(), "the edit time stays the edit time");
+    assert_eq!(
+        sinex_model::EventPayload::record_state(n),
+        sinex_model::RecordState::Removed
+    );
     assert!(n.extra.contains_key("textContentHtml"));
     assert!(
         KeepParser

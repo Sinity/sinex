@@ -57,7 +57,25 @@ fn whole_days_floating_times_durations_and_cancellations() {
         e.end.unwrap().unix_ns() - e.start.unwrap().unix_ns(),
         86_400_000_000_000
     );
-    assert!(e.cancelled_at.is_some());
+    assert!(e.cancelled);
+    assert_eq!(
+        e.cancelled_at, None,
+        "the export gives no cancellation time"
+    );
+    assert!(e.last_modified.is_some());
+    assert_eq!(
+        sinex_model::EventPayload::record_state(&e),
+        sinex_model::RecordState::Removed
+    );
+    // Cancelled without LAST-MODIFIED: still removed, and no time is made up.
+    let undated =
+        read("BEGIN:VEVENT\nUID:c\nDTSTART:20240301T090000\nSTATUS:CANCELLED\nEND:VEVENT\n");
+    assert!(undated.cancelled);
+    assert_eq!((undated.cancelled_at, undated.last_modified), (None, None));
+    assert_eq!(
+        sinex_model::EventPayload::record_state(&undated),
+        sinex_model::RecordState::Removed
+    );
     let floating = read("BEGIN:VEVENT\nUID:f\nDTSTART:20240301T090000\nEND:VEVENT\n");
     assert_eq!(floating.zone, "floating");
 }

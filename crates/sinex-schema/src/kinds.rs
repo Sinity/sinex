@@ -365,7 +365,9 @@ pub fn check(d: &KindDeclaration) -> Result<(), String> {
         fields.push(field);
         fields.push(evidence_field);
     }
-    if let Some(RemovedRule::WhenPresent { field }) = &d.removed_rule {
+    if let Some(RemovedRule::WhenPresent { field } | RemovedRule::WhenTrue { field }) =
+        &d.removed_rule
+    {
         fields.push(field);
     }
     fields.extend(d.keep_known.iter().map(String::as_str));

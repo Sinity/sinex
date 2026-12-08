@@ -10,6 +10,8 @@
 //!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown
 //!     quality = intrinsic,         // TimeQuality variant, snake_case
 //!     removed_when = deleted_at,   // optional `Option<_>` field: Some means removed at source
+//!     removed_if = trashed,        // or a `bool` field: true means removed at source, when the
+//!                                  // source marks removal without always giving its time
 //!     keep_known = ["title"],      // optional fields a newer reading does not erase
 //!     search = words,              // immutable request in the kind registration
 //!     index_text = words,          // opt into the local index
@@ -176,6 +178,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
     let mut time: Option<Ident> = None;
     let mut quality: Option<Ident> = None;
     let mut removed_when: Option<Ident> = None;
+    let mut removed_if: Option<Ident> = None;
     let mut keep_known: Vec<LitStr> = Vec::new();
     let mut owns: Option<(Ident, Ident, Option<Ident>)> = None;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("event")) {
@@ -225,6 +228,8 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 quality = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("removed_when") {
                 removed_when = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("removed_if") {
+                removed_if = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("keep_known") {
                 let value = meta.value()?;
                 let content;
@@ -331,10 +336,21 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             })?;
         }
     }
-    let removed_tokens = removed_when.as_ref().map(|field| {
+    if let (Some(_), Some(marker)) = (&removed_when, &removed_if) {
+        return Err(syn::Error::new_spanned(
+            marker,
+            "a kind is removed by `removed_when` or by `removed_if`, not both",
+        ));
+    }
+    let removed_tokens = match (&removed_when, &removed_if) {
+        (Some(field), _) => Some(quote!(self.#field.is_some())),
+        (None, Some(field)) => Some(quote!(self.#field)),
+        (None, None) => None,
+    }
+    .map(|removed| {
         quote! {
             fn record_state(&self) -> ::sinex_model::RecordState {
-                if self.#field.is_some() {
+                if #removed {
                     ::sinex_model::RecordState::Removed
                 } else {
                     ::sinex_model::RecordState::Present
@@ -384,12 +400,16 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             })
         }
     };
-    let removed_rule = match &removed_when {
-        None => quote!(::sinex_model::kinds::RemovedRule::Never),
-        Some(field) => {
+    let removed_rule = match (&removed_when, &removed_if) {
+        (Some(field), _) => {
             let field = field.to_string();
             quote!(::sinex_model::kinds::RemovedRule::WhenPresent { field: #field.to_string() })
         }
+        (None, Some(field)) => {
+            let field = field.to_string();
+            quote!(::sinex_model::kinds::RemovedRule::WhenTrue { field: #field.to_string() })
+        }
+        (None, None) => quote!(::sinex_model::kinds::RemovedRule::Never),
     };
     let blob_rules = match &owns {
         None => quote!(::std::vec![]),

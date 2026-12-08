@@ -17,6 +17,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "notes and checklists kept in Keep",
     parser: "google-keep",
+    parser_version: 2,
     event_types: &["note.observed"],
     framer: Framer::export(frame, Framing::Whole),
     ..SourceSpec::DEFAULT
@@ -85,11 +86,9 @@ impl StatelessParser for KeepParser {
             color: fields::optional_text(note, "color"),
             pinned: fields::optional_bool(note, "isPinned"),
             archived: fields::optional_bool(note, "isArchived"),
-            trashed_at: if trashed {
-                edited_at.or(Some(created_at))
-            } else {
-                None
-            },
+            trashed,
+            // The export says a note is in the trash, not when it went there.
+            trashed_at: None,
             attachments: names("attachments", "filePath"),
             // `textContentHtml` restates `textContent`; it is kept here,
             // with any field this parser does not know.

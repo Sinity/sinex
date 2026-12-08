@@ -34,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator wrote and voted on at Wykop",
     parser: "wykop",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -147,6 +147,7 @@ impl StatelessParser for WykopParser {
                 target_title: title,
                 target_url: url,
                 target_author: author,
+                withdrawn: false,
                 withdrawn_at: None,
                 extra: extra.clone(),
             })
@@ -335,6 +336,7 @@ fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
             target_title: title.clone(),
             target_url: Some(url.clone()),
             target_author: author.clone(),
+            withdrawn: false,
             withdrawn_at: None,
             extra: extra.clone(),
         })),
@@ -355,6 +357,7 @@ fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
             cover: None,
             highlights: None,
             favorite: Some(true),
+            trashed: false,
             trashed_at: None,
             extra,
         }));

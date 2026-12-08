@@ -24,7 +24,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "notes and lists kept through Google Assistant",
     parser: "google-assistant-notes",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["note.observed"],
     framer: Framer::export(frame, Framing::Whole),
     ..SourceSpec::DEFAULT
@@ -131,6 +131,7 @@ impl StatelessParser for AssistantParser {
             color: None,
             pinned: None,
             archived: None,
+            trashed: false,
             trashed_at: None,
             attachments: vec![],
             extra,

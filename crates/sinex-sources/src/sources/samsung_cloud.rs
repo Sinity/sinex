@@ -44,7 +44,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator's Samsung account kept: health sync, settings, backups",
     parser: "samsung-account-export",
-    parser_version: 6,
+    parser_version: 7,
     event_types: &[
         "health.record",
         "call.logged",
@@ -273,6 +273,7 @@ fn reminder(values: Map<String, Value>) -> Result<TaskRevised, RecordError> {
         updated_at: time("last_modified_time"),
         due,
         completed_at: None,
+        deleted: false,
         deleted_at: None,
         priority: None,
         labels: Vec::new(),

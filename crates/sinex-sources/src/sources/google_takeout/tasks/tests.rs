@@ -75,7 +75,16 @@ fn tasks_in_lists() {
     assert!(task(&out[0]).completed_at.is_some());
     assert!(task(&out[0]).extra.contains_key("task_type"));
     assert_eq!(task(&out[1]).title, None, "empty title is unknown");
-    assert!(task(&out[1]).deleted_at.is_some());
+    assert!(task(&out[1]).deleted);
+    assert_eq!(
+        task(&out[1]).deleted_at,
+        None,
+        "the export gives no time of deletion"
+    );
+    assert_eq!(
+        sinex_model::EventPayload::record_state(task(&out[1])),
+        sinex_model::RecordState::Removed
+    );
 }
 
 const TWO_LISTS: &str = r#"{

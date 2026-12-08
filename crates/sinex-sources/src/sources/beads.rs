@@ -29,6 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::cadence_hours(1),
     purpose: "the issues work was planned and tracked in, beside the commits and jobs that did it",
     parser: "beads-issues",
+    parser_version: 2,
     event_types: &["task.revised"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -86,6 +87,7 @@ impl StatelessParser for BeadsParser {
             .find(|d| d.str("type") == Some("parent-child"))
             .and_then(|d| d.str("depends_on_id"))
             .map(str::to_owned);
+        let removed_at = time("removed_at")?;
         let task = TaskRevised {
             service: "beads".into(),
             task_id: id,
@@ -100,7 +102,8 @@ impl StatelessParser for BeadsParser {
             updated_at: time("updated_at")?,
             due: fields::optional_text(issue, "due_at"),
             completed_at: time("closed_at")?,
-            deleted_at: time("removed_at")?,
+            deleted: removed_at.is_some(),
+            deleted_at: removed_at,
             priority: issue.get("priority").and_then(|p| match p {
                 Value::Number(n) => Some(n.to_string()),
                 Value::String(s) => Some(s.clone()),

@@ -147,7 +147,7 @@ fn live(event: &Event) -> Option<CalendarEvent> {
     (event.record_state != RecordState::Removed)
         .then(|| event.payload_as::<CalendarEvent>())
         .flatten()
-        .filter(|e| e.cancelled_at.is_none())
+        .filter(|e| !e.cancelled)
 }
 
 impl Keyed for Instances {

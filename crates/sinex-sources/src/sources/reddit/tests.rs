@@ -40,7 +40,12 @@ fn comments_votes_saves_and_messages() {
     let RedditEvent::Vote(v) = &v[0] else {
         panic!()
     };
-    assert!(v.withdrawn_at.is_some());
+    assert!(v.withdrawn);
+    assert_eq!(v.withdrawn_at, None, "the export gives no time for it");
+    assert_eq!(
+        sinex_model::EventPayload::record_state(v),
+        sinex_model::RecordState::Removed
+    );
     let s = read(
         "saved_posts.csv",
         &[b"id,permalink\n", b"1cc,https://r/s/\n"],

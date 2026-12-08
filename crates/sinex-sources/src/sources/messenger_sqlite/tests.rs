@@ -19,7 +19,12 @@ fn a_message_keeps_its_ids_and_unsent_state() {
         m.sent_at,
         sinex_model::Timestamp::from_unix_ns(1_700_000_000_123_000_000).unwrap()
     );
-    assert_eq!(m.unsent_at, Some(m.sent_at));
+    assert!(m.unsent);
+    assert_eq!(m.unsent_at, None, "the row gives no time for it");
+    assert_eq!(
+        sinex_model::EventPayload::record_state(m),
+        sinex_model::RecordState::Removed
+    );
     assert_eq!(m.text.as_deref(), Some("hello"));
 }
 

@@ -87,12 +87,12 @@ pub struct VideoSearched {
 /// names files after titles, so the creation time is the identity; a later
 /// edit is a newer reading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "note.observed",
+#[event(version = 3, type = "note.observed",
     key = ["service", "created_at"],
     replace = newer,
     time = created_at,
     quality = intrinsic,
-    removed_when = trashed_at
+    removed_if = trashed
 )]
 pub struct NoteObserved {
     pub service: String,
@@ -106,8 +106,10 @@ pub struct NoteObserved {
     pub color: Option<String>,
     pub pinned: Option<bool>,
     pub archived: Option<bool>,
-    /// The edit time when the note is in the trash; the export gives no time
-    /// of trashing.
+    /// In the service's trash: removed at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trashed: bool,
+    /// When it went to the trash, where the service says; unknown otherwise.
     pub trashed_at: Option<Timestamp>,
     /// Attached files, by the name Takeout wrote them under.
     pub attachments: Vec<String>,
@@ -125,12 +127,12 @@ pub struct NoteItem {
 /// identified by the service's own ID; a later reading (a later export, a
 /// changed issue) replaces it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "task.revised",
+#[event(version = 4, type = "task.revised",
     key = ["service", "task_id"],
     replace = newer,
     time = created_at,
     quality = intrinsic,
-    removed_when = deleted_at
+    removed_if = deleted
 )]
 pub struct TaskRevised {
     pub service: String,
@@ -145,6 +147,10 @@ pub struct TaskRevised {
     pub updated_at: Option<Timestamp>,
     pub due: Option<String>,
     pub completed_at: Option<Timestamp>,
+    /// Deleted in the service: removed at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deleted: bool,
+    /// When it was deleted, where the service says; unknown otherwise.
     pub deleted_at: Option<Timestamp>,
     /// The priority as the service writes it (`0` to `4` in Beads, `H`, `M`
     /// or `L` in Taskwarrior).
@@ -185,12 +191,12 @@ pub struct PurchaseObserved {
 /// its own event with a recurrence ID. Expanding a rule into its instances is
 /// a derivation (`calendar.instance`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "calendar.event",
+#[event(version = 4, type = "calendar.event",
     key = ["calendar", "uid", "recurrence_id"],
     replace = newer,
     time = start,
     quality = intrinsic,
-    removed_when = cancelled_at
+    removed_if = cancelled
 )]
 pub struct CalendarEvent {
     /// The calendar it belongs to (the export's calendar name).
@@ -232,7 +238,11 @@ pub struct CalendarEvent {
     pub created_at: Option<Timestamp>,
     pub last_modified: Option<Timestamp>,
     pub sequence: Option<i64>,
-    /// The last-modified time when the status is `CANCELLED`.
+    /// The status is `CANCELLED`: removed at the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cancelled: bool,
+    /// When it was cancelled, where the source says; unknown otherwise (an
+    /// iCalendar export gives no such time).
     pub cancelled_at: Option<Timestamp>,
     /// Properties not modelled above, by name, as written.
     #[serde(default, skip_serializing_if = "Map::is_empty")]
