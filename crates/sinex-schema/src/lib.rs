@@ -18,7 +18,6 @@ use sqlx::{Connection, Executor, PgConnection};
 mod backups;
 mod blob_chunks;
 mod library_copy_fields;
-mod library_curation;
 mod live_intervals;
 mod output_ranges;
 mod query_cursors;

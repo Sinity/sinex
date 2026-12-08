@@ -635,7 +635,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         crate::source_declarations::fresh(statement);
     }
     tables.push(crate::source_declarations::TABLE.into());
-    tables.extend(crate::library_curation::tables());
     tables.push(crate::library_copy_fields::TABLE.into());
     tables.extend([
         crate::live_intervals::INTERVAL_END.into(),
