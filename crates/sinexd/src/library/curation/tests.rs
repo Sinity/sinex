@@ -9,7 +9,9 @@ use sinex_library::curation::{Snapshot, header};
 use sinex_library::plan::{self, Caller, Outcome};
 use sinex_library::shown;
 use sinex_model::Timestamp;
-use sinex_model::event_types::library::{Curation, CurationKind, LibraryRecord, ValueOrigin};
+use sinex_model::event_types::library::{
+    Curation, CurationKind, LibraryRecord, Target, ValueOrigin,
+};
 use sinex_protocol::Request;
 
 async fn item(w: &mut World, name: &str, text: &str) -> String {
@@ -652,10 +654,10 @@ async fn stored_currency_equals_the_shared_function_on_generated_histories(
     let _ = r1;
 }
 
-/// The shown view the function gives over every live curation record,
+/// The shown values the function gives over every live curation record,
 /// computed from the whole live set held in memory, independent of the
-/// writer's refresh and of the loading the daemon does.
-async fn expected_shown_view(w: &mut World) -> Vec<sinex_store::library_shown::Row> {
+/// loading the item view does.
+async fn expected_shown_values(w: &mut World) -> Vec<shown::Values> {
     let rows = sinex_store::payloads::live_all(
         &mut w.conn,
         "library.curation",
@@ -676,9 +678,12 @@ async fn expected_shown_view(w: &mut World) -> Vec<sinex_store::library_shown::R
         .into_iter()
         .filter(|r| current.contains(&authored::Revision::new(&r.root, &r.rev)))
         .collect();
-    let mut rows = sinex_library::shown_view::rows(&shown::values(&current));
-    rows.sort_by(|a, b| (&a.target, &a.kind, &a.key).cmp(&(&b.target, &b.kind, &b.key)));
-    rows
+    shown::values(&current)
+}
+
+/// The tags, properties and parts an item view shows.
+fn shown_parts(view: &Value) -> Value {
+    json!({"tags": view["tags"], "properties": view["properties"], "parts": view["parts"]})
 }
 
 async fn curation_events(w: &mut World, archived: bool) -> Vec<uuid::Uuid> {
@@ -716,7 +721,7 @@ async fn replay_curation(w: &mut World) {
 }
 
 #[devkit::test]
-async fn shown_view_matches_function_after_generated_history(db: devkit::pg::TestDatabase) {
+async fn shown_values_match_function_after_generated_history(db: devkit::pg::TestDatabase) {
     let mut w = world(db).await;
     let items = [
         item(&mut w, "a.txt", "a").await,
@@ -725,6 +730,7 @@ async fn shown_view_matches_function_after_generated_history(db: devkit::pg::Tes
     let authors = ["operator", "agent:one", "agent:two"];
     let mut runner = proptest::test_runner::TestRunner::deterministic();
     let steps = proptest::collection::vec(proptest::arbitrary::any::<(u8, u8, u8, u8)>(), 12..20);
+    let mut shown_seen = false;
     for case in 0..6 {
         for (kind, a, b, c) in steps.new_tree(&mut runner).unwrap().current() {
             let target = t(&items[usize::from(a) % items.len()]);
@@ -794,18 +800,29 @@ async fn shown_view_matches_function_after_generated_history(db: devkit::pg::Tes
                 // of the sequence; they write nothing.
                 let _ = w.curate_as(author, json!([act])).await;
             }
-            let mut stored = sinex_store::library_shown::all(&mut w.conn).await.unwrap();
-            stored.sort_by(|a, b| (&a.target, &a.kind, &a.key).cmp(&(&b.target, &b.kind, &b.key)));
-            assert_eq!(stored, expected_shown_view(&mut w).await, "case {case}");
+            let expected = expected_shown_values(&mut w).await;
+            for item in &items {
+                let of_item: Vec<shown::Values> = expected
+                    .iter()
+                    .filter(|values| &values.target.item == item)
+                    .cloned()
+                    .collect();
+                let whole = Target {
+                    item: item.clone(),
+                    ..Target::default()
+                };
+                let (tags, properties, parts) =
+                    crate::library::views::shown_by_target(&whole, &of_item);
+                shown_seen |= !tags.is_empty() || !properties.is_empty() || !parts.is_empty();
+                assert_eq!(
+                    shown_parts(&view(&mut w, item).await),
+                    json!({"tags": tags, "properties": properties, "parts": parts}),
+                    "case {case}, item {item}"
+                );
+            }
         }
     }
-    assert!(
-        !sinex_store::library_shown::all(&mut w.conn)
-            .await
-            .unwrap()
-            .is_empty(),
-        "the sequences left shown values to compare"
-    );
+    assert!(shown_seen, "the sequences left shown values to compare");
 }
 
 /// A view whose duration reaches before the earliest representable instant

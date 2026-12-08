@@ -1,6 +1,7 @@
 use super::*;
+use crate::shown;
 use sinex_model::Timestamp;
-use sinex_model::event_types::library::{CurationKind, Target, ValueOrigin};
+use sinex_model::event_types::library::{Curation, CurationKind, Target, ValueOrigin};
 
 fn record(rev: &str, kind: CurationKind, key: &str, value: Option<Value>) -> Curation {
     Curation {

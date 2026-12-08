@@ -1142,7 +1142,6 @@ async fn admit_with_checkpoint(
             request_reply: Some(recorded.reply),
         });
     }
-    let since = sinex_store::query::current_seq(&mut tx).await?;
     if curation {
         let records: Vec<sinex_model::event_types::library::Curation> = batch
             .events()
@@ -1168,10 +1167,6 @@ async fn admit_with_checkpoint(
             {
                 tx.rollback().await?;
                 return Err(WriteError::from(error));
-            }
-            if let Err(error) = refresh_read_models(&mut tx, since).await {
-                tx.rollback().await?;
-                return Err(error);
             }
             let request_reply = if let Some(step) = request {
                 let reply = (step.response)(&outcome)
@@ -1227,17 +1222,6 @@ async fn admit_with_checkpoint(
             Err(error)
         }
     }
-}
-
-/// Bring the read models kept inside the writing transaction up to date
-/// with what it changed after commit position `since`: the library's
-/// shown values, for the items whose curation records were admitted,
-/// archived or restored.
-async fn refresh_read_models(tx: &mut PgConnection, since: i64) -> Result<(), WriteError> {
-    sinex_library::shown_view::refresh_since(tx, since)
-        .await
-        .map(drop)
-        .map_err(|error| WriteError::Unavailable(format!("library shown values: {error}")))
 }
 
 /// One signal step in one transaction: its outcome and report records, the
@@ -1448,7 +1432,6 @@ async fn replay_sequence(
         scope_tx.commit().await?;
     }
     let mut tx = connection.begin().await?;
-    let since = sinex_store::query::current_seq(&mut tx).await?;
     if let Some(ingress) = &sequence.ingress {
         if let Some(recorded) = crate::ingress::replay::recorded(&mut tx, ingress)
             .await
@@ -1504,8 +1487,6 @@ async fn replay_sequence(
     } else {
         (sequence.check)().map_err(|e| refuse(&e))?;
         replay::sequence_done(&mut tx, sequence.operation, sequence.root).await?;
-        refresh_read_models(&mut tx, since).await?;
-        (sequence.check)().map_err(|e| refuse(&e))?;
         tx.commit().await?;
     }
     Ok((outcomes, diff))
@@ -1727,7 +1708,6 @@ async fn lifecycle_step(
         // than the previous batch. Roll it back and retry fewer roots.
         lifecycle::set_batch_statement_timeout(tx.connection(), Duration::from_secs(2)).await?;
     }
-    let since = sinex_store::query::current_seq(&mut tx).await?;
     let step = match tx.lifecycle_step(operation, progress, roots, keys).await {
         Ok(step) => step,
         Err(error) => {
@@ -1746,10 +1726,6 @@ async fn lifecycle_step(
     match &step {
         Step::ReadModelsBusy | Step::Refused { .. } => tx.rollback().await?,
         Step::Moved { remove, .. } => {
-            if let Err(error) = refresh_read_models(&mut tx, since).await {
-                tx.rollback().await?;
-                return Err(error);
-            }
             tx.commit().await?;
             // Bytes left marked (no store here, or a failed punch) are
             // removed at the writer's next start.
