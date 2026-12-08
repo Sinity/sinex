@@ -572,3 +572,80 @@ fn invalid_lake_options_fail_planning_and_source_construction() {
         }
     }
 }
+
+/// A 64 by 64 RGBA image sent as the `image-data` hint.
+fn pixels() -> Vec<u8> {
+    (0..64 * 64 * 4).map(|i| (i % 251) as u8).collect()
+}
+
+/// A notification's raw image stays in the stored record; the reading holds
+/// its description and no pixel values, and what would be indexed as text
+/// holds the notification's words and none of the pixels.
+#[devkit::test]
+fn a_notification_image_is_described_and_its_pixels_stay_in_the_record() {
+    use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
+    let line = serde_json::to_vec(&envelope_line(
+        "notifications",
+        1,
+        json!({"app_name": "synthetic-app", "summary": "Backup finished", "body": "all files copied",
+            "hints": {"urgency": 1, "image-data": [64, 64, 256, true, 8, 4, pixels()]}}),
+    ))
+    .unwrap();
+    let source = lake_source("desktop.notifications").unwrap();
+    let read = |bytes: &[u8]| {
+        let chunks = sinex_source_core::drain(
+            &EnvelopeParser {
+                lake_source: source,
+                material_only: false,
+            },
+            sinex_source_core::DrainInput {
+                manifest: sinex_source_core::RecordContext::none().manifest,
+                source: source.spec.name,
+                class: Class::Open,
+                material: MaterialId(uuid::Uuid::nil()),
+                bytes: bytes.into(),
+                records: &[(0, bytes.len())],
+                carry: Value::Null,
+                reading_order: &|offset| ReadingOrder(offset as i64),
+                limits: sinex_source_core::Limits::default(),
+            },
+        )
+        .unwrap();
+        let RecordOutcome::Events { location, events } = &chunks[0].outcomes[0] else {
+            panic!("{:?}", chunks[0].outcomes)
+        };
+        (location.unwrap(), events[0].clone())
+    };
+    let (location, event) = read(&line);
+    assert_eq!(
+        event.payload["payload"]["hints"],
+        json!({"urgency": 1, "image-data": {"width": 64, "height": 64, "rowstride": 256,
+            "has_alpha": true, "bits_per_sample": 8, "channels": 4, "pixel_bytes": 16384}})
+    );
+    assert!(
+        serde_json::to_vec(&event.payload).unwrap().len() < 1024,
+        "the reading holds no pixel array"
+    );
+    // The pixels read back from the record the reading cites.
+    assert_eq!(location.record_offset, 0);
+    let stored: Value = serde_json::from_slice(&line[location.record_offset as usize..]).unwrap();
+    let stored: Vec<u8> = stored["payload"]["hints"]["image-data"][6]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|byte| byte.as_u64().unwrap() as u8)
+        .collect();
+    assert_eq!(stored, pixels());
+    // Text indexing takes a payload's strings: the summary's words, no pixels.
+    let text = sinex_model::search_text::text(&event.payload, &[]);
+    assert_eq!(
+        text,
+        "2025 10 09t08 53 20.25z notifications synthetic host synthetic app backup finished all files copied"
+    );
+    // Reading the stored bytes again gives the same identity and reading.
+    let (again_at, again) = read(&line);
+    assert_eq!(again_at, location);
+    assert_eq!(again.equivalence_key, event.equivalence_key);
+    assert_eq!(again.record_hash, event.record_hash);
+    assert_eq!(again.payload, event.payload);
+}

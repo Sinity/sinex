@@ -77,12 +77,15 @@ const LAKE_SOURCES: &[LakeSource] = &[
         material_only: None,
     },
     LakeSource {
-        spec: spec(
-            "desktop.notifications",
-            "sinnix-lake:desktop.notifications",
-            "recall, interruption analysis",
-            &["lake.observed", "capture.gap"],
-        ),
+        spec: SourceSpec {
+            parser_version: 2,
+            ..spec(
+                "desktop.notifications",
+                "sinnix-lake:desktop.notifications",
+                "recall, interruption analysis",
+                &["lake.observed", "capture.gap"],
+            )
+        },
         dirs: &["activity/desktop/notification"],
         lane_values: &["notifications"],
         material_only: None,
