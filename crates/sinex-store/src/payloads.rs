@@ -155,30 +155,43 @@ pub async fn history(
     .await?)
 }
 
-/// The readings in `read`'s scopes admitted, archived or restored after its
-/// position: what changed under a plan made from that read. With `classes`,
-/// only readings of those classes count.
+/// What changed under a planned read since its position.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReadChanges {
+    /// Readings in a scope admitted, archived or restored after the position.
+    pub readings: Vec<sinex_model::EventId>,
+    /// Tombstones of a scope's kind after the position. Their payloads are
+    /// gone, so any of them counts: whether it was in a scope is unknowable.
+    pub tombstoned: u64,
+    /// The position is after this store's last commit: it was read from
+    /// another history (a store restored from an older backup since).
+    pub ahead: bool,
+}
+
+impl ReadChanges {
+    pub fn unchanged(&self) -> bool {
+        self.readings.is_empty() && self.tombstoned == 0 && !self.ahead
+    }
+}
+
+/// What changed under `read` after its position: readings of its scopes
+/// admitted, archived or restored, tombstones of its kinds, or a position
+/// this store has not reached. With `classes`, only readings and tombstones
+/// of those classes count. The work is proportional to the changes after
+/// the position, so callers bound it with the position they pass.
 pub async fn changed_since_read(
     conn: &mut PgConnection,
     read: &sinex_model::planned_read::PlannedRead,
     classes: Option<&[String]>,
-) -> Result<Vec<sinex_model::EventId>> {
-    let mut changed = Vec::new();
+) -> Result<ReadChanges> {
+    let mut changes = ReadChanges {
+        ahead: crate::query::current_seq(conn).await? < read.position,
+        ..ReadChanges::default()
+    };
     for scope in &read.scopes {
         let contains = scope.test == sinex_model::planned_read::Test::Contains;
-        let ids: Vec<uuid::Uuid> = sqlx::query_scalar!(
-            r#"WITH changed AS (
-                 SELECT e.id, e.commit_seq AS seq FROM core.events e
-                 WHERE e.commit_seq > $1 AND e.event_type = $2
-                 UNION ALL
-                 SELECT c.event_id, c.commit_seq FROM audit.archive_changes c
-                 WHERE c.commit_seq > $1
-               )
-               SELECT e.id AS "id!" FROM changed c JOIN core.events e ON e.id = c.id
-               WHERE e.event_type = $2 AND ($6::text[] IS NULL OR e.class = ANY($6))
-                 AND CASE WHEN $5 THEN (e.payload #> $3::text[]) ?| $4::text[]
-                          ELSE e.payload #>> $3::text[] = ANY($4::text[]) END
-               GROUP BY e.id ORDER BY min(c.seq)"#,
+        let ids: Vec<uuid::Uuid> = sqlx::query_file_scalar!(
+            "src/payloads/changed_since_read.sql",
             read.position,
             scope.kind,
             &scope.field,
@@ -188,9 +201,57 @@ pub async fn changed_since_read(
         )
         .fetch_all(&mut *conn)
         .await?;
-        changed.extend(ids.into_iter().map(sinex_model::EventId));
+        changes
+            .readings
+            .extend(ids.into_iter().map(sinex_model::EventId));
     }
-    changed.sort_unstable();
-    changed.dedup();
-    Ok(changed)
+    changes.readings.sort_unstable();
+    changes.readings.dedup();
+    let kinds: Vec<String> = read.scopes.iter().map(|scope| scope.kind.clone()).collect();
+    let tombstoned: i64 = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM core.event_tombstones t
+           WHERE t.commit_seq > $1 AND t.event_type = ANY($2)
+             AND ($3::text[] IS NULL OR t.class = ANY($3))"#,
+        read.position,
+        &kinds,
+        classes as Option<&[String]>
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    changes.tombstoned = u64::try_from(tombstoned).unwrap_or_default();
+    Ok(changes)
+}
+
+/// [`changed_since_read`] within `budget`, inside the caller's transaction:
+/// `None` when the check took longer. A statement cancelled by the budget
+/// aborts the transaction, so the caller rolls back; otherwise the
+/// transaction's statement timeout is as it was.
+pub async fn changed_since_read_within(
+    conn: &mut PgConnection,
+    read: &sinex_model::planned_read::PlannedRead,
+    classes: Option<&[String]>,
+    budget: std::time::Duration,
+) -> Result<Option<ReadChanges>> {
+    let previous: String =
+        sqlx::query_scalar!(r#"SELECT current_setting('statement_timeout') AS "setting!""#)
+            .fetch_one(&mut *conn)
+            .await?;
+    crate::lifecycle::set_batch_statement_timeout(conn, budget).await?;
+    match changed_since_read(conn, read, classes).await {
+        Ok(changes) => {
+            sqlx::query!("SELECT set_config('statement_timeout', $1, true)", previous)
+                .fetch_one(&mut *conn)
+                .await?;
+            Ok(Some(changes))
+        }
+        Err(error)
+            if matches!(
+                crate::failure::admission_database_failure(&error),
+                Some(crate::failure::AdmissionDatabaseFailure::Cancelled(_))
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
 }

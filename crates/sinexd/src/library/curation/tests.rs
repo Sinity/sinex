@@ -528,6 +528,82 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
     );
 }
 
+/// A record the operator archives and then tombstones after a plan read it
+/// leaves no reading to compare, yet a revision of it or a withdrawal of it
+/// planned before is refused, never committed against a deleted record.
+#[devkit::test]
+async fn a_plan_over_a_record_archived_and_tombstoned_since_is_refused(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "a").await;
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    for withdrawal in [false, true] {
+        let property = if withdrawal { "kept" } else { "medium" };
+        let first = w
+            .curate(json!([{"act": "set", "target": t(&a), "property": property, "value": "one"}]))
+            .await;
+        let current = written(&first, 0);
+        let acts = if withdrawal {
+            json!([{"act": "withdraw", "record": root(&current), "expects": current}])
+        } else {
+            json!([{"act": "set", "target": t(&a), "property": property, "value": "two"}])
+        };
+        let acts = serde_json::from_value::<Vec<_>>(acts).unwrap();
+        let at = Timestamp::now();
+        let Outcome::Written(planned) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+            .await
+            .unwrap()
+        else {
+            panic!("a new request")
+        };
+        let record: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM core.events WHERE event_type = 'library.curation' AND payload->>'root' = $1",
+        )
+        .bind(root(&current))
+        .fetch_one(&mut w.conn)
+        .await
+        .unwrap();
+        for act in [
+            sinex_model::lifecycle::Act::Archive,
+            sinex_model::lifecycle::Act::Tombstone,
+        ] {
+            let scope = sinex_model::lifecycle::Scope::Events {
+                events: vec![sinex_model::EventId(record)],
+                query: None,
+            };
+            let answer =
+                crate::lifecycle::run(&mut w.conn, &w.writer, act, "operator", scope, false)
+                    .await
+                    .unwrap();
+            assert!(
+                matches!(answer, crate::lifecycle::Answer::Done(_)),
+                "{answer:?}"
+            );
+        }
+        let library = Library {
+            writer: &w.writer,
+            blobs: &w.blobs,
+            host: "h",
+            roots: &[],
+            cache: w.root.as_path(),
+            time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+                .unwrap(),
+        };
+        let refused = library
+            .store_planned(&mut w.conn, planned, "operator", at, "curate")
+            .await
+            .unwrap_err();
+        assert!(
+            refused.to_string().contains("tombstoned"),
+            "withdrawal {withdrawal}: {refused}"
+        );
+    }
+}
+
 #[devkit::test]
 async fn expects_names_only_a_revision_of_the_callers_own_statement(db: devkit::pg::TestDatabase) {
     let mut w = world(db).await;

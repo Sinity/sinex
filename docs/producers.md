@@ -174,6 +174,29 @@ refuses the frame as a conflict, committing nothing, when a reading of a class
 the producer can read was admitted, archived or restored in a scope after the
 position; the refusal is the frame's recorded answer, so a retry of the same
 frame gets it again and the producer reads again under a new frame name.
+
+What a scope sees. It sees every reading of its kind admitted after the
+position whose text or array at its path matches, and every archive or
+restore of such a reading, which covers a replay superseding one (the replay
+archives the old reading and admits the new). A tombstone deletes the
+reading's payload, so whether it matched is unknowable: any tombstone of a
+scope's kind after the position refuses the write. A scope does not see
+readings of other kinds, readings of classes the producer cannot read, sealed
+readings (their fields are never probed through a refusal), or the release
+of a reading's owned bytes, which changes stored bytes and not the reading.
+A position after the store's last commit refuses the write: it was read from
+another history, as after a restore from an older backup. Sinex keeps no
+restore epoch, so a position from before such a restore that the restored
+store has passed again cannot be told apart; a producer reads again after a
+restore.
+
+Bounds. A planned read has at most 64 scopes. The ingress checks it on its
+own connection up to its latest commit within 2 seconds and refuses a read
+too old to check in that time as stale; the writer checks only what was
+committed after that, within 250 milliseconds, refusing as stale beyond it.
+The writer's transaction is therefore held for at most 250 milliseconds by a
+planned read, whatever position a producer sends. A refusal names up to ten
+changed readings and counts the rest.
 Replacing a complete keyed result is not yet public: core derivations use a
 separate, in-daemon batch for that, and its availability in the daemon does
 not make it a public capability.

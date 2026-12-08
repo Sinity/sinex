@@ -300,8 +300,11 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
     use sinex_model::planned_read::{PlannedRead, Test};
     let mut writer = grant("example", false);
     writer.kind_prefixes = vec!["example".into()];
+    let mut blind = writer.clone();
+    blind.classes.clear();
     let capabilities = std::collections::BTreeMap::from([
         ("host-a".into(), writer),
+        ("blind".into(), blind),
         ("other".into(), grant("other", false)),
     ]);
     let h = Harness::start_with_grants(db, capabilities).await;
@@ -382,5 +385,28 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
     assert_eq!(
         refused.refusal().map(|(kind, _)| kind),
         Some(FrameRefusal::Configuration)
+    );
+    // A producer that reads no class has nothing a check could count: refused.
+    let mut unseen = PlannedRead::new(read_at);
+    unseen.read("example.raw", &["copy"], &["c".into()], Test::Equals);
+    let blind = h.send("blind", &write("blind", unseen, "x")).await;
+    assert_eq!(
+        blind.refusal().map(|(kind, _)| kind),
+        Some(FrameRefusal::Configuration)
+    );
+    let mut wide = PlannedRead::new(read_at);
+    for n in 0..65 {
+        let field = format!("f{n}");
+        wide.read(
+            "example.raw",
+            &[field.as_str()],
+            &["c".into()],
+            Test::Equals,
+        );
+    }
+    let wide = h.send("host-a", &write("wide", wide, "x")).await;
+    assert_eq!(
+        wide.refusal().map(|(kind, _)| kind),
+        Some(FrameRefusal::Content)
     );
 }

@@ -201,6 +201,7 @@ impl Ingest {
             )
             .await?
         };
+        let mut writer_read = None;
         let checked = if let Err(check) = registered_source {
             Err(check)
         } else if let Some(reason) = configuration {
@@ -248,11 +249,13 @@ impl Ingest {
                     events,
                     failures,
                     ..
-                }) => match self.readable_scopes(producer, planned_read) {
-                    Ok(()) => self
-                        .events(producer, source.as_ref(), events, failures, false)
-                        .await
-                        .map(|records| (None, records)),
+                }) => match self.check_planned_read(producer, planned_read).await {
+                    Ok(remainder) => {
+                        writer_read = Some(remainder);
+                        self.events(producer, source.as_ref(), events, failures, false)
+                            .await
+                            .map(|records| (None, records))
+                    }
                     Err(check) => Err(check),
                 },
                 Ok(chunk @ Ingress::Chunk { .. }) => self
@@ -315,10 +318,10 @@ impl Ingest {
         if let BatchKind::Ingress(frame) = &mut batch.kind {
             frame.content_hash = Some(content_hash.clone());
         }
-        let precondition = match decoded.as_ref() {
-            Ok(Ingress::Write { planned_read, .. }) if matches!(&batch.kind, BatchKind::Ingress(frame) if frame.refusal.is_none()) => {
+        let precondition = match writer_read {
+            Some(remainder) if matches!(&batch.kind, BatchKind::Ingress(frame) if frame.refusal.is_none()) => {
                 Some(crate::writer::unchanged_since(
-                    planned_read.clone(),
+                    remainder,
                     Some(self.readable_classes(producer)),
                 ))
             }
@@ -496,12 +499,23 @@ impl Ingest {
         Ok(batch)
     }
 
-    /// A planned read may only name kinds the producer can read.
-    fn readable_scopes(
-        &self,
+    /// Check a frame's planned read up to a recent position on the ingress's
+    /// own connection, within [`PLANNED_READ_OUTSIDE_CHECK`], and return what
+    /// remains for the writer: the same scopes from that position on. A read
+    /// too old to check in time is refused as stale. Scopes may name only
+    /// kinds the producer reads, at most [`PLANNED_READ_SCOPES`] of them, and
+    /// only readings of classes it reads count.
+    async fn check_planned_read(
+        &mut self,
         producer: &str,
         read: &sinex_model::planned_read::PlannedRead,
-    ) -> Result<(), Check> {
+    ) -> Result<sinex_model::planned_read::PlannedRead, Check> {
+        if read.scopes.len() > PLANNED_READ_SCOPES {
+            return Err(Check::Refused(format!(
+                "a planned read has at most {PLANNED_READ_SCOPES} scopes; this one has {}",
+                read.scopes.len()
+            )));
+        }
         let grant = self.grants.get(producer);
         for scope in &read.scopes {
             if !grant.is_some_and(|grant| grant.kind(&scope.kind)) {
@@ -511,10 +525,47 @@ impl Ingest {
                 )));
             }
         }
-        Ok(())
+        let classes = self.readable_classes(producer);
+        if classes.is_empty() {
+            return Err(Check::Configuration(
+                "a planned read needs a grant to read some class".into(),
+            ));
+        }
+        let unavailable = |error: sinex_store::Error| Check::Unavailable(error.to_string());
+        let mut tx = sqlx::Connection::begin(&mut self.conn)
+            .await
+            .map_err(|error| unavailable(error.into()))?;
+        let reached = sinex_store::query::current_seq(&mut tx)
+            .await
+            .map_err(unavailable)?;
+        let changes = sinex_store::payloads::changed_since_read_within(
+            &mut tx,
+            read,
+            Some(&classes),
+            PLANNED_READ_OUTSIDE_CHECK,
+        )
+        .await
+        .map_err(unavailable)?;
+        let _ = tx.rollback().await;
+        match changes {
+            None => Err(Check::Stale(format!(
+                "the planned read's position {} is too old to check within {} ms; read again",
+                read.position,
+                PLANNED_READ_OUTSIDE_CHECK.as_millis()
+            ))),
+            Some(changes) => match crate::writer::stale_reason(&changes, read.position) {
+                Some(reason) => Err(Check::Stale(reason)),
+                None => Ok(sinex_model::planned_read::PlannedRead {
+                    position: reached.max(read.position),
+                    scopes: read.scopes.clone(),
+                }),
+            },
+        }
     }
 
-    /// The classes of readings the producer can read, as stored.
+    /// The classes of readings the producer can read, as stored. Sealed
+    /// readings never count: their fields are not to be probed through a
+    /// conflict answer.
     fn readable_classes(&self, producer: &str) -> Vec<String> {
         self.grants
             .get(producer)
@@ -522,6 +573,7 @@ impl Ingest {
                 grant
                     .classes
                     .iter()
+                    .filter(|class| **class != sinex_model::Class::Sealed)
                     .map(|class| {
                         serde_json::to_value(class)
                             .ok()
@@ -913,6 +965,14 @@ impl Ingest {
         Ok(records)
     }
 }
+
+/// The most scopes one planned read may have. Each scope is one statement
+/// in the check, inside the writer's transaction for its recent part.
+const PLANNED_READ_SCOPES: usize = 64;
+
+/// How long the ingress spends checking a planned read before the writer
+/// sees it. A read older than this can check is refused as stale.
+const PLANNED_READ_OUTSIDE_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// Whether a frame's admission carries a planned read.
 fn precondition_frame(frame: Option<&Ingress>) -> bool {
