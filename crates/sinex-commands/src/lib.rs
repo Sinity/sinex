@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use sinex_protocol::rows::{Rows, RowsReply};
 use std::sync::{Arc, LazyLock};
-pub use steps::{required_access, steps};
+pub use steps::steps;
 
 /// Writes `text` to stdout as a Unix filter for the command-line program
 /// `program`: a closed reader ends the process quietly with status 141, and
@@ -63,21 +63,43 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 .register_failure_code(code, kind)
                 .expect("request failure has one classification");
         }
-        table
-            .declare_tool(ToolFamily {
-                name: "read".into(),
-                description: concat!(
+        // Three access tiers: each tool offers the operations and steps of
+        // the tools below it.
+        for (name, access, description) in [
+            (
+                "read",
+                command_surface::Access::Read,
+                concat!(
                     "Read stored evidence, its provenance, capture status and read-only SQL. Follow returned ready requests.\n",
                     "Examples:\n",
                     "{\"arguments\":{\"selection\":\"events\"}}\n",
                     "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
                     "{\"operation\":\"status\",\"arguments\":{}}\n",
                     "{\"operation\":\"sql\",\"arguments\":{\"sql\":\"SELECT 1 AS number\"}}",
-                ).into(),
-                open_world: false,
-                idempotent: true,
-            })
-            .expect("read tool is declared once");
+                ),
+            ),
+            (
+                "write",
+                command_surface::Access::Write,
+                "Read evidence, save questions, archive and restore selected chains, and reverse lifecycle operations. Use all for a multirow lifecycle write or dry_run for a preview. Writes retain their receipt across retries. Follow returned ready requests.",
+            ),
+            (
+                "act",
+                command_surface::Access::Permanent,
+                "Read evidence, save questions, archive and restore selected chains, reverse lifecycle operations, and write moment notes. Operator credentials are required for notes. Retries retain committed receipts.",
+            ),
+        ] {
+            table
+                .declare_tool(ToolFamily {
+                    name: name.into(),
+                    access,
+                    description: description.into(),
+                    open_world: false,
+                    idempotent: true,
+                    destructive: true,
+                })
+                .expect("each tier is declared once");
+        }
         let mut rows = OperationSpec::request(
             "rows",
             &[],
@@ -100,7 +122,6 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             FailureKind::Internal,
         ];
         rows.latency = LatencyClass::Search;
-        rows.access = command_surface::Access::Permanent;
         rows.http_route = Some("/v1/rows".into());
         rows.arguments = vec![ArgumentSpec::new(
             "selection",
@@ -121,7 +142,6 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             "Health describes the system rather than selected evidence rows",
         );
         status.latency = LatencyClass::Status;
-        status.access = command_surface::Access::Permanent;
         table
             .declare::<Status, serde_json::Value>(status, render_status)
             .expect("status request matches its declaration");
@@ -141,7 +161,6 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             FailureKind::Internal,
         ];
         sql.latency = LatencyClass::Aggregate;
-        sql.access = command_surface::Access::Permanent;
         sql.http_route = Some("/v1/sql".into());
         sql.arguments = vec![
             ArgumentSpec::new("sql", ArgumentForm::Rest, "one read-only SQL statement"),

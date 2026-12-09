@@ -1,6 +1,6 @@
 //! One typed declaration of each verb's CLI fields and wire arguments.
-use command_surface::{ArgumentForm, ArgumentSpec, StepDeclarations};
-use sinex_protocol::rows::{Lifecycle, Note, Read, Save, Step};
+use command_surface::{Access, ArgumentForm, ArgumentSpec, StepDeclarations};
+use sinex_protocol::rows::{Lifecycle, Note, Read, Save};
 use std::sync::LazyLock;
 
 /// Step argument ownership is shared by all parsers. The CLI's
@@ -12,6 +12,7 @@ pub fn steps() -> &'static StepDeclarations {
             steps
                 .declare::<Lifecycle>(
                     verb,
+                    Access::Write,
                     vec![
                         ArgumentSpec::new("all", ArgumentForm::Flag, "authorize all selected rows"),
                         ArgumentSpec::new(
@@ -26,6 +27,7 @@ pub fn steps() -> &'static StepDeclarations {
         steps
             .declare::<Read>(
                 "read",
+                Access::Read,
                 vec![
                     ArgumentSpec::new(
                         "view",
@@ -41,6 +43,7 @@ pub fn steps() -> &'static StepDeclarations {
         steps
             .declare::<Save>(
                 "save",
+                Access::Write,
                 vec![
                     ArgumentSpec::new("name", ArgumentForm::Positional, "saved question name"),
                     ArgumentSpec::new(
@@ -54,6 +57,7 @@ pub fn steps() -> &'static StepDeclarations {
         steps
             .declare::<Note>(
                 "note",
+                Access::Permanent,
                 vec![
                     ArgumentSpec::new(
                         "text",
@@ -97,20 +101,6 @@ pub fn steps() -> &'static StepDeclarations {
         steps
     });
     &STEPS
-}
-
-/// Required credentials come from the typed steps, independently of tool names.
-pub fn required_access(steps: &[Step]) -> command_surface::Access {
-    steps
-        .iter()
-        .map(|step| match step {
-            Step::Read(_) => command_surface::Access::Read,
-            Step::Save(_) => command_surface::Access::Write,
-            Step::Note(_) => command_surface::Access::Permanent,
-            Step::Archive(_) | Step::Restore(_) | Step::Undo(_) => command_surface::Access::Write,
-        })
-        .max()
-        .unwrap_or(command_surface::Access::Read)
 }
 
 #[cfg(test)]

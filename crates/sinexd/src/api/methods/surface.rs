@@ -26,14 +26,6 @@ struct SqlOperation(Api);
 impl Operation for SqlOperation {
     type Request = sinex_protocol::sql::Sql;
     type Response = sinex_protocol::sql::SqlReply;
-    fn required_access(
-        &self,
-        _: &Self::Request,
-        _: command_surface::Access,
-        _: &command_surface::Caller,
-    ) -> command_surface::Access {
-        command_surface::Access::Read
-    }
     fn accepts_native_failure_code(&self, code: &str, kind: command_surface::FailureKind) -> bool {
         sinex_store::failure::accepts_database_failure_code(code, kind)
     }
@@ -92,15 +84,6 @@ impl Operation for StatusOperation {
     type Request = Status;
     type Response = Value;
 
-    fn required_access(
-        &self,
-        _: &Status,
-        _: command_surface::Access,
-        _: &command_surface::Caller,
-    ) -> command_surface::Access {
-        command_surface::Access::Read
-    }
-
     fn execute(
         &self,
         _: Status,
@@ -146,15 +129,6 @@ struct RowsOperation(Api);
 impl Operation for RowsOperation {
     type Request = sinex_protocol::rows::Rows;
     type Response = sinex_protocol::rows::RowsReply;
-
-    fn required_access(
-        &self,
-        request: &Self::Request,
-        _: command_surface::Access,
-        _: &command_surface::Caller,
-    ) -> command_surface::Access {
-        sinex_commands::required_access(&request.steps)
-    }
 
     fn execute(
         &self,

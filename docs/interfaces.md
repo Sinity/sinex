@@ -229,8 +229,10 @@ act or by session undo. Programs that derive continuously use the ingress as
 maintenance commands remain `sinexd` and `sinexd admin`. The current build ships
 `sinexctl`. It accepts selection lines for typed reads and saved questions, and moment notes
 without a selection, alongside the existing commands. The `sinex_read`,
-`sinex_write` and `sinex_act` tools expose those typed operations at their required
-access levels; remaining domain commands retain their individual tools. Use `sinexctl --help`, `sinexctl COMMAND --help`, the generated tool list and
+`sinex_write` and `sinex_act` tools are access tiers over those typed operations:
+each offers the operations and steps of the tool below it plus its own, and a
+call needing more is refused with the tool that can run it and the same request
+ready to send; remaining domain commands retain their individual tools. Use `sinexctl --help`, `sinexctl COMMAND --help`, the generated tool list and
 `GET /v1/commands` for that build. The examples in this section specify the target;
 they do not claim that the binary rename or command port has shipped. The rename
 moves callers, packaging and integrations together and leaves one client name.

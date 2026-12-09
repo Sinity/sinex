@@ -5,13 +5,17 @@ use sinex_protocol::rows::{ReadView, Step};
 #[test]
 fn lifecycle_steps_share_typed_flags_and_write_access() {
     for verb in ["archive", "restore"] {
-        let step: Step = serde_json::from_value(
+        let _: Step = serde_json::from_value(
             steps()
                 .parse_step(verb, &["--all".into(), "--dry-run".into()])
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(required_access(&[step]), command_surface::Access::Write);
+        let declared = steps().verbs().iter().find(|entry| entry.verb() == verb);
+        assert_eq!(
+            declared.map(|entry| entry.access()),
+            Some(command_surface::Access::Write)
+        );
         assert!(steps().parse_step(verb, &["--all=yes".into()]).is_err());
         assert!(steps().parse_step(verb, &["events".into()]).is_err());
     }
