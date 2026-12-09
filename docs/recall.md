@@ -47,6 +47,7 @@ A **selection** is what every question here is about: a subject plus a read cont
 | here | `here` with `recall --cwd DIR` | the working directory's project, its current episode and the directory's own acts |
 | latest | `latest` with `recall --cwd DIR`, an activity-session query | the most recent shell session, or activity session |
 | query | `(QUERY)` | each span or instant the query returns |
+| saved | `query:NAME` of a saved recall question | the selection the question was saved with; a saved question that is not a recall is read as rows |
 
 - A selection is citable as `sinex:sel/<hash>` of its canonical form, so a pack, a link in a note and a web URL name the same question; `sinex:window/<from>/<until>` remains the window form. A selection is not stored by itself; the pack compiled from it is.
 - `latest` keeps the shell meaning: a shell session spans its recorded commands, so its end is the last command seen. `latest recall --cwd DIR` matches by whole path components. With no matching timed shell session it says "no matching timed shell session", never "no activity".

@@ -15,12 +15,32 @@ impl Api {
         else {
             unreachable!("recall request");
         };
-        let mut text = match around.as_deref().map(str::trim) {
+        let around = around.as_deref().map(str::trim);
+        // A saved recall question is recalled by its name.
+        if let Some(saved) = around.filter(|text| query::saved::reference_name(text).is_some()) {
+            if cwd.is_some() {
+                return Err(Error::bad_request(
+                    "cwd applies only to recall last; a saved question holds its own filters",
+                ));
+            }
+            self.saved_recall_question(caller, saved).await?;
+            return self
+                .recall(
+                    caller,
+                    saved,
+                    Page {
+                        size: page_size,
+                        cursor,
+                    },
+                )
+                .await;
+        }
+        let mut text = match around {
             Some(around) if !around.is_empty() => format!("recall {around}"),
             _ => "recall".to_owned(),
         };
         if let Some(cwd) = cwd {
-            if around.as_deref().map(str::trim) != Some("last") {
+            if around != Some("last") {
                 return Err(Error::bad_request(
                     "cwd applies only to recall last; use a session-field query for other filters",
                 ));
@@ -37,6 +57,27 @@ impl Api {
             },
         )
         .await
+    }
+
+    /// Refuse a saved question that is not a recall: it is read as rows.
+    async fn saved_recall_question(&self, caller: &Caller, text: &str) -> Result<()> {
+        let mut conn = self.acquire(caller).await?;
+        let name = query::saved::reference_name(text).expect("a saved reference");
+        let definitions = queries::definitions(&mut conn, &name).await?;
+        let mut ctx = self.context();
+        ctx.catalog = Some(query::QueryCatalog::new(
+            sinex_schema::kinds::all(&mut conn).await?.into_values(),
+        ));
+        let bound = query::saved::bind_saved(text, &ctx, &definitions)
+            .map_err(|error| Error::from(error).in_query(text))?;
+        match bound.source {
+            query::Source::Recall { .. }
+            | query::Source::RecallLast { .. }
+            | query::Source::RecallMark { .. } => Ok(()),
+            _ => Err(Error::bad_request(format!(
+                "{text} is not a recall question; read it with sinexctl '{text}'"
+            ))),
+        }
     }
 
     pub(super) async fn recall(&self, caller: &Caller, text: &str, page: Page) -> Result<Reply> {

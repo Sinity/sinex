@@ -176,7 +176,11 @@ const CURSOR: Arg = opt("cursor", ArgKind::Text, "the cursor from the previous p
 /// they cannot drift apart.
 pub const COMMANDS: &[Command] = &[
     Command {
-        examples: &["sinexctl recall last", "sinexctl recall yesterday"],
+        examples: &[
+            "sinexctl recall last",
+            "sinexctl recall yesterday",
+            "sinexctl recall query:standup",
+        ],
         name: "recall",
         summary: "What sources recorded around a time/day or moment mark, or in the latest shell session (last).",
         args: &[
@@ -185,7 +189,7 @@ pub const COMMANDS: &[Command] = &[
                 ..pos(
                     "around",
                     ArgKind::Rest,
-                    "last, mark [N], a time (2026-03-02 14:05 ±20m), a day (yesterday) or nothing for now",
+                    "last, mark [N], a time (2026-03-02 14:05 ±20m), a day (yesterday), a saved recall question (query:NAME) or nothing for now",
                 )
             },
             opt(

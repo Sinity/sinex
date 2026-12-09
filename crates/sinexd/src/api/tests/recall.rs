@@ -445,6 +445,39 @@ async fn saved_recall_and_context_pages_keep_their_clock_and_grants(db: devkit::
     let (_, next) = query(&w, OPERATOR, "query:remember-tide", Some(1), Some(cursor)).await;
     assert_eq!(next["outcome"], "ok", "{next}");
     assert_eq!(next["value"]["population"]["resolved"], first["resolved"]);
+    // `recall` presents a saved recall question, page by page.
+    let (_, presented) = call_unbounded(
+        &w,
+        Some(OPERATOR),
+        json!({"method":"recall","around":"query:remember-tide","page-size":1}),
+    )
+    .await;
+    assert_eq!(presented["outcome"], "ok", "{presented}");
+    assert!(presented["result"]["text"].is_string(), "{presented}");
+    let cursor = presented["result"]["page"]["cursor"].as_str().unwrap();
+    let (_, next) = call_unbounded(
+        &w,
+        Some(OPERATOR),
+        json!({"method":"recall","around":"query:remember-tide","page-size":1,"cursor":cursor}),
+    )
+    .await;
+    assert_eq!(next["outcome"], "ok", "{next}");
+    assert!(next["result"]["text"].is_string(), "{next}");
+    assert_eq!(next["result"]["resolved"], presented["result"]["resolved"]);
+    save_question(&w, "plain-rows", "events | fields id", &[])
+        .await
+        .unwrap();
+    let (_, refused) = call_unbounded(
+        &w,
+        Some(OPERATOR),
+        json!({"method":"recall","around":"query:plain-rows"}),
+    )
+    .await;
+    assert_eq!(refused["outcome"], "failed", "{refused}");
+    assert_eq!(
+        refused["failure"]["message"],
+        "query:plain-rows is not a recall question; read it with sinexctl 'query:plain-rows'"
+    );
     let request = json!({"method":"context","since":"2026-09-14T00:00:00Z","page-size":1});
     let context = assert_activity_context(&w, READ, &request, &activity_ids).await;
     assert_eq!(
