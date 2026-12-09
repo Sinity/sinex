@@ -323,6 +323,175 @@ async fn a_rewritten_history_file_is_aligned_and_replays_without_duplicates(
     );
 }
 
+/// Each live reading's command and record state, in start order.
+async fn live_states(conn: &mut PgConnection) -> Vec<(String, String)> {
+    sqlx::query_as(
+        "SELECT e.payload->>'command', e.record_state FROM (SELECT event_id FROM core.live_locations
+           UNION ALL SELECT event_id FROM core.live_equivalence) l
+         JOIN core.events e ON e.id = l.event_id ORDER BY (e.payload->>'started_at'), e.id",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+/// A restarted zsh reader, its state restored from the stored materials.
+async fn restarted(f: &mut Fixture, path: &Path) -> Box<dyn sinex_source_core::Reader> {
+    let mut reader = sinex_source_core::binding::appended(zsh::driver(path.to_owned(), "h".into()))
+        .into_polled()
+        .unwrap();
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    crate::binding_reader::restore_reader(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        reader.as_mut(),
+        "zsh@h",
+        None,
+        &stop,
+    )
+    .await
+    .unwrap();
+    reader
+}
+
+/// zsh trims its own history. A line a rewrite no longer holds was expired,
+/// not deleted: its reading stays visible and gets no removal, through the
+/// rewrite and through restarts before and after it.
+#[devkit::test]
+async fn an_expired_history_line_keeps_its_reading_through_a_rewrite_and_restarts(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;old\n: 2:0;kept\n: 3:0;kept\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    let first_ids = live_ids(&mut f.ctx.read_conn).await;
+    assert_eq!(first_ids.len(), 3);
+
+    // The shell expires the oldest line and appends a new command.
+    std::fs::write(&path, ": 2:0;kept\n: 3:0;kept\n: 4:0;new\n").unwrap();
+    let mut reader = restarted(&mut f, &path).await;
+    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    assert_eq!(
+        live_states(&mut f.ctx.read_conn).await,
+        [
+            ("old", "present"),
+            ("kept", "present"),
+            ("kept", "present"),
+            ("new", "present")
+        ]
+        .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+    let after_rewrite = live_ids(&mut f.ctx.read_conn).await;
+    assert!(
+        first_ids.iter().all(|id| after_rewrite.contains(id)),
+        "the readings from before the rewrite are the same readings"
+    );
+
+    // A restart after the rewrite, then one more command: read once.
+    use std::io::Write;
+    std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap()
+        .write_all(b": 5:0;later\n")
+        .unwrap();
+    let mut reader = restarted(&mut f, &path).await;
+    ingest_with(&mut f.ctx, |cursor| reader.poll(cursor).unwrap()).await;
+    assert_eq!(
+        live_states(&mut f.ctx.read_conn).await,
+        [
+            ("old", "present"),
+            ("kept", "present"),
+            ("kept", "present"),
+            ("new", "present"),
+            ("later", "present")
+        ]
+        .map(|(command, state)| (command.to_owned(), state.to_owned()))
+    );
+    let removed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE record_state = 'removed'")
+            .fetch_one(&mut f.ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(removed, 0);
+}
+
+/// A file whose dropped records are deletions (the framing without expiry).
+/// A record one rewrite keeps and a later one drops is removed at source,
+/// in one process and across a restart between the rewrites.
+async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, restart: bool) {
+    {
+        let mut f = fixture(db).await;
+        let path = history(&f.dir, ": 1:0;first\n: 2:0;second\n: 3:0;third\n");
+        let driver = || sinex_source_core::drivers::append_file::AppendFile {
+            framer: sinex_source_core::Framer::incremental(zsh::frame),
+            ..zsh::driver(path.clone(), "h".into())
+        };
+        let reader = || {
+            sinex_source_core::binding::appended(driver())
+                .into_polled()
+                .unwrap()
+        };
+        let mut running = reader();
+        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+
+        // One record changes; the others are kept.
+        std::fs::write(&path, ": 1:0;first\n: 2:0;SECOND\n: 3:0;third\n").unwrap();
+        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+        if restart {
+            running = reader();
+            let (_stop, stop) = tokio::sync::watch::channel(false);
+            crate::binding_reader::restore_reader(
+                &mut f.ctx.read_conn,
+                &f.ctx.blobs,
+                running.as_mut(),
+                "zsh@h",
+                None,
+                &stop,
+            )
+            .await
+            .unwrap();
+        }
+        // The next rewrite drops a record the first rewrite kept.
+        std::fs::write(&path, ": 2:0;SECOND\n: 3:0;third\n").unwrap();
+        ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
+        let mut states = live_states(&mut f.ctx.read_conn).await;
+        states.sort();
+        assert_eq!(
+            states,
+            [
+                ("SECOND", "present"),
+                ("first", "removed"),
+                ("second", "removed"),
+                ("third", "present")
+            ]
+            .map(|(command, state)| (command.to_owned(), state.to_owned())),
+            "restart: {restart}"
+        );
+        // The record both rewrites kept was read once.
+        let third: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM core.events WHERE payload->>'command' = 'third'",
+        )
+        .fetch_one(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+        assert_eq!(third, 1, "restart: {restart}");
+    }
+}
+
+#[devkit::test]
+async fn a_record_dropped_by_a_second_rewrite_is_removed_at_source(db: devkit::pg::TestDatabase) {
+    a_second_rewrite_drops_a_kept_record(db, false).await;
+}
+
+#[devkit::test]
+async fn a_record_dropped_by_a_second_rewrite_after_a_restart_is_removed_at_source(
+    db: devkit::pg::TestDatabase,
+) {
+    a_second_rewrite_drops_a_kept_record(db, true).await;
+}
+
 #[devkit::test]
 async fn a_later_material_read_failure_rolls_back_the_entire_replay_sequence(
     db: devkit::pg::TestDatabase,

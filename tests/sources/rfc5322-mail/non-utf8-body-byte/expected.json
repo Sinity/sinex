@@ -24,6 +24,7 @@
           "references": [],
           "labels": [],
           "thread_id": null,
+          "flags": [],
           "text": "body with a stray ÿ byte\n",
           "html_only": false,
           "attachments": [],

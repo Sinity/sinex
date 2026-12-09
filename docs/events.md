@@ -156,6 +156,8 @@ A kind declares what marks a reading removed: a field holding the removal's time
 
 A rewritten revision's records are aligned with the previous revision's. A matched record keeps its key; an unmatched one gets a new key; ambiguity only ever creates records, never merges them. Alignment covers the whole history at any length, with no tail window. The alignment procedure per input shape is in [sources](sources.md).
 
+A matched record's reading stays where it was first read, in an earlier revision's material. The rewrite's material names the records it kept and where each one's reading is (`kept` in its manifest), so a later rewrite that drops such a record removes that reading, in the same process or after a restart.
+
 ## Citations
 
 Readings are cited by event ID, records by coordinates, things by source record key, and spans by time. A record citation resolves to the record's live reading across replays, and through the [re-chunking](materials.md#re-chunking) map. The citation forms and their resolution are in [query](query.md#citation-forms).

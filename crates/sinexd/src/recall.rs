@@ -1,10 +1,8 @@
 //! Recall answers are read at one commit position and presented from the rows
 //! of that read; an interactive recall stores nothing.
 use serde_json::Value;
-use sinex_analysis::finding::{Finding, Template};
-use sinex_analysis::presentation::Section;
-use sinex_model::EventId;
 use sinex_model::json::JsonExt;
+use sinex_model::presentation::{Recorded, Section};
 
 fn description(row: &Value) -> String {
     let payload = row.get("payload").unwrap_or(row);
@@ -111,13 +109,7 @@ fn description(row: &Value) -> String {
     }
     row.to_string()
 }
-fn citations(row: &Value, parents: &[EventId]) -> Vec<String> {
-    row["id"]
-        .as_str()
-        .map(|id| vec![format!("sinex:ev/{id}")])
-        .unwrap_or_else(|| parents.iter().map(|id| format!("sinex:ev/{id}")).collect())
-}
-pub(crate) fn sections(answer: &Value, parents: &[EventId]) -> Vec<Section> {
+pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     let mut records = Vec::new();
     let mut machine = Vec::new();
     let zone = answer["resolved"]["zone"]
@@ -125,20 +117,16 @@ pub(crate) fn sections(answer: &Value, parents: &[EventId]) -> Vec<Section> {
         .and_then(|name| jiff::tz::TimeZone::get(name).ok());
     for row in answer["rows"].as_array().into_iter().flatten() {
         let event_type = row["event_type"].as_str().unwrap_or("query.result");
-        let finding = Finding {
-            template: Template::Observation {
-                event_type: event_type.into(),
-                source: row["source"].as_str().unwrap_or("selected query").into(),
-                when: row["when"].as_str().map(|text| {
-                    match (&zone, text.parse::<jiff::Timestamp>()) {
-                        (Some(zone), Ok(at)) => at.to_zoned(zone.clone()).to_string(),
-                        _ => text.to_owned(),
-                    }
+        let finding = Recorded::Observation {
+            event_type: event_type.into(),
+            source: row["source"].as_str().unwrap_or("selected query").into(),
+            when: row["when"]
+                .as_str()
+                .map(|text| match (&zone, text.parse::<jiff::Timestamp>()) {
+                    (Some(zone), Ok(at)) => at.to_zoned(zone.clone()).to_string(),
+                    _ => text.to_owned(),
                 }),
-                description: description(row),
-            },
-            caveats: vec![],
-            evidence: citations(row, parents),
+            description: description(row),
         };
         if event_type.starts_with("command.")
             || event_type.starts_with("shell.")
@@ -168,16 +156,9 @@ pub(crate) fn sections(answer: &Value, parents: &[EventId]) -> Vec<Section> {
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
-        .map(|source| Finding {
-            template: Template::NotFound {
-                what: format!("records from {source}"),
-                scope: "the selected context; coverage is unknown".into(),
-            },
-            caveats: vec![],
-            evidence: answer["recall"]["citation"]
-                .as_str()
-                .map(|citation| vec![citation.into()])
-                .unwrap_or_default(),
+        .map(|source| Recorded::NotFound {
+            what: format!("records from {source}"),
+            scope: "the selected context; coverage is unknown".into(),
         })
         .collect();
     vec![

@@ -11,13 +11,30 @@ trait PollFresh {
 
 impl PollFresh for ImapMail {
     fn poll_fresh(&self, cursor: &Value) -> Result<Acquired, DriverError> {
-        self.poll(cursor, &Known::new()).map(|p| p.acquired)
+        self.poll(cursor, &Known::new(), &Flags::new())
+            .map(|p| p.acquired)
     }
 }
 
 /// A scripted IMAP server: answers LOGIN/AUTHENTICATE, SELECT and UID
-/// FETCH from `messages` (uid, body).
+/// FETCH from `messages` (uid, body); every message has no flags.
 fn server(messages: Vec<(u32, &'static str)>, uid_validity: u32, expect_token: bool) -> u16 {
+    flagged(
+        messages
+            .into_iter()
+            .map(|(uid, body)| (uid, "", body))
+            .collect(),
+        uid_validity,
+        expect_token,
+    )
+}
+
+/// The same with each message's flags (uid, flags, body).
+fn flagged(
+    messages: Vec<(u32, &'static str, &'static str)>,
+    uid_validity: u32,
+    expect_token: bool,
+) -> u16 {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -46,23 +63,36 @@ fn server(messages: Vec<(u32, &'static str)>, uid_validity: u32, expect_token: b
                         format!("{tag} NO bad token\r\n")
                     }
                 } else if cmd.starts_with("SELECT") {
-                    let next = messages.iter().map(|(u, _)| u + 1).max().unwrap_or(1);
+                    let next = messages.iter().map(|(u, ..)| u + 1).max().unwrap_or(1);
                     format!(
                         "* {} EXISTS\r\n* OK [UIDVALIDITY {uid_validity}] ok\r\n* OK [UIDNEXT {next}] ok\r\n{tag} OK [READ-WRITE] selected\r\n",
                         messages.len()
                     )
-                } else if let Some(range) = cmd.strip_prefix("UID FETCH ") {
-                    let range = range.split(' ').next().unwrap();
-                    let (from, through) = range.split_once(':').unwrap();
-                    let (from, through): (u32, u32) =
-                        (from.parse().unwrap(), through.parse().unwrap());
+                } else if let Some(rest) = cmd.strip_prefix("UID FETCH ") {
+                    let (set, items) = rest.split_once(' ').unwrap();
+                    let wanted = |uid: u32| {
+                        set.split(',').any(|part| match part.split_once(':') {
+                            Some((from, through)) => {
+                                uid >= from.parse().unwrap() && uid <= through.parse().unwrap()
+                            }
+                            None => part.parse::<u32>().unwrap() == uid,
+                        })
+                    };
                     let mut out = String::new();
-                    for (i, (uid, body)) in messages.iter().enumerate() {
-                        if *uid >= from && *uid <= through {
+                    for (i, (uid, flags, body)) in messages.iter().enumerate() {
+                        if !wanted(*uid) {
+                            continue;
+                        }
+                        if items.contains("BODY") {
                             out.push_str(&format!(
-                                "* {} FETCH (UID {uid} BODY[] {{{}}}\r\n{body})\r\n",
+                                "* {} FETCH (UID {uid} FLAGS ({flags}) BODY[] {{{}}}\r\n{body})\r\n",
                                 i + 1,
                                 body.len()
+                            ));
+                        } else {
+                            out.push_str(&format!(
+                                "* {} FETCH (FLAGS ({flags}) UID {uid})\r\n",
+                                i + 1
                             ));
                         }
                     }
@@ -71,8 +101,8 @@ fn server(messages: Vec<(u32, &'static str)>, uid_validity: u32, expect_token: b
                     let highest: u32 = range.trim().parse().unwrap();
                     let uids: Vec<String> = messages
                         .iter()
-                        .filter(|(uid, _)| *uid <= highest)
-                        .map(|(uid, _)| uid.to_string())
+                        .filter(|(uid, ..)| *uid <= highest)
+                        .map(|(uid, ..)| uid.to_string())
                         .collect();
                     format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
                 } else if cmd.starts_with("LOGOUT") {
@@ -172,7 +202,10 @@ fn a_renumbered_mailbox_is_read_from_the_start() {
         .unwrap()
         .material
         .unwrap();
-    assert_eq!(m.records.len(), 2);
+    // The gap of the renumbering, then both messages from the first UID.
+    assert_eq!(m.records.len(), 3);
+    assert_eq!(m.manifest.detail("uids"), &json!([0, 1, 2]));
+    assert_eq!(&m.bytes[m.records[1].0..m.records[1].1], M1.as_bytes());
 }
 
 #[devkit::test]
@@ -238,10 +271,10 @@ fn selected(next: Option<u32>, validity: u32) -> String {
 #[devkit::test]
 fn examined_empty_progress_is_clamped_and_unknown_or_stale_bounds_stay_put() {
     for (boundary, fetch, expected) in [
-        (Some(51), "UID FETCH 1:50 (UID BODY.PEEK[])", 51),
-        (None, "UID FETCH 1:200 (UID BODY.PEEK[])", 1),
-        (Some(1), "UID FETCH 1:200 (UID BODY.PEEK[])", 1),
-        (Some(0), "UID FETCH 1:200 (UID BODY.PEEK[])", 1),
+        (Some(51), "UID FETCH 1:50 (UID FLAGS BODY.PEEK[])", 51),
+        (None, "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])", 1),
+        (Some(1), "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])", 1),
+        (Some(0), "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])", 1),
     ] {
         let (port, server) = scripted(vec![
             ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
@@ -266,7 +299,7 @@ fn failed_fetch_returns_no_progress_and_the_same_cursor_can_retry() {
         ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
         ("SELECT \"INBOX\"", selected(Some(202), 99)),
         (
-            "UID FETCH 1:200 (UID BODY.PEEK[])",
+            "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])",
             "{tag} NO fetch failed\r\n".into(),
         ),
     ]);
@@ -281,7 +314,7 @@ fn failed_fetch_returns_no_progress_and_the_same_cursor_can_retry() {
         ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
         ("SELECT \"INBOX\"", selected(Some(202), 99)),
         (
-            "UID FETCH 1:200 (UID BODY.PEEK[])",
+            "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])",
             "{tag} OK fetched\r\n".into(),
         ),
         ("LOGOUT", "{tag} OK bye\r\n".into()),
@@ -296,8 +329,8 @@ fn failed_fetch_returns_no_progress_and_the_same_cursor_can_retry() {
 #[devkit::test]
 fn idle_refreshes_uidnext_and_validity_before_the_next_fetch() {
     for (validity, next, fetch, expected) in [
-        (99, 204, "UID FETCH 201:203 (UID BODY.PEEK[])", 204),
-        (100, 3, "UID FETCH 1:2 (UID BODY.PEEK[])", 3),
+        (99, 204, "UID FETCH 201:203 (UID FLAGS BODY.PEEK[])", 204),
+        (100, 3, "UID FETCH 1:2 (UID FLAGS BODY.PEEK[])", 3),
     ] {
         let (port, server) = scripted(vec![
             ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
@@ -314,8 +347,20 @@ fn idle_refreshes_uidnext_and_validity_before_the_next_fetch() {
             .poll_fresh(&json!({"uid_validity":99, "uid_next":201,
             "material":null, "part_index":0}))
             .unwrap();
-        assert_eq!(acquired.cursor_without_material["uid_next"], expected);
-        assert_eq!(acquired.cursor_without_material["uid_validity"], validity);
+        // A renumbering seen after the wait leaves its gap as a material.
+        let cursor = match acquired.material {
+            Some(material) => {
+                assert_eq!(validity, 100);
+                assert_eq!(material.manifest.detail("uids"), &json!([0]));
+                (material.cursor_at)(material.bytes.len()).unwrap()
+            }
+            None => {
+                assert_eq!(validity, 99);
+                acquired.cursor_without_material
+            }
+        };
+        assert_eq!(cursor["uid_next"], expected);
+        assert_eq!(cursor["uid_validity"], validity);
         server.join().unwrap();
     }
 }
@@ -327,7 +372,7 @@ fn returned_uids_allow_progress_without_a_usable_uidnext() {
             ("LOGIN \"me@x\" \"secret\"", "{tag} OK login\r\n".into()),
             ("SELECT \"INBOX\"", selected(boundary, 99)),
             (
-                "UID FETCH 1:200 (UID BODY.PEEK[])",
+                "UID FETCH 1:200 (UID FLAGS BODY.PEEK[])",
                 format!(
                     "* 1 FETCH (UID 4 BODY[] {{{}}}\r\n{M1})\r\n{{tag}} OK fetched\r\n",
                     M1.len()
@@ -462,6 +507,7 @@ fn a_renumbered_mailbox_removes_nothing() {
         .poll(
             &json!({"uid_validity": 99, "uid_next": 8, "part_index": 0}),
             &known,
+            &Flags::new(),
         )
         .unwrap();
     let m = polled.acquired.material.unwrap();
@@ -499,7 +545,7 @@ fn a_restart_remembers_from_saved_memory_and_later_materials() {
             },
         );
     }
-    let memory = memory_of(&saved);
+    let memory = memory_of(&saved, &Flags::new(), Some(99));
     let manifest = sinex_model::Manifest::from_json(json!({
         "media_type": "message/rfc822", "uid_validity": 99, "uids": [5, 6],
         "expunged": [2], "records": [[0, 10], [10, 20]],
@@ -536,6 +582,360 @@ fn a_restart_remembers_from_saved_memory_and_later_materials() {
     // UID 6 lies past the admitted cursor; UID 2 was expunged later.
     assert_eq!(uids, [1, 3, 5]);
     assert_eq!(reader.known[&5].material, newer);
+}
+
+/// The stored form of a polled material, as a restart is handed it.
+fn stored(
+    material: &NewMaterial,
+    admitted: u64,
+    previous: Option<MaterialId>,
+) -> sinex_source_core::binding::StoredMaterial {
+    sinex_source_core::binding::StoredMaterial {
+        admitted: Some(admitted),
+        reference: sinex_model::MaterialRef {
+            id: material.id,
+            input: None,
+            blob: String::new(),
+            length: admitted,
+            part_index: 1,
+            previous_part: previous,
+            parser: "rfc5322-mail".into(),
+            parser_version: SPEC.parser_version,
+            manifest: material.manifest.clone(),
+        },
+        bytes: std::sync::Arc::new(NoBytes),
+        same_revision: true,
+    }
+}
+
+#[devkit::test]
+fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
+    use sinex_source_core::StatelessParser;
+    use sinex_source_core::binding::Reader;
+    let mut reader = ImapReader::new(mail(
+        server(vec![(4, M1), (7, M2)], 99, false),
+        Some("secret"),
+        None,
+    ));
+    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    let admitted = (first.cursor_at)(first.records[1].1).unwrap();
+    // What the reader remembers under the old numbering, as it saves it.
+    let mut old = Known::new();
+    for (uid, record) in [(4u32, first.records[0]), (7, first.records[1])] {
+        old.insert(
+            uid,
+            sinex_model::RecordLocation {
+                material: first.id,
+                record_offset: record.0 as u64,
+            },
+        );
+    }
+    let memory_before = memory_of(&old, &Flags::new(), Some(99));
+    // The server renumbers the mailbox and holds nothing.
+    reader.mail = mail(server(vec![], 100, false), Some("secret"), None);
+    let reset = reader.poll(&admitted).unwrap().material.unwrap();
+    assert!(reset.removed.is_empty());
+    assert_eq!(
+        reset.records.len(),
+        1,
+        "the gap and no message: {:?}",
+        reset.manifest
+    );
+    let end = reset.records[0].1;
+    let Some(sinex_source_core::drivers::StoredBytes::FramedMemory(bytes)) = &reset.stored else {
+        panic!("the reader holds its answer in memory");
+    };
+    let member = reset.manifest.member_at(0).unwrap();
+    let parsed = ImapParser
+        .parse(
+            &&bytes[..end],
+            &sinex_source_core::RecordContext {
+                manifest: &reset.manifest,
+                member: Some(member),
+            },
+        )
+        .unwrap();
+    let [ImapRecord::Gap(gap)] = &parsed[..] else {
+        panic!("{parsed:?}");
+    };
+    assert_eq!(
+        (gap.stream.as_str(), gap.reason.as_str(), gap.start),
+        ("communication.imap:INBOX", "provider", None)
+    );
+    assert!(gap.end.is_some());
+    let after = (reset.cursor_at)(end).unwrap();
+    let cursor: Cursor = serde_json::from_value(after.clone()).unwrap();
+    assert_eq!((cursor.uid_validity, cursor.uid_next), (Some(100), 1));
+    // The next poll of the new numbering finds none of the old UIDs and
+    // removes nothing: the reader forgot them with their numbering.
+    for _ in 0..2 {
+        reader.mail = mail(server(vec![], 100, false), Some("secret"), None);
+        let next = reader.poll(&after).unwrap();
+        assert!(next.material.is_none(), "one gap, recorded once");
+    }
+    assert!(reader.known.is_empty());
+    // A restart is handed the new numbering's material, then the memory
+    // saved under the old one. It uses neither for a removal.
+    let mut restarted = ImapReader::new(mail(server(vec![], 100, false), Some("secret"), None));
+    assert!(
+        restarted
+            .restore(&after, stored(&reset, end as u64, Some(first.id)))
+            .unwrap()
+    );
+    restarted
+        .restore_memory(&memory_before, None, None)
+        .unwrap();
+    restarted.restored().unwrap();
+    assert!(restarted.known.is_empty());
+    assert!(restarted.poll(&after).unwrap().material.is_none());
+}
+
+#[devkit::test]
+fn a_saved_memory_is_used_only_for_the_numbering_it_was_made_under() {
+    use sinex_source_core::binding::Reader;
+    let mut known = Known::new();
+    known.insert(
+        4,
+        sinex_model::RecordLocation {
+            material: MaterialId::new(),
+            record_offset: 0,
+        },
+    );
+    // A cursor a renumbering left with no material of its own: the saved
+    // memory is all a restart is handed, and the first poll decides.
+    let cursor = json!({"uid_validity": 100, "uid_next": 1, "part_index": 0});
+    for (made_under, kept) in [(Some(100), true), (Some(99), false), (None, false)] {
+        let mut reader = ImapReader::new(mail(server(vec![], 100, false), Some("secret"), None));
+        reader
+            .restore_memory(&memory_of(&known, &Flags::new(), made_under), None, None)
+            .unwrap();
+        reader.restored().unwrap();
+        let polled = reader.poll(&cursor).unwrap();
+        // Only a memory of this numbering names a message the server no
+        // longer holds.
+        assert_eq!(
+            polled.material.is_some_and(|m| m.removed.len() == 1),
+            kept,
+            "{made_under:?}"
+        );
+    }
+    // A memory saved before memories named their numbering has that of the
+    // material it was saved with.
+    let part = |validity: u32| sinex_model::MaterialRef {
+        id: MaterialId::new(),
+        input: None,
+        blob: String::new(),
+        length: 0,
+        part_index: 0,
+        previous_part: None,
+        parser: "rfc5322-mail".into(),
+        parser_version: 3,
+        manifest: sinex_model::Manifest::from_json(json!({"uid_validity": validity})),
+    };
+    for (validity, kept) in [(100, true), (99, false)] {
+        let mut reader = ImapReader::new(mail(server(vec![], 100, false), Some("secret"), None));
+        reader
+            .restore_memory(
+                &memory_of(&known, &Flags::new(), None),
+                Some(&part(validity)),
+                None,
+            )
+            .unwrap();
+        reader.restored().unwrap();
+        let polled = reader.poll(&cursor).unwrap();
+        assert_eq!(polled.material.is_some(), kept, "{validity}");
+    }
+}
+
+#[devkit::test]
+fn a_missing_or_malformed_search_answer_fails_the_poll_and_removes_nothing() {
+    let mut known = Known::new();
+    known.insert(
+        4,
+        sinex_model::RecordLocation {
+            material: MaterialId::new(),
+            record_offset: 0,
+        },
+    );
+    let cursor = json!({"uid_validity": 99, "uid_next": 5, "part_index": 0});
+    for answer in [
+        "{tag} OK searched\r\n",
+        "* SEARCH 7 x9\r\n{tag} OK searched\r\n",
+    ] {
+        let (port, server) = scripted(vec![
+            ("LOGIN \"me@x\" \"secret\"", "{tag} OK\r\n".into()),
+            ("SELECT \"INBOX\"", selected(Some(5), 99)),
+            ("UID SEARCH UID 1:4", answer.into()),
+        ]);
+        let error = mail(port, Some("secret"), None)
+            .poll(&cursor, &known, &Flags::new())
+            .err()
+            .expect("no answer about the mailbox is not an empty mailbox");
+        assert!(error.to_string().contains("search"), "{error}");
+        server.join().unwrap();
+    }
+    // A whole answer that lists no UID is one: the message is gone.
+    let (port, server) = scripted(vec![
+        ("LOGIN \"me@x\" \"secret\"", "{tag} OK\r\n".into()),
+        ("SELECT \"INBOX\"", selected(Some(5), 99)),
+        (
+            "UID SEARCH UID 1:4",
+            "* SEARCH\r\n{tag} OK searched\r\n".into(),
+        ),
+        ("UID FETCH 1:4 (UID FLAGS)", "{tag} OK\r\n".into()),
+        (
+            "UID FETCH 5:204 (UID FLAGS BODY.PEEK[])",
+            "{tag} OK\r\n".into(),
+        ),
+        ("LOGOUT", "{tag} OK\r\n".into()),
+    ]);
+    let polled = mail(port, Some("secret"), None)
+        .poll(&cursor, &known, &Flags::new())
+        .unwrap();
+    assert_eq!(polled.acquired.material.unwrap().removed.len(), 1);
+    server.join().unwrap();
+}
+
+#[devkit::test]
+fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
+    use sinex_source_core::StatelessParser;
+    use sinex_source_core::binding::Reader;
+    let serving = |seen: &'static str| {
+        mail(
+            flagged(vec![(4, seen, M1), (7, "\\Recent", M2)], 99, false),
+            Some("secret"),
+            None,
+        )
+    };
+    let mut reader = ImapReader::new(serving(""));
+    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    assert_eq!(first.manifest.detail("flags"), &json!([[], []]));
+    let admitted = (first.cursor_at)(first.records[1].1).unwrap();
+
+    // The same flags, without the session's `\Recent`: nothing is read.
+    reader.mail = mail(
+        flagged(vec![(4, "", M1), (7, "", M2)], 99, false),
+        Some("secret"),
+        None,
+    );
+    assert!(reader.poll(&admitted).unwrap().material.is_none());
+
+    // One message is marked read at the provider. It is read again, alone,
+    // as the same message with its flags.
+    reader.mail = serving("\\Seen $Label");
+    let second = reader.poll(&admitted).unwrap().material.unwrap();
+    assert_eq!(second.manifest.detail("uids"), &json!([4]));
+    assert_eq!(
+        second.manifest.detail("flags"),
+        &json!([["$Label", "\\Seen"]])
+    );
+    assert!(second.removed.is_empty());
+    assert_eq!(second.records.len(), 1);
+    let Some(sinex_source_core::drivers::StoredBytes::FramedMemory(bytes)) = &second.stored else {
+        panic!("the reader holds its answer in memory");
+    };
+    let member = |m: &NewMaterial, at: usize| m.manifest.member_at(at).unwrap().clone();
+    assert_eq!(
+        member(&second, 0).details["native_id"],
+        member(&first, 0).details["native_id"],
+        "the same message: its key does not change"
+    );
+    let parsed = ImapParser
+        .parse(
+            &&bytes[..second.records[0].1],
+            &sinex_source_core::RecordContext {
+                manifest: &second.manifest,
+                member: Some(&member(&second, 0)),
+            },
+        )
+        .unwrap();
+    let [ImapRecord::Mail(message)] = &parsed[..] else {
+        panic!("{parsed:?}");
+    };
+    assert_eq!(message.flags, ["$Label", "\\Seen"]);
+    assert_eq!(message.subject.as_deref(), Some("one"));
+    let after = (second.cursor_at)(second.records[0].1).unwrap();
+    let cursor: Cursor = serde_json::from_value(after.clone()).unwrap();
+    assert_eq!(cursor.uid_next, 8, "no new message was read");
+
+    // Once admitted the message's reading is the new one, and a poll that
+    // finds the same flags asks for no message.
+    reader.mail = serving("\\Seen $Label");
+    assert!(reader.poll(&after).unwrap().material.is_none());
+    assert_eq!(reader.known[&4].material, second.id);
+    assert_eq!(reader.known[&7].material, first.id);
+
+    // A restart from the stored materials reads nothing again either, and
+    // still sees a later change.
+    let restarted = |serving: ImapMail| {
+        let mut reader = ImapReader::new(serving);
+        assert!(
+            reader
+                .restore(
+                    &after,
+                    stored(&second, second.records[0].1 as u64, Some(first.id))
+                )
+                .unwrap()
+        );
+        reader
+            .restore(&after, stored(&first, first.records[1].1 as u64, None))
+            .unwrap();
+        reader.restored().unwrap();
+        reader
+    };
+    let mut same = restarted(serving("\\Seen $Label"));
+    assert_eq!(same.known[&4].material, second.id);
+    assert!(same.poll(&after).unwrap().material.is_none());
+    let mut later = restarted(serving("\\Seen"));
+    let third = later.poll(&after).unwrap().material.unwrap();
+    assert_eq!(third.manifest.detail("flags"), &json!([["\\Seen"]]));
+
+    // The saved memory carries the flags as well.
+    let mut flags = Flags::new();
+    flags.insert(4, flags_digest(&["$Label", "\\Seen"]));
+    let (validity, entries) = read_memory(&memory_of(&same.known, &flags, Some(99))).unwrap();
+    assert_eq!(validity, Some(99));
+    assert_eq!(
+        entries
+            .iter()
+            .map(|(uid, _, f)| (*uid, *f))
+            .collect::<Vec<_>>(),
+        [(4, flags.get(&4).copied()), (7, None)]
+    );
+}
+
+#[devkit::test]
+fn a_message_read_before_flags_were_kept_takes_them_without_being_read_again() {
+    let mut known = Known::new();
+    known.insert(
+        4,
+        sinex_model::RecordLocation {
+            material: MaterialId::new(),
+            record_offset: 0,
+        },
+    );
+    let cursor = json!({"uid_validity": 99, "uid_next": 5, "part_index": 0});
+    // The exact commands: no message body is asked for.
+    let (port, server) = scripted(vec![
+        ("LOGIN \"me@x\" \"secret\"", "{tag} OK\r\n".into()),
+        ("SELECT \"INBOX\"", selected(Some(5), 99)),
+        ("UID SEARCH UID 1:4", "* SEARCH 4\r\n{tag} OK\r\n".into()),
+        (
+            "UID FETCH 1:4 (UID FLAGS)",
+            "* 1 FETCH (UID 4 FLAGS (\\Seen))\r\n{tag} OK\r\n".into(),
+        ),
+        (
+            "UID FETCH 5:204 (UID FLAGS BODY.PEEK[])",
+            "{tag} OK\r\n".into(),
+        ),
+        ("LOGOUT", "{tag} OK\r\n".into()),
+    ]);
+    let polled = mail(port, Some("secret"), None)
+        .poll(&cursor, &known, &Flags::new())
+        .unwrap();
+    assert!(polled.acquired.material.is_none());
+    assert_eq!(polled.flags.get(&4), Some(&flags_digest(&["\\Seen"])));
+    server.join().unwrap();
 }
 
 #[devkit::test]

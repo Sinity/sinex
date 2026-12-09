@@ -206,6 +206,14 @@ pub trait Reader: Send {
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError>;
 
+    /// Whether the last poll looked at its input. A reader that held off (a
+    /// provider's backoff, its own interval between requests) made no
+    /// observation: the binding's recorded outcome stays what the last look
+    /// left, a failure included.
+    fn looked(&self) -> bool {
+        true
+    }
+
     /// The last poll observed more already-captured input after its acquisition.
     /// A normal turn may continue within its work budget; an active input waits.
     fn has_more(&self) -> bool {
@@ -390,6 +398,9 @@ impl Reader for Appended {
         let begins = reference.manifest.file_offset;
         let newer_begins = std::mem::replace(&mut self.newer_part_begins, begins);
         let replaced = |start: usize| matches!((begins, newer_begins), (Some(begins), Some(newer)) if begins + start as u64 >= newer);
+        // A rewrite's records that were read before have their readings in
+        // earlier revisions.
+        let kept = crate::drivers::append_file::Kept::of(&reference.manifest)?;
         for (start, end) in records
             .into_iter()
             .rev()
@@ -400,10 +411,12 @@ impl Reader for Appended {
                 .bytes
                 .read_exact_at(start as u64, &mut raw)
                 .map_err(DriverError::from)?;
-            let location = sinex_model::RecordLocation {
-                material: reference.id,
-                record_offset: start as u64,
-            };
+            let location = crate::drivers::append_file::Kept::reading(&kept, start).unwrap_or(
+                sinex_model::RecordLocation {
+                    material: reference.id,
+                    record_offset: start as u64,
+                },
+            );
             if !tail.push_raw(location, &raw)? {
                 return Ok(false);
             }
@@ -466,7 +479,8 @@ impl Reader for Rows {
     /// An appended table needs only its cursor, so it reads no history.
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         match self.driver.changes {
-            crate::drivers::sqlite_rows::Changes::InPlace { .. } => {
+            crate::drivers::sqlite_rows::Changes::InPlace { .. }
+            | crate::drivers::sqlite_rows::Changes::InPlaceWithExpiry { .. } => {
                 crate::drivers::cursor_material(cursor).map(|(material, _)| material)
             }
             crate::drivers::sqlite_rows::Changes::Appended => None,
@@ -485,7 +499,7 @@ impl Reader for Rows {
             .bytes
             .read_exact_at(0, &mut bytes)
             .map_err(DriverError::from)?;
-        self.state.remember_rows(&bytes);
+        self.state.remember_rows(material.reference.id, &bytes);
         Ok(true)
     }
 
@@ -497,6 +511,11 @@ impl Reader for Rows {
     ) -> Result<bool, DriverError> {
         let _ = (memory_part, admitted);
         self.state.remember_saved(memory).map(|()| false)
+    }
+
+    fn restored(&mut self) -> Result<(), DriverError> {
+        self.state.restored();
+        Ok(())
     }
 
     fn committed(&mut self, cursor: &Value) -> Result<usize, DriverError> {

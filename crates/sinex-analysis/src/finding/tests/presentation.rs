@@ -1,5 +1,6 @@
-use super::*;
-use crate::finding::{Caveat, Template};
+//! The presentation compiler over analysis findings.
+use crate::finding::{Caveat, Finding, Template};
+use sinex_model::presentation::{Context, Section, compile};
 
 fn finding(value: f64, caveat: bool) -> Finding {
     Finding {
@@ -53,7 +54,7 @@ fn the_budget_drops_whole_findings_and_says_so() {
 fn absent_sections_are_shown_with_their_reason() {
     let p = compile(
         ctx(),
-        vec![Section {
+        vec![Section::<Finding> {
             title: "Rest".into(),
             findings: vec![],
             absent: Some("no rest source observed this window".into()),
@@ -73,7 +74,7 @@ fn presentations_disclose_mixed_producer_versions_from_the_stored_context() {
         {"producer":"synthetic.source","version":"1","build":"a","events":2},
         {"producer":"synthetic.source","version":"2","build":"b","events":1}
     ]));
-    let presentation = compile(context, vec![], 100);
+    let presentation = compile::<Finding>(context, vec![], 100);
     assert!(
         presentation
             .markdown
@@ -108,7 +109,7 @@ fn mixed_material_parser_versions_are_disclosed_when_run_metadata_is_missing() {
         {"producer":"synthetic","version":null,"build":null,"parser":"synthetic-parser","parser_version":1},
         {"producer":"synthetic","version":null,"build":null,"parser":"synthetic-parser","parser_version":2}
     ]));
-    let presentation = compile(context, vec![], 100);
+    let presentation = compile::<Finding>(context, vec![], 100);
     assert!(
         presentation
             .markdown

@@ -62,6 +62,10 @@ pub struct MailMessage {
     pub labels: Vec<String>,
     /// Gmail's `X-GM-THRID`.
     pub thread_id: Option<String>,
+    /// The mailbox's flags on the message when it was read (`\Seen`,
+    /// `\Flagged`, keywords), sorted. Empty when the input carries none.
+    #[serde(default)]
+    pub flags: Vec<String>,
     /// The first `text/plain` part, decoded.
     pub text: Option<String>,
     /// True when the message has HTML but no plain text part.
@@ -72,7 +76,7 @@ pub struct MailMessage {
 }
 
 impl crate::EventPayload for MailMessage {
-    const VERSION: u64 = 3;
+    const VERSION: u64 = 4;
     const SEARCH_FIELDS: Option<crate::kinds::SearchFields> = Some(crate::kinds::SearchFields {
         mode: crate::kinds::Search::WordsAndTrigram,
         fields: &[],

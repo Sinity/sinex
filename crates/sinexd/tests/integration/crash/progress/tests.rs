@@ -43,7 +43,7 @@ fn zsh() -> (Snapshot, Fixture) {
         ),
     ]);
     let snapshot = Snapshot {
-        scope: json!({"locator":"synthetic","host":HOST,"source":{"name":"terminal.zsh-history","version":3}}),
+        scope: json!({"locator":"synthetic","host":HOST,"source":{"name":"terminal.zsh-history","version":sinex_sources::sources::zsh::SPEC.parser_version}}),
         input,
         cursor: json!({"material":second,"part_index":1,"through":b.len(),"offset":bytes.len(),"size":bytes.len(),"inode":7,"mtime_ns":1,"ctime_ns":2,"looked_ns":3,"window":blake3::hash(&bytes).to_hex().to_string()}),
         carry: json!({"latest":1600000001,"counts":counts}),
@@ -83,18 +83,20 @@ fn atuin() -> (Snapshot, Fixture) {
     let input = Uuid::from_u128(10);
     let mut bytes = Vec::new();
     let mut facts = Vec::new();
-    let mut memory = Vec::new();
+    let mut memory = b"sinex rows with locations\0".to_vec();
     for i in 0..2i64 {
         let row = json!({"_rowid":i+1,"id":format!("a{i:06}"),"timestamp":1_600_000_000_000_000_000i64+i*1_000_000_000,"duration":1000,"exit":0,"command":format!("atuin {i}"),"cwd":"/","session":"s","hostname":"h","deleted_at":null});
         let mut line = serde_json::to_vec(&row).unwrap();
         memory.extend((i + 1).to_le_bytes());
         memory.extend(blake3::hash(&line).as_bytes());
+        memory.extend(material.as_bytes());
+        memory.extend((bytes.len() as u64).to_le_bytes());
         line.push(b'\n');
         facts.push(Fact{material,record_offset:bytes.len() as u64,hash:*blake3::hash(&line).as_bytes(),payload:json!({"native_id":format!("a{i:06}"),"command":format!("atuin {i}"),"duration_ns":1000,"exit_code":0}),order:1});
         bytes.extend(line);
     }
     let snapshot = Snapshot {
-        scope: json!({"locator":"synthetic","host":HOST,"source":{"name":"terminal.atuin-history","version":1}}),
+        scope: json!({"locator":"synthetic","host":HOST,"source":{"name":"terminal.atuin-history","version":sinex_sources::sources::atuin::SPEC.parser_version}}),
         input,
         cursor: json!({"material":material,"part_index":0,"through":bytes.len(),"database_generation":"crash:38:7","max_rowid":2,"memory_part":0,"changed_since_memory":0,"last_order":2,"last_full_pass_ns":3}),
         carry: Value::Null,

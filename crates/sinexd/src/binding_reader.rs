@@ -178,10 +178,14 @@ impl Results<'_> {
     fn add(&mut self, reader: &BindingReader, run: Option<RunId>, result: Result<Totals>) {
         let binding = &reader.binding;
         (self.report)(&binding.name, &result);
-        let mut observation = coverage::outcome(binding, self.started_at, &result);
-        observation.observed_run = run;
-        self.coverage
-            .observe(observation, reader.source.spec().expect.every());
+        // A read that held off looked at nothing: the outcome on record,
+        // a failure included, is still the latest one.
+        if !result.as_ref().is_ok_and(|totals| totals.held) {
+            let mut observation = coverage::outcome(binding, self.started_at, &result);
+            observation.observed_run = run;
+            self.coverage
+                .observe(observation, reader.source.spec().expect.every());
+        }
         self.list.push((binding.source.clone(), result));
     }
 

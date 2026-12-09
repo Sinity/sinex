@@ -18,6 +18,25 @@
 //! the cursor on the cadence of [`sinex_source_core::drivers::memory_due`] and rebuilds
 //! it after a restart from that and the materials after it.
 //!
+//! What it remembers belongs to one numbering of the mailbox (one
+//! UIDVALIDITY). When the server renumbers, the poll that sees it records a
+//! gap (a `capture.gap` with reason `provider`: what changed in between is
+//! not known), forgets every UID of the old numbering and reads the mailbox
+//! from the start; stored mail keeps its readings. A saved memory names the
+//! numbering it was made under and is used only for that one. A removal is
+//! taken from a `UID SEARCH` answer of the same numbering that lists the
+//! UIDs present; a missing or malformed answer fails the poll and removes
+//! nothing.
+//!
+//! A message is fetched with its flags, which are stored beside its bytes in
+//! the material's manifest and read into the message. Each poll asks for the
+//! flags of the messages already read (`UID FETCH 1:n (UID FLAGS)`) and
+//! compares them with what it last saw: a message whose flags changed is
+//! fetched again, at most a batch of them per poll, and read as a newer
+//! reading of the same message. A message read before flags were kept takes
+//! the flags the server gives without being read again. `\Recent` belongs to
+//! a session, not to the message, and is left out.
+//!
 //! Credentials come from files (`password_file`, `token_file`), never from
 //! the configuration itself, and never appear in errors.
 //!
@@ -46,8 +65,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::cadence_hours(1),
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 3,
-    event_types: &["mail.message"],
+    parser_version: 5,
+    event_types: &["mail.message", "capture.gap"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
@@ -117,11 +136,67 @@ pub struct Cursor {
 /// Where each message the reader read is stored, by UID.
 pub type Known = BTreeMap<u32, sinex_model::RecordLocation>;
 
-/// What one poll produced, and what the reader remembers once its material
-/// is admitted (`None` when it produced none).
+/// A digest of each read message's flags as last seen, by UID. A message read
+/// before flags were kept has none until the server is next asked.
+pub type Flags = BTreeMap<u32, u64>;
+
+/// What one poll produced, what the reader remembers once its material is
+/// admitted (`None` when it produced none), and the flags it has now seen.
 pub struct Polled {
     pub acquired: Acquired,
     pub known: Option<Known>,
+    pub flags: Flags,
+}
+
+/// The flags a `FETCH` response line gives, sorted; `None` when it names
+/// none. `\Recent` is a property of the session and is left out.
+fn flags_in(text: &str) -> Option<Vec<String>> {
+    let rest = &text[text.find("FLAGS (")? + "FLAGS (".len()..];
+    let mut flags: Vec<String> = rest[..rest.find(')')?]
+        .split_whitespace()
+        .filter(|flag| !flag.eq_ignore_ascii_case("\\Recent"))
+        .map(str::to_owned)
+        .collect();
+    flags.sort();
+    flags.dedup();
+    Some(flags)
+}
+
+/// The digest of a message's flags; never zero, which a saved memory uses
+/// for a message whose flags are not known.
+fn flags_digest<S: AsRef<str>>(flags: &[S]) -> u64 {
+    let mut hasher = blake3::Hasher::new();
+    for flag in flags {
+        hasher.update(flag.as_ref().as_bytes());
+        hasher.update(b"\0");
+    }
+    u64::from_le_bytes(
+        hasher.finalize().as_bytes()[..8]
+            .try_into()
+            .expect("eight bytes"),
+    )
+    .max(1)
+}
+
+/// A message as fetched: its UID, its flags when the server gave them, and
+/// its bytes.
+type Fetched = (u32, Option<Vec<String>>, Vec<u8>);
+
+/// The messages a `UID FETCH ... (UID FLAGS BODY.PEEK[])` answer holds.
+fn fetched(lines: Vec<Line>, wanted: impl Fn(u32) -> bool) -> Vec<Fetched> {
+    let mut messages = Vec::new();
+    for line in lines {
+        let flags = flags_in(&line.text);
+        if let (Some(uid), Some(body)) = (
+            number_after(&line.text, "UID"),
+            line.literals.into_iter().next(),
+        ) && wanted(uid)
+        {
+            messages.push((uid, flags, body));
+        }
+    }
+    messages.sort_by_key(|(uid, ..)| *uid);
+    messages
 }
 
 trait Stream: Read + Write + Send {}
@@ -317,7 +392,13 @@ impl ImapMail {
     /// Fetch the next batch of messages after the cursor, and find which of
     /// the `known` messages were expunged; when nothing changed, wait with
     /// IDLE for `idle_seconds` (when set) and look once more.
-    pub fn poll(&self, cursor: &Value, known: &Known) -> Result<Polled, DriverError> {
+    pub fn poll(
+        &self,
+        cursor: &Value,
+        known: &Known,
+        flags: &Flags,
+    ) -> Result<Polled, DriverError> {
+        let mut flags = flags.clone();
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()
         } else {
@@ -344,7 +425,11 @@ impl ImapMail {
                 .ok_or_else(|| io("idle deadline", "outside the monotonic clock's range"))?;
             while std::time::Instant::now() < deadline {
                 match c.read_line() {
-                    Ok(l) if l.text.contains("EXISTS") || l.text.contains("EXPUNGE") => {
+                    Ok(l)
+                        if l.text.contains("EXISTS")
+                            || l.text.contains("EXPUNGE")
+                            || l.text.contains("FETCH") =>
+                    {
                         break;
                     }
                     Ok(_) => {}
@@ -368,9 +453,35 @@ impl ImapMail {
             .find_map(|l| number_after(&l.text, "UIDNEXT"));
         // A renumbered mailbox: start over, and its old UIDs say nothing.
         let renumbered = previous.uid_validity.is_some() && previous.uid_validity != uid_validity;
+        if uid_validity.is_none() {
+            // Without it nothing says which numbering the UIDs belong to.
+            let _ = c.run("LOGOUT", "logout");
+            return Err(io("select", "the server gave no UIDVALIDITY"));
+        }
+        // Read messages whose flags are no longer the ones last seen.
+        let mut changed: Vec<u32> = Vec::new();
         let expunged: Vec<u32> = match known.keys().next_back() {
             Some(highest) if !renumbered => {
                 let present = search(&mut c, *highest)?;
+                for line in c.run(&format!("UID FETCH 1:{highest} (UID FLAGS)"), "flags")? {
+                    let (Some(uid), Some(now)) =
+                        (number_after(&line.text, "UID"), flags_in(&line.text))
+                    else {
+                        continue;
+                    };
+                    if !known.contains_key(&uid) || !present.contains(&uid) {
+                        continue;
+                    }
+                    let now = flags_digest(&now);
+                    match flags.get(&uid) {
+                        Some(seen) if *seen != now => changed.push(uid),
+                        Some(_) => {}
+                        // Read before flags were kept: these are its flags.
+                        None => {
+                            flags.insert(uid, now);
+                        }
+                    }
+                }
                 known
                     .keys()
                     .filter(|uid| !present.contains(uid))
@@ -379,31 +490,44 @@ impl ImapMail {
             }
             _ => Vec::new(),
         };
+        if renumbered {
+            flags.clear();
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        // The rest stay as last seen and come with the next poll.
+        changed.truncate(self.config.batch.max(1) as usize);
         let start = first_uid(&previous, uid_validity);
         let window_end = start.saturating_add(self.config.batch.max(1) - 1);
         let known_next = server_next.filter(|n| *n > start);
         let end = known_next.map_or(window_end, |n| window_end.min(n - 1));
-        let mut messages: Vec<(u32, Vec<u8>)> = Vec::new();
-        for line in c.run(
-            &format!("UID FETCH {start}:{end} (UID BODY.PEEK[])"),
-            "fetch",
-        )? {
-            if let (Some(uid), Some(body)) = (
-                number_after(&line.text, "UID"),
-                line.literals.into_iter().next(),
-            ) && uid >= start
-                && uid <= end
-            {
-                messages.push((uid, body));
-            }
-        }
+        let messages = fetched(
+            c.run(
+                &format!("UID FETCH {start}:{end} (UID FLAGS BODY.PEEK[])"),
+                "fetch",
+            )?,
+            |uid| uid >= start && uid <= end,
+        );
+        // Each message whose flags changed, again with the flags it has now.
+        let again = if changed.is_empty() {
+            Vec::new()
+        } else {
+            let set = changed
+                .iter()
+                .map(u32::to_string)
+                .collect::<Vec<_>>()
+                .join(",");
+            fetched(
+                c.run(&format!("UID FETCH {set} (UID FLAGS BODY.PEEK[])"), "fetch")?,
+                |uid| changed.binary_search(&uid).is_ok(),
+            )
+        };
         // Only an advertised assigned range permits skipping absent UIDs.
         // Without it, future messages could still receive those identifiers.
         let examined_next = known_next.map_or(start, |_| end.saturating_add(1));
         let _ = c.run("LOGOUT", "logout");
-        messages.sort_by_key(|(uid, _)| *uid);
         let now = Timestamp::now();
-        if messages.is_empty() && expunged.is_empty() {
+        if messages.is_empty() && again.is_empty() && expunged.is_empty() && !renumbered {
             let next = Cursor {
                 uid_validity,
                 uid_next: examined_next,
@@ -424,34 +548,62 @@ impl ImapMail {
             return Ok(Polled {
                 acquired,
                 known: None,
+                flags,
             });
         }
-        let last_uid = messages.last().map(|(u, _)| *u);
+        let last_uid = messages.last().map(|(uid, ..)| *uid);
         let mut bytes = Vec::new();
         let mut records = Vec::new();
         let mut uids = Vec::new();
-        for (uid, body) in &messages {
+        // Each record's flags, beside its UID; `None` where the server gave
+        // none.
+        let mut record_flags: Vec<Option<Vec<String>>> = Vec::new();
+        if renumbered {
+            // The first record of the new numbering's first material: what
+            // the server said, read as a gap. It has no UID.
+            bytes.extend_from_slice(
+                json!({"mailbox": self.config.mailbox,
+                    "uid_validity_before": previous.uid_validity, "uid_validity": uid_validity})
+                .to_string()
+                .as_bytes(),
+            );
+            records.push((0, bytes.len()));
+            uids.push(NO_UID);
+            record_flags.push(None);
+        }
+        // New messages, then the ones read again for their flags.
+        for (uid, message_flags, body) in messages.iter().chain(&again) {
             let start = bytes.len();
             bytes.extend_from_slice(body);
             records.push((start, bytes.len()));
             uids.push(*uid);
+            record_flags.push(message_flags.clone());
         }
         let members: Vec<_> = uids
             .iter()
             .zip(&records)
-            .map(|(uid, (start, end))| {
-                json!({
+            .zip(&record_flags)
+            .map(|((uid, (start, end)), message_flags)| {
+                if *uid == NO_UID {
+                    return json!({"path": RESET, "stream_offset": start, "length": end - start});
+                }
+                let mut member = json!({
                     "path": uid.to_string(), "stream_offset": start, "length": end - start,
                     "native_id": uid_validity.map(|validity| json!([
                         "imap", self.input().locator, validity, uid
                     ]).to_string()),
-                })
+                });
+                if let Some(message_flags) = message_flags {
+                    member["flags"] = json!(message_flags);
+                }
+                member
             })
             .collect();
         let manifest = sinex_model::Manifest::from_json(json!({
             "account": self.config.username,
             "media_type": "message/rfc822", "members": members,
             "mailbox": self.config.mailbox, "uid_validity": uid_validity, "uids": uids,
+            "flags": record_flags,
             "expunged": expunged,
             "records": records, "read_at_ns": i64::try_from(now.unix_ns()).unwrap_or(i64::MAX),
         }));
@@ -468,8 +620,17 @@ impl ImapMail {
         };
         for uid in &expunged {
             remembered.remove(uid);
+            flags.remove(uid);
         }
-        for (uid, (record_start, _)) in uids.iter().zip(&records) {
+        for ((uid, (record_start, _)), message_flags) in
+            uids.iter().zip(&records).zip(&record_flags)
+        {
+            if *uid == NO_UID {
+                continue;
+            }
+            if let Some(message_flags) = message_flags {
+                flags.insert(*uid, flags_digest(message_flags));
+            }
             remembered.insert(
                 *uid,
                 sinex_model::RecordLocation {
@@ -513,7 +674,7 @@ impl ImapMail {
         let length = bytes.len();
         let size = length as u64;
         let cursor_records = records.clone();
-        let memory = save.then(|| memory_of(&remembered));
+        let memory = save.then(|| memory_of(&remembered, &flags, uid_validity));
         let acquired = Acquired {
             memory: memory.map(|bytes| sinex_model::ReaderMemory {
                 material: id,
@@ -549,59 +710,172 @@ impl ImapMail {
         Ok(Polled {
             acquired,
             known: Some(remembered),
+            flags,
         })
     }
 }
 
-/// The UIDs up to `highest` the selected mailbox holds.
+/// The UIDs up to `highest` the selected mailbox holds. The answer decides
+/// which stored messages are gone, so it has to be there and whole: without a
+/// `SEARCH` response, or with one that holds anything but UIDs, nothing is
+/// known and the poll fails.
 fn search(c: &mut Connection, highest: u32) -> Result<HashSet<u32>, DriverError> {
     let mut present = HashSet::new();
+    let mut answered = false;
     for line in c.run(&format!("UID SEARCH UID 1:{highest}"), "search")? {
         if let Some(rest) = line.text.strip_prefix("* SEARCH") {
-            present.extend(
-                rest.split_whitespace()
-                    .filter_map(|n| n.parse::<u32>().ok()),
-            );
+            answered = true;
+            for uid in rest.split_whitespace() {
+                present.insert(
+                    uid.parse::<u32>().map_err(|_| {
+                        io("search", "the answer holds something that is not a UID")
+                    })?,
+                );
+            }
         }
+    }
+    if !answered {
+        return Err(io("search", "the server gave no SEARCH answer"));
     }
     Ok(present)
 }
 
-/// What the reader remembers, to save: for each UID in order, the UID (four
-/// bytes, little-endian), its material's ID (sixteen) and the record's
-/// record offset (eight).
-fn memory_of(known: &Known) -> Arc<[u8]> {
-    let mut bytes = Vec::with_capacity(known.len() * 28);
+/// The UID slot of a record that is no message (the gap of a renumbering).
+/// Message UIDs start at one.
+const NO_UID: u32 = 0;
+/// The member path of the record a renumbering leaves.
+const RESET: &str = "uidvalidity-reset";
+
+sinex_model::payload_enum! {
+    #[derive(Clone, Debug, PartialEq)]
+    pub enum ImapRecord {
+        Mail(sinex_model::event_types::communication::MailMessage),
+        Gap(sinex_source_core::gaps::Gap),
+    }
+}
+
+/// The mail parser, and the gap a renumbered mailbox leaves.
+pub struct ImapParser;
+
+impl sinex_source_core::StatelessParser for ImapParser {
+    type Record<'a> = &'a [u8];
+    type Payload = ImapRecord;
+
+    fn parse(
+        &self,
+        record: &&[u8],
+        context: &sinex_source_core::RecordContext<'_>,
+    ) -> Result<Vec<ImapRecord>, sinex_source_core::RecordError> {
+        use sinex_source_core::RecordResult;
+        if context.member.is_some_and(|member| member.path == RESET) {
+            serde_json::from_slice::<Value>(record).record("renumbering record is not JSON")?;
+            let read_at = context
+                .manifest
+                .read_at_ns
+                .and_then(|ns| Timestamp::from_unix_ns(i128::from(ns)).ok());
+            return Ok(vec![ImapRecord::Gap(sinex_source_core::gaps::Gap {
+                stream: format!(
+                    "{}:{}",
+                    SPEC.name,
+                    context
+                        .manifest
+                        .detail("mailbox")
+                        .as_str()
+                        .unwrap_or_default()
+                ),
+                // What happened between the last read of the old numbering
+                // and this read is not known.
+                start: None,
+                end: read_at,
+                reason: "provider".into(),
+                sequence: None,
+            })]);
+        }
+        Ok(
+            sinex_source_core::StatelessParser::parse(&super::mail::MailParser, record, context)?
+                .into_iter()
+                .map(ImapRecord::Mail)
+                .collect(),
+        )
+    }
+}
+
+/// What a saved memory that names its numbering begins with, followed by the
+/// UIDVALIDITY (four bytes, little-endian). Its entries hold no flags.
+const MEMORY_OF_NUMBERING: &[u8] = b"imap uids of numbering\0";
+/// The same for a memory whose entries end with the digest of the message's
+/// flags (eight bytes, little-endian; zero when not known).
+const MEMORY_WITH_FLAGS: &[u8] = b"imap uids and flags of numbering\0";
+
+/// One entry of a saved memory: a UID, where its message is stored, and the
+/// digest of its flags when the memory holds one.
+type Remembered = (u32, sinex_model::RecordLocation, Option<u64>);
+
+/// What the reader remembers, to save: the numbering it belongs to, then for
+/// each UID in order, the UID (four bytes, little-endian), its material's ID
+/// (sixteen), the record's record offset (eight) and the digest of its flags
+/// (eight). Without a numbering only the first three, as before memories
+/// named theirs.
+fn memory_of(known: &Known, flags: &Flags, uid_validity: Option<u32>) -> Arc<[u8]> {
+    let mut bytes = Vec::with_capacity(MEMORY_WITH_FLAGS.len() + 4 + known.len() * 36);
+    if let Some(validity) = uid_validity {
+        bytes.extend_from_slice(MEMORY_WITH_FLAGS);
+        bytes.extend_from_slice(&validity.to_le_bytes());
+    }
     for (uid, location) in known {
         bytes.extend_from_slice(&uid.to_le_bytes());
         bytes.extend_from_slice(location.material.0.as_bytes());
         bytes.extend_from_slice(&location.record_offset.to_le_bytes());
+        if uid_validity.is_some() {
+            bytes.extend_from_slice(&flags.get(uid).copied().unwrap_or(0).to_le_bytes());
+        }
     }
     bytes.into()
 }
 
-fn read_memory(mut rest: &[u8]) -> Result<Vec<(u32, sinex_model::RecordLocation)>, DriverError> {
+/// A saved memory: the numbering it names (`None` for one saved before
+/// memories named theirs) and its entries.
+fn read_memory(memory: &[u8]) -> Result<(Option<u32>, Vec<Remembered>), DriverError> {
+    let (named, with_flags) = match memory.strip_prefix(MEMORY_WITH_FLAGS) {
+        Some(named) => (Some(named), true),
+        None => (memory.strip_prefix(MEMORY_OF_NUMBERING), false),
+    };
+    let (validity, mut rest) = match named {
+        Some(named) if named.len() >= 4 => (
+            Some(u32::from_le_bytes(
+                named[..4].try_into().expect("four bytes"),
+            )),
+            &named[4..],
+        ),
+        Some(_) => return Err(invalid("the saved IMAP memory is damaged")),
+        None => (None, memory),
+    };
+    let width = if with_flags { 36 } else { 28 };
     let mut out = Vec::new();
     while !rest.is_empty() {
-        if rest.len() < 28 {
+        if rest.len() < width {
             return Err(invalid("the saved IMAP memory is damaged"));
         }
-        let (entry, after) = rest.split_at(28);
+        let (entry, after) = rest.split_at(width);
         rest = after;
         let uid = u32::from_le_bytes(entry[..4].try_into().expect("four bytes"));
         let material = MaterialId(uuid::Uuid::from_bytes(
             entry[4..20].try_into().expect("sixteen bytes"),
         ));
-        let record_offset = u64::from_le_bytes(entry[20..].try_into().expect("eight bytes"));
+        let record_offset = u64::from_le_bytes(entry[20..28].try_into().expect("eight bytes"));
+        let flags = with_flags
+            .then(|| u64::from_le_bytes(entry[28..].try_into().expect("eight bytes")))
+            .filter(|digest| *digest != 0);
         out.push((
             uid,
             sinex_model::RecordLocation {
                 material,
                 record_offset,
             },
+            flags,
         ));
     }
-    Ok(out)
+    Ok((validity, out))
 }
 
 input_format! {
@@ -609,7 +883,7 @@ input_format! {
     /// the messages new since the last read.
     pub FORMAT = "imap" {
     specs: [SPEC],
-    parser: |_b| Stateless(super::mail::MailParser),
+    parser: |_b| Stateless(ImapParser),
     discovery: DiscoverySpec {
         locations: &[Location::new("input", "imap")],
         credentials: &["token_file or password_file"],
@@ -678,8 +952,15 @@ pub(super) struct ImapReader {
     held: Option<(sinex_source_core::drivers::held::HeldMaterial, Known)>,
     /// Where each message read is stored, as of the admitted cursor.
     pub(super) known: Known,
+    /// The flags last seen on each of them.
+    pub(super) flags: Flags,
     /// UIDs a restart already decided from a newer material.
     decided: HashSet<u32>,
+    /// The numbering the committed cursor names, once a restart has seen it.
+    restoring: Option<Option<u32>>,
+    /// A saved memory offered during a restart, with the numbering it was
+    /// made under (`None` when that is not known).
+    saved: Option<(Option<u32>, Vec<Remembered>)>,
 }
 
 impl ImapReader {
@@ -688,7 +969,29 @@ impl ImapReader {
             mail,
             held: None,
             known: Known::new(),
+            flags: Flags::new(),
             decided: HashSet::new(),
+            restoring: None,
+            saved: None,
+        }
+    }
+
+    /// Take the saved memory into what is remembered when it was made under
+    /// the numbering `validity`, the committed cursor's. A memory of another
+    /// numbering, or of an unknown one, says nothing about the UIDs now.
+    fn use_saved(&mut self, validity: Option<u32>) {
+        let Some((made_under, entries)) = self.saved.take() else {
+            return;
+        };
+        if made_under.is_some() && made_under == validity {
+            for (uid, location, flags) in entries {
+                if self.decided.insert(uid) {
+                    self.known.insert(uid, location);
+                    if let Some(flags) = flags {
+                        self.flags.insert(uid, flags);
+                    }
+                }
+            }
         }
     }
 }
@@ -709,6 +1012,7 @@ impl sinex_source_core::binding::Reader for ImapReader {
             serde_json::from_value(cursor.clone()).map_err(|e| invalid(&e.to_string()))?;
         let reference = &material.reference;
         let manifest = &reference.manifest;
+        self.restoring = Some(cursor.uid_validity);
         // An older numbering of the mailbox says nothing about its UIDs now.
         if manifest.detail("uid_validity").as_u64() != cursor.uid_validity.map(u64::from) {
             return Ok(false);
@@ -722,8 +1026,18 @@ impl sinex_source_core::binding::Reader for ImapReader {
             self.decided.insert(uid);
         }
         let records = manifest.records.clone().unwrap_or_default();
-        for (uid, (start, end)) in uids("uids")?.into_iter().zip(records) {
-            if end as u64 <= admitted && self.decided.insert(uid) {
+        // Beside each UID, the flags it was read with (absent in a material
+        // stored before flags were kept).
+        let record_flags: Vec<Option<Vec<String>>> = match manifest.detail("flags") {
+            Value::Null => Vec::new(),
+            flags => serde_json::from_value(flags.clone())
+                .map_err(|_| invalid("an IMAP material lists invalid flags"))?,
+        };
+        for (at, (uid, (start, end))) in uids("uids")?.into_iter().zip(records).enumerate() {
+            if uid != NO_UID && end as u64 <= admitted && self.decided.insert(uid) {
+                if let Some(Some(flags)) = record_flags.get(at) {
+                    self.flags.insert(uid, flags_digest(flags));
+                }
                 self.known.insert(
                     uid,
                     sinex_model::RecordLocation {
@@ -739,18 +1053,27 @@ impl sinex_source_core::binding::Reader for ImapReader {
     fn restore_memory(
         &mut self,
         memory: &[u8],
-        _memory_part: Option<&sinex_model::MaterialRef>,
+        memory_part: Option<&sinex_model::MaterialRef>,
         _admitted: Option<u64>,
     ) -> Result<bool, DriverError> {
-        for (uid, location) in read_memory(memory)? {
-            if self.decided.insert(uid) {
-                self.known.insert(uid, location);
-            }
-        }
+        let (named, entries) = read_memory(memory)?;
+        // A memory saved before memories named their numbering has that of
+        // the material it was saved with.
+        let made_under = named.or_else(|| {
+            memory_part
+                .and_then(|part| part.manifest.detail("uid_validity").as_u64())
+                .and_then(|validity| u32::try_from(validity).ok())
+        });
+        self.saved = Some((made_under, entries));
         Ok(false)
     }
 
     fn restored(&mut self) -> Result<(), DriverError> {
+        // The cursor's numbering is known when a material was restored;
+        // otherwise the first poll brings it.
+        if let Some(validity) = self.restoring.take() {
+            self.use_saved(validity);
+        }
         self.decided = HashSet::new();
         Ok(())
     }
@@ -772,7 +1095,15 @@ impl sinex_source_core::binding::Reader for ImapReader {
         if let Some((held, _)) = &self.held {
             return held.acquired(cursor);
         }
-        let polled = self.mail.poll(cursor, &self.known)?;
+        if self.saved.is_some() {
+            let validity = serde_json::from_value::<Cursor>(cursor.clone())
+                .ok()
+                .and_then(|cursor| cursor.uid_validity);
+            self.use_saved(validity);
+            self.decided = HashSet::new();
+        }
+        let polled = self.mail.poll(cursor, &self.known, &self.flags)?;
+        self.flags = polled.flags;
         let Some(known) = polled.known else {
             return Ok(polled.acquired);
         };

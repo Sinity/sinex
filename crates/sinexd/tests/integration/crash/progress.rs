@@ -80,7 +80,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
             format!("terminal.atuin-history:{}@{HOST}", inputs.atuin.display()),
             "terminal.atuin-history",
             "atuin-history",
-            1u32,
+            sinex_sources::sources::atuin::SPEC.parser_version,
             &inputs.atuin,
             Fixture::Atuin {
                 rows: inputs.atuin_rows,
@@ -91,7 +91,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
             inputs.zsh_binding(),
             "terminal.zsh-history",
             "zsh-extended-history",
-            3u32,
+            sinex_sources::sources::zsh::SPEC.parser_version,
             &inputs.zsh,
             Fixture::Zsh {
                 records: inputs.zsh_records,
@@ -428,7 +428,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
     )?;
     require(
         snapshot.scope["source"]
-            == json!({"name":if is_zsh {"terminal.zsh-history"} else {"terminal.atuin-history"},"version":if is_zsh {3} else {1}}),
+            == json!({"name":if is_zsh {"terminal.zsh-history"} else {"terminal.atuin-history"},"version":if is_zsh {sinex_sources::sources::zsh::SPEC.parser_version} else {sinex_sources::sources::atuin::SPEC.parser_version}}),
         "wrong source",
     )?;
     require(snapshot.scope["host"] == HOST, "wrong host scope")?;
@@ -474,6 +474,8 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 "cursor reading order regressed",
             )?;
             let mut hashes = BTreeMap::<i64, [u8; 32]>::new();
+            // Every admitted row line by where it is stored.
+            let mut lines = BTreeMap::<(Uuid, u64), [u8; 32]>::new();
             let mut saved_hashes = None;
             let mut since_memory = 0u64;
             let mut failed = 0;
@@ -506,7 +508,9 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                         "captured row differs from independently generated contents",
                     )?;
                     failed+=u64::from(outcomes.record(part,start,raw,&json!({"native_id":format!("a{i:06}"),"command":format!("atuin {i}"),"duration_ns":1000,"exit_code":0}))?);
-                    hashes.insert(rowid, *blake3::hash(&raw[..raw.len() - 1]).as_bytes());
+                    let line = *blake3::hash(&raw[..raw.len() - 1]).as_bytes();
+                    hashes.insert(rowid, line);
+                    lines.insert((part.id, start as u64), line);
                     since_memory += 1;
                 }
                 if memory_part == Some(u64::from(part.index)) {
@@ -533,14 +537,25 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 *memory_id == saved_id,
                 "reader memory belongs to another material",
             )?;
+            // The layout with locations: a prefix, then per row its ID, line
+            // hash, material and offset.
+            let entries = bytes
+                .strip_prefix(b"sinex rows with locations\0")
+                .ok_or("reader memory lacks its layout prefix")?;
             require(
-                bytes.len() % 40 == 0,
+                entries.len() % 64 == 0,
                 "reader memory has an incomplete entry",
             )?;
             let mut loaded = BTreeMap::new();
-            for entry in bytes.chunks_exact(40) {
+            for entry in entries.chunks_exact(64) {
                 let rowid = i64::from_le_bytes(entry[..8].try_into().unwrap());
-                let hash: [u8; 32] = entry[8..].try_into().unwrap();
+                let hash: [u8; 32] = entry[8..40].try_into().unwrap();
+                let material = Uuid::from_bytes(entry[40..56].try_into().unwrap());
+                let offset = u64::from_le_bytes(entry[56..].try_into().unwrap());
+                require(
+                    lines.get(&(material, offset)) == Some(&hash),
+                    "reader memory locates a row where its line is not stored",
+                )?;
                 require(
                     loaded.insert(rowid, hash).is_none(),
                     "duplicate reader memory row",

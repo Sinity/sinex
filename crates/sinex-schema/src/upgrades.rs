@@ -122,6 +122,10 @@ pub(crate) const STEPS: &[Step] = &[
         name: "waiting_histories",
         statements: waiting_histories,
     },
+    Step::Sql {
+        name: "shown_values_on_read",
+        statements: shown_values_on_read,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
@@ -286,4 +290,10 @@ fn stored_key_inputs() -> Vec<String> {
         .into(),
     ];
     after.changes_from(&before)
+}
+
+/// Library reads compute shown values from the curation records, so the
+/// table that cached them goes; its rows were a function of those records.
+fn shown_values_on_read() -> Vec<String> {
+    vec!["DROP TABLE IF EXISTS core.library_shown".into()]
 }

@@ -121,6 +121,16 @@ timeout_seconds = 28800
 scratch = "nvme"
 cache = "none"
 
+[operations.land_queue]
+description = "The landing queue: test ready pull requests in batches on master's tip and merge green batches (cargo xtask land --queue)"
+exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "land", "--queue"]
+# Long-lived and light (gh and git calls only): the pool for long-running
+# development dependencies, no time limit.
+pool = "service"
+result = "exit"
+timeout_seconds = 0
+cache = "none"
+
 [operations.compile]
 description = "Selected package or target compilation against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]

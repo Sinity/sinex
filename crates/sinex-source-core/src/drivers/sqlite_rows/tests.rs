@@ -85,7 +85,7 @@ fn a_restart_with_rebuilt_memory_stores_nothing_new() {
 
     // A new process: the state comes back from the stored part.
     let mut rebuilt = RowState::default();
-    rebuilt.remember_rows(&material_bytes(m));
+    rebuilt.remember_rows(m.id, &material_bytes(m));
     assert!(state.hashes.is_empty(), "unconfirmed hashes stay held");
     let again = d.poll(&cursor, &mut rebuilt).unwrap();
     assert!(
@@ -125,7 +125,7 @@ fn a_row_changed_while_down_is_read_after_the_restart() {
         .execute_batch("UPDATE t SET n = 9 WHERE id = 'a'")
         .unwrap();
     let mut rebuilt = RowState::default();
-    rebuilt.remember_rows(&material_bytes(m));
+    rebuilt.remember_rows(m.id, &material_bytes(m));
     let after = d.poll(&cursor, &mut rebuilt).unwrap();
     let rows = lines(&after);
     assert_eq!(rows.len(), 1, "only the changed row");
@@ -526,7 +526,7 @@ fn a_replaced_database_restarts_the_row_namespace_and_material_chain() {
     assert_eq!(material.part_index, 0);
     let next_cursor = (material.cursor_at)(material_bytes(material).len()).unwrap();
     let mut restored = RowState::default();
-    restored.remember_rows(&material_bytes(material));
+    restored.remember_rows(material.id, &material_bytes(material));
     assert!(
         d.poll(&next_cursor, &mut restored)
             .unwrap()
@@ -568,4 +568,180 @@ fn infinite_reals_keep_their_value() {
     assert_eq!(rows[0]["x"], json!({"real": "inf"}));
     assert_eq!(rows[1]["x"], json!({"real": "-inf"}));
     assert_eq!(rows[2]["x"], json!(1.5));
+}
+
+/// The driver of `db()` with a full pass at every poll.
+fn full_passes(path: PathBuf) -> SqliteRows {
+    SqliteRows {
+        changes: Changes::InPlace {
+            mutable: "n = -1",
+            full_pass_secs: 0,
+        },
+        ..driver(path)
+    }
+}
+
+fn admitted(read: &Acquired) -> Value {
+    let m = read.material.as_ref().unwrap();
+    (m.cursor_at)(material_bytes(m).len()).unwrap()
+}
+
+/// A row deleted from the provider's database is reported by the next
+/// completed full pass, located where its line was stored, and by nothing
+/// else: a read that is not a full pass infers nothing, and after the
+/// removal is admitted, or after a restart, no pass reports it again.
+#[devkit::test]
+fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
+    let path = db();
+    let incremental = driver(path.clone());
+    let full = full_passes(path.clone());
+    let mut state = RowState::default();
+    let first = incremental.poll(&Value::Null, &mut state).unwrap();
+    let stored = first.material.as_ref().unwrap();
+    let first_bytes = material_bytes(stored);
+    let cursor = admitted(&first);
+    assert_eq!(cursor["open"], json!([2]));
+    state.release_admitted(&cursor);
+
+    // The open row, rowid 2, is deleted outright.
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DELETE FROM t WHERE id = 'b'")
+        .unwrap();
+    let sparse = incremental.poll(&cursor, &mut state).unwrap();
+    assert!(
+        sparse.material.is_none(),
+        "a read of new and open rows says nothing about a missing row"
+    );
+    let cursor = sparse.cursor_without_material;
+
+    let pass = full.poll(&cursor, &mut state).unwrap();
+    let m = pass.material.as_ref().unwrap();
+    assert!(m.records.is_empty(), "no row changed");
+    assert_eq!(m.manifest.records, Some(vec![]));
+    assert_eq!(
+        m.removed,
+        vec![RecordLocation {
+            material: stored.id,
+            record_offset: stored.records[1].0 as u64
+        }]
+    );
+    let pass_bytes = material_bytes(m);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&pass_bytes).unwrap(),
+        json!({"_full_pass": {"rows": 1, "missing_rowids": [2]}}),
+        "the pass's own line names what it found missing"
+    );
+    let after = admitted(&pass);
+    assert_eq!(
+        after["open"],
+        Value::Null,
+        "the deleted row is no longer open"
+    );
+    let pass_id = m.id;
+
+    // Not admitted yet: the same material is offered again, not a second one.
+    let retried = full.poll(&cursor, &mut state).unwrap();
+    assert_eq!(retried.material.as_ref().unwrap().id, pass_id);
+    state.release_admitted(&after);
+    assert!(
+        full.poll(&after, &mut state).unwrap().material.is_none(),
+        "the next full pass has nothing to report"
+    );
+
+    // A restart restores the parts newest first; the row stays forgotten.
+    let mut restarted = RowState::default();
+    restarted.remember_rows(pass_id, &pass_bytes);
+    restarted.remember_rows(stored.id, &first_bytes);
+    restarted.restored();
+    assert!(
+        full.poll(&after, &mut restarted)
+            .unwrap()
+            .material
+            .is_none(),
+        "the start-up full pass reports no second removal"
+    );
+}
+
+/// A full pass that cannot read the database infers no deletion.
+#[devkit::test]
+fn an_unavailable_database_removes_nothing() {
+    let path = db();
+    let full = full_passes(path.clone());
+    let mut state = RowState::default();
+    let first = full.poll(&Value::Null, &mut state).unwrap();
+    let cursor = admitted(&first);
+    state.release_admitted(&cursor);
+    std::fs::rename(&path, path.with_extension("moved")).unwrap();
+    let missing = full.poll(&cursor, &mut state).unwrap();
+    assert!(missing.material.is_none());
+    assert!(missing.observation.unavailable.is_some());
+    std::fs::rename(path.with_extension("moved"), &path).unwrap();
+    assert!(full.poll(&cursor, &mut state).unwrap().material.is_none());
+}
+
+/// The saved memory keeps each row's location, and a memory saved before
+/// locations were kept still restores its rows.
+#[devkit::test]
+fn saved_memory_restores_rows_with_and_without_locations() {
+    let path = db();
+    let full = full_passes(path.clone());
+    let mut state = RowState::default();
+    let first = full.poll(&Value::Null, &mut state).unwrap();
+    let memory = first.memory.as_ref().expect("the first part saves memory");
+    let cursor = admitted(&first);
+    let stored = first.material.as_ref().unwrap();
+
+    let mut restored = RowState::default();
+    restored.remember_saved(&memory.bytes).unwrap();
+    restored.restored();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DELETE FROM t WHERE id = 'a'")
+        .unwrap();
+    let pass = full.poll(&cursor, &mut restored).unwrap();
+    assert_eq!(
+        pass.material.as_ref().unwrap().removed,
+        vec![RecordLocation {
+            material: stored.id,
+            record_offset: 0
+        }],
+        "the location came back from the saved memory"
+    );
+
+    // The earlier layout: row ID and line hash only.
+    let mut legacy = Vec::new();
+    for (rowid, line) in [(1i64, &b"one"[..]), (2, b"two")] {
+        legacy.extend_from_slice(&rowid.to_le_bytes());
+        legacy.extend_from_slice(blake3::hash(line).as_bytes());
+    }
+    let mut old = RowState::default();
+    old.remember_saved(&legacy).unwrap();
+    assert!(!old.is_empty());
+    assert!(old.remember_saved(&legacy[..legacy.len() - 1]).is_err());
+}
+
+/// A provider that expires its own rows: a row gone from a full pass is
+/// forgotten and nothing is recorded for it.
+#[devkit::test]
+fn a_row_the_provider_expired_is_not_reported_removed() {
+    let path = db();
+    let expiring = SqliteRows {
+        changes: Changes::InPlaceWithExpiry {
+            mutable: "n = -1",
+            full_pass_secs: 0,
+        },
+        ..driver(path.clone())
+    };
+    let mut state = RowState::default();
+    let first = expiring.poll(&Value::Null, &mut state).unwrap();
+    let cursor = admitted(&first);
+    state.release_admitted(&cursor);
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("DELETE FROM t WHERE id = 'a'")
+        .unwrap();
+    let pass = expiring.poll(&cursor, &mut state).unwrap();
+    assert!(pass.material.is_none(), "expiry stores nothing");
+    assert_eq!(state.hashes.len(), 1, "the expired row is forgotten");
 }

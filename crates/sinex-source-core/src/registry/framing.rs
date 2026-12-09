@@ -9,6 +9,7 @@ pub struct Framer {
     slice: SliceFramer,
     reader: ReaderFraming,
     last_record_grows: bool,
+    rewrites_expire: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -28,6 +29,7 @@ impl Framer {
             slice,
             reader: ReaderFraming::Incremental,
             last_record_grows: false,
+            rewrites_expire: false,
         }
     }
 
@@ -40,6 +42,7 @@ impl Framer {
             slice,
             reader: ReaderFraming::Incremental,
             last_record_grows: true,
+            rewrites_expire: false,
         }
     }
 
@@ -47,11 +50,24 @@ impl Framer {
         self.last_record_grows
     }
 
+    /// For a file whose writer trims it (a shell expiring old history): a
+    /// record a rewrite no longer holds was expired by the writer, not
+    /// deleted, so its reading stays as it is.
+    pub const fn dropped_records_expire(mut self) -> Self {
+        self.rewrites_expire = true;
+        self
+    }
+
+    pub const fn rewrites_expire(self) -> bool {
+        self.rewrites_expire
+    }
+
     pub const fn export(slice: SliceFramer, framing: Framing) -> Self {
         Self {
             slice,
             reader: ReaderFraming::Export(framing),
             last_record_grows: false,
+            rewrites_expire: false,
         }
     }
 
@@ -61,6 +77,7 @@ impl Framer {
             slice,
             reader: ReaderFraming::Detected(detect),
             last_record_grows: false,
+            rewrites_expire: false,
         }
     }
 

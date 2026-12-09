@@ -5,6 +5,17 @@
 //! its number among identical (start, command) pairs in file order.
 //! The parser carries the counts; a re-read from the start (a lost position, a
 //! replay) begins with no carry and numbers the same records the same way.
+//!
+//! The counts cover a day before the latest start seen. A record that starts
+//! earlier than that (a command that ran for days and was written when it
+//! ended) may or may not have an identical record before it: that is no
+//! longer known. It is numbered by arrival, from [`LATE`] up, so it is never
+//! taken for another reading of a record already read. Ambiguity makes a
+//! record; it never merges two.
+//!
+//! The shells trim their own history files. A record a rewrite no longer
+//! holds was expired, not deleted, so the readers frame with
+//! `Framer::dropped_records_expire` and its reading stays as it is.
 
 /// Records seen per (start second, command). Identical pairs share a start
 /// second, so only starts within a day of the latest are kept: a pair needs a
@@ -20,7 +31,18 @@ pub struct Seen {
     /// Stored as a list: JSON object keys are strings only.
     #[serde(with = "pairs")]
     counts: imbl::OrdMap<(i64, [u8; 32]), u32>,
+    /// How many records were numbered by arrival.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    late: u32,
 }
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
+}
+
+/// The first number given to a record that starts before the remembered
+/// window. Numbers of identical pairs count up from zero and never reach it.
+pub(crate) const LATE: u32 = 1 << 31;
 
 mod pairs {
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -59,6 +81,11 @@ const SEEN_WINDOW_SECS: i64 = 86_400;
 impl Seen {
     pub(crate) fn next(&self, start: i64, command: &str) -> (u32, Self) {
         let mut seen = self.clone();
+        if start < seen.latest.saturating_sub(SEEN_WINDOW_SECS) {
+            let n = LATE.saturating_add(seen.late);
+            seen.late = seen.late.saturating_add(1);
+            return (n, seen);
+        }
         let key = (start, command_key(command));
         let n = seen.counts.get(&key).copied().unwrap_or(0);
         seen.counts.insert(key, n + 1);
@@ -77,3 +104,6 @@ impl Seen {
         (n, seen)
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -38,7 +38,7 @@ pub const MBOX: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_mbox,
@@ -53,7 +53,7 @@ pub const MAILDIR: SourceSpec = SourceSpec {
     expect: Expectation::cadence_hours(1),
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 6,
+    parser_version: 7,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_whole,
@@ -85,6 +85,18 @@ impl StatelessParser for MailParser {
             .member
             .and_then(|member| member.details.str("native_id").map(str::to_owned));
         message.account = context.manifest.details.str("account").map(str::to_owned);
+        // What the mailbox said of the message beside its bytes.
+        message.flags = context
+            .member
+            .and_then(|member| member.details.get("flags"))
+            .and_then(serde_json::Value::as_array)
+            .map(|flags| {
+                flags
+                    .iter()
+                    .filter_map(|flag| flag.as_str().map(str::to_owned))
+                    .collect()
+            })
+            .unwrap_or_default();
         Ok(vec![message])
     }
 }
@@ -171,6 +183,7 @@ fn read_message(message: &[u8]) -> Result<MailMessage, RecordError> {
             })
             .unwrap_or_default(),
         thread_id: one("X-GM-THRID"),
+        flags: vec![],
         html_only: text.is_none() && html,
         text,
         attachments,

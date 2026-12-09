@@ -66,7 +66,7 @@ concepts an agent needs before opening it.
 |---|---|
 | `crates/sinex-process` | owned child process groups, cancellation and descendant reaping; no database |
 | `crates/sinex-macros` | the `EventPayload` and `DbCheck` derives |
-| `crates/sinex-model` | identifiers, the three clocks, record locations and keys, kinds as declarations with field hints, typed payloads, events and batches. No I/O |
+| `crates/sinex-model` | identifiers, the three clocks, record locations and keys, kinds as declarations with field hints, typed payloads, events and batches, and the presentation compiler that recall and applications render statements with. No I/O |
 | `crates/sinex-query` | query parsing, binding, completion and stored definition behaviour. No I/O |
 | `crates/sinex-protocol` | wire requests, replies and the producer protocol. No I/O |
 | `crates/sinex-commands` | operation and step declarations for runtime clients and the daemon; no database |
@@ -187,11 +187,17 @@ pull request, since each costs a full CI run. Master requires the `check` and
 `test` statuses on the pull request's head; branches need not be up to date
 with master, so rebase only to resolve a conflict, taking master's names and
 structure and reapplying your change. Schema upgrade numbers are assigned when
-a change lands, in landing order. Land with `dev/land <n>`: it waits for
+a change lands, in landing order. Land with `cargo xtask land <n>` (devkit's
+landing script, shared with Polylogue): it waits for
 `check` and `test` on the head, and when master has since changed a package
 the pull request changes it merges master into the branch and waits again;
-then it squash-merges the tested head. `dev/land --dry-run <n>` says whether
-a green result is still current. Development speed
+then it squash-merges the tested head. `cargo xtask land --dry-run <n>` says whether
+a green result is still current. The landing queue (`cargo xtask land
+--queue`, the `land_queue` operation) instead takes the ready pull requests
+(green on their own heads, not labelled `hold`, no conflict with master),
+tests them together on one staging commit on master's tip and merges them in
+order when that run is green; while it runs, an owner gets a pull request
+green and unheld and does not land by hand. Development speed
 comes before a perfectly green master (operator, 2026-11-09): when two
 separately green changes combine into a failing master, whoever's change
 caused it fixes it next. Hooks stay enabled.

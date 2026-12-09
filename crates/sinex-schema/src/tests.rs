@@ -201,7 +201,18 @@ async fn plain_names_step_reaches_the_described_schema_and_keeps_compressed_rows
         "ALTER TABLE core.events RENAME CONSTRAINT record_offset_in_range TO anchor_in_range",
         "ALTER VIEW core.visible_events RENAME COLUMN record_offset TO anchor",
         "ALTER TABLE core.store_secret RENAME TO owner_protocol_key",
-        "ALTER TABLE core.library_shown RENAME COLUMN supporting_records TO supporters",
+        "CREATE TABLE core.library_shown (
+  item text NOT NULL,
+  target text NOT NULL,
+  kind text NOT NULL CHECK (kind IN ('tag', 'property')),
+  key text NOT NULL,
+  state text NOT NULL,
+  level text NOT NULL,
+  value jsonb,
+  supporters jsonb NOT NULL,
+  PRIMARY KEY (target, kind, key)
+)",
+        "CREATE INDEX library_shown_item ON core.library_shown (item)",
         "ALTER TRIGGER keep_declaring_producer ON registry.kind_prefixes RENAME TO keep_owner",
         "CREATE OR REPLACE FUNCTION registry.keep_definition() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'kind definitions and owners are immutable'; END $$",
         "DROP INDEX core.blob_extents_deleting, core.blobs_deleting",
@@ -560,4 +571,41 @@ async fn refusal_upgrade_keeps_existing_derivation_work_and_positions(
         Applied::Current { version: VERSION }
     ));
     assert_eq!(retained(&mut conn, AFTER).await, before);
+}
+
+/// The step that drops the shown-value table runs on a database holding it
+/// and again on one where it is already gone, as a repeated upgrade does.
+#[devkit::test]
+async fn shown_value_table_drop_runs_twice(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    sqlx::query(
+        "CREATE TABLE core.library_shown (item text NOT NULL, target text NOT NULL,
+           kind text NOT NULL, key text NOT NULL, state text NOT NULL, level text NOT NULL,
+           value jsonb, supporting_records jsonb NOT NULL, PRIMARY KEY (target, kind, key))",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO core.library_shown VALUES ('i', 't', 'tag', 'k', 'applies', 'operator', NULL, '{}')")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        sqlx::query("DELETE FROM sinex_schema.applied")
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO sinex_schema.applied (version) VALUES ($1)")
+            .bind(VERSION - 1)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+        let applied = apply(&mut conn).await.unwrap();
+        assert!(
+            matches!(applied, Applied::Upgraded { to: VERSION, .. }),
+            "{applied}"
+        );
+        assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    }
 }

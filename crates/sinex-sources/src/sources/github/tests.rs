@@ -412,6 +412,7 @@ fn the_interval_holds_asks() {
         asked.lock().unwrap().is_empty(),
         "asked within the interval"
     );
+    assert!(!d.looked(), "a held poll looked at nothing");
 }
 
 #[devkit::test]
@@ -431,8 +432,10 @@ fn a_rate_limit_holds_asks_until_its_reset() {
     let refused = d.poll(&Value::Null).err().expect("refused");
     assert!(refused.to_string().contains("rate limit"), "{refused}");
     assert_eq!(asked.lock().unwrap().len(), 1);
+    assert!(d.looked(), "the refused request was a look");
     assert!(d.poll(&Value::Null).unwrap().material.is_none());
     assert_eq!(asked.lock().unwrap().len(), 1, "held until the reset");
+    assert!(!d.looked(), "the held poll was not");
 }
 
 #[devkit::test]
@@ -590,4 +593,64 @@ fn missing_comments_is_unknown() {
         panic!("expected an issue");
     };
     assert_eq!(issue.comments, None);
+}
+
+/// A workflow run that is run again keeps its ID and creation time and gets
+/// a new attempt. It is read although newer runs have finished since, both
+/// attempts are records of their own, and a poll that finds nothing changed
+/// records nothing. A run too old for GitHub to run again is not walked.
+#[devkit::test]
+fn a_new_attempt_of_an_older_finished_run_is_read() {
+    let phase = Arc::new(AtomicUsize::new(0));
+    let at = phase.clone();
+    let (url, _asked) = serve(move |request| {
+        if request.path == "/graphql" {
+            return ok(json!({"data": {"repository": {"pullRequests": {
+                "pageInfo": {"hasNextPage": false, "endCursor": null}, "nodes": []}}}}));
+        }
+        if request.path.starts_with("/repos/o/r/issues") {
+            return ok(json!([]));
+        }
+        if request.path.starts_with("/repos/o/r/actions/runs") {
+            let mut older = run(99, "completed", "2026-03-01T00:00:00Z");
+            let mut ancient = run(98, "completed", "2026-01-01T00:00:00Z");
+            if at.load(Ordering::SeqCst) > 0 {
+                older["run_attempt"] = json!(2);
+                older["conclusion"] = json!("failure");
+                older["run_started_at"] = json!("2026-03-03T00:00:00Z");
+                older["updated_at"] = json!("2026-03-03T00:05:00Z");
+                // Changed on the provider, but past the time it can be run again.
+                ancient["updated_at"] = json!("2026-03-03T00:05:00Z");
+            }
+            return ok(json!({"workflow_runs": [
+                run(100, "completed", "2026-03-02T00:00:00Z"), older, ancient]}));
+        }
+        (404, Vec::new(), json!({"message": "Not Found"}).to_string())
+    });
+    let mut d = ApiCursor { api: github(&url) };
+    let first = d.poll(&Value::Null).unwrap();
+    let read = records(&first);
+    assert_eq!(kinds(&read), ["workflow_run"; 3]);
+    let first_attempt = parse(&read[1]).remove(0);
+
+    phase.store(1, Ordering::SeqCst);
+    let second = d.poll(&cursor(&first)).unwrap();
+    let read = records(&second);
+    assert_eq!(kinds(&read), ["workflow_run"], "{read:?}");
+    let second_attempt = parse(&read[0]).remove(0);
+    let (GithubRecord::WorkflowRun(one), GithubRecord::WorkflowRun(two)) =
+        (&first_attempt, &second_attempt)
+    else {
+        panic!("{first_attempt:?} {second_attempt:?}")
+    };
+    assert_eq!((one.run_id, one.attempt), (99, 1));
+    assert_eq!((two.run_id, two.attempt), (99, 2));
+    assert_eq!(one.created_at, two.created_at);
+    assert_eq!(
+        (one.conclusion.as_deref(), two.conclusion.as_deref()),
+        (Some("success"), Some("failure"))
+    );
+
+    let third = d.poll(&cursor(&second)).unwrap();
+    assert!(records(&third).is_empty(), "{:?}", records(&third));
 }

@@ -2461,7 +2461,8 @@
         }
       ],
       "eventTypes": [
-        "mail.message"
+        "mail.message",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": 3600,
