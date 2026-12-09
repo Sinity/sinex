@@ -241,8 +241,15 @@ impl ServerHandler for Sinex {
             .filter(|name| COMMANDS.iter().any(|c| c.name == *name && c.mcp));
         let Some(name) = offered else {
             let tools: Vec<String> = tools().into_iter().map(|t| t.name.to_string()).collect();
+            // Words, a time range and a trace are selections of sinex_read.
             let failure =
                 Failure::new(FailureKind::BadRequest, format!("no tool {}", request.name))
+                    .with_hint(
+                        "search words, a timeline and a trace are sinex_read selections: \
+                         {\"arguments\":{\"selection\":\"events where WORDS\"}}, \
+                         {\"arguments\":{\"selection\":\"events | sort by when\"}}, \
+                         {\"arguments\":{\"selection\":\"trace REF\"}}",
+                    )
                     .with_candidates(tools);
             return Ok(failure_result(&failure, None).into());
         };

@@ -663,3 +663,21 @@ fn mcp_operation_undo_uses_write_access_and_one_retry_identity() {
             .is_some_and(|id| !id.is_empty())
     );
 }
+
+/// A session that still lists a removed tool is told at once which call
+/// replaces it; the daemon is never asked.
+#[devkit::test]
+fn a_removed_tool_is_refused_naming_its_replacement() {
+    let reply = mcp_call(
+        "http://127.0.0.1:9",
+        "sinex_search",
+        json!({"words":"synthetic"}),
+    );
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("no tool sinex_search"), "{text}");
+    assert!(
+        text.contains("sinex_read selections") && text.contains("events where WORDS"),
+        "{text}"
+    );
+}
