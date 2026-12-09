@@ -1,7 +1,8 @@
-//! Bundled typed payloads derive `EventPayload`,
-//! which declares its type name, how a repeat of it is recognized, which
-//! reading wins, and when it happened. Outside JSON kinds use stored declarations.
-use crate::{Class, RecordState, TsOrig};
+//! Bundled typed payloads derive `EventPayload`, which registers the kind's
+//! declaration: its type name, how a repeat of it is recognized, which
+//! reading wins, when it happened, when it was removed and what bytes it
+//! owns. Outside JSON kinds use stored declarations.
+use crate::Class;
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -71,36 +72,23 @@ pub trait EventPayload: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// gone (a deleted video's title).
     const KEEP_KNOWN: &'static [&'static str] = &[];
 
-    /// How a record of this kind is recognized when seen again: the one
-    /// rule [`crate::Event::build`] evaluates and the kind's declaration
-    /// registers, so in-process and producer readings get the same key.
-    fn key_rule() -> &'static crate::kinds::KeyRule;
+    /// The kind's one registered declaration, built once per type. Its key,
+    /// time, removal and owned-blob rules are what [`crate::Event::build`]
+    /// evaluates, so readings built in process and readings producers send
+    /// get the same facts.
+    fn declaration() -> &'static crate::KindDeclaration;
 
-    /// This record's equivalence key under [`Self::key_rule`], or none when
-    /// it is identified by its location.
-    fn equivalence_key(&self) -> Option<EquivalenceKey> {
-        let value = serde_json::to_value(self).ok()?;
-        Self::key_rule().key(Self::EVENT_TYPE, &value)
-    }
-
-    /// When the thing happened, as the source records it.
-    fn ts_orig(&self) -> TsOrig;
-
-    /// Whether this reading says the record was removed at the source.
-    fn record_state(&self) -> RecordState {
-        RecordState::Present
-    }
-
-    /// Stored bytes this reading owns beyond its material (see [`OwnedBlob`]).
-    fn owned_blobs(&self) -> Vec<OwnedBlob> {
-        Vec::new()
+    /// This record's key, time, record state and owned blobs under
+    /// [`Self::declaration`], as [`crate::Event::build`] records them.
+    fn evaluate(&self, class: Class) -> Result<crate::kinds::Evaluated, crate::BuildError> {
+        let value = serde_json::to_value(self)
+            .map_err(|_| crate::BuildError::NotAnObject(Self::EVENT_TYPE.into()))?;
+        Self::declaration().evaluate(&value, class)
     }
 
     /// The JSON Schema describing this type for field discovery. Bundled
     /// validation uses Rust decoding and serialization.
     fn payload_schema() -> Value;
-
-    fn declaration() -> crate::KindDeclaration;
 }
 
 /// What a parser's `parse` returns per event: one typed payload, or an enum

@@ -54,43 +54,34 @@ impl crate::EventPayload for StateInterval {
     const EVENT_TYPE: &'static str = "state.interval";
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| crate::kinds::KeyRule::Fields {
-            fields: vec!["interval_id".into()],
-        })
-    }
-
-    fn ts_orig(&self) -> crate::TsOrig {
-        self.started_at_evidence
-            .filter(|evidence| evidence.quality != TimeQuality::Unknown)
-            .map_or_else(crate::TsOrig::unknown, |evidence| {
-                crate::TsOrig::known(self.started_at, evidence.quality)
-            })
-    }
-
     fn payload_schema() -> serde_json::Value {
         serde_json::to_value(schemars::schema_for!(Self)).expect("interval schema serializes")
     }
 
-    fn declaration() -> crate::KindDeclaration {
-        let mut declaration = crate::KindDeclaration::schemaless(
-            crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            "sinex".into(),
-        );
-        declaration.normalization = crate::kinds::Normalization::Rust;
-        declaration.payload_schema = Some(Self::payload_schema());
-        declaration.key_rule = Some(Self::key_rule().clone());
-        declaration.replace_rule = Some(Self::REPLACE);
-        declaration.time_rule = Some(crate::kinds::TimeRule::Inherited {
-            field: "started_at".into(),
-            evidence_field: "started_at_evidence".into(),
-        });
-        declaration.search = Self::SEARCH;
-        declaration
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| {
+            let mut declaration = crate::KindDeclaration::schemaless(
+                crate::KindRef {
+                    name: Self::EVENT_TYPE.into(),
+                    version: Self::VERSION,
+                },
+                "sinex".into(),
+            );
+            declaration.normalization = crate::kinds::Normalization::Rust;
+            declaration.payload_schema = Some(Self::payload_schema());
+            declaration.key_rule = Some(crate::kinds::KeyRule::Fields {
+                fields: vec!["interval_id".into()],
+            });
+            declaration.replace_rule = Some(Self::REPLACE);
+            declaration.time_rule = Some(crate::kinds::TimeRule::Inherited {
+                field: "started_at".into(),
+                evidence_field: "started_at_evidence".into(),
+            });
+            declaration.search = Self::SEARCH;
+            declaration
+        })
     }
 }
 

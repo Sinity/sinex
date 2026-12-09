@@ -12,7 +12,7 @@ fn provider_records_have_account_keys_and_unknown_event_times() {
         observed_at: Timestamp::now(),
     };
     assert_eq!(
-        HistoryGap::key_rule(),
+        HistoryGap::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["account", "requested_history_id"]
                 .map(String::from)
@@ -20,9 +20,12 @@ fn provider_records_have_account_keys_and_unknown_event_times() {
         }
     );
     assert_eq!(HistoryGap::REPLACE, ReplaceRule::SuppressRepeat);
-    assert_eq!(gap.ts_orig(), crate::TsOrig::unknown());
     assert_eq!(
-        ProviderMessage::key_rule(),
+        gap.evaluate(crate::Class::Open).unwrap().ts_orig,
+        crate::TsOrig::unknown()
+    );
+    assert_eq!(
+        ProviderMessage::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["account", "provider_message_id", "history_id"]
                 .map(String::from)
@@ -30,7 +33,7 @@ fn provider_records_have_account_keys_and_unknown_event_times() {
         }
     );
     assert_eq!(
-        MailChanged::key_rule(),
+        MailChanged::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["account", "history_id"].map(String::from).to_vec()
         }

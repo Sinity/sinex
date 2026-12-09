@@ -7,7 +7,7 @@
 //! equal motion records within one millisecond). The parser numbers records in
 //! file order, so a re-read from the start numbers them the same way and is a
 //! repeat.
-use crate::{Class, ReplaceRule, TimeQuality, Timestamp, TsOrig};
+use crate::{Class, ReplaceRule, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -69,11 +69,6 @@ fn key_fields() -> crate::kinds::KeyRule {
     }
 }
 
-/// The kernel's time when the record has it, else the logger's.
-fn key_time(kernel_at: Option<Timestamp>, logged_at: Timestamp) -> TsOrig {
-    TsOrig::known(kernel_at.unwrap_or(logged_at), TimeQuality::Captured)
-}
-
 impl crate::EventPayload for KeyPressed {
     const VERSION: u64 = 2;
     const EVENT_TYPE: &'static str = "key.pressed";
@@ -92,17 +87,10 @@ impl crate::EventPayload for KeyPressed {
         ("/extra", Class::Guarded),
     ];
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| key_fields())
-    }
-
-    fn ts_orig(&self) -> TsOrig {
-        key_time(self.kernel_at, self.logged_at)
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| crate::KindDeclaration {
             kind: crate::KindRef {
                 name: Self::EVENT_TYPE.into(),
                 version: Self::VERSION,
@@ -110,7 +98,7 @@ impl crate::EventPayload for KeyPressed {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
+            key_rule: Some(key_fields()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["kernel_at".into(), "logged_at".into()],
@@ -127,7 +115,7 @@ impl crate::EventPayload for KeyPressed {
             keep_known: vec![],
             owned_blobs: vec![],
             search: Self::SEARCH,
-        }
+        })
     }
 
     fn payload_schema() -> Value {
@@ -151,17 +139,10 @@ impl crate::EventPayload for KeyReleased {
         ("/extra", Class::Guarded),
     ];
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| key_fields())
-    }
-
-    fn ts_orig(&self) -> TsOrig {
-        key_time(self.kernel_at, self.logged_at)
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| crate::KindDeclaration {
             kind: crate::KindRef {
                 name: Self::EVENT_TYPE.into(),
                 version: Self::VERSION,
@@ -169,7 +150,7 @@ impl crate::EventPayload for KeyReleased {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
+            key_rule: Some(key_fields()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["kernel_at".into(), "logged_at".into()],
@@ -186,7 +167,7 @@ impl crate::EventPayload for KeyReleased {
             keep_known: vec![],
             owned_blobs: vec![],
             search: Self::SEARCH,
-        }
+        })
     }
 
     fn payload_schema() -> Value {

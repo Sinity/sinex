@@ -58,7 +58,12 @@ fn a_message_without_id_or_date_keeps_both_unknown() {
         .unwrap();
     assert_eq!(m[0].message_id, None);
     assert_eq!(m[0].native_id, None);
-    assert_eq!(sinex_model::EventPayload::equivalence_key(&m[0]), None);
+    assert_eq!(
+        sinex_model::EventPayload::evaluate(&m[0], sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
+        None
+    );
     assert_eq!(m[0].date, None);
 }
 
@@ -248,7 +253,10 @@ fn maildir_coordinates_distinguish_equal_messages_and_survive_flag_changes() {
     let renamed = read("h", "/mail", "INBOX/cur/one:2,RS");
     assert_eq!(original.native_id, renamed.native_id);
     assert_eq!(
-        original.equivalence_key(),
+        original
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
         sinex_model::EquivalenceKey::of(
             "mail.message",
             &["native_id"],
@@ -282,7 +290,13 @@ fn equal_mbox_messages_without_ids_use_their_own_locations() {
     for (start, end) in records {
         let parsed = parse(&mbox[start..end]);
         assert_eq!(parsed.message_id, None);
-        assert_eq!(parsed.equivalence_key(), None);
+        assert_eq!(
+            parsed
+                .evaluate(sinex_model::Class::Open)
+                .unwrap()
+                .equivalence_key,
+            None
+        );
     }
 }
 #[devkit::test]

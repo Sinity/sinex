@@ -21,7 +21,13 @@ fn daily_domain_records_keep_zero_and_do_not_invent_an_instant() {
     assert_eq!(events[0].seconds, 0);
     assert_eq!(events[1].seconds, 123);
     assert_eq!(events[2].day, "2025-02-02");
-    assert_eq!(events[2].ts_orig(), sinex_model::TsOrig::unknown());
+    assert_eq!(
+        events[2]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig,
+        sinex_model::TsOrig::unknown()
+    );
 }
 
 #[devkit::test]

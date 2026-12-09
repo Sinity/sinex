@@ -235,7 +235,7 @@ fn registration_keeps_identity_time_and_validates_known_payloads() {
     use crate::{EventPayload, ReplaceRule, TimeQuality};
     assert_eq!(HealthRecord::EVENT_TYPE, "health.record");
     assert_eq!(
-        HealthRecord::key_rule(),
+        HealthRecord::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["provider", "category", "native_id"]
                 .map(String::from)
@@ -246,8 +246,14 @@ fn registration_keeps_identity_time_and_validates_known_payloads() {
     let mut wire = row("samsung-health-cloud", "Step Count", json!({"count":21}));
     wire["start"] = json!("2026-01-01T00:00:00Z");
     let record: HealthRecord = serde_json::from_value(wire.clone()).unwrap();
-    assert_eq!(record.ts_orig().at, record.start);
-    assert_eq!(record.ts_orig().quality, TimeQuality::Intrinsic);
+    assert_eq!(
+        record.evaluate(crate::Class::Open).unwrap().ts_orig.at,
+        record.start
+    );
+    assert_eq!(
+        record.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        TimeQuality::Intrinsic
+    );
     let kind = crate::event_types::find("health.record").unwrap();
     let origin = crate::Origin::Record {
         location: crate::RecordLocation {

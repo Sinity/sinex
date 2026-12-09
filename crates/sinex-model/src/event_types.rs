@@ -62,11 +62,11 @@ pub struct RegisteredEventType {
     pub replace: crate::ReplaceRule,
     /// See [`crate::EventPayload::KEEP_KNOWN`].
     pub keep_known: &'static [&'static str],
-    pub declaration: fn() -> crate::KindDeclaration,
+    pub declaration: fn() -> &'static crate::KindDeclaration,
     pub json_schema: fn() -> Value,
     /// Build an event of this type from a JSON payload, as arriving over the
-    /// NATS ingress: the payload is decoded into the Rust type first, so the
-    /// type's time and removal rules apply exactly as for in-process sources.
+    /// NATS ingress: the payload is decoded into the Rust type first, then
+    /// the kind's declaration is evaluated exactly as for in-process sources.
     pub build: Build,
     /// Validate and normalize the payload without assigning event metadata or an order.
     pub normalize: fn(&Value) -> Result<Value, crate::BuildError>,
@@ -148,7 +148,11 @@ fn decode_payload<P: EventPayload>(payload: &Value) -> Result<P, crate::BuildErr
 pub fn declarations() -> &'static [crate::KindDeclaration] {
     static DECLARATIONS: std::sync::OnceLock<Vec<crate::KindDeclaration>> =
         std::sync::OnceLock::new();
-    DECLARATIONS.get_or_init(|| ALL.iter().map(|kind| (kind.declaration)()).collect())
+    DECLARATIONS.get_or_init(|| {
+        ALL.iter()
+            .map(|kind| (kind.declaration)().clone())
+            .collect()
+    })
 }
 
 /// Every bundled payload validator. Outside kinds are stored declarations.

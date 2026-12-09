@@ -22,7 +22,9 @@ fn notes_lists_and_trash() {
     assert_eq!(n.trashed_at, None, "the export gives no time of trashing");
     assert!(n.edited_at.is_some(), "the edit time stays the edit time");
     assert_eq!(
-        sinex_model::EventPayload::record_state(n),
+        sinex_model::EventPayload::evaluate(n, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     assert!(n.extra.contains_key("textContentHtml"));

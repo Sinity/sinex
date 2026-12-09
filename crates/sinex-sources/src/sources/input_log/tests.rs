@@ -46,8 +46,18 @@ fn key_records_keep_the_kernel_time_of_the_keystroke() {
     assert_eq!(press.changed, Some(true));
     let kernel = Timestamp::from_unix_ns(1_767_348_000_101_234_000).unwrap();
     assert_eq!(press.kernel_at, Some(kernel));
-    assert_eq!(press.ts_orig().at, Some(kernel));
-    assert_eq!(press.ts_orig().quality, TimeQuality::Captured);
+    assert_eq!(
+        press.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
+        Some(kernel)
+    );
+    assert_eq!(
+        press
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .quality,
+        TimeQuality::Captured
+    );
     assert!(press.extra.is_empty());
     let Input::Released(release) = &out[1] else {
         panic!("not a release")
@@ -75,7 +85,10 @@ fn older_presses_without_kernel_time_use_the_logger_time() {
         (None, None, None)
     );
     assert_eq!(press.window.as_deref(), Some("unknown"));
-    assert_eq!(press.ts_orig().at, Some(press.logged_at));
+    assert_eq!(
+        press.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
+        Some(press.logged_at)
+    );
 }
 
 #[devkit::test]

@@ -117,22 +117,10 @@ impl crate::EventPayload for CommandImported {
     const EVENT_TYPE: &'static str = "command.imported";
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| crate::kinds::KeyRule::WhenPresent {
-            field: "started_at".into(),
-            fields: ["hostname", "started_at", "command", "n"]
-                .map(String::from)
-                .to_vec(),
-        })
-    }
-
-    fn ts_orig(&self) -> crate::TsOrig {
-        crate::TsOrig::maybe(self.started_at, crate::TimeQuality::Intrinsic)
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| crate::KindDeclaration {
             kind: crate::KindRef {
                 name: Self::EVENT_TYPE.into(),
                 version: Self::VERSION,
@@ -140,7 +128,12 @@ impl crate::EventPayload for CommandImported {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
+            key_rule: Some(crate::kinds::KeyRule::WhenPresent {
+                field: "started_at".into(),
+                fields: ["hostname", "started_at", "command", "n"]
+                    .map(String::from)
+                    .to_vec(),
+            }),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["started_at".into()],
@@ -157,7 +150,7 @@ impl crate::EventPayload for CommandImported {
             keep_known: vec![],
             owned_blobs: vec![],
             search: Self::SEARCH,
-        }
+        })
     }
 
     fn payload_schema() -> Value {

@@ -87,9 +87,10 @@ impl crate::EventPayload for MailMessage {
     /// The account's own message number when both are known, else the
     /// account and Message-ID, else the bare message number, else the record's
     /// location. Blank text identifies nothing.
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| {
             use crate::kinds::KeyRule;
             let fallback = KeyRule::WhenNonempty {
                 field: "message_id".into(),
@@ -106,7 +107,7 @@ impl crate::EventPayload for MailMessage {
                     otherwise: Box::new(KeyRule::Location),
                 }),
             };
-            KeyRule::WhenNonempty {
+            let key_rule = KeyRule::WhenNonempty {
                 field: "account".into(),
                 trim: true,
                 then: Box::new(KeyRule::WhenNonempty {
@@ -118,35 +119,28 @@ impl crate::EventPayload for MailMessage {
                     otherwise: Box::new(fallback.clone()),
                 }),
                 otherwise: Box::new(fallback),
+            };
+            crate::KindDeclaration {
+                kind: crate::KindRef {
+                    name: Self::EVENT_TYPE.into(),
+                    version: Self::VERSION,
+                },
+                declaring_producer: "sinex".into(),
+                payload_schema: Some(Self::payload_schema()),
+                normalization: crate::kinds::Normalization::Rust,
+                key_rule: Some(key_rule),
+                replace_rule: Some(Self::REPLACE),
+                time_rule: Some(crate::kinds::TimeRule::FirstPresent {
+                    fields: vec!["date".into()],
+                    quality: crate::TimeQuality::Intrinsic,
+                }),
+                removed_rule: Some(crate::kinds::RemovedRule::Never),
+                keep_known: vec![],
+                owned_blobs: vec![],
+                search: Self::SEARCH,
+                field_hints: vec![],
             }
         })
-    }
-
-    fn ts_orig(&self) -> crate::TsOrig {
-        crate::TsOrig::maybe(self.date, crate::TimeQuality::Intrinsic)
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["date".into()],
-                quality: crate::TimeQuality::Intrinsic,
-            }),
-            removed_rule: Some(crate::kinds::RemovedRule::Never),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-            field_hints: vec![],
-        }
     }
 
     fn payload_schema() -> serde_json::Value {

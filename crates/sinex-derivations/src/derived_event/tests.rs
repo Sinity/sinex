@@ -93,7 +93,7 @@ fn declared_json_outputs_use_the_native_unstorable_character_guard() {
     native["cwds"] = serde_json::json!(["before\0after"]);
     assert_eq!(
         derived_json(
-            &(registered.declaration)(),
+            (registered.declaration)(),
             Some(registered.build),
             &native,
             "synthetic.sessions",

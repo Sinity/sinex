@@ -1,6 +1,8 @@
 //! Derives for `sinex-model`.
 //!
-//! `#[derive(EventPayload)]` reads one `#[event(...)]` attribute:
+//! `#[derive(EventPayload)]` reads one `#[event(...)]` attribute and registers
+//! the kind's declaration from it. The declaration's rules read the
+//! serialized payload, so the fields they name may not be renamed by serde.
 //!
 //! ```text
 //! #[event(
@@ -320,7 +322,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 "key_when_nonempty names serialized fields; the struct's serde rename_all renames them",
             ));
         }
-        if !is_option_string(field_type(field)?) {
+        if !is_option_of(field_type(field)?, |ty| is_named(ty, "String")) {
             return Err(syn::Error::new_spanned(
                 field,
                 "key_when_nonempty `field` must be an Option<String>",
@@ -350,21 +352,32 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             ));
         }
     };
-    let time_tokens = match &time {
-        None => quote!(::sinex_model::TsOrig::unknown()),
-        Some(field) => {
-            let quality = quality
-                .as_ref()
-                .ok_or_else(|| syn::Error::new_spanned(field, "`time` needs `quality`"))?;
-            let variant = Ident::new(&camel(&quality.to_string()), quality.span());
-            let optional = is_option(field_type(field)?);
-            if optional {
-                quote!(::sinex_model::TsOrig::maybe(self.#field, ::sinex_model::TimeQuality::#variant))
-            } else {
-                quote!(::sinex_model::TsOrig::known(self.#field, ::sinex_model::TimeQuality::#variant))
-            }
+    // The declaration's rules read the stored payload by field name, so
+    // every field they name must keep its Rust name when serialized.
+    let renamed_by_struct = serde_value(&input.attrs, "rename_all")?.is_some();
+    let serialized_field = |ident: &Ident, rule: &str| -> syn::Result<&Type> {
+        let ty = field_type(ident)?;
+        let declared = fields_named(ident).expect("field checked above");
+        if renamed_by_struct || serde_value(&declared.attrs, "rename")?.is_some() {
+            return Err(syn::Error::new_spanned(
+                ident,
+                format!("{rule} names a serialized field; serde renames it"),
+            ));
         }
+        Ok(ty)
     };
+    if let Some(field) = &time {
+        if quality.is_none() {
+            return Err(syn::Error::new_spanned(field, "`time` needs `quality`"));
+        }
+        let ty = serialized_field(field, "time")?;
+        if !is_timestamp(ty) && !is_option_of(ty, is_timestamp) {
+            return Err(syn::Error::new_spanned(
+                field,
+                "`time` is a Timestamp or Option<Timestamp> field",
+            ));
+        }
+    }
     for field in &keep_known {
         let ident = Ident::new(&field.value(), field.span());
         if !is_option(field_type(&ident)?) {
@@ -401,46 +414,41 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             "a kind is removed by `removed_when` or by `removed_if`, not both",
         ));
     }
-    let removed_tokens = match (&removed_when, &removed_if) {
-        (Some(field), _) => Some(quote!(self.#field.is_some())),
-        (None, Some(field)) => Some(quote!(self.#field)),
-        (None, None) => None,
+    if let Some(field) = &removed_when {
+        if !is_option(serialized_field(field, "removed_when")?) {
+            return Err(syn::Error::new_spanned(
+                field,
+                "`removed_when` is an Option<_> field",
+            ));
+        }
     }
-    .map(|removed| {
-        quote! {
-            fn record_state(&self) -> ::sinex_model::RecordState {
-                if #removed {
-                    ::sinex_model::RecordState::Removed
-                } else {
-                    ::sinex_model::RecordState::Present
-                }
-            }
+    for (field, rule) in [
+        (removed_if.as_ref(), "removed_if"),
+        (
+            owns.as_ref().and_then(|(_, _, when)| when.as_ref()),
+            "owns `when`",
+        ),
+    ] {
+        if let Some(field) = field
+            && !is_bool(serialized_field(field, rule)?)
+        {
+            return Err(syn::Error::new_spanned(
+                field,
+                format!("{rule} is a bool field"),
+            ));
         }
-    });
-
-    let owns_tokens = match &owns {
-        None => None,
-        Some((field, size, when)) => {
-            field_type(field)?;
-            field_type(size)?;
-            let guard = match when {
-                Some(w) => {
-                    field_type(w)?;
-                    quote!(if !self.#w { return ::std::vec::Vec::new(); })
-                }
-                None => quote!(),
-            };
-            Some(quote! {
-                fn owned_blobs(&self) -> ::std::vec::Vec<::sinex_model::OwnedBlob> {
-                    #guard
-                    ::std::vec![::sinex_model::OwnedBlob {
-                        blob: self.#field.clone(),
-                        size: self.#size,
-                    }]
-                }
-            })
+    }
+    if let Some((field, size, _)) = &owns {
+        if !is_named(serialized_field(field, "owns `field`")?, "String") {
+            return Err(syn::Error::new_spanned(
+                field,
+                "owns `field` is a String field",
+            ));
         }
-    };
+        if !is_named(serialized_field(size, "owns `size`")?, "u64") {
+            return Err(syn::Error::new_spanned(size, "owns `size` is a u64 field"));
+        }
+    }
 
     let key_rule = match &key {
         Key::Location => quote!(::sinex_model::kinds::KeyRule::Location),
@@ -553,30 +561,18 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             const KEEP_KNOWN: &'static [&'static str] = &[#(#keep_known),*];
             const FIELD_HINTS: &'static [(&'static str, ::sinex_model::Class)] = &[#(#hints),*];
 
-            fn key_rule() -> &'static ::sinex_model::kinds::KeyRule {
-                static RULE: ::std::sync::OnceLock<::sinex_model::kinds::KeyRule> =
+            fn declaration() -> &'static ::sinex_model::KindDeclaration {
+                static DECLARATION: ::std::sync::OnceLock<::sinex_model::KindDeclaration> =
                     ::std::sync::OnceLock::new();
-                RULE.get_or_init(|| #key_rule)
-            }
-
-            fn ts_orig(&self) -> ::sinex_model::TsOrig {
-                #time_tokens
-            }
-
-            #removed_tokens
-
-            #owns_tokens
-
-            fn declaration() -> ::sinex_model::KindDeclaration {
-                ::sinex_model::KindDeclaration {
+                DECLARATION.get_or_init(|| ::sinex_model::KindDeclaration {
                     kind: ::sinex_model::KindRef { name: Self::EVENT_TYPE.to_string(), version: Self::VERSION },
                     declaring_producer: "sinex".to_string(), payload_schema: Some(Self::payload_schema()),
                     normalization: ::sinex_model::kinds::Normalization::Rust,
-                    key_rule: Some(Self::key_rule().clone()), replace_rule: Some(Self::REPLACE), time_rule: Some(#time_rule),
+                    key_rule: Some(#key_rule), replace_rule: Some(Self::REPLACE), time_rule: Some(#time_rule),
                     field_hints: Self::FIELD_HINTS.iter().map(|(field, class)| ::sinex_model::kinds::FieldHint { field: (*field).into(), class: *class }).collect(), removed_rule: Some(#removed_rule),
                     keep_known: ::std::vec![#(#keep_known.to_string()),*], owned_blobs: #blob_rules,
                     search: Self::SEARCH,
-                }
+                })
             }
 
             fn payload_schema() -> ::sinex_model::__private::serde_json::Value {
@@ -624,11 +620,24 @@ fn expand_db_check(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream>
 }
 
 fn is_option(ty: &Type) -> bool {
-    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
+    is_named(ty, "Option")
 }
 
-/// `Option<String>`, by the last segments of both paths.
-fn is_option_string(ty: &Type) -> bool {
+/// Whether the type's path ends in `name`.
+fn is_named(ty: &Type, name: &str) -> bool {
+    matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == name))
+}
+
+fn is_timestamp(ty: &Type) -> bool {
+    is_named(ty, "Timestamp")
+}
+
+fn is_bool(ty: &Type) -> bool {
+    is_named(ty, "bool")
+}
+
+/// `Option<T>` whose `T` satisfies `inner`, by the last segments of both paths.
+fn is_option_of(ty: &Type, inner: fn(&Type) -> bool) -> bool {
     let Type::Path(option) = ty else {
         return false;
     };
@@ -639,11 +648,7 @@ fn is_option_string(ty: &Type) -> bool {
         return false;
     };
     last.ident == "Option"
-        && matches!(
-            arguments.args.first(),
-            Some(syn::GenericArgument::Type(Type::Path(inner)))
-                if inner.path.segments.last().is_some_and(|s| s.ident == "String")
-        )
+        && matches!(arguments.args.first(), Some(syn::GenericArgument::Type(ty)) if inner(ty))
 }
 
 fn snake(camel: &str) -> String {

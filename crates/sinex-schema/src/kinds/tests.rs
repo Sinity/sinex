@@ -105,7 +105,7 @@ async fn already_versioned_compressed_readings_keep_known_schemas_and_references
     let references = [known_one.kind.clone(), current.kind.clone()];
     let saved = load(&mut conn, &references).await.unwrap();
     assert_eq!(saved[&known_one.kind], known_one);
-    assert_eq!(saved[&current.kind], current);
+    assert_eq!(saved[&current.kind], *current);
     let still_compressed:i64=sqlx::query_scalar("SELECT count(*) FROM timescaledb_information.chunks WHERE hypertable_schema='core' AND hypertable_name='events' AND is_compressed").fetch_one(&mut conn).await.unwrap();
     assert_eq!(still_compressed, compressed);
     let mut conflict = known_one.clone();

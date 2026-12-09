@@ -87,3 +87,65 @@ fn key_when_nonempty_reads_an_optional_text_field_by_its_serialized_name() {
         "key_when_nonempty names serialized fields; the struct's serde rename_all renames them"
     );
 }
+
+#[test]
+fn declaration_rules_read_serialized_fields_of_their_types() {
+    let error = |input: syn::DeriveInput| expand_event_payload(&input).unwrap_err().to_string();
+    let accepted: syn::DeriveInput = syn::parse_quote! {
+        #[event(type = "synthetic.file", key = location, replace = newer, time = at,
+            quality = intrinsic, removed_if = gone, owns(field = content, size = size, when = stored))]
+        struct File { at: Option<Timestamp>, gone: bool, content: String, size: u64, stored: bool }
+    };
+    assert!(expand_event_payload(&accepted).is_ok());
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, time = at, quality = intrinsic)]
+            struct File { at: String }
+        }),
+        "`time` is a Timestamp or Option<Timestamp> field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, time = at, quality = intrinsic)]
+            struct File { #[serde(rename = "when")] at: Timestamp }
+        }),
+        "time names a serialized field; serde renames it"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[serde(rename_all = "camelCase")]
+            #[event(type = "synthetic.file", key = location, replace = newer, removed_when = gone_at)]
+            struct File { gone_at: Option<Timestamp> }
+        }),
+        "removed_when names a serialized field; serde renames it"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, removed_when = gone_at)]
+            struct File { gone_at: Timestamp }
+        }),
+        "`removed_when` is an Option<_> field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, removed_if = gone)]
+            struct File { gone: Option<bool> }
+        }),
+        "removed_if is a bool field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer,
+                owns(field = content, size = size, when = stored))]
+            struct File { content: String, size: u64, stored: u8 }
+        }),
+        "owns `when` is a bool field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, owns(field = content, size = size))]
+            struct File { content: String, size: u32 }
+        }),
+        "owns `size` is a u64 field"
+    );
+}

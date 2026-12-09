@@ -22,7 +22,9 @@ fn a_message_keeps_its_ids_and_unsent_state() {
     assert!(m.unsent);
     assert_eq!(m.unsent_at, None, "the row gives no time for it");
     assert_eq!(
-        sinex_model::EventPayload::record_state(m),
+        sinex_model::EventPayload::evaluate(m, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     assert_eq!(m.text.as_deref(), Some("hello"));

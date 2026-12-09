@@ -23,7 +23,7 @@ fn known_rows_keep_the_existing_wire_identity_and_exact_values() {
         ),
     ];
     assert_eq!(
-        SteeringRow::key_rule(),
+        SteeringRow::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["table", "record_id"].map(String::from).to_vec()
         }
@@ -89,7 +89,14 @@ fn missing_null_empty_and_numeric_representations_stay_distinct() {
         let record = SteeringRow::from_row("commitments", values.clone()).unwrap();
         let wire = serde_json::to_value(&record).unwrap();
         assert_eq!(wire["values"], values);
-        assert!(record.ts_orig().at.is_none());
+        assert!(
+            record
+                .evaluate(crate::Class::Open)
+                .unwrap()
+                .ts_orig
+                .at
+                .is_none()
+        );
         assert_eq!(serde_json::from_value::<SteeringRow>(wire).unwrap(), record);
     }
     let absent = SteeringRow::from_row("commitments", json!({"id":"c1"})).unwrap();

@@ -42,11 +42,23 @@ fn tasks_by_uuid_with_their_times() {
         completed.completed_at,
         Some(time("20260103T120000Z").unwrap())
     );
-    assert_eq!(completed.record_state(), RecordState::Present);
+    assert_eq!(
+        completed
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
+        RecordState::Present
+    );
     let deleted = &tasks[2];
     assert_eq!(deleted.deleted_at, Some(time("20260104T080000Z").unwrap()));
     assert_eq!(deleted.completed_at, None);
-    assert_eq!(deleted.record_state(), RecordState::Removed);
+    assert_eq!(
+        deleted
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
+        RecordState::Removed
+    );
 }
 
 #[devkit::test]

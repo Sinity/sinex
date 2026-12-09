@@ -63,7 +63,10 @@ fn a_missing_or_malformed_time_stays_unknown() {
     let out = read(json!({"__CURSOR": "c", "__REALTIME_TIMESTAMP": "soon"}));
     assert_eq!(entry(&out).logged_at, None);
     assert_eq!(
-        sinex_model::EventPayload::ts_orig(entry(&out)).quality,
+        sinex_model::EventPayload::evaluate(entry(&out), sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .quality,
         sinex_model::TimeQuality::Unknown
     );
 }
@@ -304,7 +307,10 @@ fn startup_finished_dates_the_boot_from_its_phases() {
     };
     assert_eq!(boot.started_at, None);
     assert_eq!(
-        sinex_model::EventPayload::ts_orig(boot).quality,
+        sinex_model::EventPayload::evaluate(boot, sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .quality,
         sinex_model::TimeQuality::Unknown
     );
 }

@@ -255,7 +255,7 @@ pub(crate) async fn check(conn: &mut PgConnection, request: &CheckedReplay) -> R
                 .ok_or_else(|| Error::bad_request("replacement uses an unpinned declaration"))?;
             let payload = if declaration.normalization == sinex_model::kinds::Normalization::Rust {
                 let validator = sinex_model::event_types::find(&event.kind.name)
-                    .filter(|k| (k.declaration)() == *declaration)
+                    .filter(|k| (k.declaration)() == declaration)
                     .ok_or_else(|| Error::bad_request("validator_unavailable"))?;
                 (validator.normalize)(&event.payload)
                     .map_err(|_| Error::bad_request("invalid bundled replacement"))?

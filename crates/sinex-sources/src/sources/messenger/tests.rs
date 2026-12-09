@@ -21,7 +21,9 @@ fn gdpr_threads_key_by_participants() {
     assert!(out[1].unsent);
     assert_eq!(out[1].unsent_at, None, "the export gives no time for it");
     assert_eq!(
-        sinex_model::EventPayload::record_state(&out[1]),
+        sinex_model::EventPayload::evaluate(&out[1], sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     assert_eq!(out[1].text, None);

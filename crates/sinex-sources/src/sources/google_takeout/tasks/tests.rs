@@ -82,7 +82,9 @@ fn tasks_in_lists() {
         "the export gives no time of deletion"
     );
     assert_eq!(
-        sinex_model::EventPayload::record_state(task(&out[1])),
+        sinex_model::EventPayload::evaluate(task(&out[1]), sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
 }

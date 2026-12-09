@@ -1259,7 +1259,7 @@ impl AnyKeyed for Fusion {
                 sinex_model::BuildError::Declaration(format!("validator_unavailable: {kind}"))
             })?;
             derived_json(
-                &(registered.declaration)(),
+                (registered.declaration)(),
                 Some(registered.build),
                 &payload,
                 family.derivation,

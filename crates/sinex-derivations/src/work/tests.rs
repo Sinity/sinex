@@ -963,10 +963,6 @@ fn time_quality_sparse_sources_and_removal_stay_explicit() {
         .collect();
     assert_eq!(acts.len(), 1);
     assert_eq!(acts[0].ts_orig.quality, sinex_model::TimeQuality::Captured);
-    let declared = <WorkAct as sinex_model::EventPayload>::declaration()
-        .evaluate(&acts[0].payload, sinex_model::Class::Open)
-        .unwrap();
-    assert_eq!(declared.ts_orig, acts[0].ts_orig);
     let coverage = computed
         .outputs
         .iter()

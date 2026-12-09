@@ -39,7 +39,10 @@ fn a_reactivated_generation_is_its_own_record() {
     );
     assert!(first[0].extra.is_empty());
     assert_eq!(
-        GenerationActivated::key_rule(),
+        GenerationActivated::declaration()
+            .key_rule
+            .as_ref()
+            .unwrap(),
         &sinex_model::kinds::KeyRule::Fields {
             fields: ["host", "generation", "activated_at"]
                 .map(String::from)
@@ -203,8 +206,22 @@ fn drift_checks_have_no_time() {
     assert_eq!(check[0].matches, Some(true));
     assert_eq!(check[0].evidence, None);
     assert_eq!(check[0].intended, Some(json!({"model": "linear"})));
-    assert_eq!(check[0].ts_orig().at, None);
-    assert_eq!(check[0].ts_orig().quality, TimeQuality::Unknown);
+    assert_eq!(
+        check[0]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .at,
+        None
+    );
+    assert_eq!(
+        check[0]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .quality,
+        TimeQuality::Unknown
+    );
 }
 
 fn drain_payloads(

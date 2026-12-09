@@ -96,7 +96,7 @@ from another export therefore compares with its existing live reading.
 
 Each kind declares exactly one key kind, or explicitly none; the builder cannot omit the declaration. A source may declare its own key for its events of a kind. The database scopes each key by source, so two sources' keys never meet. One shared function builds every key from exactly the declared fields: BLAKE3 of the event type, a zero byte, and the declared fields' values as a JSON array in [canonical JSON](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/canonical-json/README.md) (object keys sorted at every depth, numbers as the parsed value holds them), so a key field holding an object gives the same key whatever order its members arrived in.
 
-A kind's key is one rule, registered with the kind. The rule may choose its fields by what the record holds: a field that is present, a field equal to a value, or a field holding non-blank text, with a fallback rule otherwise, ending in the record's location. The same registered rule keys readings built in process and readings producers send, so the two paths cannot disagree.
+A kind's key is one rule, registered with the kind. The rule may choose its fields by what the record holds: a field that is present, a field equal to a value, or a field holding non-blank text, with a fallback rule otherwise, ending in the record's location. The kind's time, removal and owned-bytes rules are registered with it the same way, and the builder evaluates that one declaration for readings built in process as admission does for readings producers send, so the two paths cannot disagree.
 
 | Key kind | Key | Used by |
 |---|---|---|

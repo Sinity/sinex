@@ -81,7 +81,7 @@ async fn repeated_kinds_still_check_each_event_source_and_membership(db: devkit:
     let declaration = sinex_model::SourceDeclaration {
         source: source.clone(),
         family: "sinex".into(),
-        kinds: vec![CommandExecuted::declaration()],
+        kinds: vec![CommandExecuted::declaration().clone()],
     };
     crate::source_declarations::register(&mut conn, std::slice::from_ref(&declaration))
         .await
@@ -551,7 +551,7 @@ async fn a_saved_rust_declaration_needs_the_exact_executable_validator(
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let mut declaration = sinex_model::event_types::CommandExecuted::declaration();
+    let mut declaration = sinex_model::event_types::CommandExecuted::declaration().clone();
     declaration.kind.version = 9;
     sqlx::query("INSERT INTO registry.event_types (name,version,declaring_producer,payload_schema,normalization,key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,definition_hash) SELECT name,$1,declaring_producer,payload_schema,normalization,key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,$2 FROM registry.event_types WHERE name=$3 AND version=2")
         .bind(9i64).bind(declaration.definition_hash()).bind(&declaration.kind.name).execute(&mut *conn).await.unwrap();
@@ -578,7 +578,7 @@ async fn applying_a_changed_bundled_definition_refuses_startup(db: devkit::pg::T
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let mut declaration = sinex_model::event_types::CommandExecuted::declaration();
+    let mut declaration = sinex_model::event_types::CommandExecuted::declaration().clone();
     declaration.search = sinex_model::kinds::Search::None;
     conn.execute("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition")
         .await

@@ -64,7 +64,9 @@ fn whole_days_floating_times_durations_and_cancellations() {
     );
     assert!(e.last_modified.is_some());
     assert_eq!(
-        sinex_model::EventPayload::record_state(&e),
+        sinex_model::EventPayload::evaluate(&e, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     // Cancelled without LAST-MODIFIED: still removed, and no time is made up.
@@ -73,7 +75,9 @@ fn whole_days_floating_times_durations_and_cancellations() {
     assert!(undated.cancelled);
     assert_eq!((undated.cancelled_at, undated.last_modified), (None, None));
     assert_eq!(
-        sinex_model::EventPayload::record_state(&undated),
+        sinex_model::EventPayload::evaluate(&undated, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     let floating = read("BEGIN:VEVENT\nUID:f\nDTSTART:20240301T090000\nEND:VEVENT\n");

@@ -32,7 +32,7 @@ fn a_sample_row_is_one_event_with_its_columns() {
         (p.host.as_deref(), p.boot_id.as_deref()),
         (Some("box"), Some("b-1"))
     );
-    let ts = p.ts_orig();
+    let ts = p.evaluate(sinex_model::Class::Open).unwrap().ts_orig;
     assert_eq!(ts.quality, TimeQuality::Intrinsic);
     assert_eq!(
         ts.at.unwrap(),
@@ -66,7 +66,10 @@ fn an_unreadable_time_is_unknown() {
         panic!()
     };
     assert_eq!(p.observed_at, None);
-    assert_eq!(p.ts_orig().at, None);
+    assert_eq!(
+        p.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
+        None
+    );
 }
 
 #[devkit::test]
@@ -128,7 +131,11 @@ fn a_hardware_row_keeps_its_captured_state() {
 #[devkit::test]
 fn a_row_has_one_key_in_every_file() {
     let key = |p: &Telemetry| match p {
-        Telemetry::Sampled(p) => p.equivalence_key(),
+        Telemetry::Sampled(p) => {
+            p.evaluate(sinex_model::Class::Open)
+                .unwrap()
+                .equivalence_key
+        }
         _ => panic!(),
     };
     let dir = std::env::temp_dir().join(format!("sinex-telemetry-{}", uuid::Uuid::now_v7()));

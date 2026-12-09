@@ -24,7 +24,14 @@ fn only_line_terminators_are_removed_and_no_time_is_invented() {
         assert_eq!(payload.header_elapsed, None);
         assert!(payload.paths.is_empty());
         assert_eq!(payload.n, 0);
-        assert_eq!(payload.ts_orig().at, None);
+        assert_eq!(
+            payload
+                .evaluate(sinex_model::Class::Open)
+                .unwrap()
+                .ts_orig
+                .at,
+            None
+        );
     }
     assert!(
         parser

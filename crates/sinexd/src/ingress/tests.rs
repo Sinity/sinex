@@ -632,7 +632,9 @@ async fn producer_and_in_process_readings_of_a_bundled_kind_share_a_key(
     let in_process = |payload: &serde_json::Value| {
         serde_json::from_value::<sinex_model::event_types::CommandImported>(payload.clone())
             .unwrap()
-            .equivalence_key()
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key
             .map(|key| key.0)
     };
     assert_eq!(

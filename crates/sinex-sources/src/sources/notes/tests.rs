@@ -256,7 +256,13 @@ fn payloads_without_metadata_and_removed_markers_keep_unknown_information() {
     let payload: NoteDocument = serde_json::from_value(partial.clone()).unwrap();
     assert_eq!(payload.front_matter, None);
     assert_eq!(payload.tags, None);
-    assert_eq!(payload.equivalence_key(), None);
+    assert_eq!(
+        payload
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
+        None
+    );
     assert_eq!(
         serde_json::to_value(payload).unwrap(),
         serde_json::json!({"vault":"v","path":"a.md","native_vault_path_bytes":null,
@@ -287,7 +293,9 @@ fn front_matter_of_any_size_is_parsed() {
 
 fn key(note: &NoteDocument) -> sinex_model::EquivalenceKey {
     use sinex_model::EventPayload;
-    note.equivalence_key()
+    note.evaluate(sinex_model::Class::Open)
+        .unwrap()
+        .equivalence_key
         .expect("this fixture has a known vault")
 }
 
@@ -325,7 +333,13 @@ fn equally_named_vaults_do_not_join_notes() {
     assert_ne!(key(&first), key(&other_host));
     let mut unknown = first;
     unknown.host = None;
-    assert_eq!(unknown.equivalence_key(), None);
+    assert_eq!(
+        unknown
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
+        None
+    );
 }
 #[devkit::test]
 fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
@@ -366,12 +380,6 @@ fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
     assert_eq!(events.len(), 2);
     assert_eq!(events[0].payload["path"], events[1].payload["path"]);
     assert_ne!(events[0].equivalence_key, events[1].equivalence_key);
-    for event in &events {
-        let declared = <NoteDocument as sinex_model::EventPayload>::declaration()
-            .evaluate(&event.payload, event.class)
-            .unwrap();
-        assert_eq!(declared.equivalence_key, event.equivalence_key);
-    }
     assert_ne!(events[0].record_hash, events[1].record_hash);
     let raw_member = material
         .manifest
@@ -447,7 +455,12 @@ fn raw_byte_vault_roots_stay_distinct_from_equal_display_names() {
     assert_eq!(notes[0].vault_path, notes[1].vault_path);
     let keys: Vec<_> = notes
         .iter()
-        .map(|note| note.equivalence_key().expect("note key missing"))
+        .map(|note| {
+            note.evaluate(sinex_model::Class::Open)
+                .unwrap()
+                .equivalence_key
+                .expect("note key missing")
+        })
         .collect();
     assert_ne!(keys[0], keys[1]);
 }

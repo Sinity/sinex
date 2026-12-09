@@ -288,7 +288,7 @@ const MS: i128 = 1_000_000;
 /// The fields a registered kind's payload declares.
 fn payload_fields(event_type: &str) -> Option<Vec<String>> {
     let registered = sinex_model::event_types::find(event_type)?;
-    let schema = (registered.declaration)().payload_schema?;
+    let schema = (registered.declaration)().payload_schema.clone()?;
     Some(
         schema
             .get("properties")?

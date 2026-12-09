@@ -26,14 +26,14 @@ fn atuin(deleted: bool) -> CommandExecuted {
 fn derive_declares_identity_and_time() {
     assert_eq!(CommandExecuted::EVENT_TYPE, "command.executed");
     assert_eq!(
-        CommandExecuted::key_rule(),
+        CommandExecuted::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["native_id"].map(String::from).to_vec()
         }
     );
     assert_eq!(CommandExecuted::REPLACE, ReplaceRule::ReplaceWhenNewer);
     assert_eq!(
-        CommandImported::key_rule(),
+        CommandImported::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::WhenPresent {
             field: "started_at".into(),
             fields: ["hostname", "started_at", "command", "n"]
@@ -41,13 +41,34 @@ fn derive_declares_identity_and_time() {
                 .to_vec(),
         }
     );
-    assert_eq!(machine::FileChanged::key_rule(), &KeyRule::Location);
+    assert_eq!(
+        machine::FileChanged::declaration()
+            .key_rule
+            .as_ref()
+            .unwrap(),
+        &KeyRule::Location
+    );
     assert_eq!(CommandImported::REPLACE, ReplaceRule::SuppressRepeat);
     let a = atuin(false);
-    assert_eq!(a.ts_orig().quality, TimeQuality::Intrinsic);
-    assert_eq!(a.ts_orig().at, Some(a.started_at));
-    assert_eq!(a.record_state(), RecordState::Present);
-    assert_eq!(atuin(true).record_state(), RecordState::Removed);
+    assert_eq!(
+        a.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        TimeQuality::Intrinsic
+    );
+    assert_eq!(
+        a.evaluate(crate::Class::Open).unwrap().ts_orig.at,
+        Some(a.started_at)
+    );
+    assert_eq!(
+        a.evaluate(crate::Class::Open).unwrap().record_state,
+        RecordState::Present
+    );
+    assert_eq!(
+        atuin(true)
+            .evaluate(crate::Class::Open)
+            .unwrap()
+            .record_state,
+        RecordState::Removed
+    );
 }
 
 #[devkit::test]
@@ -257,7 +278,7 @@ fn nul_in_payload_string_is_a_record_failure() {
 }
 
 #[test]
-fn interval_time_and_its_declaration_keep_inherited_quality_and_unknown_legacy_support() {
+fn interval_time_keeps_inherited_quality_and_unknown_legacy_support() {
     use crate::{EventId, TsOrig};
     let parent = EventId::new();
     let at = Timestamp::from_unix_secs(1_700_000_000).unwrap();
@@ -279,7 +300,6 @@ fn interval_time_and_its_declaration_keep_inherited_quality_and_unknown_legacy_s
         end_event_type: None,
         attributes: Default::default(),
     };
-    let declaration = StateInterval::declaration();
     for quality in [
         TimeQuality::Captured,
         TimeQuality::Intrinsic,
@@ -293,15 +313,8 @@ fn interval_time_and_its_declaration_keep_inherited_quality_and_unknown_legacy_s
         } else {
             TsOrig::known(at, quality)
         };
-        assert_eq!(interval.ts_orig(), expected);
         assert_eq!(
-            declaration
-                .evaluate(
-                    &serde_json::to_value(&interval).unwrap(),
-                    crate::Class::Open
-                )
-                .unwrap()
-                .ts_orig,
+            interval.evaluate(crate::Class::Open).unwrap().ts_orig,
             expected
         );
     }
@@ -315,9 +328,8 @@ fn interval_time_and_its_declaration_keep_inherited_quality_and_unknown_legacy_s
     assert_eq!(decoded.started_at, at);
     assert_eq!(decoded.started_at_evidence, None);
     assert_eq!(decoded.ended_at_evidence, None);
-    assert_eq!(decoded.ts_orig(), TsOrig::unknown());
     assert_eq!(
-        declaration
+        StateInterval::declaration()
             .evaluate(&legacy, crate::Class::Open)
             .unwrap()
             .ts_orig,

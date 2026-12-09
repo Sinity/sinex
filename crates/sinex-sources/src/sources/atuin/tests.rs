@@ -36,7 +36,9 @@ fn unknown_columns_are_kept_and_deletion_is_removal() {
     assert_eq!(p[0].extra.get("future_column"), Some(&json!(3)));
     assert!(p[0].deleted_at.is_some());
     assert_eq!(
-        sinex_model::EventPayload::record_state(&p[0]),
+        sinex_model::EventPayload::evaluate(&p[0], sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
 }

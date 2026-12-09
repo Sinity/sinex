@@ -83,7 +83,11 @@ fn steering_rows_take_their_tables_time() {
         .unwrap();
     use sinex_model::EventPayload;
     assert_eq!(
-        out[0].ts_orig().at,
+        out[0]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .at,
         fields::rfc3339("2026-10-12T06:00:00Z").ok()
     );
     let wire = serde_json::to_value(&out[0]).unwrap();

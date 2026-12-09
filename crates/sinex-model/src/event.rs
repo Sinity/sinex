@@ -103,8 +103,10 @@ pub struct Event {
 }
 
 impl Event {
-    /// Build an event from a typed payload. The ID is assigned here and never
-    /// derived from content.
+    /// Build an event from a typed payload: its key, time, record state and
+    /// owned blobs are the kind's registered declaration evaluated on the
+    /// serialized payload. The ID is assigned here and never derived from
+    /// content.
     pub fn build<P: EventPayload>(
         payload: &P,
         source: &str,
@@ -118,8 +120,13 @@ impl Event {
         if !value.is_object() {
             return Err(BuildError::NotAnObject(P::EVENT_TYPE.into()));
         }
-        Self::check_payload(&value)?;
-        let equivalence_key = P::key_rule().key(P::EVENT_TYPE, &value);
+        let crate::kinds::Evaluated {
+            equivalence_key,
+            ts_orig,
+            record_state,
+            owned_blobs,
+            class,
+        } = P::declaration().evaluate(&value, class)?;
         if let Origin::Derived { parents } = &origin {
             if parents.is_empty() {
                 return Err(BuildError::NoParents);
@@ -135,15 +142,15 @@ impl Event {
             validation: crate::Validation::Validated,
             source: source.to_owned(),
             origin,
-            ts_orig: payload.ts_orig(),
+            ts_orig,
             payload: value,
             equivalence_key,
             replace: Some(P::REPLACE),
             reading_order,
             record_hash,
-            record_state: payload.record_state(),
+            record_state,
             class,
-            owned_blobs: payload.owned_blobs(),
+            owned_blobs,
         })
     }
 

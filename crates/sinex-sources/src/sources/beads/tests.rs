@@ -67,7 +67,12 @@ fn an_issue_is_a_task_identified_by_its_id() {
     assert_eq!(task.extra["notes"], json!("progress"));
     assert_eq!(task.extra["design"], json!("how"));
     assert!(!task.extra.contains_key("description"));
-    assert_eq!(task.record_state(), RecordState::Present);
+    assert_eq!(
+        task.evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
+        RecordState::Present
+    );
     let closed: Map<String, Value> = serde_json::from_value(json!({
         "_type": "issue", "id": "plnext-x", "status": "closed",
         "closed_at": "2026-10-03T00:00:00Z"}))
@@ -113,7 +118,13 @@ fn a_changed_issue_is_read_again_and_a_missing_one_is_removed() {
     assert!(read[0].get("removed_at").is_none());
     let removed = parse(&read[2]).unwrap().remove(0);
     assert!(removed.deleted_at.is_some());
-    assert_eq!(removed.record_state(), RecordState::Removed);
+    assert_eq!(
+        removed
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
+        RecordState::Removed
+    );
 }
 
 #[devkit::test]
@@ -178,7 +189,10 @@ fn removal_survives_a_failed_admission_and_a_restart() {
             let records = records(&acquired);
             assert_eq!(ids(&records), ["demo-b"]);
             assert_eq!(
-                parse(&records[0]).unwrap()[0].record_state(),
+                parse(&records[0]).unwrap()[0]
+                    .evaluate(sinex_model::Class::Open)
+                    .unwrap()
+                    .record_state,
                 RecordState::Removed
             );
         }
@@ -204,7 +218,10 @@ fn a_damaged_export_does_not_claim_missing_issues_were_deleted() {
     let removed = records(&reader.poll(&cursor(&damaged)).unwrap());
     assert_eq!(ids(&removed), ["demo-b"]);
     assert_eq!(
-        parse(&removed[0]).unwrap()[0].record_state(),
+        parse(&removed[0]).unwrap()[0]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         RecordState::Removed
     );
 }

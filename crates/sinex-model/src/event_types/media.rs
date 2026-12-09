@@ -137,9 +137,10 @@ impl crate::EventPayload for NoteDocument {
     const EVENT_TYPE: &'static str = "note.document";
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| {
             use crate::kinds::KeyRule;
             let fields = KeyRule::WhenNonempty {
                 field: "note_id".into(),
@@ -167,50 +168,35 @@ impl crate::EventPayload for NoteDocument {
                 then: Box::new(fields),
                 otherwise: Box::new(KeyRule::Location),
             };
-            KeyRule::WhenNonempty {
+            let key_rule = KeyRule::WhenNonempty {
                 field: "host".into(),
                 trim: false,
                 then: Box::new(root),
                 otherwise: Box::new(KeyRule::Location),
+            };
+            crate::KindDeclaration {
+                kind: crate::KindRef {
+                    name: Self::EVENT_TYPE.into(),
+                    version: Self::VERSION,
+                },
+                declaring_producer: "sinex".into(),
+                payload_schema: Some(Self::payload_schema()),
+                normalization: crate::kinds::Normalization::Rust,
+                key_rule: Some(key_rule),
+                replace_rule: Some(Self::REPLACE),
+                time_rule: Some(crate::kinds::TimeRule::FirstPresent {
+                    fields: vec!["modified_at".into()],
+                    quality: crate::TimeQuality::FileMtime,
+                }),
+                removed_rule: Some(crate::kinds::RemovedRule::WhenPresent {
+                    field: "removed_at".into(),
+                }),
+                keep_known: vec![],
+                owned_blobs: vec![],
+                search: Self::SEARCH,
+                field_hints: vec![],
             }
         })
-    }
-
-    fn ts_orig(&self) -> crate::TsOrig {
-        crate::TsOrig::maybe(self.modified_at, crate::TimeQuality::FileMtime)
-    }
-
-    fn record_state(&self) -> crate::RecordState {
-        if self.removed_at.is_some() {
-            crate::RecordState::Removed
-        } else {
-            crate::RecordState::Present
-        }
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
-            kind: crate::KindRef {
-                name: Self::EVENT_TYPE.into(),
-                version: Self::VERSION,
-            },
-            declaring_producer: "sinex".into(),
-            payload_schema: Some(Self::payload_schema()),
-            normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
-            replace_rule: Some(Self::REPLACE),
-            time_rule: Some(crate::kinds::TimeRule::FirstPresent {
-                fields: vec!["modified_at".into()],
-                quality: crate::TimeQuality::FileMtime,
-            }),
-            removed_rule: Some(crate::kinds::RemovedRule::WhenPresent {
-                field: "removed_at".into(),
-            }),
-            keep_known: vec![],
-            owned_blobs: vec![],
-            search: Self::SEARCH,
-            field_hints: vec![],
-        }
     }
 
     fn payload_schema() -> Value {

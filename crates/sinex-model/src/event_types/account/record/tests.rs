@@ -43,7 +43,7 @@ fn registered_fallback_keeps_identity_time_and_rows_without_the_marker() {
     use crate::kinds::KeyRule;
     use crate::{EventPayload, ReplaceRule, TimeQuality};
     assert_eq!(
-        AccountRow::key_rule(),
+        AccountRow::declaration().key_rule.as_ref().unwrap(),
         &KeyRule::Fields {
             fields: ["service", "table", "native_id"].map(String::from).to_vec()
         }
@@ -52,8 +52,14 @@ fn registered_fallback_keeps_identity_time_and_rows_without_the_marker() {
     let mut original = wire(json!({"raw":true}));
     original["at"] = json!("2026-01-01T00:00:00Z");
     let record: AccountRow = serde_json::from_value(original.clone()).unwrap();
-    assert_eq!(record.ts_orig().at, record.at);
-    assert_eq!(record.ts_orig().quality, TimeQuality::Intrinsic);
+    assert_eq!(
+        record.evaluate(crate::Class::Open).unwrap().ts_orig.at,
+        record.at
+    );
+    assert_eq!(
+        record.evaluate(crate::Class::Open).unwrap().ts_orig.quality,
+        TimeQuality::Intrinsic
+    );
     let kind = crate::event_types::find("account.row").unwrap();
     let schema = (kind.json_schema)();
     assert_eq!(schema["properties"]["untyped"]["default"], true);

@@ -43,7 +43,9 @@ fn comments_votes_saves_and_messages() {
     assert!(v.withdrawn);
     assert_eq!(v.withdrawn_at, None, "the export gives no time for it");
     assert_eq!(
-        sinex_model::EventPayload::record_state(v),
+        sinex_model::EventPayload::evaluate(v, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     let s = read(

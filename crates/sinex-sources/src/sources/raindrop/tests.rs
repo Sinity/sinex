@@ -64,7 +64,9 @@ fn api_lines_and_the_trash() {
     assert!(p[0].trashed);
     assert_eq!(p[0].trashed_at, None, "the export gives no trash time");
     assert_eq!(
-        sinex_model::EventPayload::record_state(&p[0]),
+        sinex_model::EventPayload::evaluate(&p[0], sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
 }
@@ -92,7 +94,9 @@ fn a_trashed_bookmark_reads_the_same_at_any_time() {
     assert!(first.trashed);
     assert_eq!((first.trashed_at, first.updated_at), (None, None));
     assert_eq!(
-        sinex_model::EventPayload::record_state(&first),
+        sinex_model::EventPayload::evaluate(&first, sinex_model::Class::Open)
+            .unwrap()
+            .record_state,
         sinex_model::RecordState::Removed
     );
     let with_update = "{\"_id\":7,\"link\":\"https://example.org/a\",\"created\":\"2024-04-03T10:00:00.000Z\",\"lastUpdate\":\"2024-04-04T10:00:00.000Z\",\"removed\":true}\n";

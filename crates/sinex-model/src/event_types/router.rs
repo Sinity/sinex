@@ -83,26 +83,10 @@ impl crate::EventPayload for DeviceTrafficSampled {
     const EVENT_TYPE: &'static str = "device_traffic.sampled";
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
 
-    fn key_rule() -> &'static crate::kinds::KeyRule {
-        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
-        RULE.get_or_init(|| crate::kinds::KeyRule::WhenEqual {
-            field: "period".into(),
-            value: Self::CURRENT_PERIOD.into(),
-            then: Box::new(crate::kinds::KeyRule::Location),
-            otherwise: Box::new(crate::kinds::KeyRule::Fields {
-                fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
-                    .map(String::from)
-                    .to_vec(),
-            }),
-        })
-    }
-
-    fn ts_orig(&self) -> crate::TsOrig {
-        crate::TsOrig::known(self.sampled_at, crate::TimeQuality::Captured)
-    }
-
-    fn declaration() -> crate::KindDeclaration {
-        crate::KindDeclaration {
+    fn declaration() -> &'static crate::KindDeclaration {
+        static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
+            std::sync::OnceLock::new();
+        DECLARATION.get_or_init(|| crate::KindDeclaration {
             kind: crate::KindRef {
                 name: Self::EVENT_TYPE.into(),
                 version: Self::VERSION,
@@ -110,7 +94,16 @@ impl crate::EventPayload for DeviceTrafficSampled {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(Self::key_rule().clone()),
+            key_rule: Some(crate::kinds::KeyRule::WhenEqual {
+                field: "period".into(),
+                value: Self::CURRENT_PERIOD.into(),
+                then: Box::new(crate::kinds::KeyRule::Location),
+                otherwise: Box::new(crate::kinds::KeyRule::Fields {
+                    fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
+                        .map(String::from)
+                        .to_vec(),
+                }),
+            }),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["sampled_at".into()],
@@ -121,7 +114,7 @@ impl crate::EventPayload for DeviceTrafficSampled {
             owned_blobs: vec![],
             search: Self::SEARCH,
             field_hints: vec![],
-        }
+        })
     }
 
     fn payload_schema() -> Value {

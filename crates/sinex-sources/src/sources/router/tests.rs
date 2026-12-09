@@ -91,7 +91,14 @@ fn each_log_line_is_an_event_in_the_routers_local_time() {
     assert_eq!(lines[4].message, "daemon.notice");
     assert_eq!(lines[5].logged_at, None, "no header, no time");
     assert_eq!(lines[5].message, "a line the router wrote without a header");
-    assert_eq!(lines[5].ts_orig().at, None);
+    assert_eq!(
+        lines[5]
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .ts_orig
+            .at,
+        None
+    );
 }
 
 #[devkit::test]
@@ -134,7 +141,10 @@ fn each_lease_is_an_event() {
     );
     assert_eq!(b.expires_at, None, "0 is a lease that does not expire");
     assert_eq!(b.extra["tag"], "x");
-    assert_eq!(a.ts_orig().at, Some(a.sampled_at));
+    assert_eq!(
+        a.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
+        Some(a.sampled_at)
+    );
     assert!(parse("leases", 1.0, json!({"not": "a list"})).is_err());
 }
 
@@ -160,9 +170,18 @@ fn traffic_rows_of_closed_periods_are_keyed() {
     assert_eq!(sample.rx_bytes, Some(341_172_234_743));
     assert_eq!(other.layer7, None);
     assert_eq!(other.rx_bytes, None);
-    assert_eq!(sample.equivalence_key(), None);
     assert_eq!(
-        month.equivalence_key(),
+        sample
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
+        None
+    );
+    assert_eq!(
+        month
+            .evaluate(sinex_model::Class::Open)
+            .unwrap()
+            .equivalence_key,
         sinex_model::EquivalenceKey::of(
             DeviceTrafficSampled::EVENT_TYPE,
             &["period", "mac", "ip", "family", "proto", "port", "layer7"],

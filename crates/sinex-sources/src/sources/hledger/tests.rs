@@ -42,7 +42,10 @@ fn civil_dates_status_comments_implicit_amounts_and_precision_survive() {
         Some("-40.00000000000000000001")
     );
     assert_eq!(event.postings[1].comment.as_deref(), Some("posting"));
-    assert_eq!(event.ts_orig().at, None);
+    assert_eq!(
+        event.evaluate(sinex_model::Class::Open).unwrap().ts_orig.at,
+        None
+    );
 }
 
 #[devkit::test]
