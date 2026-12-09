@@ -2,7 +2,7 @@ name: check
 # The landing queue (cargo xtask land --queue) dispatches this workflow on a
 # staging branch with the commit to test, and finds its run by this title.
 run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'land-queue-') && format('Staging {0}', inputs.rev)
+  ${{ github.event_name == 'workflow_dispatch' && (startsWith(github.ref_name, 'land-queue-') && format('Staging {0}', inputs.rev) || format('Full check of {0}', inputs.rev))
   || '' }}
 
 on:
@@ -34,13 +34,19 @@ concurrency:
 # landing queue's staging commit, which holds the exact tree that merges,
 # and on master; a green staging run makes the queue post the commit status
 # `check` on each member's head, naming that tree. No pull request head
-# carries a `check` from its own run.
+# carries a `check` from its own run. A manual dispatch of a head (`gh
+# workflow run check.yml --ref BRANCH -f rev=HEAD`) runs both jobs on that
+# exact commit, titled `Full check of HEAD`; its first job is `check of the
+# head`, never `check`, since it did not test the tree that merges.
 #
 # The development shell carries PostgreSQL 18 with the patched TimescaleDB and
 # pgvector that the compile-time query checks and database tests need.
 jobs:
   check:
-    name: ${{ github.event_name == 'pull_request' && 'quick' || 'check' }}
+    name: >-
+      ${{ github.event_name == 'pull_request' && 'quick'
+      || github.event_name == 'workflow_dispatch' && !startsWith(github.ref_name, 'land-queue-') && 'check of the head'
+      || 'check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
