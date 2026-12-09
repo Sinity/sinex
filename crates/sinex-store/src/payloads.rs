@@ -158,7 +158,10 @@ pub async fn history(
 /// What changed under a planned read since its position.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadChanges {
-    /// Readings in a scope admitted, archived or restored after the position.
+    /// The store's last commit position when the check ran.
+    pub head: i64,
+    /// Readings in a scope admitted, archived or restored after the position,
+    /// in the order of their first such change.
     pub readings: Vec<sinex_model::EventId>,
     /// Tombstones of a scope's kind after the position. Their payloads are
     /// gone, so any of them counts: whether it was in a scope is unknowable.
@@ -177,49 +180,29 @@ impl ReadChanges {
 /// What changed under `read` after its position: readings of its scopes
 /// admitted, archived or restored, tombstones of its kinds, or a position
 /// this store has not reached. With `classes`, only readings and tombstones
-/// of those classes count. The work is proportional to the changes after
-/// the position, so callers bound it with the position they pass.
+/// of those classes count. One statement does the whole check, so a
+/// statement timeout bounds all of it; its work is proportional to the
+/// changes after the position, scanned once for all scopes.
 pub async fn changed_since_read(
     conn: &mut PgConnection,
     read: &sinex_model::planned_read::PlannedRead,
     classes: Option<&[String]>,
 ) -> Result<ReadChanges> {
-    let mut changes = ReadChanges {
-        ahead: crate::query::current_seq(conn).await? < read.position,
-        ..ReadChanges::default()
-    };
-    for scope in &read.scopes {
-        let contains = scope.test == sinex_model::planned_read::Test::Contains;
-        let ids: Vec<uuid::Uuid> = sqlx::query_file_scalar!(
-            "src/payloads/changed_since_read.sql",
-            read.position,
-            scope.kind,
-            &scope.field,
-            &scope.values,
-            contains,
-            classes as Option<&[String]>
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        changes
-            .readings
-            .extend(ids.into_iter().map(sinex_model::EventId));
-    }
-    changes.readings.sort_unstable();
-    changes.readings.dedup();
-    let kinds: Vec<String> = read.scopes.iter().map(|scope| scope.kind.clone()).collect();
-    let tombstoned: i64 = sqlx::query_scalar!(
-        r#"SELECT count(*) AS "count!" FROM core.event_tombstones t
-           WHERE t.commit_seq > $1 AND t.event_type = ANY($2)
-             AND ($3::text[] IS NULL OR t.class = ANY($3))"#,
+    let scopes = serde_json::to_value(&read.scopes).expect("scopes serialize");
+    let row = sqlx::query_file!(
+        "src/payloads/changed_since_read.sql",
         read.position,
-        &kinds,
+        scopes,
         classes as Option<&[String]>
     )
     .fetch_one(&mut *conn)
     .await?;
-    changes.tombstoned = u64::try_from(tombstoned).unwrap_or_default();
-    Ok(changes)
+    Ok(ReadChanges {
+        head: row.head,
+        readings: row.readings.into_iter().map(sinex_model::EventId).collect(),
+        tombstoned: u64::try_from(row.tombstoned).unwrap_or_default(),
+        ahead: row.head < read.position,
+    })
 }
 
 /// [`changed_since_read`] within `budget`, inside the caller's transaction:

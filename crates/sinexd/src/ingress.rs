@@ -516,6 +516,15 @@ impl Ingest {
                 read.scopes.len()
             )));
         }
+        if read.scopes.iter().any(|scope| {
+            scope.kind.contains('\0')
+                || scope.field.iter().any(|part| part.contains('\0'))
+                || scope.values.iter().any(|value| value.contains('\0'))
+        }) {
+            return Err(Check::Malformed(
+                "a planned read's scope contains NUL".into(),
+            ));
+        }
         let grant = self.grants.get(producer);
         for scope in &read.scopes {
             if !grant.is_some_and(|grant| grant.kind(&scope.kind)) {
@@ -531,13 +540,9 @@ impl Ingest {
                 "a planned read needs a grant to read some class".into(),
             ));
         }
-        let unavailable = |error: sinex_store::Error| Check::Unavailable(error.to_string());
         let mut tx = sqlx::Connection::begin(&mut self.conn)
             .await
-            .map_err(|error| unavailable(error.into()))?;
-        let reached = sinex_store::query::current_seq(&mut tx)
-            .await
-            .map_err(unavailable)?;
+            .map_err(|error| planned_read_failure(error.into()))?;
         let changes = sinex_store::payloads::changed_since_read_within(
             &mut tx,
             read,
@@ -545,7 +550,7 @@ impl Ingest {
             PLANNED_READ_OUTSIDE_CHECK,
         )
         .await
-        .map_err(unavailable)?;
+        .map_err(planned_read_failure)?;
         let _ = tx.rollback().await;
         match changes {
             None => Err(Check::Stale(format!(
@@ -556,7 +561,7 @@ impl Ingest {
             Some(changes) => match crate::writer::stale_reason(&changes, read.position) {
                 Some(reason) => Err(Check::Stale(reason)),
                 None => Ok(sinex_model::planned_read::PlannedRead {
-                    position: reached.max(read.position),
+                    position: changes.head.max(read.position),
                     scopes: read.scopes.clone(),
                 }),
             },
@@ -1039,6 +1044,26 @@ fn frame_event_types(frame: Option<&Ingress>) -> Vec<String> {
     names.sort();
     names.dedup();
     names
+}
+
+/// A database error met while checking a planned read: a lost connection
+/// or a transient server state is checked again on redelivery; any other
+/// error would recur on every delivery, so it is the frame's refusal.
+fn planned_read_failure(error: sinex_store::Error) -> Check {
+    use sinex_store::failure::AdmissionDatabaseFailure as Failure;
+    match sinex_store::failure::admission_database_failure(&error) {
+        Some(Failure::Unavailable(_) | Failure::Cancelled(_)) => {
+            Check::Unavailable(error.to_string())
+        }
+        Some(
+            Failure::InvalidData(code) | Failure::Content(code) | Failure::Internal(Some(code)),
+        ) => Check::Refused(format!(
+            "the planned read could not be checked (SQLSTATE {code})"
+        )),
+        Some(Failure::Internal(None)) | None => {
+            Check::Refused("the planned read could not be checked".into())
+        }
+    }
 }
 
 #[derive(Clone, Debug, thiserror::Error)]

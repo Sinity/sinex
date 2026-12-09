@@ -194,9 +194,14 @@ Bounds. A planned read has at most 64 scopes. The ingress checks it on its
 own connection up to its latest commit within 2 seconds and refuses a read
 too old to check in that time as stale; the writer checks only what was
 committed after that, within 250 milliseconds, refusing as stale beyond it.
-The writer's transaction is therefore held for at most 250 milliseconds by a
-planned read, whatever position a producer sends. A refusal names up to ten
-changed readings and counts the rest.
+Each check is one statement over the changes after its position, read once
+for all scopes, so the limit bounds the whole check: the writer's transaction
+is held for at most 250 milliseconds by a planned read, whatever position a
+producer sends. A refusal names up to ten changed readings and counts the
+rest. A scope whose kind, path or values contain NUL, which stored text cannot
+hold, is refused as malformed; a check the database rejects for its data is
+refused, and only a database that cannot be reached delays the frame to its
+next delivery.
 Replacing a complete keyed result is not yet public: core derivations use a
 separate, in-daemon batch for that, and its availability in the daemon does
 not make it a public capability.

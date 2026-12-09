@@ -394,6 +394,30 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
         blind.refusal().map(|(kind, _)| kind),
         Some(FrameRefusal::Configuration)
     );
+    // PostgreSQL cannot hold NUL in text, so such a scope would fail the
+    // check on every delivery: it is refused once, as malformed, and stored.
+    let frames = "SELECT count(*) FROM core.ingress_frames WHERE frame LIKE 'nul-%'";
+    for (n, (kind, field, value)) in [
+        ("example.\u{0}x", "copy", "c"),
+        ("example.raw", "co\u{0}py", "c"),
+        ("example.raw", "copy", "\u{0}"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut nul = PlannedRead::new(read_at);
+        nul.read(kind, &[field], &[value.into()], Test::Equals);
+        for _ in 0..2 {
+            let refused = h
+                .send("host-a", &write(&format!("nul-{n}"), nul.clone(), "x"))
+                .await;
+            assert_eq!(
+                refused.refusal().map(|(kind, _)| kind),
+                Some(FrameRefusal::Malformed)
+            );
+        }
+    }
+    assert_eq!(h.count(frames).await, 3, "one stored refusal per frame");
     let mut wide = PlannedRead::new(read_at);
     for n in 0..65 {
         let field = format!("f{n}");

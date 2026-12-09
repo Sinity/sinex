@@ -155,11 +155,10 @@ async fn a_planned_read_reports_what_changed_in_its_scopes_after_its_position(
     .execute(&mut conn)
     .await
     .unwrap();
-    let mut expected = vec![
-        sinex_model::EventId(first),
+    let expected = vec![
         sinex_model::EventId(qualifying),
+        sinex_model::EventId(first),
     ];
-    expected.sort_unstable();
     assert_eq!(
         changed_since_read(&mut conn, &planned_read, None)
             .await
@@ -263,31 +262,55 @@ async fn a_planned_read_check_reads_only_changes_after_its_position(db: devkit::
     read.read("fixture.note", &["root"], &["r7".into()], Test::Equals);
     let changes = changed_since_read(&mut conn, &read, None).await.unwrap();
     assert_eq!(changes.readings.len(), 1);
-    let plan: Value = sqlx::query_scalar(&format!(
+    let explain_text = format!(
         "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) {}",
         include_str!("changed_since_read.sql")
-    ))
-    .bind(200000_i64)
-    .bind("fixture.note")
-    .bind(vec!["root".to_owned()])
-    .bind(vec!["r7".to_owned()])
-    .bind(false)
-    .bind(None::<Vec<String>>)
-    .fetch_one(&mut conn)
-    .await
-    .unwrap();
+    );
+    let explain = |position: i64, read: &PlannedRead| {
+        sqlx::query_scalar::<_, Value>(&explain_text)
+            .bind(position)
+            .bind(serde_json::to_value(&read.scopes).unwrap())
+            .bind(None::<Vec<String>>)
+    };
+    let plan = explain(200000, &read).fetch_one(&mut conn).await.unwrap();
     assert!(
         relation_rows(&plan[0]["Plan"], "archive_changes") <= 1.0,
         "{plan}"
     );
-    let mut old = PlannedRead::new(0);
-    old.read("fixture.note", &["root"], &["r7".into()], Test::Equals);
+    // Sixty-four scopes scan the gap once, not once each.
+    let mut wide = PlannedRead::new(100000);
+    wide.read("fixture.note", &["root"], &["r7".into()], Test::Equals);
+    for n in 0..63 {
+        let field = format!("f{n}");
+        wide.read(
+            "fixture.note",
+            &[field.as_str()],
+            &["x".into()],
+            Test::Equals,
+        );
+    }
+    assert_eq!(wide.scopes.len(), 64);
+    let changes = changed_since_read(&mut conn, &wide, None).await.unwrap();
+    assert_eq!(changes.readings.len(), 1);
+    let plan = explain(100000, &wide).fetch_one(&mut conn).await.unwrap();
+    assert!(
+        relation_rows(&plan[0]["Plan"], "archive_changes") <= 100001.0,
+        "{plan}"
+    );
+    // The budget bounds the whole check, however many scopes it has: a gap
+    // that one scan cannot finish within it gives up after about the
+    // budget, where a statement per scope would take sixty-six budgets.
+    let budget = std::time::Duration::from_millis(25);
+    let mut old = wide.clone();
+    old.position = 0;
     let mut tx = conn.begin().await.unwrap();
-    let within =
-        changed_since_read_within(&mut tx, &old, None, std::time::Duration::from_millis(1))
-            .await
-            .unwrap();
-    assert_eq!(within, None, "the whole gap does not fit a millisecond");
+    let started = std::time::Instant::now();
+    let within = changed_since_read_within(&mut tx, &old, None, budget)
+        .await
+        .unwrap();
+    let took = started.elapsed();
+    assert_eq!(within, None, "the whole gap does not fit the budget");
+    assert!(took < budget * 20, "the check took {took:?}");
 }
 
 /// Rows the plan's scans of `relation` returned.
