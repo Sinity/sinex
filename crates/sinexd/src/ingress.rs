@@ -1120,21 +1120,25 @@ fn frame_event_types(frame: Option<&Ingress>) -> Vec<String> {
 }
 
 /// A database error met while checking a planned read: a lost connection
-/// or a transient server state is checked again on redelivery; any other
-/// error would recur on every delivery, so it is the frame's refusal.
+/// or a transient server state is checked again on redelivery. Any other
+/// error would recur on every delivery, so it is the frame's stored
+/// refusal: a data error the frame's values caused refuses its content,
+/// and an internal server error, which no value of the frame caused, is
+/// refused as a defect without failing the frame's readings.
 fn planned_read_failure(error: sinex_store::Error) -> Check {
     use sinex_store::failure::AdmissionDatabaseFailure as Failure;
     match sinex_store::failure::admission_database_failure(&error) {
         Some(Failure::Unavailable(_) | Failure::Cancelled(_)) => {
             Check::Unavailable(error.to_string())
         }
-        Some(
-            Failure::InvalidData(code) | Failure::Content(code) | Failure::Internal(Some(code)),
-        ) => Check::Refused(format!(
+        Some(Failure::InvalidData(code) | Failure::Content(code)) => Check::Refused(format!(
             "the planned read could not be checked (SQLSTATE {code})"
         )),
+        Some(Failure::Internal(Some(code))) => Check::Malformed(format!(
+            "Sinex failed checking the planned read (SQLSTATE {code})"
+        )),
         Some(Failure::Internal(None)) | None => {
-            Check::Refused("the planned read could not be checked".into())
+            Check::Malformed("Sinex failed checking the planned read".into())
         }
     }
 }

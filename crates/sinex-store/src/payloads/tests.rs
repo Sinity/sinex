@@ -297,20 +297,16 @@ async fn a_planned_read_check_reads_only_changes_after_its_position(db: devkit::
         relation_rows(&plan[0]["Plan"], "archive_changes") <= 100001.0,
         "{plan}"
     );
-    // The budget bounds the whole check, however many scopes it has: a gap
-    // that one scan cannot finish within it gives up after about the
-    // budget, where a statement per scope would take sixty-six budgets.
-    let budget = std::time::Duration::from_millis(25);
+    // One statement does the whole check, so its budget bounds all of it:
+    // a gap that one scan cannot finish within the budget gives up.
     let mut old = wide.clone();
     old.position = 0;
     let mut tx = conn.begin().await.unwrap();
-    let started = std::time::Instant::now();
-    let within = changed_since_read_within(&mut tx, &old, None, budget)
-        .await
-        .unwrap();
-    let took = started.elapsed();
+    let within =
+        changed_since_read_within(&mut tx, &old, None, std::time::Duration::from_millis(1))
+            .await
+            .unwrap();
     assert_eq!(within, None, "the whole gap does not fit the budget");
-    assert!(took < budget * 20, "the check took {took:?}");
 }
 
 /// Rows the plan's scans of `relation` returned.

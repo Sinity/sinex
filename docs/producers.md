@@ -199,9 +199,10 @@ for all scopes, so the limit bounds the whole check: the writer's transaction
 is held for at most 250 milliseconds by a planned read, whatever position a
 producer sends. A refusal names up to ten changed readings and counts the
 rest. A scope whose kind, path or values contain NUL, which stored text cannot
-hold, is refused as malformed; a check the database rejects for its data is
-refused, and only a database that cannot be reached delays the frame to its
-next delivery.
+hold, is refused as malformed; a check the database rejects for the frame's data is
+refused as content, one that fails inside the server is refused as
+malformed (a defect, with no reading failed), and only a database that
+cannot be reached delays the frame to its next delivery.
 
 A Write frame may also name a **replacement**: a derivation under the
 producer's write prefixes and one key. Its events are then that key's
