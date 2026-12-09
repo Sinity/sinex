@@ -20,7 +20,10 @@ fn tag_name_requires_a_method_name() {
         enum Request { OneValue }
     };
     let error = expand_tag_name(&input).unwrap_err();
-    assert_eq!(error.to_string(), "the tag must be a Rust method name");
+    assert_eq!(
+        error.to_string(),
+        "deliberately wrong: probes the landing queue"
+    );
 }
 
 fn key_when_nonempty_error(input: syn::DeriveInput) -> String {
