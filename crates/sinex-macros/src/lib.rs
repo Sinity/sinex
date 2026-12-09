@@ -171,6 +171,13 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             .ok_or_else(|| syn::Error::new_spanned(ident, "no such field"))
     };
 
+    let fields_named = |ident: &Ident| {
+        fields
+            .named
+            .iter()
+            .find(|f| f.ident.as_ref() == Some(ident))
+    };
+
     let mut event_type: Option<LitStr> = None;
     let mut version: Option<syn::LitInt> = None;
     let mut search: Option<Ident> = None;
@@ -305,9 +312,32 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
         }
     }
     if let Some((field, fields)) = &key_when_nonempty {
-        field_type(field)?;
-        for name in fields {
-            field_type(&Ident::new(&name.value(), name.span()))?;
+        // The rule reads the stored payload by these names, so they must be
+        // the serialized names, and the field must hold text or nothing.
+        if serde_value(&input.attrs, "rename_all")?.is_some() {
+            return Err(syn::Error::new_spanned(
+                field,
+                "key_when_nonempty names serialized fields; the struct's serde rename_all renames them",
+            ));
+        }
+        if !is_option_string(field_type(field)?) {
+            return Err(syn::Error::new_spanned(
+                field,
+                "key_when_nonempty `field` must be an Option<String>",
+            ));
+        }
+        let named = fields
+            .iter()
+            .map(|name| Ident::new(&name.value(), name.span()));
+        for ident in std::iter::once(field.clone()).chain(named) {
+            field_type(&ident)?;
+            let declared = fields_named(&ident).expect("field checked above");
+            if serde_value(&declared.attrs, "rename")?.is_some() {
+                return Err(syn::Error::new_spanned(
+                    &ident,
+                    "key_when_nonempty names serialized fields; this field's serde rename renames it",
+                ));
+            }
         }
     }
     let replace_tokens = match replace.to_string().as_str() {
@@ -595,6 +625,25 @@ fn expand_db_check(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream>
 
 fn is_option(ty: &Type) -> bool {
     matches!(ty, Type::Path(p) if p.path.segments.last().is_some_and(|s| s.ident == "Option"))
+}
+
+/// `Option<String>`, by the last segments of both paths.
+fn is_option_string(ty: &Type) -> bool {
+    let Type::Path(option) = ty else {
+        return false;
+    };
+    let Some(last) = option.path.segments.last() else {
+        return false;
+    };
+    let syn::PathArguments::AngleBracketed(arguments) = &last.arguments else {
+        return false;
+    };
+    last.ident == "Option"
+        && matches!(
+            arguments.args.first(),
+            Some(syn::GenericArgument::Type(Type::Path(inner)))
+                if inner.path.segments.last().is_some_and(|s| s.ident == "String")
+        )
 }
 
 fn snake(camel: &str) -> String {
