@@ -22,7 +22,7 @@ fn tag_name_requires_a_method_name() {
     let error = expand_tag_name(&input).unwrap_err();
     assert_eq!(
         error.to_string(),
-        "deliberately wrong: probes the landing queue"
+        "deliberately wrong: probes the landing queue again"
     );
 }
 
