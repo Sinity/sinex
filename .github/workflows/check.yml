@@ -132,3 +132,26 @@ jobs:
             ~/.cargo/git
             target
           key: test-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
+
+  mark:
+    needs: [check, test]
+    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'land-queue-') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      statuses: write
+    steps:
+      # The staging run marks its members' heads with `check`, with this
+      # run's token, using the landing script at the revision the lock pins.
+      - name: Mark the members' heads
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.check.result == 'success' && needs.test.result == 'success' && 'success' || 'failure' }}
+        run: |
+          rev=$(gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.lock?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' |
+            sed -n 's|^source = "git+https://github.com/Sinity/polylogue-sinex-common?[^#]*#\([0-9a-f]\{40\}\)"$|\1|p' | sort -u)
+          test "$(wc -w <<<"$rev")" = 1
+          state=success
+          [ "$RESULT" = success ] || state=failure
+          curl -fsSL "https://raw.githubusercontent.com/Sinity/polylogue-sinex-common/$rev/crates/devkit/src/land.sh" |
+            bash -s -- --mark "$state"
