@@ -61,6 +61,22 @@ pub fn tag_name(input: TokenStream) -> TokenStream {
     }
 }
 
+fn serde_disallowed(attrs: &[syn::Attribute], keys: &[&str]) -> syn::Result<Option<String>> {
+    for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
+        let entries = attr.parse_args_with(
+            syn::punctuated::Punctuated::<syn::Meta, syn::Token![,]>::parse_terminated,
+        )?;
+        for entry in entries {
+            for &key in keys {
+                if entry.path().is_ident(key) {
+                    return Ok(Some(key.to_owned()));
+                }
+            }
+        }
+    }
+    Ok(None)
+}
+
 fn serde_value(attrs: &[syn::Attribute], key: &str) -> syn::Result<Option<LitStr>> {
     let mut value = None;
     for attr in attrs.iter().filter(|attr| attr.path().is_ident("serde")) {
@@ -308,38 +324,54 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
         field_type(&Ident::new(&field.value(), field.span()))?;
     }
 
+    // The declaration's rules read the stored payload by field name, so
+    // every field they name must serialize under its Rust name without
+    // serde skipping, flattening or custom serializers.
+    let renamed_by_struct = serde_value(&input.attrs, "rename_all")?.is_some();
+    let serialized_field = |ident: &Ident, rule: &str| -> syn::Result<&Type> {
+        let ty = field_type(ident)?;
+        let declared = fields_named(ident).expect("field checked above");
+        if renamed_by_struct || serde_value(&declared.attrs, "rename")?.is_some() {
+            return Err(syn::Error::new_spanned(
+                ident,
+                format!("{rule} names a serialized field; serde renames it"),
+            ));
+        }
+        if let Some(attr) = serde_disallowed(
+            &declared.attrs,
+            &[
+                "skip",
+                "skip_serializing",
+                "flatten",
+                "serialize_with",
+                "with",
+            ],
+        )? {
+            return Err(syn::Error::new_spanned(
+                ident,
+                format!(
+                    "{rule} names a serialized field; serde `{attr}` changes its serialization"
+                ),
+            ));
+        }
+        Ok(ty)
+    };
     if let Key::Fields(list) = &key {
         for field in list {
-            field_type(&Ident::new(&field.value(), field.span()))?;
+            serialized_field(&Ident::new(&field.value(), field.span()), "key")?;
         }
     }
     if let Some((field, fields)) = &key_when_nonempty {
-        // The rule reads the stored payload by these names, so they must be
-        // the serialized names, and the field must hold text or nothing.
-        if serde_value(&input.attrs, "rename_all")?.is_some() {
-            return Err(syn::Error::new_spanned(
-                field,
-                "key_when_nonempty names serialized fields; the struct's serde rename_all renames them",
-            ));
-        }
-        if !is_option_of(field_type(field)?, |ty| is_named(ty, "String")) {
+        if !is_option_of(serialized_field(field, "key_when_nonempty")?, |ty| {
+            is_named(ty, "String")
+        }) {
             return Err(syn::Error::new_spanned(
                 field,
                 "key_when_nonempty `field` must be an Option<String>",
             ));
         }
-        let named = fields
-            .iter()
-            .map(|name| Ident::new(&name.value(), name.span()));
-        for ident in std::iter::once(field.clone()).chain(named) {
-            field_type(&ident)?;
-            let declared = fields_named(&ident).expect("field checked above");
-            if serde_value(&declared.attrs, "rename")?.is_some() {
-                return Err(syn::Error::new_spanned(
-                    &ident,
-                    "key_when_nonempty names serialized fields; this field's serde rename renames it",
-                ));
-            }
+        for name in fields {
+            serialized_field(&Ident::new(&name.value(), name.span()), "key_when_nonempty")?;
         }
     }
     let replace_tokens = match replace.to_string().as_str() {
@@ -352,23 +384,15 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             ));
         }
     };
-    // The declaration's rules read the stored payload by field name, so
-    // every field they name must keep its Rust name when serialized.
-    let renamed_by_struct = serde_value(&input.attrs, "rename_all")?.is_some();
-    let serialized_field = |ident: &Ident, rule: &str| -> syn::Result<&Type> {
-        let ty = field_type(ident)?;
-        let declared = fields_named(ident).expect("field checked above");
-        if renamed_by_struct || serde_value(&declared.attrs, "rename")?.is_some() {
-            return Err(syn::Error::new_spanned(
-                ident,
-                format!("{rule} names a serialized field; serde renames it"),
-            ));
-        }
-        Ok(ty)
-    };
     if let Some(field) = &time {
-        if quality.is_none() {
-            return Err(syn::Error::new_spanned(field, "`time` needs `quality`"));
+        let quality = quality
+            .as_ref()
+            .ok_or_else(|| syn::Error::new_spanned(field, "`time` needs `quality`"))?;
+        if quality == "unknown" {
+            return Err(syn::Error::new_spanned(
+                quality,
+                "`time` cannot have quality `unknown`",
+            ));
         }
         let ty = serialized_field(field, "time")?;
         if !is_timestamp(ty) && !is_option_of(ty, is_timestamp) {
@@ -377,6 +401,8 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 "`time` is a Timestamp or Option<Timestamp> field",
             ));
         }
+    } else if let Some(quality) = &quality {
+        return Err(syn::Error::new_spanned(quality, "`quality` needs `time`"));
     }
     for field in &keep_known {
         let ident = Ident::new(&field.value(), field.span());

@@ -62,7 +62,7 @@ fn key_when_nonempty_reads_an_optional_text_field_by_its_serialized_name() {
                 message_id: Option<String>,
             }
         }),
-        "key_when_nonempty names serialized fields; this field's serde rename renames it"
+        "key_when_nonempty names a serialized field; serde renames it"
     );
     assert_eq!(
         key_when_nonempty_error(syn::parse_quote! {
@@ -75,7 +75,7 @@ fn key_when_nonempty_reads_an_optional_text_field_by_its_serialized_name() {
                 message_id: Option<String>,
             }
         }),
-        "key_when_nonempty names serialized fields; this field's serde rename renames it"
+        "key_when_nonempty names a serialized field; serde renames it"
     );
     assert_eq!(
         key_when_nonempty_error(syn::parse_quote! {
@@ -84,7 +84,7 @@ fn key_when_nonempty_reads_an_optional_text_field_by_its_serialized_name() {
                 key_when_nonempty(field = message_id, fields = ["service", "message_id"]))]
             struct Message { native_id: String, service: String, message_id: Option<String> }
         }),
-        "key_when_nonempty names serialized fields; the struct's serde rename_all renames them"
+        "key names a serialized field; serde renames it"
     );
 }
 
@@ -147,5 +147,40 @@ fn declaration_rules_read_serialized_fields_of_their_types() {
             struct File { content: String, size: u32 }
         }),
         "owns `size` is a u64 field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, owns(field = content, size = size))]
+            struct File { content: u64, size: u64 }
+        }),
+        "owns `field` is a String field"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = ["native_id"], replace = newer)]
+            struct File { #[serde(rename = "id")] native_id: String }
+        }),
+        "key names a serialized field; serde renames it"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, time = at, quality = intrinsic)]
+            struct File { #[serde(skip)] at: Timestamp }
+        }),
+        "time names a serialized field; serde `skip` changes its serialization"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, time = at, quality = unknown)]
+            struct File { at: Timestamp }
+        }),
+        "`time` cannot have quality `unknown`"
+    );
+    assert_eq!(
+        error(syn::parse_quote! {
+            #[event(type = "synthetic.file", key = location, replace = newer, quality = intrinsic)]
+            struct File { id: String }
+        }),
+        "`quality` needs `time`"
     );
 }
