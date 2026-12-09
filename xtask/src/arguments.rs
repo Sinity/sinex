@@ -173,6 +173,9 @@ pub(crate) struct TestRun {
         allow_hyphen_values = true
     )]
     pub(crate) test_threads: Option<String>,
+    /// Write nextest's JUnit report here, also when tests fail.
+    #[arg(long, value_name = "PATH")]
+    pub(crate) junit: Option<std::path::PathBuf>,
     /// Package and target selection, test names, filtersets and every other
     /// `cargo nextest run` option; `--` separates the test binaries'
     /// arguments.

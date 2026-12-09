@@ -247,7 +247,7 @@ fn test_options(selection: &TestRun) -> Nextest {
         // selector keeps devkit's refusal when no tests match.
         allow_no_tests: selection.names_one_test(),
         tmpfs: true,
-        junit: None,
+        junit: selection.junit.clone(),
     }
 }
 
