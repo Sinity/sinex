@@ -479,3 +479,371 @@ fn conditional_identities_keep_their_keys() {
         );
     }
 }
+
+/// A kind owning stored bytes unconditionally, the `owns` shape without
+/// `when` that no bundled kind uses.
+#[derive(
+    Clone,
+    Debug,
+    PartialEq,
+    serde::Serialize,
+    serde::Deserialize,
+    schemars::JsonSchema,
+    crate::EventPayload,
+)]
+#[event(type = "test.owned_bytes", key = location, replace = repeat, owns(field = content, size = size))]
+struct OwnedBytes {
+    content: String,
+    size: u64,
+}
+
+/// An event's time, quality, record state and owned blobs as one line:
+/// `<UTC time or none> <quality> <state>[ owns <blob> <size>]...`.
+fn facts(event: &crate::Event) -> String {
+    use crate::DbCheck;
+    let time = event.ts_orig.at.map_or("none".into(), |at| {
+        serde_json::to_value(at)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    });
+    let mut line = format!(
+        "{time} {} {}",
+        event.ts_orig.quality.as_db(),
+        event.record_state.as_db()
+    );
+    for blob in &event.owned_blobs {
+        line.push_str(&format!(" owns {} {}", blob.blob, blob.size));
+    }
+    line
+}
+
+/// Event time, record state, owned blobs and class of literal payloads, one
+/// case per branch of every time, removal and ownership rule in use and of
+/// every hand-written kind. The expected values are written from the inputs,
+/// so a change to a rule or to its evaluation that moves a stored fact fails.
+#[devkit::test]
+fn bundled_kinds_keep_their_time_state_and_owned_blobs() {
+    use crate::Class::{Guarded, Open, Sealed};
+    let at = "2026-10-27T14:00:00+02:00";
+    let later = "2026-10-27T15:30:00Z";
+    let kernel = "2026-10-27T13:59:58.123456+00:00";
+    let cited = json!({"event":"019a26cd-e800-7000-8000-000000000001","record":"r",
+        "event_type":"t","source":"s"});
+    let with = |base: &Value, extra: Value| {
+        let mut payload = base.clone();
+        payload
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        payload
+    };
+    let gap = json!({"account":"a","requested_history_id":"1","status":404,"reason":"gone",
+        "observed_at":at});
+    let executed = json!({"native_id":"1","command":"ls","cwd":"/","session":"s","hostname":"h",
+        "started_at":at});
+    let router = json!({"message":"m","sampled_at":at,"host":"r","seq":0});
+    let lease = json!({"mac":"m","ip":"10.0.0.2","sampled_at":at,"host":"r","seq":0});
+    let traffic = json!({"period":"current","mac":"m","ip":"10.0.0.2","sampled_at":at,"host":"r",
+        "seq":0});
+    let key = json!({"session":"s","logged_at":at,"key":"KEY_A","n":0});
+    let interval = json!({"interval_id":"i1","state_kind":"power","started_at":at,
+        "start_event_type":"boot"});
+    let evidence = |quality: &str| {
+        json!({"started_at_evidence":{"parent":"019a26cd-e800-7000-8000-000000000002",
+            "boundary":"transition","quality":quality}})
+    };
+    let act = json!({"act":"a1","session":"s","label_source":cited,"at":at,"evidence":cited,
+        "agency":"operator","action":"edit"});
+    let imported = json!({"command":"ls","hostname":"h","n":0});
+    let mail = json!({"account":"a@example.org","native_id":"17","from":[],"to":[],"cc":[],
+        "bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0});
+    let note = json!({"vault":"v","host":"h","vault_path":"/v","path":"n.md","size":0});
+    let message = json!({"service":"sms","thread":"x|y","participants":[],"sender":"x",
+        "sent_at":at,"media":[],"reactions":[]});
+    let bookmark = json!({"service":"raindrop","native_id":"1","url":"https://example.org/",
+        "tags":[]});
+    let copy = json!({"scan":"m1","part_index":0,"item_key":"k","item":"i","scanned_at":at,
+        "host":"h","root":"/r","path":"/r/a.jpg","content":"blake3:ab","size":12,"sha256":"s",
+        "md5":"m","media_type":"image/jpeg","stored":true,"move_candidates":[]});
+    let noon = "2026-10-27T12:00:00Z";
+    let cases = [
+        // No time rule.
+        ("mail.history_gap", gap, Open, "none unknown present"),
+        // One required time field; removed when a field is present.
+        (
+            "command.executed",
+            executed.clone(),
+            Guarded,
+            &format!("{noon} intrinsic present"),
+        ),
+        (
+            "command.executed",
+            with(&executed, json!({"deleted_at":later})),
+            Open,
+            &format!("{noon} intrinsic removed"),
+        ),
+        // One optional time field.
+        (
+            "call.logged",
+            json!({"account_key":"k1","at":later}),
+            Open,
+            "2026-10-27T15:30:00Z intrinsic present",
+        ),
+        (
+            "call.logged",
+            json!({"account_key":"k2"}),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "router_log.line",
+            router.clone(),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "router_log.line",
+            with(&router, json!({"logged_at":later})),
+            Open,
+            "2026-10-27T15:30:00Z intrinsic present",
+        ),
+        (
+            "dhcp_lease.sampled",
+            lease,
+            Open,
+            &format!("{noon} captured present"),
+        ),
+        // Hand-written router kind.
+        (
+            "device_traffic.sampled",
+            traffic,
+            Open,
+            &format!("{noon} captured present"),
+        ),
+        // Hand-written input kinds: the kernel's time, else the logger's.
+        (
+            "key.pressed",
+            key.clone(),
+            Guarded,
+            &format!("{noon} captured present"),
+        ),
+        (
+            "key.pressed",
+            with(&key, json!({"kernel_at":kernel,"value":1})),
+            Guarded,
+            "2026-10-27T13:59:58.123456Z captured present",
+        ),
+        (
+            "key.released",
+            key.clone(),
+            Guarded,
+            &format!("{noon} captured present"),
+        ),
+        (
+            "key.released",
+            with(&key, json!({"kernel_at":kernel,"value":0})),
+            Guarded,
+            "2026-10-27T13:59:58.123456Z captured present",
+        ),
+        // Hand-written derived kind: the start boundary's inherited quality.
+        (
+            "state.interval",
+            interval.clone(),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "state.interval",
+            with(&interval, evidence("captured")),
+            Open,
+            &format!("{noon} captured present"),
+        ),
+        (
+            "state.interval",
+            with(&interval, evidence("operator")),
+            Open,
+            &format!("{noon} operator present"),
+        ),
+        (
+            "state.interval",
+            with(&interval, evidence("unknown")),
+            Open,
+            "none unknown present",
+        ),
+        // Hand-written work kind: only an instantaneous, open time counts.
+        ("work.act", act.clone(), Open, "none unknown present"),
+        (
+            "work.act",
+            with(
+                &act,
+                json!({"at_evidence":{"quality":"intrinsic","precision":"instant"}}),
+            ),
+            Open,
+            &format!("{noon} intrinsic present"),
+        ),
+        (
+            "work.act",
+            with(
+                &act,
+                json!({"at_evidence":{"quality":"captured","precision":"instant","until":null}}),
+            ),
+            Open,
+            &format!("{noon} captured present"),
+        ),
+        (
+            "work.act",
+            with(
+                &act,
+                json!({"at_evidence":{"quality":"intrinsic","precision":"minute"}}),
+            ),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "work.act",
+            with(&act, json!({"at_evidence":{"quality":"intrinsic"}})),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "work.act",
+            with(
+                &act,
+                json!({"at_evidence":{"quality":"intrinsic","precision":"instant","until":later}}),
+            ),
+            Open,
+            "none unknown present",
+        ),
+        (
+            "work.act",
+            with(
+                &act,
+                json!({"at_evidence":{"quality":"unknown","precision":"instant"}}),
+            ),
+            Open,
+            "none unknown present",
+        ),
+        // Hand-written shell, mail and note kinds.
+        (
+            "command.imported",
+            with(&imported, json!({"started_at":at})),
+            Open,
+            &format!("{noon} intrinsic present"),
+        ),
+        ("command.imported", imported, Open, "none unknown present"),
+        (
+            "mail.message",
+            with(&mail, json!({"date":later})),
+            Open,
+            "2026-10-27T15:30:00Z intrinsic present",
+        ),
+        ("mail.message", mail, Open, "none unknown present"),
+        (
+            "note.document",
+            with(&note, json!({"modified_at":at})),
+            Open,
+            &format!("{noon} file_mtime present"),
+        ),
+        (
+            "note.document",
+            with(&note, json!({"modified_at":at,"removed_at":later})),
+            Open,
+            &format!("{noon} file_mtime removed"),
+        ),
+        (
+            "note.document",
+            with(&note, json!({"removed_at":later})),
+            Open,
+            "none unknown removed",
+        ),
+        // Removed when a boolean marker is true.
+        (
+            "conversation.message",
+            message.clone(),
+            Open,
+            &format!("{noon} intrinsic present"),
+        ),
+        (
+            "conversation.message",
+            with(&message, json!({"unsent":false})),
+            Open,
+            &format!("{noon} intrinsic present"),
+        ),
+        (
+            "conversation.message",
+            with(&message, json!({"unsent":true})),
+            Open,
+            &format!("{noon} intrinsic removed"),
+        ),
+        (
+            "bookmark.saved",
+            with(&bookmark, json!({"trashed":true})),
+            Open,
+            "none unknown removed",
+        ),
+        (
+            "bookmark.saved",
+            with(
+                &bookmark,
+                json!({"created_at":later,"trashed":true,"trashed_at":later}),
+            ),
+            Open,
+            "2026-10-27T15:30:00Z intrinsic removed",
+        ),
+        // Owned bytes only when stored; removed when vanished.
+        (
+            "library.copy",
+            copy.clone(),
+            Open,
+            &format!("{noon} intrinsic present owns blake3:ab 12"),
+        ),
+        (
+            "library.copy",
+            with(&copy, json!({"stored":false})),
+            Open,
+            &format!("{noon} intrinsic present"),
+        ),
+        (
+            "library.copy",
+            with(&copy, json!({"vanished_at":later})),
+            Open,
+            &format!("{noon} intrinsic removed owns blake3:ab 12"),
+        ),
+    ];
+    let origin = || crate::Origin::Record {
+        location: crate::RecordLocation {
+            material: crate::MaterialId::new(),
+            record_offset: 0,
+        },
+        output_index: 0,
+    };
+    for (kind, payload, class, expected) in cases {
+        let event = (find(kind).unwrap().build)(
+            &payload,
+            "fixture",
+            origin(),
+            crate::ReadingOrder(1),
+            [0; 32],
+            class,
+        )
+        .unwrap_or_else(|error| panic!("{kind} {payload}: {error}"));
+        assert_eq!(facts(&event), expected, "{kind} {payload}");
+        assert_eq!(event.class, class, "{kind} {payload}");
+    }
+    let owned = crate::Event::build(
+        &OwnedBytes {
+            content: "blake3:cd".into(),
+            size: 7,
+        },
+        "fixture",
+        origin(),
+        crate::ReadingOrder(1),
+        [0; 32],
+        Sealed,
+    )
+    .unwrap();
+    assert_eq!(facts(&owned), "none unknown present owns blake3:cd 7");
+    assert_eq!(owned.class, Sealed);
+}
