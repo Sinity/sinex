@@ -36,12 +36,6 @@ fn tool_examples_follow_the_table() {
     assert_eq!(stage.input_schema["properties"]["path"]["type"], "array");
     assert_eq!(stage.input_schema["properties"]["parser"]["type"], "array");
     assert!(names.contains(&"sinex_act"));
-    let note: sinex_protocol::rows::Step =
-        serde_json::from_value(json!({"verb":"note","text":"synthetic"})).unwrap();
-    assert_eq!(
-        sinex_commands::required_access(&[note]),
-        command_surface::Access::Permanent
-    );
     for name in [
         "sinex_context",
         "sinex_timeline",
@@ -56,11 +50,6 @@ fn tool_examples_follow_the_table() {
         sinex_protocol::Access::Operator
     );
     assert!(names.contains(&"sinex_resume"));
-    let undo: sinex_protocol::rows::Step = serde_json::from_value(json!({"verb":"undo"})).unwrap();
-    assert_eq!(
-        sinex_commands::required_access(&[undo]),
-        command_surface::Access::Write
-    );
     let read = tools.iter().find(|t| t.name == "sinex_read").unwrap();
     assert_eq!(
         read.input_schema["properties"]["operation"]["enum"],
@@ -189,7 +178,13 @@ fn read_write_and_act_cards_expose_their_actual_step_access() {
     assert_eq!(
         write.input_schema["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]
             ["verb"]["enum"],
-        json!(["read", "save", "archive", "restore", "undo"])
+        json!(["archive", "restore", "undo", "read", "save"])
+    );
+    let act = tools.iter().find(|tool| tool.name == "sinex_act").unwrap();
+    assert_eq!(
+        act.input_schema["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]["verb"]
+            ["enum"],
+        json!(["archive", "restore", "undo", "read", "save", "note"])
     );
 }
 
@@ -223,4 +218,32 @@ fn act_card_and_note_declaration_expose_the_supported_arguments() {
         assert!(note["properties"].get(field).is_some(), "{field}: {note}");
     }
     assert_eq!(note["required"], json!(["text"]));
+}
+
+#[test]
+fn a_tier_refuses_a_step_above_it_and_names_the_tool_that_runs_it() {
+    let declarations = sinex_commands::declarations();
+    let archive = json!({"arguments": {"selection": "events", "steps": [{"verb": "archive"}]}});
+    let refused = declarations
+        .parse_mcp_call("sinex_read", archive.clone())
+        .unwrap_err();
+    assert_eq!(refused.kind, command_surface::FailureKind::Refused);
+    assert_eq!(
+        refused.message,
+        "rows with these arguments needs sinex_write"
+    );
+    assert_eq!(
+        refused.hint.as_deref(),
+        Some("call sinex_write with the same request")
+    );
+    assert!(declarations.parse_mcp_call("sinex_write", archive).is_ok());
+    let note = json!({"arguments": {"steps": [{"verb": "note", "text": "synthetic"}]}});
+    assert_eq!(
+        declarations
+            .parse_mcp_call("sinex_write", note.clone())
+            .unwrap_err()
+            .message,
+        "rows with these arguments needs sinex_act"
+    );
+    assert!(declarations.parse_mcp_call("sinex_act", note).is_ok());
 }

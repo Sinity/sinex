@@ -1,6 +1,6 @@
-//! The MCP server over stdio. Declared read operations share their canonical
-//! request and answer with HTTP; remaining command families use their existing
-//! table. The daemon owns execution and access. Captured values carry the data
+//! The MCP server over stdio. The read, write and act tools are the declared
+//! access tiers and share their canonical request and answer with HTTP;
+//! remaining command families use their existing table. The daemon owns execution and access. Captured values carry the data
 //! notice; failures retain their kind, correction and any prior step results.
 use crate::client::Client;
 use command_surface::{Failure, FailureKind};
@@ -56,31 +56,8 @@ fn schema(c: &Command) -> Map<String, Value> {
 }
 
 pub(crate) fn tools() -> Vec<Tool> {
-    let mut declarations = sinex_commands::declarations().mcp_tools();
-    let read = declarations
-        .iter_mut()
-        .find(|tool| tool["name"] == "sinex_read")
-        .expect("read tool declared");
-    let mut write = read.clone();
-    write["name"] = json!("sinex_write");
-    write["description"] = json!(
-        "Read evidence, save questions, archive and restore selected chains, and reverse lifecycle operations. Use all for a multirow lifecycle write or dry_run for a preview. Writes retain their receipt across retries. Follow returned ready requests."
-    );
-    write["annotations"] =
-        json!({"readOnlyHint":false,"idempotentHint":true,"openWorldHint":false});
-    let mut act = write.clone();
-    act["name"] = json!("sinex_act");
-    act["description"] = json!(
-        "Read evidence, save questions, archive and restore selected chains, reverse lifecycle operations, and write moment notes. Operator credentials are required for notes. Retries retain committed receipts."
-    );
-    write["inputSchema"]["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]
-        ["verb"]["enum"] = json!(["read", "save", "archive", "restore", "undo"]);
-    read["annotations"] = json!({"readOnlyHint":true,"openWorldHint":false});
-    read["inputSchema"]["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]
-        ["verb"]["enum"] = json!(["read"]);
-    declarations.push(write);
-    declarations.push(act);
-    let mut tools: Vec<Tool> = declarations
+    let mut tools: Vec<Tool> = sinex_commands::declarations()
+        .mcp_tools()
         .into_iter()
         .map(|tool| {
             serde_json::from_value(tool).expect("declared MCP tool matches the transport schema")
@@ -145,44 +122,13 @@ impl Sinex {
             });
         }
         let request = match declarations.parse_mcp_call_as(
-            "sinex_read",
+            tool,
             Value::Object(arguments),
             &Author::UnidentifiedAgent,
         ) {
             Ok(request) => request,
             Err(failure) => return failure_result(&failure, None),
         };
-        if request.operation == "rows" {
-            let rows: sinex_protocol::rows::Rows =
-                match serde_json::from_value(request.arguments.clone()) {
-                    Ok(rows) => rows,
-                    Err(error) => {
-                        return failure_result(
-                            &Failure::new(FailureKind::BadRequest, error.to_string()),
-                            None,
-                        );
-                    }
-                };
-            let allowed = match tool {
-                "sinex_read" => command_surface::Access::Read,
-                "sinex_write" => command_surface::Access::Write,
-                "sinex_act" => command_surface::Access::Permanent,
-                _ => unreachable!("declared surface tool"),
-            };
-            let required = sinex_commands::required_access(&rows.steps);
-            if required > allowed {
-                let needed = if required == command_surface::Access::Write {
-                    "sinex_write"
-                } else {
-                    "sinex_act"
-                };
-                return failure_result(
-                    &Failure::new(FailureKind::Refused, format!("this line needs {needed}"))
-                        .with_hint(format!("call {needed} with the same request")),
-                    None,
-                );
-            }
-        }
         let operation = request.operation.clone();
         let call = async {
             match operation.as_str() {
