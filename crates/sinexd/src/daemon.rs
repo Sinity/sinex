@@ -308,6 +308,7 @@ async fn serve(
     // declaration refuses to start, naming the family and the reason.
     sinex_derivations::fusion::declaration::check().map_err(Error::bad_value)?;
     let catalog = derivation_runner::Catalog::new(&configuration)?;
+    let daemon_derivations = catalog.names();
     let (keyed, per_event) = (&catalog.keyed, &catalog.per_event);
     let built_names = crate::catalog::derivation_names();
     if let Some(name) = sources
@@ -556,7 +557,7 @@ async fn serve(
         reads,
         blobs: blobs.clone(),
     };
-    let ingest = ingress::Ingest::new(
+    let mut ingest = ingress::Ingest::new(
         subjects,
         handle.clone(),
         connect(&o.database, "sinex.ingress").await?,
@@ -564,6 +565,7 @@ async fn serve(
         o.host.clone(),
         producer_grants,
     )?;
+    ingest.daemon_derivations = daemon_derivations;
     let s = stop.clone();
     tasks.spawn(
         "ingress",

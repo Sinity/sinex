@@ -6,6 +6,11 @@
 //! `sqlx::query!`; there is no offline cache.
 pub mod admission;
 mod admission_context;
+
+/// The most earlier outputs one transaction archives when a key's outputs
+/// are replaced. A derivation's batch archives more in transactions before
+/// its own; a producer's replacement that would archive more is refused.
+pub const ARCHIVED_PER_TRANSACTION: usize = 4096;
 pub use admission_context::{AdmissionContext, AdmissionTransaction};
 pub mod backup;
 pub mod bindings;

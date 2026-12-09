@@ -432,6 +432,30 @@ pub(super) async fn apply_derived(
                 at += n;
             }
             let all_keys: Vec<Value> = scoped.iter().map(|s| s.key.clone()).collect();
+            // An outside producer's output identity does not name its
+            // derivation or key, so two keys emitting equal identities would
+            // share one reading and replace each other's outputs.
+            if matches!(&batch.kind, BatchKind::Ingress(_))
+                && let Some(shared) = sqlx::query!(
+                    r#"SELECT o.event_id AS "event_id!", o.derivation AS "derivation!", o.key AS "key!"
+                       FROM unnest($2::uuid[], $3::jsonb[]) AS p(id, k)
+                       JOIN derivation.outputs o ON o.event_id = p.id
+                       WHERE NOT (o.derivation = $1 AND o.key = p.k)
+                       AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = o.event_id)
+                         OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = o.event_id))
+                       LIMIT 1"#,
+                    derivation,
+                    &out_ids,
+                    &out_keys,
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+            {
+                return Err(Error::Invalid(format!(
+                    "output {} is the live output of {} key {}; a reading is the output of one key",
+                    shared.event_id, shared.derivation, shared.key
+                )));
+            }
             refusals::clear_keys(conn, derivation, &all_keys).await?;
             // Previous outputs not produced again and still live go to the
             // archive. Live as the chain read finds it, so a batch told to

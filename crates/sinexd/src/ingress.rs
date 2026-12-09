@@ -108,6 +108,10 @@ pub(crate) struct Ingest {
     pub conn: PgConnection,
     pub blobs: Blobs,
     pub host: String,
+    /// The derivations the daemon computes itself. A producer's
+    /// replacement never names one: it would archive outputs the daemon
+    /// owns and clear the mark that recomputes them.
+    pub daemon_derivations: std::collections::BTreeSet<String>,
     runs: HashMap<String, RunId>,
     privacy_versions: HashMap<String, (i64, Option<sinex_model::Class>)>,
 }
@@ -130,6 +134,7 @@ impl Ingest {
             conn,
             blobs,
             host,
+            daemon_derivations: std::collections::BTreeSet::new(),
             runs: HashMap::new(),
             privacy_versions: HashMap::new(),
         })
@@ -601,6 +606,12 @@ impl Ingest {
                 replace.derivation
             )));
         }
+        if self.daemon_derivations.contains(&replace.derivation) {
+            return Err(Check::Configuration(format!(
+                "derivation {} is computed by the daemon; a producer cannot replace its outputs",
+                replace.derivation
+            )));
+        }
         let mut outputs = Vec::new();
         for record in records {
             match record {
@@ -627,7 +638,7 @@ impl Ingest {
                 woken_by: None,
             }],
             read: read_mark,
-            replaces_at_most: None,
+            replaces_at_most: Some(sinex_store::ARCHIVED_PER_TRANSACTION),
         };
         Ok((
             sinex_model::FrameReplacement {

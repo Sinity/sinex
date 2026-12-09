@@ -50,9 +50,6 @@ const EVENTS_PER_PASS: i64 = 2_000;
 const KEYS_PER_BATCH: usize = 256;
 /// Target outputs per writer batch. One indivisible key can exceed it.
 const OUTPUTS_PER_BATCH: usize = 20_000;
-/// The most previous outputs a batch of keys archives in its own
-/// transaction; more are archived in transactions before it.
-const ARCHIVED_PER_BATCH: usize = 4096;
 /// Outputs in the first transaction of an archive that takes several; later
 /// transactions follow how long the last one held the writer.
 const FIRST_ARCHIVED: usize = 256;
@@ -97,6 +94,13 @@ impl Catalog {
                 .map(Arc::from)
                 .collect(),
         })
+    }
+
+    /// The name of every derivation the daemon computes.
+    pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
+        let keyed = self.keyed.iter().map(|d| d.name());
+        let per_event = self.per_event.iter().map(|d| d.name());
+        keyed.chain(per_event).map(str::to_owned).collect()
     }
 }
 
@@ -1748,7 +1752,7 @@ impl KeyComputation<'_> {
                     records,
                     read,
                     position,
-                    max_outputs.min(ARCHIVED_PER_BATCH),
+                    max_outputs.min(sinex_store::ARCHIVED_PER_TRANSACTION),
                 )
                 .await?;
             }

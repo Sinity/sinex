@@ -209,7 +209,16 @@ producer's write prefixes and one key. Its events are then that key's
 complete outputs, derived readings with parents, and admission replaces the
 key's earlier outputs in the same transaction, archiving those not produced
 again; an empty set clears the key. This is the in-daemon keyed batch's
-replacement, reached through the frame and its receipt. Sinex never
+replacement, reached through the frame and its receipt. The replacement
+archives the key's earlier outputs in the frame's one transaction, so a
+replacement that would archive more than 4,096 of them is refused, naming the
+count; it is never applied in parts. A derivation the daemon computes itself
+is refused even under a matching prefix: replacing its key would archive
+outputs the daemon owns and clear the mark that recomputes them. An output's
+identity does not name its derivation or key, so an output that resolves to
+the live output of another key or derivation is refused rather than shared.
+A derived parent archived after the planned read, in a scope or not, makes
+the write a conflict: the producer reads again. Sinex never
 recomputes an outside key: when inputs are archived or replayed, the
 outputs move with their chains, and the producer learns of it on the
 confirmed stream and writes the key again from a new planned read.
@@ -224,9 +233,7 @@ keyed replacement also supplies its producer namespace, version, key and
 complete output set, including an empty set. Sinex checks preconditions and
 input changes relevant to the offered scope at admission. When accepted, it
 commits outputs, retires superseded memberships, and records the receipt with
-the write. If it applies a very large replacement in batches, it keeps the
-key pending through intermediate commits and reports only actual progress.
-A change outside the relevant scope leaves the submission valid. A stale
+the write. A change outside the relevant scope leaves the submission valid. A stale
 submission receives a conflict and can read again. An identical retry gets
 its original receipt, and different content using the same operation identity
 is refused.

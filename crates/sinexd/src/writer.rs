@@ -312,7 +312,7 @@ pub(crate) fn unchanged_since(
     classes: Option<Vec<String>>,
 ) -> Precondition {
     let read = Arc::new((read, classes));
-    Arc::new(move |conn, _batch| {
+    Arc::new(move |conn, batch| {
         let read = read.clone();
         Box::pin(async move {
             let (read, classes) = &*read;
@@ -324,14 +324,28 @@ pub(crate) fn unchanged_since(
             )
             .await?
             {
-                Some(changes) => match stale_reason(&changes, read.position) {
-                    Some(reason) => Err(WriteError::Stale(reason)),
-                    None => Ok(()),
-                },
-                None => Err(WriteError::Stale(format!(
-                    "the planned read could not be checked within {} ms",
-                    PLANNED_READ_CHECK.as_millis()
+                Some(changes) => {
+                    if let Some(reason) = stale_reason(&changes, read.position) {
+                        return Err(WriteError::Stale(reason));
+                    }
+                }
+                None => {
+                    return Err(WriteError::Stale(format!(
+                        "the planned read could not be checked within {} ms",
+                        PLANNED_READ_CHECK.as_millis()
+                    )));
+                }
+            }
+            // A cited parent is part of what the write was planned on, in
+            // its scopes or not.
+            match sinex_store::admission::parents_not_live(conn, batch)
+                .await?
+                .first()
+            {
+                Some(parent) => Err(WriteError::Stale(format!(
+                    "derived parent {parent} was archived after the planned read"
                 ))),
+                None => Ok(()),
             }
         })
     })

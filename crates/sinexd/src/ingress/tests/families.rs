@@ -438,13 +438,29 @@ async fn a_planned_write_commits_only_while_its_read_is_unchanged(db: devkit::pg
 
 /// A planned write can replace the complete outputs of one key of the
 /// producer's derivation: a new set archives the earlier one, an empty set
-/// clears the key, a retried frame changes nothing, and a derivation outside
-/// the producer's prefixes is refused.
+/// clears the key, a retried frame changes nothing. Refused: a derivation
+/// outside the producer's prefixes or computed by the daemon, an output that
+/// is another key's live output, a replacement archiving more than one
+/// transaction archives, and a parent archived after the planned read.
 #[devkit::test]
 async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::TestDatabase) {
     use sinex_model::planned_read::PlannedRead;
+    let owned = crate::derivation_runner::Catalog::new(&Default::default())
+        .unwrap()
+        .names()
+        .into_iter()
+        .next()
+        .expect("the daemon computes derivations");
     let mut writer = grant("example", true);
     writer.kind_prefixes = vec!["example".into()];
+    // A write prefix covering a daemon derivation is configuration the
+    // ingress must not trust.
+    writer
+        .write
+        .as_mut()
+        .expect("a writing grant")
+        .kind_prefixes
+        .push(owned.clone());
     let h = Harness::start_with_grants(
         db,
         std::collections::BTreeMap::from([("host-a".into(), writer)]),
@@ -486,16 +502,20 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
         reading_order: None,
         class: Class::Open,
     };
-    let replace = |frame: &str, derivation: &str, outputs: Vec<ProducerEvent>| Ingress::Write {
-        frame: frame.into(),
-        source: Some(test_source("example")),
-        planned_read: PlannedRead::new(input.commit_seq().unwrap()),
-        events: outputs,
-        failures: vec![],
-        replace: Some(sinex_protocol::Replacement {
-            derivation: derivation.into(),
-            key: json!("k"),
-        }),
+    let replace_key =
+        |frame: &str, derivation: &str, key: &str, outputs: Vec<ProducerEvent>| Ingress::Write {
+            frame: frame.into(),
+            source: Some(test_source("example")),
+            planned_read: PlannedRead::new(input.commit_seq().unwrap()),
+            events: outputs,
+            failures: vec![],
+            replace: Some(sinex_protocol::Replacement {
+                derivation: derivation.into(),
+                key: json!(key),
+            }),
+        };
+    let replace = |frame: &str, derivation: &str, outputs: Vec<ProducerEvent>| {
+        replace_key(frame, derivation, "k", outputs)
     };
     let live = "SELECT count(*) FROM core.events e WHERE e.event_type='example.summary' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)";
     let members = "SELECT count(*) FROM derivation.outputs WHERE derivation='example.totals'";
@@ -538,5 +558,93 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
     assert_eq!(
         foreign.refusal().map(|(kind, _)| kind),
         Some(FrameRefusal::Configuration)
+    );
+    let daemons = h.send("host-a", &replace("daemons", &owned, vec![])).await;
+    let (kind, reason) = daemons.refusal().expect("a daemon derivation is refused");
+    assert_eq!(kind, FrameRefusal::Configuration);
+    assert!(reason.contains("computed by the daemon"), "{reason}");
+
+    // One reading is the output of one key: an equal identity under another
+    // key or another derivation would make the keys replace each other.
+    let kept = h
+        .send(
+            "host-a",
+            &replace("kept", "example.totals", vec![output("shared")]),
+        )
+        .await;
+    assert_eq!(kept.refusal(), None);
+    for (frame, derivation, key) in [
+        ("other-key", "example.totals", "j"),
+        ("other-derivation", "example.counts", "k"),
+    ] {
+        let shared = h
+            .send(
+                "host-a",
+                &replace_key(frame, derivation, key, vec![output("shared")]),
+            )
+            .await;
+        let (_, reason) = shared.refusal().expect("a shared output is refused");
+        assert!(
+            reason.contains("is the live output of example.totals key"),
+            "{reason}"
+        );
+    }
+    assert_eq!(h.count(live).await, 1, "the kept output stays live");
+
+    // A replacement archives its earlier outputs in its own transaction, so
+    // it archives at most what one transaction does.
+    let most = sinex_store::ARCHIVED_PER_TRANSACTION;
+    let many: Vec<_> = (0..=most).map(|n| output(&format!("m{n}"))).collect();
+    let large = h
+        .send_large("host-a", &replace_key("many", "example.totals", "m", many))
+        .await;
+    assert_eq!(large.refusal(), None);
+    let before = h.count(live).await;
+    let too_many = h
+        .send(
+            "host-a",
+            &replace_key("too-many", "example.totals", "m", vec![]),
+        )
+        .await;
+    let (_, reason) = too_many
+        .refusal()
+        .expect("too large a replacement is refused");
+    assert!(
+        reason.contains(&format!("archive {} earlier outputs", most + 1))
+            && reason.contains(&format!("at most {most}")),
+        "{reason}"
+    );
+    assert_eq!(h.count(live).await, before, "nothing was archived");
+
+    // The parent a write cites is part of what it was planned on: archived
+    // since, the write is a conflict to read again over.
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let archived = crate::lifecycle::run(
+        &mut conn,
+        &h.writer,
+        sinex_model::lifecycle::Act::Archive,
+        "operator",
+        sinex_model::lifecycle::Scope::Materials {
+            materials: vec![material],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(archived, crate::lifecycle::Answer::Done(_)),
+        "{archived:?}"
+    );
+    let late = h
+        .send(
+            "host-a",
+            &replace("late", "example.totals", vec![output("late")]),
+        )
+        .await;
+    let (kind, reason) = late.refusal().expect("an archived parent is refused");
+    assert_eq!(kind, FrameRefusal::Conflict, "{reason}");
+    assert!(
+        reason.contains("was archived after the planned read"),
+        "{reason}"
     );
 }

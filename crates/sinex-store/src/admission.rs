@@ -422,6 +422,8 @@ pub(crate) async fn admit(
         hold_change = held;
     }
     // A producer's planned replacement of one key, under the frame's receipt.
+    // It archives its earlier outputs in this one transaction, so its scope
+    // bounds how many; more is refused, never applied in parts.
     if let BatchKind::Ingress(frame) = &batch.kind
         && let Some(replace) = &frame.replace
     {
@@ -434,7 +436,15 @@ pub(crate) async fn admit(
             admitted_reading_order,
             keys,
         )
-        .await?;
+        .await
+        .map_err(|error| match error {
+            crate::Error::ArchiveFirst(gone) => crate::Error::Invalid(format!(
+                "the replacement would archive {} earlier outputs of its key; one write archives at most {}",
+                gone.len(),
+                crate::ARCHIVED_PER_TRANSACTION
+            )),
+            other => other,
+        })?;
         outcome.dirty_keys += dirty;
     }
     outcome.timings.insert("derived", started.elapsed());
@@ -468,6 +478,35 @@ struct ParentRow {
     class: String,
     #[sqlx(rename = "live!")]
     live: bool,
+}
+
+/// The committed readings `batch` cites as derived parents that are no
+/// longer live. A planned write checks them before admission, so a parent
+/// archived after the plan read it is a conflict the producer reads again
+/// over, rather than the frame's refusal.
+pub async fn parents_not_live(conn: &mut PgConnection, batch: &Batch) -> Result<Vec<Uuid>> {
+    let parents: Vec<Uuid> = batch
+        .events()
+        .filter_map(|event| match &event.origin {
+            Origin::Derived { parents } => Some(parents.iter().map(|id| id.0)),
+            Origin::Record { .. } => None,
+        })
+        .flatten()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    if parents.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(sqlx::query_scalar!(
+        r#"SELECT e.id FROM core.events e WHERE e.id = ANY($1::uuid[])
+           AND NOT EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
+           AND NOT EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
+           ORDER BY e.id"#,
+        &parents,
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 fn parent_pages(events: &[Event]) -> impl Iterator<Item = Vec<Uuid>> {

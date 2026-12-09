@@ -253,7 +253,7 @@ impl Harness {
             reads: reads.clone(),
             blobs: blobs.clone(),
         };
-        let ingest = Ingest::new(
+        let mut ingest = Ingest::new(
             subjects.clone(),
             handle.clone(),
             PgConnection::connect(&url).await.unwrap(),
@@ -262,6 +262,9 @@ impl Harness {
             grants,
         )
         .unwrap();
+        ingest.daemon_derivations = crate::derivation_runner::Catalog::new(&Default::default())
+            .unwrap()
+            .names();
         let (stop, stopped) = watch::channel(false);
         let observed_requests = requests.clone();
         let (ready, responders_ready) = tokio::sync::oneshot::channel();
@@ -348,6 +351,22 @@ impl Harness {
         }
         self.send_raw(producer, serde_json::to_vec(frame).unwrap())
             .await
+    }
+
+    /// Send `frame` as a large frame: its JSON written to the frame's
+    /// directory, the message naming it.
+    async fn send_large(&self, producer: &str, frame: &Ingress) -> Acknowledgment {
+        let bytes = serde_json::to_vec(frame).unwrap();
+        let blob = self.fixture_blob(&bytes);
+        self.send(
+            producer,
+            &Ingress::LargeFrame {
+                frame: frame.frame().into(),
+                blob,
+                length: bytes.len() as u64,
+            },
+        )
+        .await
     }
 
     fn fixture_path(&self, blob: &str) -> std::path::PathBuf {
