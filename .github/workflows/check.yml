@@ -42,6 +42,38 @@ concurrency:
 # The development shell carries PostgreSQL 18 with the patched TimescaleDB and
 # pgvector that the compile-time query checks and database tests need.
 jobs:
+  # A master push whose tree a staging run already passed only builds the
+  # tests, to keep the saved test build current, instead of running them
+  # again. The landing script at the common revision the lock pins answers.
+  verified:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.find.outputs.run }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: find
+        name: Find the staging check of this exact tree
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rev=$(sed -n 's|^source = "git+https://github.com/Sinity/polylogue-sinex-common?[^#]*#\([0-9a-f]\{40\}\)"$|\1|p' Cargo.lock | sort -u)
+          test "$(wc -w <<<"$rev")" = 1
+          if run=$(curl -fsSL "https://raw.githubusercontent.com/Sinity/polylogue-sinex-common/$rev/crates/devkit/src/land.sh" |
+            timeout 60s bash -s -- --staged) && [ -n "$run" ]; then
+            echo "run=$run" >> "$GITHUB_OUTPUT"
+            echo "The tests already passed on this tree: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No matching staging check found. Running every test."
+          fi
+
   check:
     name: >-
       ${{ github.event_name == 'pull_request' && 'quick'
@@ -94,7 +126,8 @@ jobs:
             target
           key: check-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
   test:
-    if: github.event_name != 'pull_request'
+    needs: verified
+    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
@@ -125,7 +158,7 @@ jobs:
           git diff --no-renames --name-only -z "$built" HEAD | xargs -0 -r touch -h -c
           echo "restored build of $built; $(git diff --no-renames --name-only "$built" HEAD | wc -l) files differ"
       - name: cargo xtask test
-        run: nix develop --command cargo xtask test
+        run: nix develop --command cargo xtask test ${{ needs.verified.outputs.run && '--no-run' || '' }}
       # A failed test leaves a valid build, so it is saved too.
       - name: Save master's build
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
