@@ -1,6 +1,7 @@
 use super::*;
+use crate::kinds::KeyRule;
 use crate::{
-    Class, EquivalenceKey, EventPayload, KeyKind, MaterialId, Origin, ReadingOrder, RecordLocation,
+    Class, EquivalenceKey, EventPayload, MaterialId, Origin, ReadingOrder, RecordLocation,
     ReplaceRule, TimeQuality,
 };
 use serde_json::json;
@@ -21,7 +22,12 @@ fn known_rows_keep_the_existing_wire_identity_and_exact_values() {
             json!({"id":"r1","ts":"2026-10-12T19:00:00Z","window":"evening","generated_summary":"model-written review","operator_notes":null}),
         ),
     ];
-    assert_eq!(SteeringRow::KEY, KeyKind::Fields(&["table", "record_id"]));
+    assert_eq!(
+        SteeringRow::key_rule(),
+        &KeyRule::Fields {
+            fields: ["table", "record_id"].map(String::from).to_vec()
+        }
+    );
     assert_eq!(SteeringRow::REPLACE, ReplaceRule::ReplaceWhenNewer);
     for (table, values) in cases {
         let record = SteeringRow::from_row(table, values.clone()).unwrap();

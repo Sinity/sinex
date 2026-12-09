@@ -41,9 +41,7 @@ pub use id::{
 };
 pub use kinds::{FieldHint, KindDeclaration, KindRef, Search, Validation};
 pub use manifest::{Manifest, MaterialRole, Member};
-pub use payload::{
-    DbCheck, EquivalenceKey, EventPayload, KeyKind, OwnedBlob, Payloads, ReplaceRule,
-};
+pub use payload::{DbCheck, EquivalenceKey, EventPayload, OwnedBlob, Payloads, ReplaceRule};
 pub use privacy::Class;
 pub use sinex_macros::{DbCheck, EventPayload, TagName};
 pub use source::{Expectation, SnapshotCatalog, SourceDeclaration};

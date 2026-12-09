@@ -82,36 +82,44 @@ impl crate::EventPayload for MailMessage {
         fields: &[],
     });
     const EVENT_TYPE: &'static str = "mail.message";
-    const KEY: crate::KeyKind = crate::KeyKind::Fields(&["account", "message_id"]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
 
-    fn key_kind(&self) -> crate::KeyKind {
-        if self
-            .account
-            .as_deref()
-            .is_some_and(|value| !value.trim().is_empty())
-            && self
-                .native_id
-                .as_deref()
-                .is_some_and(|value| !value.trim().is_empty())
-        {
-            return crate::KeyKind::Fields(&["account", "native_id"]);
-        }
-        if self
-            .message_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-        {
-            Self::KEY
-        } else if self
-            .native_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-        {
-            crate::KeyKind::Fields(&["native_id"])
-        } else {
-            crate::KeyKind::Location
-        }
+    /// The account's own message number when both are known, else the
+    /// account and Message-ID, else the bare message number, else the record's
+    /// location. Blank text identifies nothing.
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| {
+            use crate::kinds::KeyRule;
+            let fallback = KeyRule::WhenNonempty {
+                field: "message_id".into(),
+                trim: true,
+                then: Box::new(KeyRule::Fields {
+                    fields: vec!["account".into(), "message_id".into()],
+                }),
+                otherwise: Box::new(KeyRule::WhenNonempty {
+                    field: "native_id".into(),
+                    trim: true,
+                    then: Box::new(KeyRule::Fields {
+                        fields: vec!["native_id".into()],
+                    }),
+                    otherwise: Box::new(KeyRule::Location),
+                }),
+            };
+            KeyRule::WhenNonempty {
+                field: "account".into(),
+                trim: true,
+                then: Box::new(KeyRule::WhenNonempty {
+                    field: "native_id".into(),
+                    trim: true,
+                    then: Box::new(KeyRule::Fields {
+                        fields: vec!["account".into(), "native_id".into()],
+                    }),
+                    otherwise: Box::new(fallback.clone()),
+                }),
+                otherwise: Box::new(fallback),
+            }
+        })
     }
 
     fn ts_orig(&self) -> crate::TsOrig {
@@ -127,37 +135,7 @@ impl crate::EventPayload for MailMessage {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some({
-                use crate::kinds::KeyRule;
-                let fallback = KeyRule::WhenNonempty {
-                    field: "message_id".into(),
-                    trim: true,
-                    then: Box::new(KeyRule::Fields {
-                        fields: vec!["account".into(), "message_id".into()],
-                    }),
-                    otherwise: Box::new(KeyRule::WhenNonempty {
-                        field: "native_id".into(),
-                        trim: true,
-                        then: Box::new(KeyRule::Fields {
-                            fields: vec!["native_id".into()],
-                        }),
-                        otherwise: Box::new(KeyRule::Location),
-                    }),
-                };
-                KeyRule::WhenNonempty {
-                    field: "account".into(),
-                    trim: true,
-                    then: Box::new(KeyRule::WhenNonempty {
-                        field: "native_id".into(),
-                        trim: true,
-                        then: Box::new(KeyRule::Fields {
-                            fields: vec!["account".into(), "native_id".into()],
-                        }),
-                        otherwise: Box::new(fallback.clone()),
-                    }),
-                    otherwise: Box::new(fallback),
-                }
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["date".into()],

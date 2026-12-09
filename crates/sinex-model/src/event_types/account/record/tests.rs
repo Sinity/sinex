@@ -40,10 +40,13 @@ fn an_untyped_marker_in_the_input_cannot_change_the_fallback_kind() {
 
 #[devkit::test]
 fn registered_fallback_keeps_identity_time_and_rows_without_the_marker() {
-    use crate::{EventPayload, KeyKind, ReplaceRule, TimeQuality};
+    use crate::kinds::KeyRule;
+    use crate::{EventPayload, ReplaceRule, TimeQuality};
     assert_eq!(
-        AccountRow::KEY,
-        KeyKind::Fields(&["service", "table", "native_id"])
+        AccountRow::key_rule(),
+        &KeyRule::Fields {
+            fields: ["service", "table", "native_id"].map(String::from).to_vec()
+        }
     );
     assert_eq!(AccountRow::REPLACE, ReplaceRule::ReplaceWhenNewer);
     let mut original = wire(json!({"raw":true}));

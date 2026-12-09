@@ -1,5 +1,5 @@
 use super::*;
-use sinex_model::{EventPayload, KeyKind, Manifest, RecordOutcome};
+use sinex_model::{EventPayload, Manifest, RecordOutcome};
 fn read(format: Format, text: &[u8]) -> Result<Vec<TranscriptCue>, RecordError> {
     let parser = TranscriptParser {
         format,
@@ -123,8 +123,8 @@ fn provider_ids_do_not_merge_outputs_from_distinct_materials() {
         br#"[{"id":"stable","text":"same"},{"text":"same"}]"#,
     )
     .unwrap();
-    assert!(matches!(rows[0].key_kind(), KeyKind::Location));
-    assert!(matches!(rows[1].key_kind(), KeyKind::Location));
+    assert_eq!(rows[0].equivalence_key(), None);
+    assert_eq!(rows[1].equivalence_key(), None);
 }
 #[derive(Default)]
 struct Sink(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);

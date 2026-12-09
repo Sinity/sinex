@@ -572,6 +572,66 @@ async fn materials_then_events_are_admitted_and_acknowledged_once(db: devkit::pg
     assert!(h.recorded("phone", &["e1"]).await.is_empty());
 }
 
+/// A bundled kind's reading sent by a producer gets the key its in-process
+/// build gets, from the kind's one key rule: a timed command by its fields,
+/// an untimed one by its location.
+#[devkit::test]
+async fn producer_and_in_process_readings_of_a_bundled_kind_share_a_key(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::EventPayload;
+    let h = Harness::start(db).await;
+    let bytes = b": 1760788800:0;ls\nls\n";
+    let (material, frame) = h.material_frame("m1", bytes);
+    assert_eq!(h.send("kitty", &frame).await.refusal(), None);
+    let timed = json!({"command":"ls","hostname":"h","started_at":"2026-10-27T14:00:00+02:00","paths":[],"n":1});
+    let untimed = json!({"command":"ls","hostname":"h","paths":[],"n":1});
+    let reading = |payload: &serde_json::Value, record_offset| ProducerEvent {
+        payload: payload.clone(),
+        ..imported(material, record_offset, "ls")
+    };
+    let ack = h
+        .send(
+            "kitty",
+            &Ingress::Events {
+                source: Some(test_source("kitty")),
+                frame: "e1".into(),
+                events: vec![reading(&timed, 0), reading(&untimed, 18)],
+                failures: vec![],
+            },
+        )
+        .await;
+    assert_eq!(ack.refusal(), None, "{ack:?}");
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let stored: Vec<String> = sqlx::query_scalar(
+        "SELECT core.decode_equivalence_key(equivalence_key) FROM core.live_equivalence
+         WHERE source = 'kitty' AND event_type = 'command.imported'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    let in_process = |payload: &serde_json::Value| {
+        serde_json::from_value::<sinex_model::event_types::CommandImported>(payload.clone())
+            .unwrap()
+            .equivalence_key()
+            .map(|key| key.0)
+    };
+    assert_eq!(
+        stored,
+        [in_process(&timed).expect("a timed command is keyed")]
+    );
+    assert_eq!(
+        stored,
+        ["3b78f8fcc99a5e3e0478a51a545a57fd0dc9bcdb4037cf586ecc54461159a560"]
+    );
+    assert_eq!(in_process(&untimed), None);
+    assert_eq!(
+        h.count("SELECT count(*) FROM core.events WHERE source = 'kitty'")
+            .await,
+        2
+    );
+}
+
 /// A synthetic Claude Code session as Polylogue sends it: the session file as
 /// a material of its real input, then the session, its message and tool call
 /// and the turn, keyed by Polylogue's IDs and located at their records. The

@@ -1,5 +1,6 @@
 use super::*;
-use crate::{EventPayload, KeyKind, ReplaceRule};
+use crate::kinds::KeyRule;
+use crate::{EventPayload, ReplaceRule};
 
 #[test]
 fn provider_records_have_account_keys_and_unknown_event_times() {
@@ -11,18 +12,28 @@ fn provider_records_have_account_keys_and_unknown_event_times() {
         observed_at: Timestamp::now(),
     };
     assert_eq!(
-        HistoryGap::KEY,
-        KeyKind::Fields(&["account", "requested_history_id"])
+        HistoryGap::key_rule(),
+        &KeyRule::Fields {
+            fields: ["account", "requested_history_id"]
+                .map(String::from)
+                .to_vec()
+        }
     );
     assert_eq!(HistoryGap::REPLACE, ReplaceRule::SuppressRepeat);
     assert_eq!(gap.ts_orig(), crate::TsOrig::unknown());
     assert_eq!(
-        ProviderMessage::KEY,
-        KeyKind::Fields(&["account", "provider_message_id", "history_id"])
+        ProviderMessage::key_rule(),
+        &KeyRule::Fields {
+            fields: ["account", "provider_message_id", "history_id"]
+                .map(String::from)
+                .to_vec()
+        }
     );
     assert_eq!(
-        MailChanged::KEY,
-        KeyKind::Fields(&["account", "history_id"])
+        MailChanged::key_rule(),
+        &KeyRule::Fields {
+            fields: ["account", "history_id"].map(String::from).to_vec()
+        }
     );
 }
 

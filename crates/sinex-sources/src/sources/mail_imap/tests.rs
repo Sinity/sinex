@@ -982,8 +982,12 @@ fn uid_coordinates_distinguish_equal_messages_and_survive_retries() {
     assert_eq!(first[1].native_id, retry[1].native_id);
     assert_eq!(first[0].message_id, None);
     assert_eq!(
-        first[0].key_kind(),
-        sinex_model::KeyKind::Fields(&["account", "native_id"])
+        first[0].equivalence_key(),
+        sinex_model::EquivalenceKey::of(
+            "mail.message",
+            &["account", "native_id"],
+            &serde_json::to_value(&first[0]).unwrap()
+        )
     );
 }
 

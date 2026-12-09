@@ -1,5 +1,5 @@
 use super::*;
-use sinex_model::{EventPayload, KeyKind, Manifest};
+use sinex_model::{EventPayload, Manifest};
 fn read(format: Format, text: &[u8], carry: &Carry) -> Result<(Vec<OcrText>, Carry), RecordError> {
     let manifest = Manifest::from_json(
         serde_json::json!({"path":"example.tsv","file_metadata":{"engine":"example-engine","external_run":"example-run"}}),
@@ -35,7 +35,7 @@ fn ocr_boxes_keep_units_and_confidence_scale() {
     assert_eq!(p.confidence_scale.as_deref(), Some("0-100"));
     assert_eq!(p.external_run.as_deref(), Some("example-run"));
     assert_eq!(p.extra["custom"], true);
-    assert!(matches!(p.key_kind(), KeyKind::Location));
+    assert_eq!(p.equivalence_key(), None);
     assert_eq!(p.ts_orig().at, None);
 }
 #[devkit::test]
@@ -60,7 +60,7 @@ fn tesseract_header_survives_restart_and_hierarchy_is_not_a_word() {
     assert_eq!(rows[0].confidence, Some(0.0));
     assert_eq!(rows[0].confidence_scale.as_deref(), Some("tesseract-0-100"));
     assert_eq!(rows[0].bounding_box.as_ref().unwrap().left, 10.0);
-    assert!(matches!(rows[0].key_kind(), KeyKind::Location));
+    assert_eq!(rows[0].equivalence_key(), None);
 }
 #[devkit::test]
 fn invalid_ocr_is_diagnosed_and_missing_confidence_stays_unknown() {

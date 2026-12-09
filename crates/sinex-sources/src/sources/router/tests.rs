@@ -1,7 +1,7 @@
 use super::*;
 use crate::sources::fields;
 use serde_json::json;
-use sinex_model::{EventPayload, KeyKind};
+use sinex_model::EventPayload;
 
 fn parser(lane: &'static str) -> RouterParser {
     RouterParser {
@@ -160,10 +160,14 @@ fn traffic_rows_of_closed_periods_are_keyed() {
     assert_eq!(sample.rx_bytes, Some(341_172_234_743));
     assert_eq!(other.layer7, None);
     assert_eq!(other.rx_bytes, None);
-    assert_eq!(sample.key_kind(), KeyKind::Location);
+    assert_eq!(sample.equivalence_key(), None);
     assert_eq!(
-        month.key_kind(),
-        KeyKind::Fields(&["period", "mac", "ip", "family", "proto", "port", "layer7"])
+        month.equivalence_key(),
+        sinex_model::EquivalenceKey::of(
+            DeviceTrafficSampled::EVENT_TYPE,
+            &["period", "mac", "ip", "family", "proto", "port", "layer7"],
+            &serde_json::to_value(&month).unwrap()
+        )
     );
     assert_eq!(
         DeviceTrafficSampled::REPLACE,

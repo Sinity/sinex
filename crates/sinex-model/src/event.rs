@@ -1,8 +1,6 @@
 //! Events: one reading of a record in a material, or one result derived from
 //! parent events. Built here from a typed payload; stored only by admission.
-use crate::{
-    Class, EquivalenceKey, EventId, EventPayload, KeyKind, MaterialId, ReplaceRule, TsOrig,
-};
+use crate::{Class, EquivalenceKey, EventId, EventPayload, MaterialId, ReplaceRule, TsOrig};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -121,10 +119,7 @@ impl Event {
             return Err(BuildError::NotAnObject(P::EVENT_TYPE.into()));
         }
         Self::check_payload(&value)?;
-        let equivalence_key = match payload.key_kind() {
-            KeyKind::Location => None,
-            KeyKind::Fields(fields) => EquivalenceKey::of(P::EVENT_TYPE, fields, &value),
-        };
+        let equivalence_key = P::key_rule().key(P::EVENT_TYPE, &value);
         if let Origin::Derived { parents } = &origin {
             if parents.is_empty() {
                 return Err(BuildError::NoParents);

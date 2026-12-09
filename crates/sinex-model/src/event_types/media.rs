@@ -135,30 +135,45 @@ impl crate::EventPayload for NoteDocument {
         fields: &[],
     });
     const EVENT_TYPE: &'static str = "note.document";
-    const KEY: crate::KeyKind = crate::KeyKind::Fields(&[
-        "host",
-        "vault_path",
-        "native_vault_path_bytes",
-        "path",
-        "native_path_bytes",
-    ]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
 
-    fn key_kind(&self) -> crate::KeyKind {
-        if self.host.as_deref().is_none_or(str::is_empty)
-            || self.vault_path.as_deref().is_none_or(str::is_empty)
-        {
-            return crate::KeyKind::Location;
-        }
-        if self
-            .note_id
-            .as_deref()
-            .is_some_and(|id| !id.trim().is_empty())
-        {
-            crate::KeyKind::Fields(&["host", "vault_path", "native_vault_path_bytes", "note_id"])
-        } else {
-            Self::KEY
-        }
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| {
+            use crate::kinds::KeyRule;
+            let fields = KeyRule::WhenNonempty {
+                field: "note_id".into(),
+                trim: true,
+                then: Box::new(KeyRule::Fields {
+                    fields: ["host", "vault_path", "native_vault_path_bytes", "note_id"]
+                        .map(String::from)
+                        .to_vec(),
+                }),
+                otherwise: Box::new(KeyRule::Fields {
+                    fields: [
+                        "host",
+                        "vault_path",
+                        "native_vault_path_bytes",
+                        "path",
+                        "native_path_bytes",
+                    ]
+                    .map(String::from)
+                    .to_vec(),
+                }),
+            };
+            let root = KeyRule::WhenNonempty {
+                field: "vault_path".into(),
+                trim: false,
+                then: Box::new(fields),
+                otherwise: Box::new(KeyRule::Location),
+            };
+            KeyRule::WhenNonempty {
+                field: "host".into(),
+                trim: false,
+                then: Box::new(root),
+                otherwise: Box::new(KeyRule::Location),
+            }
+        })
     }
 
     fn ts_orig(&self) -> crate::TsOrig {
@@ -182,41 +197,7 @@ impl crate::EventPayload for NoteDocument {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some({
-                use crate::kinds::KeyRule;
-                let fields = KeyRule::WhenNonempty {
-                    field: "note_id".into(),
-                    trim: true,
-                    then: Box::new(KeyRule::Fields {
-                        fields: ["host", "vault_path", "native_vault_path_bytes", "note_id"]
-                            .map(String::from)
-                            .to_vec(),
-                    }),
-                    otherwise: Box::new(KeyRule::Fields {
-                        fields: [
-                            "host",
-                            "vault_path",
-                            "native_vault_path_bytes",
-                            "path",
-                            "native_path_bytes",
-                        ]
-                        .map(String::from)
-                        .to_vec(),
-                    }),
-                };
-                let root = KeyRule::WhenNonempty {
-                    field: "vault_path".into(),
-                    trim: false,
-                    then: Box::new(fields),
-                    otherwise: Box::new(KeyRule::Location),
-                };
-                KeyRule::WhenNonempty {
-                    field: "host".into(),
-                    trim: false,
-                    then: Box::new(root),
-                    otherwise: Box::new(KeyRule::Location),
-                }
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["modified_at".into()],

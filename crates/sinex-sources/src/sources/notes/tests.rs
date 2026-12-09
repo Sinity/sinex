@@ -256,7 +256,7 @@ fn payloads_without_metadata_and_removed_markers_keep_unknown_information() {
     let payload: NoteDocument = serde_json::from_value(partial.clone()).unwrap();
     assert_eq!(payload.front_matter, None);
     assert_eq!(payload.tags, None);
-    assert_eq!(payload.key_kind(), sinex_model::KeyKind::Location);
+    assert_eq!(payload.equivalence_key(), None);
     assert_eq!(
         serde_json::to_value(payload).unwrap(),
         serde_json::json!({"vault":"v","path":"a.md","native_vault_path_bytes":null,
@@ -287,15 +287,8 @@ fn front_matter_of_any_size_is_parsed() {
 
 fn key(note: &NoteDocument) -> sinex_model::EquivalenceKey {
     use sinex_model::EventPayload;
-    match note.key_kind() {
-        sinex_model::KeyKind::Fields(fields) => sinex_model::EquivalenceKey::of(
-            NoteDocument::EVENT_TYPE,
-            fields,
-            &serde_json::to_value(note).unwrap(),
-        )
-        .unwrap(),
-        sinex_model::KeyKind::Location => panic!("this fixture has a known vault"),
-    }
+    note.equivalence_key()
+        .expect("this fixture has a known vault")
 }
 
 #[devkit::test]
@@ -332,7 +325,7 @@ fn equally_named_vaults_do_not_join_notes() {
     assert_ne!(key(&first), key(&other_host));
     let mut unknown = first;
     unknown.host = None;
-    assert_eq!(unknown.key_kind(), sinex_model::KeyKind::Location);
+    assert_eq!(unknown.equivalence_key(), None);
 }
 #[devkit::test]
 fn raw_byte_note_paths_stay_distinct_after_memory_and_removal() {
@@ -454,16 +447,7 @@ fn raw_byte_vault_roots_stay_distinct_from_equal_display_names() {
     assert_eq!(notes[0].vault_path, notes[1].vault_path);
     let keys: Vec<_> = notes
         .iter()
-        .map(|note| {
-            let sinex_model::KeyKind::Fields(fields) = note.key_kind() else {
-                panic!("note key missing")
-            };
-            sinex_model::EquivalenceKey::of(
-                "note.document",
-                fields,
-                &serde_json::to_value(note).unwrap(),
-            )
-        })
+        .map(|note| note.equivalence_key().expect("note key missing"))
         .collect();
     assert_ne!(keys[0], keys[1]);
 }

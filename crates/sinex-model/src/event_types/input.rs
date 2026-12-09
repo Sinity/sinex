@@ -7,7 +7,7 @@
 //! equal motion records within one millisecond). The parser numbers records in
 //! file order, so a re-read from the start numbers them the same way and is a
 //! repeat.
-use crate::{Class, KeyKind, ReplaceRule, TimeQuality, Timestamp, TsOrig};
+use crate::{Class, ReplaceRule, TimeQuality, Timestamp, TsOrig};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -59,7 +59,15 @@ pub struct KeyReleased {
     pub extra: Map<String, Value>,
 }
 
-const KEY_FIELDS: &[&str] = &["session", "logged_at", "kernel_at", "key", "value", "n"];
+/// Both key kinds identify a record by its session, times, key, value and
+/// discriminator.
+fn key_fields() -> crate::kinds::KeyRule {
+    crate::kinds::KeyRule::Fields {
+        fields: ["session", "logged_at", "kernel_at", "key", "value", "n"]
+            .map(String::from)
+            .to_vec(),
+    }
+}
 
 /// The kernel's time when the record has it, else the logger's.
 fn key_time(kernel_at: Option<Timestamp>, logged_at: Timestamp) -> TsOrig {
@@ -69,7 +77,6 @@ fn key_time(kernel_at: Option<Timestamp>, logged_at: Timestamp) -> TsOrig {
 impl crate::EventPayload for KeyPressed {
     const VERSION: u64 = 2;
     const EVENT_TYPE: &'static str = "key.pressed";
-    const KEY: KeyKind = KeyKind::Fields(KEY_FIELDS);
     const REPLACE: ReplaceRule = ReplaceRule::SuppressRepeat;
     const FIELD_HINTS: &'static [(&'static str, Class)] = &[
         ("/session", Class::Guarded),
@@ -85,6 +92,11 @@ impl crate::EventPayload for KeyPressed {
         ("/extra", Class::Guarded),
     ];
 
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| key_fields())
+    }
+
     fn ts_orig(&self) -> TsOrig {
         key_time(self.kernel_at, self.logged_at)
     }
@@ -98,9 +110,7 @@ impl crate::EventPayload for KeyPressed {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::Fields {
-                fields: KEY_FIELDS.iter().map(|f| (*f).into()).collect(),
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["kernel_at".into(), "logged_at".into()],
@@ -128,7 +138,6 @@ impl crate::EventPayload for KeyPressed {
 impl crate::EventPayload for KeyReleased {
     const VERSION: u64 = 2;
     const EVENT_TYPE: &'static str = "key.released";
-    const KEY: KeyKind = KeyKind::Fields(KEY_FIELDS);
     const REPLACE: ReplaceRule = ReplaceRule::SuppressRepeat;
     const FIELD_HINTS: &'static [(&'static str, Class)] = &[
         ("/session", Class::Guarded),
@@ -141,6 +150,11 @@ impl crate::EventPayload for KeyReleased {
         ("/n", Class::Guarded),
         ("/extra", Class::Guarded),
     ];
+
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| key_fields())
+    }
 
     fn ts_orig(&self) -> TsOrig {
         key_time(self.kernel_at, self.logged_at)
@@ -155,9 +169,7 @@ impl crate::EventPayload for KeyReleased {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::Fields {
-                fields: KEY_FIELDS.iter().map(|f| (*f).into()).collect(),
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["kernel_at".into(), "logged_at".into()],

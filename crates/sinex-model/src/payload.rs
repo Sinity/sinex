@@ -5,17 +5,6 @@ use crate::{Class, RecordState, TsOrig};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-/// How Sinex recognizes the same record seen again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum KeyKind {
-    /// No stable identity: one live reading per record location, event type and
-    /// output number. Used when the source has no native ID (zsh history).
-    Location,
-    /// The listed payload fields identify the record across materials (an
-    /// Atuin row ID, a browser visit ID).
-    Fields(&'static [&'static str]),
-}
-
 /// What admission does with a second reading of a live record.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, crate::DbCheck,
@@ -73,9 +62,6 @@ pub trait EventPayload: Serialize + DeserializeOwned + Send + Sync + 'static {
     const SEARCH_FIELDS: Option<crate::kinds::SearchFields> = None;
     /// The stored event type, such as `command.executed`.
     const EVENT_TYPE: &'static str;
-    /// The declared equivalence key. A record that lacks those fields is
-    /// identified by its record location instead (`key_kind`).
-    const KEY: KeyKind;
     const REPLACE: ReplaceRule;
     /// Default classes for payload fields, as JSON Pointers, for output rules.
     const FIELD_HINTS: &'static [(&'static str, Class)] = &[];
@@ -85,10 +71,16 @@ pub trait EventPayload: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// gone (a deleted video's title).
     const KEEP_KNOWN: &'static [&'static str] = &[];
 
-    /// The identity available in this particular record: by default the
-    /// declared key.
-    fn key_kind(&self) -> KeyKind {
-        Self::KEY
+    /// How a record of this kind is recognized when seen again: the one
+    /// rule [`crate::Event::build`] evaluates and the kind's declaration
+    /// registers, so in-process and producer readings get the same key.
+    fn key_rule() -> &'static crate::kinds::KeyRule;
+
+    /// This record's equivalence key under [`Self::key_rule`], or none when
+    /// it is identified by its location.
+    fn equivalence_key(&self) -> Option<EquivalenceKey> {
+        let value = serde_json::to_value(self).ok()?;
+        Self::key_rule().key(Self::EVENT_TYPE, &value)
     }
 
     /// When the thing happened, as the source records it.

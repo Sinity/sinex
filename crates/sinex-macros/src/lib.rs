@@ -7,8 +7,8 @@
 //!     type = "command.executed",   // stored event type
 //!     key = ["native_id"],         // or `key = location`
 //!     key_when_nonempty(field = message_id, fields = ["service", "message_id"]),
-//!                                  // optional: these fields identify a record whose `Option<String>`
-//!                                  // field holds text; `key` identifies the others
+//!                                  // optional: these fields identify a record whose field holds
+//!                                  // non-blank text; `key` identifies the others
 //!     replace = newer,             // or `replace = repeat`
 //!     time = started_at,           // a `Timestamp` or `Option<Timestamp>` field; omit for unknown
 //!     quality = intrinsic,         // TimeQuality variant, snake_case
@@ -299,32 +299,17 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
         field_type(&Ident::new(&field.value(), field.span()))?;
     }
 
-    let key_tokens = match &key {
-        Key::Location => quote!(::sinex_model::KeyKind::Location),
-        Key::Fields(list) => {
-            for field in list {
-                field_type(&Ident::new(&field.value(), field.span()))?;
-            }
-            quote!(::sinex_model::KeyKind::Fields(&[#(#list),*]))
+    if let Key::Fields(list) = &key {
+        for field in list {
+            field_type(&Ident::new(&field.value(), field.span()))?;
         }
-    };
-    let key_kind_tokens = match &key_when_nonempty {
-        None => quote!(),
-        Some((field, fields)) => {
-            for name in fields {
-                field_type(&Ident::new(&name.value(), name.span()))?;
-            }
-            quote! {
-                fn key_kind(&self) -> ::sinex_model::KeyKind {
-                    if self.#field.as_deref().is_some_and(|text| !text.trim().is_empty()) {
-                        ::sinex_model::KeyKind::Fields(&[#(#fields),*])
-                    } else {
-                        Self::KEY
-                    }
-                }
-            }
+    }
+    if let Some((field, fields)) = &key_when_nonempty {
+        field_type(field)?;
+        for name in fields {
+            field_type(&Ident::new(&name.value(), name.span()))?;
         }
-    };
+    }
     let replace_tokens = match replace.to_string().as_str() {
         "newer" => quote!(::sinex_model::ReplaceRule::ReplaceWhenNewer),
         "repeat" => quote!(::sinex_model::ReplaceRule::SuppressRepeat),
@@ -534,12 +519,15 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
             #search
             #search_fields
             const EVENT_TYPE: &'static str = #event_type;
-            const KEY: ::sinex_model::KeyKind = #key_tokens;
             const REPLACE: ::sinex_model::ReplaceRule = #replace_tokens;
             const KEEP_KNOWN: &'static [&'static str] = &[#(#keep_known),*];
             const FIELD_HINTS: &'static [(&'static str, ::sinex_model::Class)] = &[#(#hints),*];
 
-            #key_kind_tokens
+            fn key_rule() -> &'static ::sinex_model::kinds::KeyRule {
+                static RULE: ::std::sync::OnceLock<::sinex_model::kinds::KeyRule> =
+                    ::std::sync::OnceLock::new();
+                RULE.get_or_init(|| #key_rule)
+            }
 
             fn ts_orig(&self) -> ::sinex_model::TsOrig {
                 #time_tokens
@@ -554,7 +542,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                     kind: ::sinex_model::KindRef { name: Self::EVENT_TYPE.to_string(), version: Self::VERSION },
                     declaring_producer: "sinex".to_string(), payload_schema: Some(Self::payload_schema()),
                     normalization: ::sinex_model::kinds::Normalization::Rust,
-                    key_rule: Some(#key_rule), replace_rule: Some(Self::REPLACE), time_rule: Some(#time_rule),
+                    key_rule: Some(Self::key_rule().clone()), replace_rule: Some(Self::REPLACE), time_rule: Some(#time_rule),
                     field_hints: Self::FIELD_HINTS.iter().map(|(field, class)| ::sinex_model::kinds::FieldHint { field: (*field).into(), class: *class }).collect(), removed_rule: Some(#removed_rule),
                     keep_known: ::std::vec![#(#keep_known.to_string()),*], owned_blobs: #blob_rules,
                     search: Self::SEARCH,

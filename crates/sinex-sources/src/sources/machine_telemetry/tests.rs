@@ -128,14 +128,7 @@ fn a_hardware_row_keeps_its_captured_state() {
 #[devkit::test]
 fn a_row_has_one_key_in_every_file() {
     let key = |p: &Telemetry| match p {
-        Telemetry::Sampled(p) => EquivalenceKey::of(
-            ResourceSampled::EVENT_TYPE,
-            match ResourceSampled::KEY {
-                sinex_model::KeyKind::Fields(fields) => fields,
-                sinex_model::KeyKind::Location => panic!("keyed"),
-            },
-            &serde_json::to_value(p).unwrap(),
-        ),
+        Telemetry::Sampled(p) => p.equivalence_key(),
         _ => panic!(),
     };
     let dir = std::env::temp_dir().join(format!("sinex-telemetry-{}", uuid::Uuid::now_v7()));

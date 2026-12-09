@@ -1,7 +1,7 @@
 use super::*;
 use crate::sources::fields;
 use serde_json::json;
-use sinex_model::{EventPayload, KeyKind, MaterialId, ReadingOrder, RecordOutcome, TimeQuality};
+use sinex_model::{EventPayload, MaterialId, ReadingOrder, RecordOutcome, TimeQuality};
 use sinex_source_core::drivers::dir_snapshot::DirState;
 use sinex_source_core::{DrainInput, Limits, drain};
 
@@ -39,8 +39,12 @@ fn a_reactivated_generation_is_its_own_record() {
     );
     assert!(first[0].extra.is_empty());
     assert_eq!(
-        GenerationActivated::KEY,
-        KeyKind::Fields(&["host", "generation", "activated_at"])
+        GenerationActivated::key_rule(),
+        &sinex_model::kinds::KeyRule::Fields {
+            fields: ["host", "generation", "activated_at"]
+                .map(String::from)
+                .to_vec()
+        }
     );
     let key = |g: &GenerationActivated| {
         sinex_model::EquivalenceKey::of(

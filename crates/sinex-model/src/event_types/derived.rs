@@ -52,8 +52,14 @@ pub struct StateInterval {
 impl crate::EventPayload for StateInterval {
     const VERSION: u64 = 3;
     const EVENT_TYPE: &'static str = "state.interval";
-    const KEY: crate::KeyKind = crate::KeyKind::Fields(&["interval_id"]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
+
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| crate::kinds::KeyRule::Fields {
+            fields: vec!["interval_id".into()],
+        })
+    }
 
     fn ts_orig(&self) -> crate::TsOrig {
         self.started_at_evidence
@@ -77,9 +83,7 @@ impl crate::EventPayload for StateInterval {
         );
         declaration.normalization = crate::kinds::Normalization::Rust;
         declaration.payload_schema = Some(Self::payload_schema());
-        declaration.key_rule = Some(crate::kinds::KeyRule::Fields {
-            fields: vec!["interval_id".into()],
-        });
+        declaration.key_rule = Some(Self::key_rule().clone());
         declaration.replace_rule = Some(Self::REPLACE);
         declaration.time_rule = Some(crate::kinds::TimeRule::Inherited {
             field: "started_at".into(),

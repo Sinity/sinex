@@ -59,8 +59,6 @@ pub struct RegisteredEventType {
     /// Search read models maintained for this bundled kind.
     pub search_fields: Option<crate::kinds::SearchFields>,
     pub event_type: &'static str,
-    /// Declared natural key; `build` applies the typed payload's per-record choice.
-    pub key: crate::KeyKind,
     pub replace: crate::ReplaceRule,
     /// See [`crate::EventPayload::KEEP_KNOWN`].
     pub keep_known: &'static [&'static str],
@@ -88,7 +86,6 @@ const fn info<P: EventPayload>() -> RegisteredEventType {
     RegisteredEventType {
         search_fields: P::SEARCH_FIELDS,
         event_type: P::EVENT_TYPE,
-        key: P::KEY,
         replace: P::REPLACE,
         keep_known: P::KEEP_KNOWN,
         declaration: P::declaration,

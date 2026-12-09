@@ -1,7 +1,8 @@
 use super::*;
 use crate::Timestamp;
-use crate::{KeyKind, RecordState, ReplaceRule, TimeQuality};
-use serde_json::Map;
+use crate::kinds::KeyRule;
+use crate::{RecordState, ReplaceRule, TimeQuality};
+use serde_json::{Map, json};
 
 fn atuin(deleted: bool) -> CommandExecuted {
     CommandExecuted {
@@ -24,16 +25,25 @@ fn atuin(deleted: bool) -> CommandExecuted {
 #[devkit::test]
 fn derive_declares_identity_and_time() {
     assert_eq!(CommandExecuted::EVENT_TYPE, "command.executed");
-    assert_eq!(CommandExecuted::KEY, KeyKind::Fields(&["native_id"]));
+    assert_eq!(
+        CommandExecuted::key_rule(),
+        &KeyRule::Fields {
+            fields: ["native_id"].map(String::from).to_vec()
+        }
+    );
     assert_eq!(CommandExecuted::REPLACE, ReplaceRule::ReplaceWhenNewer);
     assert_eq!(
-        CommandImported::KEY,
-        KeyKind::Fields(&["hostname", "started_at", "command", "n"])
+        CommandImported::key_rule(),
+        &KeyRule::WhenPresent {
+            field: "started_at".into(),
+            fields: ["hostname", "started_at", "command", "n"]
+                .map(String::from)
+                .to_vec(),
+        }
     );
-    assert_eq!(machine::FileChanged::KEY, KeyKind::Location);
+    assert_eq!(machine::FileChanged::key_rule(), &KeyRule::Location);
     assert_eq!(CommandImported::REPLACE, ReplaceRule::SuppressRepeat);
     let a = atuin(false);
-    assert_eq!(a.key_kind(), CommandExecuted::KEY);
     assert_eq!(a.ts_orig().quality, TimeQuality::Intrinsic);
     assert_eq!(a.ts_orig().at, Some(a.started_at));
     assert_eq!(a.record_state(), RecordState::Present);
@@ -313,4 +323,159 @@ fn interval_time_and_its_declaration_keep_inherited_quality_and_unknown_legacy_s
             .ts_orig,
         TsOrig::unknown()
     );
+}
+
+/// Keys of literal payloads of the kinds whose identity depends on what a
+/// record holds, one case per branch of their key rules. The expected keys
+/// are independent records: computed once and written here, so a change to
+/// a rule or to its evaluation that moves any stored identity fails.
+#[devkit::test]
+fn conditional_identities_keep_their_keys() {
+    let at = "2026-10-27T14:00:00+02:00";
+    let cases: &[(&str, Value, Option<&str>)] = &[
+        (
+            "state.interval",
+            json!({"interval_id":"i1","state_kind":"power","started_at":at,"start_event_type":"boot"}),
+            Some("1412b6e7c7404edf5b71e59751d14322e6faa827b1dff194007cde4128ffe7ae"),
+        ),
+        (
+            "key.pressed",
+            json!({"session":"s","logged_at":at,"key":"KEY_A","n":0}),
+            Some("9d810d3580bde0b87bf1db264051c45de4f5fe9f18c819d3c35d00e48350f6f2"),
+        ),
+        (
+            "key.pressed",
+            json!({"session":"s","logged_at":at,"kernel_at":at,"key":"KEY_A","value":1,"n":2}),
+            Some("c4b2988d45f6770cc1aede3b3a72c60c64c58495f664132def3c549953f98e95"),
+        ),
+        (
+            "key.released",
+            json!({"session":"s","logged_at":at,"key":"KEY_A","n":0}),
+            Some("6f4194dd0a77c3d05fa2768945b36a50cb2a3461beeecdf9f585feb013372bfe"),
+        ),
+        (
+            "mail.message",
+            json!({"account":"a@example.org","message_id":"<m1@example.org>","native_id":"17","from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            Some("4b728042e432f776b777d813e1f551de00e4d99500c41dbf7f976f43abac01c4"),
+        ),
+        (
+            "mail.message",
+            json!({"account":"a@example.org","message_id":"<m1@example.org>","native_id":" ","from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            Some("0a5a362169a7f9fb315958d641b54c50109bf69ce3c60f70c78b77b6757aac14"),
+        ),
+        (
+            "mail.message",
+            json!({"account":" ","message_id":"<m1@example.org>","native_id":"17","from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            Some("12b3b47735663c281af53d97b5c456fa7c89569e31310ee064a477da6ff22a74"),
+        ),
+        (
+            "mail.message",
+            json!({"message_id":"<m1@example.org>","from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            Some("37922b44e0c7de0b0ee64b0428b17fac2dcc0f14df6c93df89bd45da8aa2e767"),
+        ),
+        (
+            "mail.message",
+            json!({"native_id":"17","message_id":" ","from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            Some("bc9d03c25eae10ea06a0b852c01346299a9ce7a6915aa9e4426f91529926018c"),
+        ),
+        (
+            "mail.message",
+            json!({"from":[],"to":[],"cc":[],"bcc":[],"references":[],"labels":[],"html_only":false,"attachments":[],"size":0}),
+            None,
+        ),
+        (
+            "device_traffic.sampled",
+            json!({"period":"current","mac":"m","ip":"10.0.0.2","sampled_at":at,"host":"r","seq":0}),
+            None,
+        ),
+        (
+            "device_traffic.sampled",
+            json!({"period":"2026-10","mac":"m","ip":"10.0.0.2","family":4,"proto":"tcp","port":443,"layer7":"tls","sampled_at":at,"host":"r","seq":0}),
+            Some("4bfc495199c7839e7d0cb60289408ceb3ee702c735dabe128c17cc36f9fcce0a"),
+        ),
+        (
+            "note.document",
+            json!({"vault":"v","host":"h","vault_path":"/v","path":"n.md","size":0,"note_id":"n1"}),
+            Some("fb6ac38164e46c599cd3580f99f03cf4703b85a66b908b85993a950478a2c59b"),
+        ),
+        (
+            "note.document",
+            json!({"vault":"v","host":"h","vault_path":"/v","path":"n.md","size":0,"note_id":" "}),
+            Some("60fb85d80f6cabbbb815374399b29057f06e394880d11cebb7f8daf86781b68f"),
+        ),
+        (
+            "note.document",
+            json!({"vault":"v","host":"h","vault_path":"/v","native_vault_path_bytes":"L3Y=","path":"n.md","native_path_bytes":"bi5tZA==","size":0}),
+            Some("5d3fb04ce5c74da022a60dc0038bb17808572c8ac9c7355a64e2e3660d9da1df"),
+        ),
+        (
+            "note.document",
+            json!({"vault":"v","host":"h","vault_path":"","path":"n.md","size":0,"note_id":"n1"}),
+            None,
+        ),
+        (
+            "note.document",
+            json!({"vault":"v","path":"n.md","size":0,"note_id":"n1"}),
+            None,
+        ),
+        (
+            "command.imported",
+            json!({"command":"ls","hostname":"h","started_at":at,"paths":[],"n":1}),
+            Some("3b78f8fcc99a5e3e0478a51a545a57fd0dc9bcdb4037cf586ecc54461159a560"),
+        ),
+        (
+            "command.imported",
+            json!({"command":"ls","hostname":"h","n":1}),
+            None,
+        ),
+        (
+            "work.act",
+            json!({"act":"a1","session":"s","label_source":{"event":"019a26cd-e800-7000-8000-000000000001","record":"r","event_type":"t","source":"s"},"at":at,"evidence":{"event":"019a26cd-e800-7000-8000-000000000001","record":"r","event_type":"t","source":"s"},"agency":"operator","action":"edit"}),
+            Some("a1b80c5e4b86f87e3b73826b32d046decd6bdb523f30e21b49aaaf603b7e0ef5"),
+        ),
+        (
+            "conversation.message",
+            json!({"service":"sms","thread":"x|y","participants":[],"sender":"x","sent_at":at,"media":[],"reactions":[],"message_id":"m1"}),
+            Some("0facaebac6a244a3485bb9d4470da8f0c79699d4a2d6fdb1b05e72c898ec937f"),
+        ),
+        (
+            "conversation.message",
+            json!({"service":"sms","thread":"x|y","participants":[],"sender":"x","sent_at":at,"media":[],"reactions":[],"message_id":" "}),
+            Some("76a3e328a5f348c29dc1b2b902a74b58b06b9f83cbc1150a1fe05dd2bd730a85"),
+        ),
+        (
+            "conversation.message",
+            json!({"service":"sms","thread":"x|y","participants":[],"sender":"x","sent_at":at,"media":[],"reactions":[]}),
+            Some("76a3e328a5f348c29dc1b2b902a74b58b06b9f83cbc1150a1fe05dd2bd730a85"),
+        ),
+    ];
+    for (kind, payload, expected) in cases {
+        let origin = if matches!(*kind, "state.interval" | "work.act") {
+            crate::Origin::Derived {
+                parents: vec![crate::EventId::new()],
+            }
+        } else {
+            crate::Origin::Record {
+                location: crate::RecordLocation {
+                    material: crate::MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            }
+        };
+        let event = (find(kind).unwrap().build)(
+            payload,
+            "fixture",
+            origin,
+            crate::ReadingOrder(1),
+            [0; 32],
+            crate::Class::Open,
+        )
+        .unwrap_or_else(|error| panic!("{kind} {payload}: {error}"));
+        assert_eq!(
+            event.equivalence_key.as_ref().map(|key| key.0.as_str()),
+            *expected,
+            "{kind} {payload}"
+        );
+    }
 }

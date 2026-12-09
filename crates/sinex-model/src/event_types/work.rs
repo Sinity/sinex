@@ -125,8 +125,13 @@ pub struct WorkAct {
 impl crate::EventPayload for WorkAct {
     const VERSION: u64 = 2;
     const EVENT_TYPE: &'static str = "work.act";
-    const KEY: crate::KeyKind = crate::KeyKind::Fields(&["act"]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::ReplaceWhenNewer;
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| crate::kinds::KeyRule::Fields {
+            fields: vec!["act".into()],
+        })
+    }
     fn ts_orig(&self) -> crate::TsOrig {
         crate::TsOrig::maybe(
             self.at_evidence.instant(Some(self.at)),
@@ -146,9 +151,7 @@ impl crate::EventPayload for WorkAct {
         );
         declaration.normalization = crate::kinds::Normalization::Rust;
         declaration.payload_schema = Some(Self::payload_schema());
-        declaration.key_rule = Some(crate::kinds::KeyRule::Fields {
-            fields: vec!["act".into()],
-        });
+        declaration.key_rule = Some(Self::key_rule().clone());
         declaration.replace_rule = Some(Self::REPLACE);
         declaration.time_rule = Some(crate::kinds::TimeRule::InstantEvidence {
             field: "at".into(),

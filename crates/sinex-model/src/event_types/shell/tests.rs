@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    Class, EquivalenceKey, Event, EventPayload, KeyKind, MaterialId, Origin, ReadingOrder,
-    RecordLocation, TimeQuality,
+    Class, EquivalenceKey, Event, EventPayload, MaterialId, Origin, ReadingOrder, RecordLocation,
+    TimeQuality,
 };
 use serde_json::json;
 
@@ -43,7 +43,6 @@ fn timed_imports_keep_the_original_wire_key() {
 #[devkit::test]
 fn untimed_ingress_uses_locations_and_unknown_time() {
     let kind = crate::event_types::find("command.imported").unwrap();
-    assert_eq!(kind.key, CommandImported::KEY);
     let payload = json!({"command":"pwd", "hostname":"h", "n":0});
     let build = || {
         (kind.build)(
@@ -63,10 +62,6 @@ fn untimed_ingress_uses_locations_and_unknown_time() {
     assert_ne!(a.location(), b.location());
     assert_eq!(a.ts_orig.at, None);
     assert_eq!(a.ts_orig.quality, TimeQuality::Unknown);
-    assert_eq!(
-        a.payload_as::<CommandImported>().unwrap().key_kind(),
-        KeyKind::Location
-    );
     let required = CommandImported::payload_schema()["required"]
         .as_array()
         .unwrap()

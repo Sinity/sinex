@@ -81,16 +81,20 @@ impl DeviceTrafficSampled {
 impl crate::EventPayload for DeviceTrafficSampled {
     const VERSION: u64 = 2;
     const EVENT_TYPE: &'static str = "device_traffic.sampled";
-    const KEY: crate::KeyKind =
-        crate::KeyKind::Fields(&["period", "mac", "ip", "family", "proto", "port", "layer7"]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
 
-    fn key_kind(&self) -> crate::KeyKind {
-        if self.period == Self::CURRENT_PERIOD {
-            crate::KeyKind::Location
-        } else {
-            Self::KEY
-        }
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| crate::kinds::KeyRule::WhenEqual {
+            field: "period".into(),
+            value: Self::CURRENT_PERIOD.into(),
+            then: Box::new(crate::kinds::KeyRule::Location),
+            otherwise: Box::new(crate::kinds::KeyRule::Fields {
+                fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
+                    .map(String::from)
+                    .to_vec(),
+            }),
+        })
     }
 
     fn ts_orig(&self) -> crate::TsOrig {
@@ -106,16 +110,7 @@ impl crate::EventPayload for DeviceTrafficSampled {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::WhenEqual {
-                field: "period".into(),
-                value: Self::CURRENT_PERIOD.into(),
-                then: Box::new(crate::kinds::KeyRule::Location),
-                otherwise: Box::new(crate::kinds::KeyRule::Fields {
-                    fields: ["period", "mac", "ip", "family", "proto", "port", "layer7"]
-                        .map(String::from)
-                        .to_vec(),
-                }),
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["sampled_at".into()],

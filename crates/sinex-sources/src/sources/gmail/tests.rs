@@ -271,8 +271,12 @@ fn provider_ids_identify_messages_without_rfc_ids_and_isolate_accounts() {
     assert!(first.message_id.is_none());
     assert_eq!(first.account.as_deref(), Some("owner@example.test"));
     assert_eq!(
-        first.key_kind(),
-        sinex_model::KeyKind::Fields(&["account", "native_id"])
+        first.equivalence_key(),
+        sinex_model::EquivalenceKey::of(
+            "mail.message",
+            &["account", "native_id"],
+            &serde_json::to_value(&first).unwrap()
+        )
     );
     record.insert("account".into(), json!("other@example.test"));
     assert_ne!(first.native_id, parse(&record).native_id);

@@ -64,6 +64,14 @@ pub enum KeyRule {
 }
 
 impl KeyRule {
+    /// The equivalence key of `payload` under this rule, or none when the
+    /// record is identified by its location: the rule selects no fields or
+    /// a selected field is absent.
+    pub fn key(&self, event_type: &str, payload: &Value) -> Option<EquivalenceKey> {
+        let fields: Vec<&str> = self.fields(payload)?.iter().map(String::as_str).collect();
+        EquivalenceKey::of(event_type, &fields, payload)
+    }
+
     fn fields<'a>(&'a self, payload: &Value) -> Option<&'a Vec<String>> {
         match self {
             Self::Location => None,
@@ -249,15 +257,11 @@ impl KindDeclaration {
 
     fn evaluate_fields(&self, payload: &Value, class: Class) -> Result<Evaluated, String> {
         let present = |field: &str| payload.get(field).filter(|v| !v.is_null());
-        let fields = self
+        let equivalence_key = self
             .key_rule
             .as_ref()
             .ok_or("historical declaration has no rules")?
-            .fields(payload);
-        let equivalence_key = fields.and_then(|fields| {
-            let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
-            EquivalenceKey::of(&self.kind.name, &fields, payload)
-        });
+            .key(&self.kind.name, payload);
         let ts_orig = match self
             .time_rule
             .as_ref()

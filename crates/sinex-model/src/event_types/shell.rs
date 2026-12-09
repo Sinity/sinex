@@ -115,15 +115,16 @@ impl crate::EventPayload for CommandImported {
         fields: &[],
     });
     const EVENT_TYPE: &'static str = "command.imported";
-    const KEY: crate::KeyKind = crate::KeyKind::Fields(&["hostname", "started_at", "command", "n"]);
     const REPLACE: crate::ReplaceRule = crate::ReplaceRule::SuppressRepeat;
 
-    fn key_kind(&self) -> crate::KeyKind {
-        if self.started_at.is_some() {
-            Self::KEY
-        } else {
-            crate::KeyKind::Location
-        }
+    fn key_rule() -> &'static crate::kinds::KeyRule {
+        static RULE: std::sync::OnceLock<crate::kinds::KeyRule> = std::sync::OnceLock::new();
+        RULE.get_or_init(|| crate::kinds::KeyRule::WhenPresent {
+            field: "started_at".into(),
+            fields: ["hostname", "started_at", "command", "n"]
+                .map(String::from)
+                .to_vec(),
+        })
     }
 
     fn ts_orig(&self) -> crate::TsOrig {
@@ -139,12 +140,7 @@ impl crate::EventPayload for CommandImported {
             declaring_producer: "sinex".into(),
             payload_schema: Some(Self::payload_schema()),
             normalization: crate::kinds::Normalization::Rust,
-            key_rule: Some(crate::kinds::KeyRule::WhenPresent {
-                field: "started_at".into(),
-                fields: ["hostname", "started_at", "command", "n"]
-                    .map(String::from)
-                    .to_vec(),
-            }),
+            key_rule: Some(Self::key_rule().clone()),
             replace_rule: Some(Self::REPLACE),
             time_rule: Some(crate::kinds::TimeRule::FirstPresent {
                 fields: vec!["started_at".into()],

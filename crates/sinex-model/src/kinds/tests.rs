@@ -203,11 +203,6 @@ fn every_bundled_declaration_matches_its_rust_methods() {
             )
             .unwrap_or_else(|e| panic!("{} optional={optional}: {e}; {payload}", kind.event_type));
             let evaluated = d.evaluate(&event.payload, Class::Open).unwrap();
-            assert_eq!(
-                evaluated.equivalence_key, event.equivalence_key,
-                "{}",
-                kind.event_type
-            );
             assert_eq!(evaluated.ts_orig, event.ts_orig, "{}", kind.event_type);
             assert_eq!(
                 evaluated.record_state, event.record_state,

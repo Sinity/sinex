@@ -231,11 +231,16 @@ fn every_declared_category_validates_its_own_fields_before_fallback() {
 
 #[devkit::test]
 fn registration_keeps_identity_time_and_validates_known_payloads() {
-    use crate::{EventPayload, KeyKind, ReplaceRule, TimeQuality};
+    use crate::kinds::KeyRule;
+    use crate::{EventPayload, ReplaceRule, TimeQuality};
     assert_eq!(HealthRecord::EVENT_TYPE, "health.record");
     assert_eq!(
-        HealthRecord::KEY,
-        KeyKind::Fields(&["provider", "category", "native_id"])
+        HealthRecord::key_rule(),
+        &KeyRule::Fields {
+            fields: ["provider", "category", "native_id"]
+                .map(String::from)
+                .to_vec()
+        }
     );
     assert_eq!(HealthRecord::REPLACE, ReplaceRule::ReplaceWhenNewer);
     let mut wire = row("samsung-health-cloud", "Step Count", json!({"count":21}));
