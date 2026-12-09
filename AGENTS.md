@@ -106,7 +106,8 @@ Code is shared only where the mechanics are identical.
 local overrides and build graphs. Enter with `nix develop`. Use
 `cargo xtask compile -p <crate> --tests` while editing,
 `cargo xtask test -p <crate> -E 'test(<name>)'` for focused behaviour, and
-`cargo xtask check` plus `cargo xtask test` for the required hosted checks.
+`cargo xtask check` (a pull request's hosted `quick`) and `cargo xtask test`
+(the full suite, which runs on the landing queue's staging commit).
 Sinex package and target selectors bound compilation.
 
 **SQL is checked against a real schema.** The store's queries are SQLx
@@ -158,9 +159,9 @@ new issue" (operator, 2026-09-29, `cc:9ec284a7-6a6a-486b-949f-d8bbdb22ae1e:16cb3
 
 **Verify scoped to the change.** Commit first, so a result belongs to a
 commit. Run formatting, clippy for the crates you touched and the focused
-tests for the code you changed. A pull request is verified by GitHub Actions:
-its `check` and `test` jobs run on the head, with tests selected from what the
-change can affect; master runs everything after the merge. Run a full local
+tests for the code you changed. A pull request's head gets GitHub Actions'
+`quick` (`cargo xtask check`); its tests run first in the landing queue's
+staging run of the merged tree, and master runs everything after the merge. Run a full local
 run only to reproduce a failure CI reported. Before treating a failure as
 yours, compare with the same test on current master (`gh run list -b
 master`). Note that in Sinex `-p` bounds what is compiled, unlike Polylogue,
@@ -183,18 +184,16 @@ plain messages whose body says why. Stage explicit paths. Land a feature as a
 sequence of pull requests, each of which compiles, passes its tests and
 leaves master coherent: complete for what it covers, with no stub to replace
 later and no compatibility path between steps. Small related fixes share one
-pull request, since each costs a full CI run. Master requires the `check` and
-`test` statuses on the pull request's head; branches need not be up to date
+pull request, since each costs a staging run. Master requires `quick` on the
+pull request's head and `check`, which the landing queue posts there after
+the full check of the merged tree passes; branches need not be up to date
 with master, so rebase only to resolve a conflict, taking master's names and
 structure and reapplying your change. Schema upgrade numbers are assigned when
-a change lands, in landing order. Land with `cargo xtask land <n>` (devkit's
-landing script, shared with Polylogue): it waits for
-`check` and `test` on the head, and when master has since changed a package
-the pull request changes it merges master into the branch and waits again;
-then it squash-merges the tested head. `cargo xtask land --dry-run <n>` says whether
-a green result is still current. The landing queue (`cargo xtask land
+a change lands, in landing order. `cargo xtask land <n>` (devkit's landing
+script, shared with Polylogue) waits for `quick` on the head, tests the pull
+request alone on a staging commit and merges it when green. The landing queue (`cargo xtask land
 --queue`, the `land_queue` operation) instead takes the ready pull requests
-(green on their own heads, not labelled `hold`, no conflict with master),
+(`quick` green on their own heads, not labelled `hold`, no conflict with master),
 tests them together on one staging commit on master's tip and merges them in
 order when that run is green; while it runs, an owner gets a pull request
 green and unheld and does not land by hand. Development speed

@@ -171,7 +171,8 @@ examples use generated help for the exact binary being tested. `sinexd admin`
 continues to own database operations, with the existing xtask and declared
 verification workflow unchanged.
 
-The `package` workflow builds `.#default` for every master commit and pushes
+The `package` workflow builds `.#default` for master's newest commit (a newer
+push supersedes an unfinished automatic build) and pushes
 its runtime closure and `.#sinex-dependencies` to `sinity.cachix.org`. The
 dependency artifact uses the exact production Cargo graph; the runtime
 builds `sinexd`, `sinexctl`, `sinex-session` and `sinex-capture` together and

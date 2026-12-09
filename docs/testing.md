@@ -195,8 +195,8 @@ Run `cargo xtask vm --output DIR`, optionally repeating `--scenario NAME`, on co
 The Rust suite tests GNU tar restoration of sparse files, file names,
 extended attributes and access ACLs. Nextest runs the peak-RSS test in a
 separate process. The Nix runtime package builds the binaries with package
-tests disabled. The required `check` and `test` jobs and the VM checks
-provide the corresponding verification.
+tests disabled. The `check` and `test` jobs of the landing queue's staging
+run and the VM checks provide the corresponding verification.
 
 ## Fuzzing
 

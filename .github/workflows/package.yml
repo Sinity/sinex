@@ -1,6 +1,6 @@
 name: package
 
-# Builds the Nix package of each master commit and publishes its runtime
+# Builds the Nix package at the tip of master and publishes its runtime
 # closure to sinity.cachix.org, where Sinnix fetches it when it moves its pin
 # to that commit; Sinnix never compiles a product. The build is the flake at
 # the pushed revision, so it is the same derivation Sinnix evaluates (the
@@ -24,8 +24,11 @@ env:
   # Export exclusions must have the same meaning on builders and deployers.
   FLAKE: "git+https://github.com/${{ github.repository }}?rev=${{ inputs.rev || github.sha }}&shallow=1&exportIgnore=1"
 
+# A landing batch pushes its squash commits seconds apart; only the newest
+# automatic build is needed. An explicit request owns its revision.
 concurrency:
-  group: package-${{ inputs.rev || github.sha }}
+  group: package-${{ github.event_name }}-${{ inputs.rev || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
 
 jobs:
   package:

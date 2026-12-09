@@ -27,29 +27,26 @@ concurrency:
 # Cargo decides freshness by file times, and a fresh checkout makes every
 # source newer than the saved build, so unchanged sources are dated before
 # that build and differing files are dated now. Cargo rebuilds their packages
-# and dependents while reusing the rest. This reuse does not select tests:
-# pull requests run affected tests; master and the landing queue's staging
-# commits run the complete workspace.
+# and dependents while reusing the rest.
+#
+# A pull request runs only the `check` job, reported as `quick`: formatting,
+# Clippy and the compile-time query checks. The full test suite runs on the
+# landing queue's staging commit, which holds the exact tree that merges,
+# and on master; a green staging run makes the queue post the commit status
+# `check` on each member's head, naming that tree. No pull request head
+# carries a `check` from its own run.
 #
 # The development shell carries PostgreSQL 18 with the patched TimescaleDB and
 # pgvector that the compile-time query checks and database tests need.
 jobs:
   check:
+    name: ${{ github.event_name == 'pull_request' && 'quick' || 'check' }}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.rev || '' }}
-      # The base commit under the tested merge commit, as an annotation on
-      # this check run, where `cargo xtask land` reads it.
-      - name: Record the tested base
-        if: ${{ github.event_name == 'pull_request' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          base=$(gh api "repos/$GITHUB_REPOSITORY/commits/$GITHUB_SHA" --jq '.parents[0].sha')
-          echo "::notice title=tested base::$base"
       - name: Free disk space for the build
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc
@@ -91,11 +88,10 @@ jobs:
             target
           key: check-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
   test:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     steps:
-      # A pull request's checkout is its merge commit; the first parent is the
-      # base branch's tip.
       - uses: actions/checkout@v4
         with:
           ref: ${{ inputs.rev || '' }}
@@ -123,7 +119,7 @@ jobs:
           git diff --no-renames --name-only -z "$built" HEAD | xargs -0 -r touch -h -c
           echo "restored build of $built; $(git diff --no-renames --name-only "$built" HEAD | wc -l) files differ"
       - name: cargo xtask test
-        run: nix develop --command cargo xtask test ${{ github.event_name == 'pull_request' && '--base=HEAD^1' || '' }}
+        run: nix develop --command cargo xtask test
       # A failed test leaves a valid build, so it is saved too.
       - name: Save master's build
         if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
