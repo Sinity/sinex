@@ -4,10 +4,9 @@
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
 use serde_json::{Value, json};
-use sinex_model::query_reply::QueryPage;
 use sinex_model::{EventId, EventPayload, OperationId, RunId};
 use sinex_protocol::{Access, DATA_NOTICE, Reply, Request};
-use sinex_query::{self as query, Context, QueryError, Source};
+use sinex_query::{self as query, Context};
 use sinex_store::query::Page;
 use sqlx::PgPool;
 
@@ -228,20 +227,15 @@ impl Api {
 
     async fn dispatch(&self, request: Request, caller: &Caller) -> Result<Reply> {
         match request {
-            Request::Status => self.status(caller).await,
             Request::SourcesDiscover { last_plan } => self.sources_discover(last_plan).await,
             request @ Request::Watch { .. } => self.watch_request(caller, request).await,
             request @ (Request::Kinds { .. } | Request::Fields { .. }) => {
                 self.kind_fields(caller, request).await
             }
             request @ Request::Backup { .. } => self.backup(caller, request).await,
-            request @ (Request::Query { .. }
-            | Request::QueryComplete { .. }
+            request @ (Request::QueryComplete { .. }
             | Request::QueryList
-            | Request::Context { .. }
-            | Request::Timeline { .. }
-            | Request::Search { .. }
-            | Request::Trace { .. }) => self.query_request(caller, request).await,
+            | Request::Context { .. }) => self.query_request(caller, request).await,
             request @ Request::Recall { .. } => self.recall_request(caller, request).await,
             request @ Request::Show { .. } => self.show(caller, request).await,
             request @ Request::Tombstone { .. } => self.lifecycle_request(caller, request).await,
@@ -327,57 +321,6 @@ impl Api {
         .await
     }
 
-    async fn query(&self, caller: &Caller, text: &str, page: Page) -> Result<Reply> {
-        if text
-            .split_whitespace()
-            .next()
-            .is_some_and(|word| word.eq_ignore_ascii_case("recall"))
-        {
-            return self.recall(caller, text, page).await;
-        }
-        // A refusal of the query text is placed in it.
-        let placed = |error: QueryError| Error::from(error).in_query(text);
-        let mut ctx = self.context();
-        let mut conn = self.acquire(caller).await?;
-        if let Some(name) = query::saved::reference_name(text) {
-            let definitions = queries::definitions(&mut conn, &name).await?;
-            let declarations = sinex_schema::kinds::all(&mut conn).await?;
-            ctx.catalog = Some(query::QueryCatalog::new(declarations.into_values()));
-            let bound = query::saved::bind_saved(text, &ctx, &definitions).map_err(placed)?;
-            if matches!(
-                bound.source,
-                Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
-            ) {
-                drop(conn);
-                return self.recall(caller, text, page).await;
-            }
-        }
-        Ok(data(answer_json(
-            self.query_page(&mut conn, text, &ctx, &page).await?,
-        )))
-    }
-
-    async fn query_page(
-        &self,
-        conn: &mut Conn,
-        text: &str,
-        context: &Context,
-        page: &Page,
-    ) -> Result<QueryPage> {
-        let placed = |error: QueryError| Error::from(error).in_query(text);
-        let result = if query::template::is_command(text) {
-            let operation = query::template::parse(text, context).map_err(placed)?;
-            sinex_store::query::run_operation(conn, text, &operation, context, page).await
-        } else {
-            sinex_store::query::run(conn, text, None, context, page).await
-        };
-        match result {
-            Ok(answer) => Ok(answer),
-            Err(sinex_store::Error::Query(error)) => Err(placed(error)),
-            Err(error) => Err(error.into()),
-        }
-    }
-
     /// Return the last discovery plan or inspect input metadata again.
     async fn sources_discover(&self, last_plan: bool) -> Result<Reply> {
         if last_plan {
@@ -397,8 +340,4 @@ impl Api {
             result: json!({"inputs": inputs, "unimplemented": unimplemented}),
         })
     }
-}
-
-fn answer_json(a: QueryPage) -> Value {
-    serde_json::to_value(a).expect("answers serialize")
 }

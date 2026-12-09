@@ -74,13 +74,8 @@ async fn daemon_samples_admission_and_failures_through_public_commands() {
         "events where event_type = sinex.telemetry AND payload.component = writer",
     );
     assert_eq!(by_kind["total"], 1, "{by_kind}");
-    let status: serde_json::Value = serde_json::from_str(&finish(&mut run(
-        binary,
-        &database,
-        &store,
-        &["admin", "status"],
-    )))
-    .unwrap();
+    let status =
+        request(binary, &database, &store, "status", serde_json::json!({}))["value"].clone();
     let samples = query(binary, &database, &store, "telemetry | fields payload");
     let latest: Vec<_> = samples["rows"]
         .as_array()

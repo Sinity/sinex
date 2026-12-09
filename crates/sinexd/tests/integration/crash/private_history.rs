@@ -53,13 +53,16 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
         "a private source record failed"
     );
 
-    let mut query = target.sinexd(&["admin", "query"]);
-    query.args([
-        "--page-size",
-        "10",
-        "events where source = terminal.atuin-history and state = present | fields event_type",
-    ]);
+    let mut query = target.sinexd(&["admin", "request"]);
+    query.arg("--request").arg(crate::support::daemon::typed(
+        "rows",
+        serde_json::json!({
+            "selection": "events where source = terminal.atuin-history and state = present | fields event_type",
+            "page_size": 10,
+        }),
+    ));
     let answer: serde_json::Value = serde_json::from_str(&finish(&mut query)).unwrap();
+    let answer = &answer["value"]["population"];
     assert_eq!(answer["total"].as_u64(), Some(expected.len() as u64));
     let rows = answer["rows"].as_array().unwrap();
     assert!(!rows.is_empty());
@@ -73,9 +76,13 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
         "events where source = terminal.atuin-history and state = present and payload.native_id = {} | fields payload.native_id",
         serde_json::to_string(native_id).unwrap(),
     );
-    let mut query = target.sinexd(&["admin", "query"]);
-    query.arg(question);
+    let mut query = target.sinexd(&["admin", "request"]);
+    query.arg("--request").arg(crate::support::daemon::typed(
+        "rows",
+        serde_json::json!({"selection": question}),
+    ));
     let answer: serde_json::Value = serde_json::from_str(&finish(&mut query)).unwrap();
+    let answer = &answer["value"]["population"];
     assert_eq!(answer["total"].as_u64(), Some(1));
     assert!(
         answer["rows"][0]["payload.native_id"].as_str() == Some(native_id.as_str()),

@@ -8,27 +8,22 @@ use serde_json::{Map, Value};
 /// One table command as a clap subcommand.
 pub fn subcommand(c: &Command) -> clap::Command {
     let mut sub = clap::Command::new(c.name)
+        // Order 0 stays free for `status`, which `sinexctl` lists first.
         .display_order(
-            COMMANDS
+            1 + COMMANDS
                 .iter()
                 .position(|command| command.name == c.name)
                 .expect("command is in the table"),
         )
         .about(c.summary)
         .after_help(format!("Examples:\n  {}", c.examples.join("\n  ")));
-    if c.name == "query" {
-        sub = sub.long_about(format!(
-            "{}\n\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures. See docs/query.md for the query language.",
-            c.summary
-        ));
-    }
     for a in c.args {
         let mut arg = Arg::new(a.name).help(a.help).required(a.required);
         arg = match (a.kind, a.positional) {
             (ArgKind::Rest, _) => arg
                 .num_args(1..)
-                .trailing_var_arg(!matches!(c.name, "recall" | "mark" | "timeline"))
-                .allow_hyphen_values(!matches!(c.name, "recall" | "mark" | "timeline")),
+                .trailing_var_arg(!matches!(c.name, "recall" | "mark"))
+                .allow_hyphen_values(!matches!(c.name, "recall" | "mark")),
             (ArgKind::Bool, _) => arg.long(a.name).action(ArgAction::SetTrue).required(false),
             (ArgKind::List, true) => arg.num_args(1..).action(ArgAction::Append),
             (ArgKind::List, false) => arg.long(a.name).action(ArgAction::Append),
@@ -53,16 +48,7 @@ pub fn arguments(spec: &Command, m: &ArgMatches) -> Map<String, Value> {
     for a in spec.args {
         let value = match a.kind {
             ArgKind::Rest => m.get_many::<String>(a.name).map(|words| {
-                let words: Vec<String> = words
-                    .map(|w| {
-                        // For a search, one argument with spaces is a phrase.
-                        if spec.name == "search" && w.contains(char::is_whitespace) {
-                            serde_json::to_string(w).expect("strings serialize")
-                        } else {
-                            w.clone()
-                        }
-                    })
-                    .collect();
+                let words: Vec<String> = words.cloned().collect();
                 Value::String(words.join(" "))
             }),
             ArgKind::Bool => m.get_flag(a.name).then_some(Value::Bool(true)),

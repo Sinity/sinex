@@ -1,10 +1,9 @@
 use super::*;
 
 async fn totals(w: &World, question: &str) -> u64 {
-    let (status, body) =
-        call_unbounded(w, Some(READ), json!({"method":"query","query":question})).await;
+    let (status, body) = query(w, READ, question, None, None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body["result"]["total"].as_u64().unwrap()
+    body["value"]["population"]["total"].as_u64().unwrap()
 }
 
 #[devkit::test]
@@ -17,13 +16,11 @@ async fn explicit_historical_api_views_survive_repeated_archive_and_restore(
         .await
         .unwrap();
     assert_eq!(before, 3);
-    let (_, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"events | sort by when"}),
-    )
-    .await;
-    let reference = body["result"]["rows"][0]["id"].as_str().unwrap().to_owned();
+    let (_, body) = query(&w, READ, "events | sort by when", None, None).await;
+    let reference = body["value"]["population"]["rows"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let mut snapshots = vec![(format!("events | as of seq {before}"), 3u64)];
     let stamp: time::OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
         .fetch_one(&w.reads)

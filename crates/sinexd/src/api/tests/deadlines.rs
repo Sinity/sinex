@@ -23,6 +23,19 @@ async fn active_readers(conn: &mut sqlx::PgConnection) -> i64 {
         .fetch_one(conn).await.unwrap()
 }
 
+/// A typed rows read of every event under `deadline`: milliseconds, `null`
+/// for none, or absent for the declared class default.
+fn events_read(deadline: Option<Value>) -> Value {
+    let mut body = rows_request("events", None, None);
+    match deadline {
+        Some(deadline) => body["deadline"] = deadline,
+        None => {
+            body.as_object_mut().unwrap().remove("deadline");
+        }
+    }
+    body
+}
+
 async fn wait_for_reader(conn: &mut sqlx::PgConnection) {
     let limit = std::time::Instant::now() + Duration::from_secs(3);
     while active_readers(conn).await == 0 {
@@ -40,14 +53,9 @@ async fn api_read_past_its_deadline_answers_timeout_and_cancels_the_query(
 ) {
     let w = world(db).await;
     let mut lock = locked(&w, "ACCESS EXCLUSIVE").await;
-    let (_, reply) = call(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"events","deadline":200}),
-    )
-    .await;
-    assert_eq!(reply["failure"]["kind"], "timeout", "{reply}");
-    assert_eq!(reply["failure"]["retryable"], true, "{reply}");
+    let (_, reply) = surface::rows_as(&w, READ, events_read(Some(json!(200)))).await;
+    assert_eq!(reply["error"]["kind"], "timeout", "{reply}");
+    assert_eq!(reply["error"]["retryable"], true, "{reply}");
     assert_eq!(command_surface::FailureKind::Timeout.exit_code(), 7);
     assert_eq!(
         active_readers(&mut lock).await,
@@ -94,12 +102,10 @@ async fn deadline_none_waits_and_does_not_inherit_an_earlier_budget(db: devkit::
     let request = tokio::spawn(async move {
         let response = app
             .oneshot(
-                HttpRequest::post("/v1")
+                HttpRequest::post("/v1/rows")
                     .header("authorization", format!("Bearer {READ}"))
                     .header("content-type", "application/json")
-                    .body(Body::from(
-                        json!({"method":"query","query":"events","deadline":null}).to_string(),
-                    ))
+                    .body(Body::from(events_read(Some(Value::Null)).to_string()))
                     .unwrap(),
             )
             .await
@@ -116,7 +122,8 @@ async fn deadline_none_waits_and_does_not_inherit_an_earlier_budget(db: devkit::
     assert!(active_readers(&mut lock).await > 0);
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     let reply = request.await.unwrap();
-    assert_eq!(reply["outcome"], "ok", "{reply}");
+    // The read completed: no events is an empty answer, not a failure.
+    assert_eq!(reply["outcome"], "empty", "{reply}");
 }
 
 #[devkit::test]
@@ -216,12 +223,12 @@ async fn an_absent_deadline_uses_the_declared_query_class(db: devkit::pg::TestDa
     let mut lock = locked(&w, "ACCESS EXCLUSIVE").await;
     let (_, reply) = tokio::time::timeout(
         Duration::from_secs(3),
-        call(&w, Some(READ), json!({"method":"query","query":"events"})),
+        surface::rows_as(&w, READ, events_read(None)),
     )
     .await
     .expect("the class default must bound the locked read");
-    assert_eq!(reply["failure"]["kind"], "timeout", "{reply}");
-    assert_eq!(reply["failure"]["retryable"], true, "{reply}");
+    assert_eq!(reply["error"]["kind"], "timeout", "{reply}");
+    assert_eq!(reply["error"]["retryable"], true, "{reply}");
     assert_eq!(active_readers(&mut lock).await, 0);
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
 }
@@ -255,13 +262,8 @@ async fn large_finite_budget_keeps_pool_reuse_and_does_not_become_a_postgres_cap
         .fetch_one(&mut *w.reads.acquire().await.unwrap())
         .await
         .unwrap();
-    let (_, answer) = call(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"events","deadline":u64::MAX}),
-    )
-    .await;
-    assert_eq!(answer["outcome"], "ok", "{answer}");
+    let (_, answer) = surface::rows_as(&w, READ, events_read(Some(json!(u64::MAX)))).await;
+    assert_eq!(answer["outcome"], "empty", "{answer}");
     let mut conn = w.reads.acquire().await.unwrap();
     let after: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
         .fetch_one(&mut *conn)
@@ -289,12 +291,10 @@ async fn disconnect_cancels_an_unbounded_read_backend(db: devkit::pg::TestDataba
     let app = w.app.clone();
     let read = tokio::spawn(async move {
         app.oneshot(
-            HttpRequest::post("/v1")
+            HttpRequest::post("/v1/rows")
                 .header("authorization", format!("Bearer {READ}"))
                 .header("content-type", "application/json")
-                .body(Body::from(
-                    json!({"method":"query","query":"events","deadline":null}).to_string(),
-                ))
+                .body(Body::from(events_read(Some(Value::Null)).to_string()))
                 .unwrap(),
         )
         .await

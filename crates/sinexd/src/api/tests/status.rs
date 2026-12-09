@@ -33,9 +33,9 @@ fn sample(at: Timestamp, position: i64, behind: i64) -> Event {
 }
 
 async fn status(w: &World) -> Value {
-    let (status, body) = call_unbounded(w, Some(READ), json!({"method":"status"})).await;
+    let (status, body) = surface::status_call(w, Some(READ), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body["result"].clone()
+    body["value"].clone()
 }
 
 fn search(status: &Value) -> &Value {

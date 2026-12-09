@@ -104,30 +104,55 @@ pub(crate) fn finish(command: &mut Command) -> String {
     String::from_utf8(out.stdout).unwrap()
 }
 
-pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> Value {
+/// A complete typed request without a deadline, as `--request` takes it.
+pub(crate) fn typed(operation: &str, arguments: Value) -> String {
+    serde_json::json!({
+        "operation": operation,
+        "request_id": sinex_model::OperationId::new().to_string(),
+        "deadline": null,
+        "arguments": arguments,
+    })
+    .to_string()
+}
+
+/// The answer of one typed request run locally by `sinexd admin request`.
+pub(crate) fn request(
+    binary: &Path,
+    database: &str,
+    store: &Path,
+    operation: &str,
+    arguments: Value,
+) -> Value {
     serde_json::from_str(&finish(
-        run(binary, database, store, &["admin", "query"]).args(["--page-size", "1000", text]),
+        run(binary, database, store, &["admin", "request"])
+            .arg("--request")
+            .arg(typed(operation, arguments)),
     ))
     .unwrap()
 }
 
-/// One request to the daemon's API socket as the bearer of `token`: its
-/// result, or a panic naming the failure.
-pub(crate) fn call(socket: &Path, token: &str, mut request: Value) -> Value {
+/// The population a typed rows read of `text` selects, in pages of 1000.
+pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> Value {
+    request(
+        binary,
+        database,
+        store,
+        "rows",
+        serde_json::json!({"selection": text, "page_size": 1000}),
+    )["value"]["population"]
+        .clone()
+}
+
+/// One POST of `body` to `route` on the daemon's API socket as the bearer
+/// of `token`: the response body, after checking it answered 200.
+fn post(socket: &Path, token: &str, route: &str, body: &[u8]) -> Vec<u8> {
     use std::io::{Read, Write};
-    // These fixtures assert delivered facts, not the operation's latency.
-    request
-        .as_object_mut()
-        .unwrap()
-        .entry("deadline")
-        .or_insert(Value::Null);
-    let body = serde_json::to_vec(&request).unwrap();
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
-    write!(stream, "POST /v1 HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
-    stream.write_all(&body).unwrap();
+    write!(stream, "POST {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    stream.write_all(body).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
     let split = response
@@ -136,7 +161,37 @@ pub(crate) fn call(socket: &Path, token: &str, mut request: Value) -> Value {
         .unwrap();
     let headers = std::str::from_utf8(&response[..split]).unwrap();
     assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
-    let reply: sinex_protocol::Reply = serde_json::from_slice(&response[split + 4..]).unwrap();
+    response.split_off(split + 4)
+}
+
+/// The population a typed rows read of `selection` selects through the
+/// daemon's API socket, in pages of `page_size`.
+pub(crate) fn rows(socket: &Path, token: &str, selection: &str, page_size: u64) -> Value {
+    let request = typed(
+        "rows",
+        serde_json::json!({"selection": selection, "page_size": page_size}),
+    );
+    let answer: Value =
+        serde_json::from_slice(&post(socket, token, "/v1/rows", request.as_bytes())).unwrap();
+    assert!(
+        matches!(answer["outcome"].as_str(), Some("ok" | "empty")),
+        "{selection}: {answer}"
+    );
+    answer["value"]["population"].clone()
+}
+
+/// One request to the daemon's API socket as the bearer of `token`: its
+/// result, or a panic naming the failure.
+pub(crate) fn call(socket: &Path, token: &str, mut request: Value) -> Value {
+    // These fixtures assert delivered facts, not the operation's latency.
+    request
+        .as_object_mut()
+        .unwrap()
+        .entry("deadline")
+        .or_insert(Value::Null);
+    let body = serde_json::to_vec(&request).unwrap();
+    let reply: sinex_protocol::Reply =
+        serde_json::from_slice(&post(socket, token, "/v1", &body)).unwrap();
     match reply {
         sinex_protocol::Reply::Ok { result } => result,
         sinex_protocol::Reply::Failed { failure }

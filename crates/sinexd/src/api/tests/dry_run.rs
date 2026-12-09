@@ -6,14 +6,9 @@ async fn state(world: &World) -> Value {
         .unwrap();
     let mut tables = Vec::new();
     for table in ["events", "archive", "operations"] {
-        let (_, body) = call_unbounded(
-            world,
-            Some(OPERATOR),
-            json!({"method":"query","query":format!("{table} | count")}),
-        )
-        .await;
+        let (_, body) = query(world, OPERATOR, &format!("{table} | count"), None, None).await;
         assert_eq!(body["outcome"], "ok", "{body}");
-        tables.push(body["result"]["rows"].clone());
+        tables.push(body["value"]["population"]["rows"].clone());
     }
     json!({"seq":seq,"tables":tables})
 }
@@ -107,14 +102,18 @@ async fn replay_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
     )
     .await;
     assert_eq!(staged["outcome"], "ok", "{staged}");
-    let (_, materials) = call_unbounded(
+    let (_, materials) = query(
         &world,
-        Some(OPERATOR),
-        json!({"method":"query","query":"materials where parser = zsh-extended-history | fields id"}),
+        OPERATOR,
+        "materials where parser = zsh-extended-history | fields id",
+        None,
+        None,
     )
     .await;
     assert_eq!(materials["outcome"], "ok", "{materials}");
-    assert_eq!(materials["result"]["total"], 1, "{materials}");
-    let material = materials["result"]["rows"][0]["id"].as_str().unwrap();
+    assert_eq!(materials["value"]["population"]["total"], 1, "{materials}");
+    let material = materials["value"]["population"]["rows"][0]["id"]
+        .as_str()
+        .unwrap();
     preview(&world, json!({"method":"replay","material":[material]})).await;
 }

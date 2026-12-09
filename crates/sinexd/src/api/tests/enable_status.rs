@@ -19,9 +19,9 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
         api.source_status.lock().unwrap().discovery = Some(discovery.into());
     })
     .await;
-    let (status, body) = call_unbounded(&world, Some(READ), json!({"method":"status"})).await;
+    let (status, body) = surface::status_call(&world, Some(READ), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let result = &body["result"];
+    let result = &body["value"];
     assert_eq!(
         result["exclusions"]["desktop.clipboard"]["reason"],
         "synthetic operator choice"

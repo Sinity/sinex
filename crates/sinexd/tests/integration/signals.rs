@@ -236,9 +236,11 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
             .unwrap()
             .starts_with("sinex:ev/")
     );
-    let answer = ok(
+    let answer = daemon::rows(
         &socket,
-        json!({"method":"query","query":"events where event_type = signal.delivery","page-size":100}),
+        TOKEN,
+        "events where event_type = signal.delivery",
+        100,
     );
     assert_eq!(
         answer["total"], 4,

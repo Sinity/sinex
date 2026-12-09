@@ -59,26 +59,31 @@ impl Command {
     pub fn latency(&self) -> command_surface::LatencyClass {
         use command_surface::LatencyClass::*;
         match self.name {
-            "status" => Status,
             "query-complete" => Completion,
-            "search" | "recall" => Search,
-            "query" | "context" | "timeline" | "brief" | "forecast-report" | "analysis-run"
-            | "analysis-panel" | "analysis-why" | "gaps" | "library-rank" => Aggregate,
+            "recall" => Search,
+            "context" | "brief" | "forecast-report" | "analysis-run" | "analysis-panel"
+            | "analysis-why" | "gaps" | "library-rank" => Aggregate,
             _ => Read,
         }
     }
     pub fn default_deadline(&self) -> std::time::Duration {
-        use command_surface::LatencyClass::*;
-        std::time::Duration::from_millis(match self.latency() {
-            Local => 15,
-            // No Sinex operation is a picker, a write or a brief of the
-            // shared kind; each gets the default of the class nearest to it.
-            Status | Read | Picker | Write => 100,
-            Completion => 50,
-            Search => 250,
-            Aggregate | Brief => 400,
-        })
+        default_deadline(self.latency())
     }
+}
+
+/// The default execution budget of a latency class, for commands and typed
+/// operations alike.
+pub fn default_deadline(class: command_surface::LatencyClass) -> std::time::Duration {
+    use command_surface::LatencyClass::*;
+    std::time::Duration::from_millis(match class {
+        Local => 15,
+        // No Sinex operation is a picker, a write or a brief of the
+        // shared kind; each gets the default of the class nearest to it.
+        Status | Read | Picker | Write => 100,
+        Completion => 50,
+        Search => 250,
+        Aggregate | Brief => 400,
+    })
 }
 
 const fn pos(name: &'static str, kind: ArgKind, help: &'static str) -> Arg {
@@ -171,25 +176,6 @@ const CURSOR: Arg = opt("cursor", ArgKind::Text, "the cursor from the previous p
 /// they cannot drift apart.
 pub const COMMANDS: &[Command] = &[
     Command {
-        examples: &["sinexctl status"],
-        name: "status",
-        summary: "How Sinex is running: saved write position, source states and consumer progress.",
-        args: &[],
-        access: Access::Read,
-        mcp: false,
-    },
-    Command {
-        examples: &[
-            "sinexctl query 'events where since:1h'",
-            "sinexctl query --page-size 25 'commands | sort by when desc'",
-        ],
-        name: "query",
-        summary: "Run a query in the Sinex query language; returns one page and a cursor.",
-        args: &[pos("query", ArgKind::Rest, "the query text"), PAGE, CURSOR],
-        access: Access::Read,
-        mcp: false,
-    },
-    Command {
         examples: &["sinexctl recall last", "sinexctl recall yesterday"],
         name: "recall",
         summary: "What sources recorded around a time/day or moment mark, or in the latest shell session (last).",
@@ -233,18 +219,6 @@ pub const COMMANDS: &[Command] = &[
         mcp: true,
     },
     Command {
-        examples: &["sinexctl search rate limit"],
-        name: "search",
-        summary: "Full-text search over events: words (all must match), \"phrases\", word* prefixes.",
-        args: &[
-            pos("words", ArgKind::Rest, "the words to search for"),
-            PAGE,
-            CURSOR,
-        ],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
         examples: &["sinexctl context --since 2h"],
         name: "context",
         summary: "Activity for resuming work, with source gaps; default the past two hours.",
@@ -262,38 +236,10 @@ pub const COMMANDS: &[Command] = &[
         mcp: true,
     },
     Command {
-        examples: &["sinexctl timeline 'where source = terminal.atuin'"],
-        name: "timeline",
-        summary: "Events in time order, with query filters and paging.",
-        args: &[
-            pos_opt(
-                "query",
-                ArgKind::Rest,
-                "event clauses, for example where source = machine.journald AND since:1h",
-            ),
-            PAGE,
-            CURSOR,
-        ],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
         examples: &["sinexctl show sinex:ev/00000000-0000-7000-8000-000000000001"],
         name: "show",
         summary: "One parsed event, whether it is live, where it came from, and its fields.",
         args: &[pos("reference", ArgKind::Reference, "the event")],
-        access: Access::Read,
-        mcp: false,
-    },
-    Command {
-        examples: &["sinexctl trace sinex:ev/00000000-0000-7000-8000-000000000001"],
-        name: "trace",
-        summary: "The path from an event down through its parents to stored bytes.",
-        args: &[
-            pos("reference", ArgKind::Reference, "the event"),
-            PAGE,
-            CURSOR,
-        ],
         access: Access::Read,
         mcp: false,
     },

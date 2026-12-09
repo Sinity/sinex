@@ -71,7 +71,7 @@ fn status_errors_keep_the_local_capture_report() {
             }
         }
         reader.read_exact(&mut vec![0; length]).unwrap();
-        let reply = serde_json::to_vec(&sinex_protocol::Reply::failed(
+        let reply = serde_json::to_vec(&command_surface::Answer::<Value>::error(
             command_surface::Failure::new(
                 command_surface::FailureKind::NotRunning,
                 "synthetic database stall",
@@ -171,4 +171,46 @@ fn missing_non_utf8_state_path_is_unavailable() {
         state.join("health.json").to_string_lossy().as_ref()
     );
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[devkit::test]
+fn status_attaches_the_capture_report_to_the_typed_status() {
+    use std::io::Write;
+    let root = tempfile::tempdir().unwrap();
+    let state = root.path().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let report = json!({"observed_at":"2026-01-01T00:00:00Z", "spools":[]});
+    std::fs::write(
+        state.join("health.json"),
+        serde_json::to_vec(&report).unwrap(),
+    )
+    .unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let request = super::query_views::request(&mut stream);
+        let body = json!({"outcome":"ok", "value":{"verdict":{"state":"healthy"}, "commit_seq":7},
+            "notes":[sinex_protocol::DATA_NOTICE]})
+        .to_string();
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        request
+    });
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
+        .args(["--endpoint", &endpoint, "--token-file", "/dev/null"])
+        .arg("status")
+        .arg("--capture-state")
+        .arg(&state)
+        .output()
+        .unwrap();
+    let (path, request) = server.join().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(path, "/v1/status");
+    assert_eq!(request["operation"], "status");
+    assert_eq!(request["arguments"], json!({}));
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        status,
+        json!({"verdict":{"state":"healthy"}, "commit_seq":7, "local_capture":report})
+    );
 }

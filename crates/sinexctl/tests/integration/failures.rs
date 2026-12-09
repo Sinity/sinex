@@ -272,7 +272,6 @@ fn sinexctl_client_failures_use_shared_table() {
             "--token-file",
             "/nonexistent/synthetic/token",
             "--json",
-            "query",
             "events",
         ])
         .output()
@@ -282,7 +281,7 @@ fn sinexctl_client_failures_use_shared_table() {
     assert_eq!(printed["error"]["kind"], "not_configured", "{printed}");
 
     // An endpoint that is not one is a request to fix.
-    let output = sinexctl("relative/socket", &["--json", "query", "events"]);
+    let output = sinexctl("relative/socket", &["--json", "events"]);
     assert_eq!(output.status.code(), Some(2), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed["error"]["kind"], "bad_request", "{printed}");
@@ -291,14 +290,14 @@ fn sinexctl_client_failures_use_shared_table() {
     let unused = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", unused.local_addr().unwrap());
     drop(unused);
-    let output = sinexctl(&endpoint, &["--json", "query", "events"]);
+    let output = sinexctl(&endpoint, &["--json", "events"]);
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(printed["error"]["code"], "daemon_unreachable", "{printed}");
 
     // An answer this build cannot read comes from another protocol version.
     let (endpoint, server) = daemon(vec![(200, "{\"outcome\":\"surprising\"}".into())]);
-    let output = sinexctl(&endpoint, &["--json", "query", "events"]);
+    let output = sinexctl(&endpoint, &["--json", "events"]);
     assert_eq!(output.status.code(), Some(6), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
@@ -321,24 +320,26 @@ fn sinexctl_client_failures_use_shared_table() {
 }
 
 #[devkit::test]
-fn empty_query_exits_1() {
-    let empty = json!({"outcome": "ok", "result": {
-        "table": "events", "query": "events where source = nothing", "read_as": "synthetic query",
-        "columns": ["id"], "rows": [], "total": 0, "resolved": {"zone": "UTC"},
-        "page": {"size": 50, "cursor": null}
+fn empty_selection_exits_1() {
+    let empty = json!({"outcome": "empty", "value": {
+        "population": {
+            "table": "events", "query": "events where source = nothing", "read_as": "synthetic query",
+            "columns": ["id"], "rows": [], "total": 0,
+            "resolved": {"now": "2026-09-15T00:00:00Z", "zone": "UTC", "day_start": "00:00", "commit_seq": 1},
+            "page": {"size": 50, "cursor": null}
+        },
+        "references": [], "steps": []
     }})
     .to_string();
     let (endpoint, server) = daemon(vec![(200, empty.clone()), (200, empty)]);
-    let output = sinexctl(&endpoint, &["query", "events where source = nothing"]);
+    let output = sinexctl(&endpoint, &["events where source = nothing"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     assert!(output.stderr.is_empty(), "{output:?}");
-    let output = sinexctl(
-        &endpoint,
-        &["--json", "--all", "query", "events where source = nothing"],
-    );
+    let output = sinexctl(&endpoint, &["--json", "events where source = nothing"]);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(printed["rows"], json!([]));
+    assert_eq!(printed["outcome"], "empty");
+    assert_eq!(printed["value"]["population"]["rows"], json!([]));
     server.join().unwrap();
 }
 
@@ -364,7 +365,7 @@ fn a_one_shot_request_uses_one_thread() {
     let threads = std::fs::read_dir(format!("/proc/{}/task", child.id()))
         .unwrap()
         .count();
-    let body = json!({"outcome": "ok", "result": {"daemon": "running"}}).to_string();
+    let body = json!({"outcome": "ok", "value": {"daemon": "running"}}).to_string();
     write!(
         stream,
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -388,7 +389,7 @@ fn unreachable_names_service_and_endpoint() {
     let root = tempfile::tempdir().unwrap();
     let unix = format!("unix:{}", root.path().join("missing.sock").display());
     for endpoint in [tcp, unix] {
-        let output = sinexctl(&endpoint, &["--json", "query", "events"]);
+        let output = sinexctl(&endpoint, &["--json", "events"]);
         assert_eq!(output.status.code(), Some(6), "{output:?}");
         let result: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert!(
@@ -411,7 +412,7 @@ fn missing_token_names_token_files() {
     let output = Command::new(env!("CARGO_BIN_EXE_sinexctl"))
         .arg("--token-file")
         .arg(&path)
-        .args(["--json", "query", "events"])
+        .args(["--json", "events"])
         .output()
         .unwrap();
     assert_eq!(output.status.code(), Some(2), "{output:?}");
@@ -435,10 +436,15 @@ fn missing_token_names_token_files() {
 
 #[devkit::test]
 fn closed_stdout_exits_141_without_panic() {
-    let body = json!({"outcome":"ok", "result": {
-        "rows":[{"text":"x".repeat(1024 * 1024)}],
-        "columns":["text"], "total":1,
-        "resolved":{"zone":"UTC"}, "page":{"size":50,"cursor":null}
+    let body = json!({"outcome":"ok", "value": {
+        "population": {
+            "table":"events", "query":"events", "read_as":"events",
+            "rows":[{"text":"x".repeat(1024 * 1024)}],
+            "columns":["text"], "total":1,
+            "resolved":{"now":"2026-09-15T00:00:00Z", "zone":"UTC", "day_start":"00:00", "commit_seq":1},
+            "page":{"size":50,"cursor":null}
+        },
+        "references":[], "steps":[]
     }})
     .to_string();
     let (endpoint, server) = daemon(vec![(200, body)]);
@@ -449,7 +455,6 @@ fn closed_stdout_exits_141_without_panic() {
             "--token-file",
             "/dev/null",
             "--json",
-            "query",
             "events",
         ])
         .stdout(Stdio::piped())

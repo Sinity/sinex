@@ -2132,18 +2132,32 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         unlock: Default::default(),
         host: "test".into(),
     };
-    let status = api
-        .call(
-            sinex_protocol::Call {
-                request: sinex_protocol::Request::Status,
-                deadline: command_surface::Deadline::None,
-            },
-            sinex_protocol::Access::Read,
+    let status = || async {
+        let caller = command_surface::Caller::authenticated(
+            "reader",
+            api.caller(sinex_protocol::Access::Read).await,
         )
-        .await;
-    let sinex_protocol::Reply::Ok { result } = status else {
-        panic!("status refused: {status:?}")
+        .with_access(command_surface::Access::Read);
+        let mut request = command_surface::RunnableRequest::new(
+            "status",
+            json!({}),
+            sinex_model::OperationId::new().to_string(),
+        );
+        request.deadline = command_surface::Deadline::None;
+        let answer = crate::api::operation_table(api.clone())
+            .call_as(
+                request,
+                command_surface::Via::Cli,
+                caller,
+                command_surface::CancellationToken::new(),
+            )
+            .await;
+        let Some(status) = answer.value() else {
+            panic!("status refused: {answer:?}")
+        };
+        status.clone()
     };
+    let result = status().await;
     assert_eq!(
         result["ingress_refusals_24h"],
         json!([
@@ -2164,18 +2178,7 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
     );
     assert_eq!(result["producer_errors"].as_array().unwrap().len(), 2);
     sqlx::query("UPDATE core.ingress_frames SET received_at = now() - interval '48 hours' WHERE producer = 'unknown-node'").execute(&mut conn).await.unwrap();
-    let sinex_protocol::Reply::Ok { result } = api
-        .call(
-            sinex_protocol::Call {
-                request: sinex_protocol::Request::Status,
-                deadline: command_surface::Deadline::None,
-            },
-            sinex_protocol::Access::Read,
-        )
-        .await
-    else {
-        panic!("status refused")
-    };
+    let result = status().await;
     assert_eq!(result["ingress_refusals_24h"].as_array().unwrap().len(), 4);
     assert_eq!(result["producer_errors"].as_array().unwrap().len(), 2);
 }

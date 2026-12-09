@@ -87,7 +87,6 @@ impl<'de> Deserialize<'de> for Call {
     deny_unknown_fields
 )]
 pub enum Request {
-    Status,
     Backup {
         action: String,
         #[serde(default)]
@@ -152,28 +151,6 @@ pub enum Request {
         #[serde(default)]
         cursor: Option<String>,
     },
-    Timeline {
-        #[serde(default)]
-        query: Option<String>,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
-    },
-    Query {
-        query: String,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
-    },
-    Search {
-        words: String,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
-    },
     Recall {
         #[serde(default)]
         around: Option<String>,
@@ -187,13 +164,6 @@ pub enum Request {
 
     Show {
         reference: String,
-    },
-    Trace {
-        reference: String,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
     },
     Follow {
         query: String,

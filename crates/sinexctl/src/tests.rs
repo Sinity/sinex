@@ -4,32 +4,15 @@ use super::*;
 fn the_cli_is_generated_from_the_table() {
     let app = cli();
     app.clone().debug_assert();
+    assert!(app.find_subcommand("status").is_some());
     for c in COMMANDS {
         assert!(app.find_subcommand(c.name).is_some(), "{}", c.name);
     }
+    // Everything after the text starts is text.
     let m = cli()
         .try_get_matches_from([
             "sinexctl",
-            "search",
-            "--page-size",
-            "5",
-            "cargo test",
-            "tide",
-            "-la",
-        ])
-        .unwrap();
-    let (name, sub) = m.subcommand().unwrap();
-    let args = arguments(sinex_protocol::command(name).unwrap(), sub);
-    // Options come first; everything after the text starts is text.
-    assert_eq!(
-        args["words"],
-        Value::String("\"cargo test\" tide -la".into())
-    );
-    assert_eq!(args["page-size"], Value::from(5u64));
-    let m = cli()
-        .try_get_matches_from([
-            "sinexctl",
-            "query",
+            "follow",
             "commands",
             "where",
             "exit_code",
@@ -42,10 +25,8 @@ fn the_cli_is_generated_from_the_table() {
         Request::from_args(name, arguments(sinex_protocol::command(name).unwrap(), sub)).unwrap();
     assert_eq!(
         request,
-        Request::Query {
+        Request::Follow {
             query: "commands where exit_code != 0".into(),
-            page_size: None,
-            cursor: None
         }
     );
 }
@@ -191,35 +172,44 @@ fn schema_field_discovery_uses_the_shared_request_table() {
 }
 
 #[devkit::test]
-fn read_deadline_is_global_and_typed_before_the_query_text() {
+fn read_deadline_is_global_and_typed_before_the_text() {
     use command_surface::Deadline;
     for (args, expected) in [
         (
-            vec!["sinexctl", "--deadline", "200", "query", "events"],
+            vec!["sinexctl", "--deadline", "200", "recall", "last"],
             Deadline::Milliseconds(200),
         ),
         (
-            vec!["sinexctl", "query", "--deadline", "none", "events"],
+            vec!["sinexctl", "recall", "--deadline", "none", "last"],
+            Deadline::None,
+        ),
+        (
+            vec!["sinexctl", "status", "--deadline", "none"],
             Deadline::None,
         ),
     ] {
         let matches = cli().try_get_matches_from(args).unwrap();
         assert_eq!(matches.get_one::<Deadline>("deadline"), Some(&expected));
         let (name, sub) = matches.subcommand().unwrap();
+        if name == "status" {
+            continue;
+        }
         let request =
             Request::from_args(name, arguments(sinex_protocol::command(name).unwrap(), sub))
                 .unwrap();
-        assert!(matches!(request, Request::Query {query,..} if query=="events"));
+        assert!(
+            matches!(request, Request::Recall {around: Some(ref around),..} if around == "last")
+        );
     }
     assert!(
         cli()
-            .try_get_matches_from(["sinexctl", "--deadline", "-1", "query", "events"])
+            .try_get_matches_from(["sinexctl", "--deadline", "-1", "recall", "last"])
             .is_err()
     );
 }
 
 #[devkit::test]
-fn help_starts_with_status_and_query_examples() {
+fn help_starts_with_status_and_names_the_query_units() {
     let rendered = cli().render_help().to_string();
     let first_commands: Vec<_> = rendered
         .lines()
@@ -230,7 +220,7 @@ fn help_starts_with_status_and_query_examples() {
         .collect();
     assert_eq!(
         first_commands,
-        ["status", "query", "recall", "brief", "search"]
+        ["status", "recall", "brief", "context", "show"]
     );
     for command in COMMANDS {
         let help = sinex_protocol::cli::subcommand(command)
@@ -241,9 +231,7 @@ fn help_starts_with_status_and_query_examples() {
             assert!(help.contains(example), "{example}: {help}");
         }
     }
-    let help = sinex_protocol::cli::subcommand(sinex_protocol::command("query").unwrap())
-        .render_long_help()
-        .to_string();
+    let help = cli().render_long_help().to_string();
     for word in [
         "events",
         "commands",

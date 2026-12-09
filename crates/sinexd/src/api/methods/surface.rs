@@ -103,20 +103,17 @@ impl Operation for StatusOperation {
                 .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
             // Database acquisition and statement cancellation use the same
             // accepted deadline as the common operation context.
-            let reply =
+            let status =
                 crate::request_deadline::run(remaining, async move { api.status(&caller).await })
                     .await;
-            match reply {
-                Ok(Reply::Ok { result }) => {
-                    let mut answer = SurfaceAnswer::ok(result);
+            match status {
+                Ok(status) => {
+                    let mut answer = SurfaceAnswer::ok(status);
                     answer
                         .envelope
                         .notes
                         .push(sinex_protocol::DATA_NOTICE.into());
                     answer
-                }
-                Ok(Reply::Failed { failure } | Reply::StoppedEarly { failure, .. }) => {
-                    SurfaceAnswer::error(failure)
                 }
                 Err(error) => SurfaceAnswer::error(error.failure()),
             }

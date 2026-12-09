@@ -84,8 +84,8 @@ async fn public_compare_and_switch_record_actor_refuse_reuse_and_accept_later_in
 async fn status_shows_a_pending_switch_only_for_another_version(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     async fn shell_sessions(w: &World) -> Value {
-        let (_, body) = call_unbounded(w, Some(READ), json!({"method":"status"})).await;
-        body["result"]["producer_versions"]
+        let (_, body) = surface::status_call(w, Some(READ), json!({})).await;
+        body["value"]["producer_versions"]
             .as_array()
             .unwrap_or_else(|| panic!("{body}"))
             .iter()

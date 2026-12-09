@@ -219,7 +219,7 @@ fn grouped_number(number: i64) -> String {
 }
 
 impl Api {
-    pub(super) async fn status(&self, caller: &Caller) -> Result<Reply> {
+    pub(super) async fn status(&self, caller: &Caller) -> Result<Value> {
         let context = self.context();
         let mut conn = self.acquire(caller).await?;
         let row = sinex_store::diagnostics::positions(&mut conn).await?;
@@ -331,6 +331,6 @@ impl Api {
             .as_object_mut()
             .expect("status object")
             .extend(details.as_object().expect("status details").clone());
-        Ok(Reply::Ok { result })
+        Ok(result)
     }
 }

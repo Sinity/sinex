@@ -182,24 +182,21 @@ impl Target {
         serde_json::from_str(&finish(&mut self.lifecycle(verb, args))).unwrap()
     }
 
-    /// A query through the public command, its text last (it takes the rest
-    /// of the line).
-    fn query(&self, text: &str) -> serde_json::Value {
-        let mut c = Command::new(env!("CARGO_BIN_EXE_sinexd"));
-        c.args([
-            "admin",
-            "query",
-            "--deadline",
-            "none",
-            "--database",
-            &self.url,
-            "--store",
-        ])
-        .arg(&self.store)
-        .args(["--page-size", "1000", text])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    /// The answer of one typed request run through the public local command.
+    fn request(&self, operation: &str, arguments: serde_json::Value) -> serde_json::Value {
+        let mut c = self.sinexd(&["admin", "request"]);
+        c.arg("--request")
+            .arg(crate::support::daemon::typed(operation, arguments));
         serde_json::from_str(&finish(&mut c)).unwrap()
+    }
+
+    /// The population a typed rows read of `text` selects, in pages of 1000.
+    fn query(&self, text: &str) -> serde_json::Value {
+        self.request(
+            "rows",
+            serde_json::json!({"selection": text, "page_size": 1000}),
+        )["value"]["population"]
+            .clone()
     }
 
     async fn connect(&self) -> PgConnection {
@@ -1528,8 +1525,7 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
     let by_kind =
         t.query("events where event_type = sinex.telemetry AND payload.component = publisher");
     assert_eq!(by_kind["total"], 1, "{by_kind}");
-    let mut command = t.sinexd(&["admin", "status"]);
-    let status: serde_json::Value = serde_json::from_str(&finish(&mut command)).unwrap();
+    let status = t.request("status", serde_json::json!({}))["value"].clone();
     let latest = status["consumers"].as_array().unwrap();
     assert_eq!(latest.len(), 2, "{status}");
     let publisher = latest

@@ -285,6 +285,12 @@ same request identity returns its original committed receipt; changed arguments
 under that identity are refused. Row-anchored notes, forms and triggers remain
 part of the decided target below.
 
+`sinexctl status`, and bare `sinexctl`, run the typed `status` operation and
+print its value with the local capture report attached as `local_capture`;
+`status --offline --database URL` reads the same report from the database
+without the daemon. When the daemon cannot answer, status prints the failure
+under `daemon` beside the local capture report and exits with the failure's code.
+
 These lines print the complete typed JSON answer, preserving partial results,
 committed receipts, failures and ready read requests. Without `--json`, a next
 request also has an executable `sinexctl --request JSON` line that retains the
@@ -866,8 +872,8 @@ Requests carry the shared `deadline` beside their command arguments. Omitting it
 uses the operation's class default; a nonnegative integer is milliseconds and JSON
 null lifts the budget. The CLI and standalone `sinexd admin` spelling is
 `--deadline MS|none`, before the query text. MCP advertises the same typed argument.
-Status/read defaults are 100 ms, completion 50 ms, search/recall 250 ms, and programmable
-queries, SQL and grouped/analysis reads 400 ms. Local commands have a 15 ms budget.
+Status/read defaults are 100 ms, completion 50 ms, rows selections and recall 250 ms,
+and SQL and grouped/analysis reads 400 ms. Local commands have a 15 ms budget.
 The shared picker, write and brief classes hold no Sinex operation; their defaults are
 those of the nearest class, 100 ms for picker and write and 400 ms for brief.
 These are execution defaults, not bounds on valid questions or page sizes.

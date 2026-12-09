@@ -25,7 +25,7 @@ pub mod rows;
 pub mod sql;
 pub mod stage_report;
 
-pub use commands::{Access, Arg, ArgKind, COMMANDS, Command, command};
+pub use commands::{Access, Arg, ArgKind, COMMANDS, Command, command, default_deadline};
 pub use nats::{
     AckHint, Acknowledgment, Archived, Confirmed, ConfirmedConsumer, ConfirmedConsumerReply,
     ConfirmedEvent, DeclarationHash, ErasedEvent, EventReference, FetchEvents, FetchEventsReply,

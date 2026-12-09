@@ -17,21 +17,6 @@ pub(super) async fn definitions(
 impl Api {
     pub(super) async fn query_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
         match request {
-            Request::Query {
-                query,
-                page_size,
-                cursor,
-            } => {
-                self.query(
-                    caller,
-                    &query,
-                    Page {
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await
-            }
             Request::Context {
                 since,
                 until,
@@ -42,51 +27,6 @@ impl Api {
                     caller,
                     since,
                     until,
-                    Page {
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await
-            }
-            Request::Timeline {
-                query,
-                page_size,
-                cursor,
-            } => {
-                self.query(
-                    caller,
-                    &format!("events {}", query.unwrap_or_default()),
-                    Page {
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await
-            }
-            Request::Search {
-                words,
-                page_size,
-                cursor,
-            } => {
-                self.query(
-                    caller,
-                    &format!("events where {words}"),
-                    Page {
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await
-            }
-            Request::Trace {
-                reference,
-                page_size,
-                cursor,
-            } => {
-                self.query(
-                    caller,
-                    &format!("trace {reference}"),
                     Page {
                         size: page_size,
                         cursor,
@@ -108,19 +48,15 @@ impl Api {
     }
 
     pub(super) async fn show(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        let Request::Show { reference } = request else {
+        let Request::Show { reference: text } = request else {
             unreachable!("show request");
         };
-        let reference =
-            query::parse_reference(&reference).map_err(|error| error.failure(&reference))?;
-        if let query::Reference::Window { from, to } = &reference {
-            return self
-                .query(
-                    caller,
-                    &format!("recall sinex:window/{from}/{to}"),
-                    Page::default(),
-                )
-                .await;
+        let reference = query::parse_reference(&text).map_err(|error| error.failure(&text))?;
+        // A window names a question; the rows operation reads it as a selection.
+        if let query::Reference::Window { .. } = &reference {
+            return Err(Error::bad_request(format!(
+                "{text} is a window, not an event; read it as a selection: sinexctl '{text}'"
+            )));
         }
         let mut conn = self.acquire(caller).await?;
         Ok(data(

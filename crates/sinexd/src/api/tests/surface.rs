@@ -18,7 +18,11 @@ pub(super) fn lifecycle_receipt(answer: &Value) -> &Value {
     &outcome["reply"]["reply"]
 }
 
-async fn status_call(w: &World, token: Option<&str>, arguments: Value) -> (StatusCode, Value) {
+pub(super) async fn status_call(
+    w: &World,
+    token: Option<&str>,
+    arguments: Value,
+) -> (StatusCode, Value) {
     let mut request = HttpRequest::post("/v1/status").header("content-type", "application/json");
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
@@ -312,14 +316,9 @@ async fn save_keeps_parameterized_future_question_without_executing_it(
     let (_, answer) = rows_as(&w, OPERATOR, request).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     assert!(answer["value"]["population"].is_null());
-    let (_, query) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:future(source=absent)"}),
-    )
-    .await;
-    assert_eq!(query["outcome"], "ok", "{query}");
-    assert_eq!(query["result"]["rows"], json!([]));
+    let (_, read) = query(&w, OPERATOR, "query:future(source=absent)", None, None).await;
+    assert_eq!(read["outcome"], "empty", "{read}");
+    assert_eq!(read["value"]["population"]["rows"], json!([]));
 }
 
 #[devkit::test]

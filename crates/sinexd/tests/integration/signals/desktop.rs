@@ -234,7 +234,7 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
     let original = moment_note(&socket, "synthetic watched input");
-    let matched = ok(&socket, json!({"method":"query","query":watched["query"]}));
+    let matched = daemon::rows(&socket, TOKEN, watched["query"].as_str().unwrap(), 50);
     assert_eq!(
         matched["total"], 1,
         "the watched payload creates one group: {matched}"

@@ -36,12 +36,7 @@ fn tool_examples_follow_the_table() {
     assert_eq!(stage.input_schema["properties"]["path"]["type"], "array");
     assert_eq!(stage.input_schema["properties"]["parser"]["type"], "array");
     assert!(names.contains(&"sinex_act"));
-    for name in [
-        "sinex_context",
-        "sinex_timeline",
-        "sinex_query-list",
-        "sinex_query-complete",
-    ] {
+    for name in ["sinex_context", "sinex_query-list", "sinex_query-complete"] {
         assert!(names.contains(&name), "{name}");
     }
 

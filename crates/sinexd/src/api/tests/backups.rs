@@ -235,9 +235,9 @@ async fn backup_holds_require_operator_access_and_page_without_expiry(
         first["result"]["holds"][0]["id"],
         second["result"]["holds"][0]["id"]
     );
-    let (_, status) = call_unbounded(&w, Some(READ), json!({"method":"status"})).await;
-    assert_eq!(status["result"]["backup_holds"]["open"], 2);
-    assert!(status["result"]["backup_holds"]["oldest"].is_string());
+    let (_, status) = surface::status_call(&w, Some(READ), json!({})).await;
+    assert_eq!(status["value"]["backup_holds"]["open"], 2);
+    assert!(status["value"]["backup_holds"]["oldest"].is_string());
     for hold in [&one, &two] {
         let (_, released) = call_unbounded(
             &w,

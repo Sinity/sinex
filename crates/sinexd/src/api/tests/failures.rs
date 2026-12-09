@@ -1,15 +1,15 @@
-//! Each kind of failure the daemon reports reaches `/v1` with its kind and
+//! Each kind of failure the daemon reports reaches HTTP with its kind and
 //! the shared table's HTTP status; the exit code a CLI takes from the same
 //! table is checked against the codes `command-surface` declares.
 use super::*;
 use command_surface::FailureKind;
 
-/// The failure `/v1` answered, after checking its status follows the table.
+/// The failure HTTP answered, after checking its status follows the table.
 fn failure_of(status: StatusCode, body: &Value, kind: FailureKind, exit: u8) -> Value {
     assert_eq!(body["kind"], kind.name(), "{body}");
     // A kind with no HTTP status (a part the daemon needs is not running)
-    // answers 503.
-    let expected = kind.http_status().unwrap_or(503);
+    // answers 500 from the shared typed transport.
+    let expected = kind.http_status().unwrap_or(500);
     assert_eq!(status.as_u16(), expected, "{body}");
     assert_eq!(kind.exit_code(), exit, "{kind:?}");
     body.clone()
@@ -19,23 +19,13 @@ fn failure_of(status: StatusCode, body: &Value, kind: FailureKind, exit: u8) -> 
 async fn each_failure_kind_reaches_http_with_its_status(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
 
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events where ("}),
-    )
-    .await;
-    assert_eq!(body["outcome"], "failed", "{body}");
-    let bad = failure_of(status, &body["failure"], FailureKind::InvalidQuery, 2);
+    let (status, body) = query(&w, READ, "events where (", None, None).await;
+    assert_eq!(body["outcome"], "error", "{body}");
+    let bad = failure_of(status, &body["error"], FailureKind::InvalidQuery, 2);
     assert!(bad["caret"].as_str().unwrap().contains('^'), "{bad}");
 
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events where exit_cod = 1"}),
-    )
-    .await;
-    let unknown = failure_of(status, &body["failure"], FailureKind::UnknownField, 2);
+    let (status, body) = query(&w, READ, "events where exit_cod = 1", None, None).await;
+    let unknown = failure_of(status, &body["error"], FailureKind::UnknownField, 2);
     assert_eq!(unknown["position"]["offset"], 13, "{unknown}");
 
     let missing = uuid::Uuid::now_v7();
@@ -66,13 +56,8 @@ async fn each_failure_kind_reaches_http_with_its_status(db: devkit::pg::TestData
     )
     .await;
     let held = busy.reads.acquire().await.unwrap();
-    let (status, body) = call_unbounded(
-        &busy,
-        Some(READ),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
-    let timeout = failure_of(status, &body["failure"], FailureKind::Timeout, 7);
+    let (status, body) = query(&busy, READ, "events", None, None).await;
+    let timeout = failure_of(status, &body["error"], FailureKind::Timeout, 7);
     assert_eq!(timeout["code"], "read_pool_busy", "{timeout}");
     assert_eq!(timeout["retryable"], true, "{timeout}");
     drop(held);
@@ -117,13 +102,8 @@ async fn each_failure_kind_reaches_http_with_its_status(db: devkit::pg::TestData
 
     // Last: with the read pool closed the database is unavailable.
     w.reads.close().await;
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
-    let unavailable = failure_of(status, &body["failure"], FailureKind::NotRunning, 6);
+    let (status, body) = query(&w, READ, "events", None, None).await;
+    let unavailable = failure_of(status, &body["error"], FailureKind::NotRunning, 6);
     assert_eq!(unavailable["code"], "database_unavailable", "{unavailable}");
     assert_eq!(unavailable["retryable"], true, "{unavailable}");
 }

@@ -37,7 +37,16 @@ impl SelectionRules for Rules {
         sinex_protocol::command(word).is_some()
             || matches!(
                 word,
-                "mcp" | "doctor" | "store" | "dev" | "help" | "--help" | "-h" | "--version" | "-V"
+                "status"
+                    | "mcp"
+                    | "doctor"
+                    | "store"
+                    | "dev"
+                    | "help"
+                    | "--help"
+                    | "-h"
+                    | "--version"
+                    | "-V"
             )
     }
     // These distinctions do not change a rows request. The daemon owns its

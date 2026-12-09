@@ -1,15 +1,14 @@
 use super::*;
 
-async fn first(w: &World, token: &str, query: &str) -> Value {
-    let (_, page) = call_unbounded(
-        w,
-        Some(token),
-        json!({"method":"query", "query":query, "page-size":1}),
-    )
-    .await;
+async fn first(w: &World, token: &str, selection: &str) -> Value {
+    let (_, page) = query(w, token, selection, Some(1), None).await;
     assert_eq!(page["outcome"], "ok", "{page}");
-    assert!(page["result"]["page"]["cursor"].is_string(), "{page}");
+    assert!(cursor(&page).is_some(), "{page}");
     page
+}
+
+fn cursor(page: &Value) -> Option<&str> {
+    page["value"]["population"]["page"]["cursor"].as_str()
 }
 
 #[devkit::test]
@@ -17,13 +16,13 @@ async fn a_public_cursor_cannot_skip_rows_in_a_different_question(db: devkit::pg
     let w = world(db).await;
     admit(&w, &["alpha", "beta", "gamma"], 0).await;
     let page = first(&w, READ, "events | sort by when").await;
-    let (_, next) = call_unbounded(&w, Some(READ), json!({"method":"query", "query":"events where beta", "page-size":1, "cursor":page["result"]["page"]["cursor"]})).await;
+    let (_, next) = query(&w, READ, "events where beta", Some(1), cursor(&page)).await;
     assert_eq!(
-        next["outcome"], "failed",
+        next["outcome"], "error",
         "a different one-row answer was silently skipped: {next}"
     );
     assert!(
-        next["failure"]["message"]
+        next["error"]["message"]
             .as_str()
             .unwrap()
             .contains("cursor")
@@ -44,17 +43,16 @@ async fn a_public_cursor_does_not_transfer_the_operators_guarded_visibility(
     assert_eq!(set["outcome"], "ok");
     admit(&w, &["guarded alpha", "guarded beta"], 0).await;
     let page = first(&w, OPERATOR, "events | sort by when").await;
-    let (_, next) = call_unbounded(&w, Some(READ), json!({"method":"query", "query":"events | sort by when", "page-size":1, "cursor":page["result"]["page"]["cursor"]})).await;
-    assert_eq!(next["outcome"], "failed", "{next}");
+    let (_, next) = query(&w, READ, "events | sort by when", Some(1), cursor(&page)).await;
+    assert_eq!(next["outcome"], "error", "{next}");
     assert!(!next.to_string().contains("guarded beta"));
-    let (_, fresh) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query", "query":"events | sort by when"}),
-    )
-    .await;
+    let (_, fresh) = query(&w, READ, "events | sort by when", None, None).await;
     assert_eq!(fresh["outcome"], "ok");
-    assert!(!fresh["result"]["rows"].to_string().contains("guarded beta"));
+    assert!(
+        !fresh["value"]["population"]["rows"]
+            .to_string()
+            .contains("guarded beta")
+    );
 }
 
 #[devkit::test]
@@ -126,13 +124,13 @@ async fn public_continuation_refuses_permanent_removal_instead_of_skipping_the_n
         };
         assert_eq!(removed["outcome"], "ok", "{removed}");
     }
-    let (_, next) = call_unbounded(&w, Some(READ), json!({"method":"query", "query":"commands | sort by when", "page-size":1, "cursor":page["result"]["page"]["cursor"]})).await;
+    let (_, next) = query(&w, READ, "commands | sort by when", Some(1), cursor(&page)).await;
     assert_eq!(
-        next["outcome"], "failed",
+        next["outcome"], "error",
         "a permanent removal silently changed page positions: {next}"
     );
     assert!(
-        next["failure"]["message"]
+        next["error"]["message"]
             .as_str()
             .unwrap()
             .contains("result changed")
@@ -159,16 +157,21 @@ async fn public_run_metadata_changes_invalidate_a_question_without_new_event_com
         .await
         .unwrap();
     }
-    let query = "runs | sort by started | fields id,ended";
-    let page = first(&w, READ, query).await;
-    let id = uuid::Uuid::parse_str(page["result"]["rows"][0]["id"].as_str().unwrap()).unwrap();
+    let selection = "runs | sort by started | fields id,ended";
+    let page = first(&w, READ, selection).await;
+    let id = uuid::Uuid::parse_str(
+        page["value"]["population"]["rows"][0]["id"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
     sinex_store::runs::end(&mut w.reads.acquire().await.unwrap(), RunId(id))
         .await
         .unwrap();
-    let (_, next) = call_unbounded(&w, Some(READ), json!({"method":"query", "query":query, "page-size":1, "cursor":page["result"]["page"]["cursor"]})).await;
-    assert_eq!(next["outcome"], "failed", "{next}");
+    let (_, next) = query(&w, READ, selection, Some(1), cursor(&page)).await;
+    assert_eq!(next["outcome"], "error", "{next}");
     assert!(
-        next["failure"]["message"]
+        next["error"]["message"]
             .as_str()
             .unwrap()
             .contains("result changed")
@@ -180,7 +183,7 @@ async fn public_cursor_refuses_obsolete_and_overflow_values(db: devkit::pg::Test
     let w = world(db).await;
     admit(&w, &["one", "two"], 0).await;
     let page = first(&w, READ, "events | sort by when").await;
-    let raw = page["result"]["page"]["cursor"].as_str().unwrap();
+    let raw = cursor(&page).unwrap();
     let mut tokens = vec!["1.1".to_owned(), "broken".to_owned()];
     for index in [0, raw.len() / 2, raw.len() - 1] {
         let mut bytes = raw.as_bytes().to_vec();
@@ -188,19 +191,9 @@ async fn public_cursor_refuses_obsolete_and_overflow_values(db: devkit::pg::Test
         tokens.push(String::from_utf8(bytes).unwrap());
     }
     for token in tokens {
-        let (_, answer) = call_unbounded(
-            &w,
-            Some(READ),
-            json!({"method":"query", "query":"events | sort by when", "cursor":token}),
-        )
-        .await;
-        assert_eq!(answer["outcome"], "failed", "{answer}");
+        let (_, answer) = query(&w, READ, "events | sort by when", None, Some(&token)).await;
+        assert_eq!(answer["outcome"], "error", "{answer}");
     }
-    let (_, oversized) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query", "query":"events", "page-size":u64::MAX}),
-    )
-    .await;
-    assert_eq!(oversized["outcome"], "failed");
+    let (_, oversized) = query(&w, READ, "events", Some(u64::MAX), None).await;
+    assert_eq!(oversized["outcome"], "error");
 }

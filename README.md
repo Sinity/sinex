@@ -40,17 +40,17 @@ NixOS, the flake's module sets all of this up
 ## First questions
 
 ```sh
-sinexctl query 'shell-sessions where cwds ^ /home/me/src/tide | sort by start desc'
+sinexctl 'shell-sessions where cwds ^ /home/me/src/tide | sort by start desc'
 sinexctl recall last --cwd ~/src/tide
 sinexctl brief
 sinexctl show sinex:ev/EVENT_ID
-sinexctl trace sinex:ev/EVENT_ID
+sinexctl sinex:ev/EVENT_ID read --view trace
 ```
 
-`query` runs the query language over events, materials, sources, runs and
-failures; `recall` reads around a time, a day or the latest shell session;
-`brief` is the daily summary; `show` and `trace` read one event and follow it
-down to its bytes. `sinexctl --help` and the MCP tool list describe current
+A quoted query runs the query language over events, materials, sources, runs
+and failures; `recall` reads around a time, a day or the latest shell session;
+`brief` is the daily summary; `show` reads one event and `read --view trace`
+follows it down to its bytes. `sinexctl --help` and the MCP tool list describe current
 operations.
 
 ## Decided command surface

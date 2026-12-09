@@ -33,16 +33,17 @@ async fn no_rules_preserve_credential_shaped_payloads_for_equal_grant_callers(
     let expected: Vec<_> = events.iter().map(|event| event.payload.clone()).collect();
     admit_events(&w, events).await;
     for token in [READ, AGENT, OPERATOR] {
-        let (status, reply) = call_unbounded(
-            &w,
-            Some(token),
-            json!({"method":"query","query":"events | sort by when"}),
-        )
-        .await;
+        let (status, reply) = query(&w, token, "events | sort by when", None, None).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(reply["outcome"], "ok", "{reply}");
-        assert_eq!(reply["result"]["notice"], DATA_NOTICE);
-        let rows = reply["result"]["rows"].as_array().unwrap();
+        assert!(
+            reply["notes"]
+                .as_array()
+                .unwrap()
+                .contains(&json!(DATA_NOTICE)),
+            "{reply}"
+        );
+        let rows = reply["value"]["population"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), expected.len());
         for (row, payload) in rows.iter().zip(&expected) {
             assert_eq!(&row["payload"], payload);
@@ -84,22 +85,23 @@ async fn no_rules_preserve_nested_keys_in_follow_and_cursor_pages(db: devkit::pg
     for (row, payload) in rows.iter().zip(&expected) {
         assert_eq!(&row["payload"], payload);
     }
-    let (_, first) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"events | sort by when","page-size":1}),
-    )
-    .await;
+    let (_, first) = query(&w, READ, "events | sort by when", Some(1), None).await;
     assert_eq!(first["outcome"], "ok", "{first}");
-    assert_eq!(first["result"]["rows"][0]["payload"], expected[0]);
-    let cursor = first["result"]["page"]["cursor"].as_str().unwrap();
-    let next =
-        json!({"method":"query","query":"events | sort by when","page-size":1,"cursor":cursor});
+    assert_eq!(
+        first["value"]["population"]["rows"][0]["payload"],
+        expected[0]
+    );
+    let cursor = first["value"]["population"]["page"]["cursor"]
+        .as_str()
+        .unwrap();
     for _ in 0..2 {
-        let (_, reply) = call_unbounded(&w, Some(READ), next.clone()).await;
+        let (_, reply) = query(&w, READ, "events | sort by when", Some(1), Some(cursor)).await;
         assert_eq!(reply["outcome"], "ok", "{reply}");
-        assert_eq!(reply["result"]["rows"][0]["payload"], expected[1]);
-        assert!(reply["result"]["page"]["cursor"].is_null());
+        assert_eq!(
+            reply["value"]["population"]["rows"][0]["payload"],
+            expected[1]
+        );
+        assert!(reply["value"]["population"]["page"]["cursor"].is_null());
     }
 }
 

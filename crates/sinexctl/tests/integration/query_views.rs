@@ -46,14 +46,10 @@ pub(super) fn request(stream: &mut TcpStream) -> (String, Value) {
 }
 
 #[devkit::test]
-fn context_timeline_and_window_citations_page_through_the_same_query_protocol() {
-    for args in [
-        vec!["context", "--since", "2h"],
-        vec!["timeline", "where source = synthetic"],
-        vec![
-            "show",
-            "sinex:window/2026-09-14T08:00:00Z/2026-09-14T09:00:00Z",
-        ],
+fn query_views_continue_their_own_command() {
+    for (args, argument, value) in [
+        (vec!["context", "--since", "2h"], "since", "2h"),
+        (vec!["recall", "yesterday"], "around", "yesterday"),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}", listener.local_addr().unwrap());
@@ -94,8 +90,10 @@ fn context_timeline_and_window_citations_page_through_the_same_query_protocol() 
         assert_eq!(answer["rows"], json!([{"id":1},{"id":2}]));
         let requests = server.join().unwrap();
         assert_eq!(requests[0]["method"], args[0]);
-        assert_eq!(requests[1]["method"], "query");
-        assert_eq!(requests[1]["query"], "events");
+        assert_eq!(requests[1]["method"], args[0]);
+        for request in &requests {
+            assert_eq!(request[argument], value);
+        }
         assert_eq!(requests[1]["cursor"], "next");
     }
 }
@@ -153,7 +151,7 @@ fn answer_times_share_one_labelled_zone() {
         "columns":["when"], "rows":[{"when":"2026-09-14T08:00:00Z"}], "total":1,
         "resolved":{"zone":"Europe/Warsaw"}, "page":{"size":50,"cursor":null}
     });
-    let text = answered(&["query", "events"], result.clone());
+    let text = answered(&["context"], result.clone());
     assert!(
         text.starts_with("# events since 2026-09-14 10:00:00+02:00\n"),
         "{text}"
@@ -168,7 +166,7 @@ fn answer_times_share_one_labelled_zone() {
         "{text}"
     );
     let printed: Value =
-        serde_json::from_str(&answered(&["--json", "query", "events"], result.clone())).unwrap();
+        serde_json::from_str(&answered(&["--json", "context"], result.clone())).unwrap();
     assert_eq!(printed, result);
 }
 

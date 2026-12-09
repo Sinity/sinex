@@ -63,13 +63,9 @@ fn cli() -> Command {
     let mut app =
         Command::new("sinexctl")
             .about("Query and operate Sinex")
-            .after_help(
-                "For command forms, options go before a query or words: everything after the text starts is text, \
-                 so `sinexctl search ls -la` searches for `ls -la`.",
-            )
             .version(env!("CARGO_PKG_VERSION"))
             .after_help(format!(
-                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nCurrent selection verbs: {}.\nUse --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
+                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; docs/query.md describes the query language.\nCurrent selection verbs: {}.\nUse --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
                 sinex_commands::steps().verbs().iter().map(|step|step.verb()).collect::<Vec<_>>().join(", "),
             ))
             .arg(Arg::new("deadline").long("deadline").global(true)
@@ -95,26 +91,9 @@ fn cli() -> Command {
                     .action(ArgAction::SetTrue)
                     .help("page through the whole answer"),
             );
+    app = app.subcommand(status_command());
     for c in COMMANDS {
-        let mut sub = sinex_protocol::cli::subcommand(c);
-        if c.name == "status" {
-            sub =
-                sub.arg(Arg::new("capture-state").long("capture-state").value_parser(clap::value_parser!(PathBuf)).help(
-                    "local capture state directory (default: $SINEX_CAPTURE_STATE or $XDG_STATE_HOME/sinex-session)",
-                ))
-                .arg(
-                    Arg::new("offline")
-                        .long("offline")
-                        .action(ArgAction::SetTrue)
-                        .help("read the database directly; works while the daemon is down"),
-                )
-                .arg(
-                    Arg::new("database")
-                        .long("database")
-                        .help("database URL, for --offline"),
-                );
-        }
-        app = app.subcommand(sub);
+        app = app.subcommand(sinex_protocol::cli::subcommand(c));
     }
     app.subcommand(
         Command::new("dev")
@@ -148,6 +127,32 @@ fn cli() -> Command {
                 ),
         ),
     )
+}
+
+/// `status` runs the typed status operation; its options choose where the
+/// report comes from and add the local capture report beside it.
+fn status_command() -> Command {
+    let spec = sinex_commands::declarations()
+        .spec_named("status")
+        .expect("status is declared");
+    Command::new("status")
+        .display_order(0)
+        .about(spec.summary.clone())
+        .after_help("Examples:\n  sinexctl status\n  sinexctl status --offline --database postgresql:///sinex")
+        .arg(Arg::new("capture-state").long("capture-state").value_parser(clap::value_parser!(PathBuf)).help(
+            "local capture state directory (default: $SINEX_CAPTURE_STATE or $XDG_STATE_HOME/sinex-session)",
+        ))
+        .arg(
+            Arg::new("offline")
+                .long("offline")
+                .action(ArgAction::SetTrue)
+                .help("read the database directly; works while the daemon is down"),
+        )
+        .arg(
+            Arg::new("database")
+                .long("database")
+                .help("database URL, for --offline"),
+        )
 }
 
 /// A command's arguments as the JSON object its request is built from.
@@ -357,6 +362,69 @@ fn next_page_command(spec: &sinex_protocol::Command, request: &Request) -> Strin
     words.join(" ")
 }
 
+/// `sinexctl status` and bare `sinexctl`: the status value of the typed
+/// `status` operation (or, `--offline`, of the database read directly) with
+/// the local capture report attached.
+async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
+    let capture_state = sub
+        .try_get_one::<PathBuf>("capture-state")
+        .ok()
+        .flatten()
+        .cloned()
+        .or_else(default_capture_state);
+    let capture_state = capture_state.as_deref();
+    let offline = sub
+        .try_get_one::<bool>("offline")
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or(false);
+    let read = if offline {
+        match sub.try_get_one::<String>("database").ok().flatten() {
+            Some(database) => diagnostics::run("status", database, None).await,
+            None => {
+                return fail(
+                    &local(FailureKind::BadRequest, "status --offline needs --database"),
+                    matches.get_flag("json"),
+                );
+            }
+        }
+    } else {
+        match client(matches) {
+            Ok(client) => typed_status(&client).await,
+            Err(failure) => Err(failure),
+        }
+    };
+    match read {
+        Ok(mut status) => {
+            capture_health::attach(&mut status, capture_state);
+            print_json(&status);
+            ExitCode::SUCCESS
+        }
+        Err(failure) => status_error(&failure, capture_state),
+    }
+}
+
+async fn typed_status(client: &Client) -> Result<Value, Failure> {
+    let mut request = command_surface::RunnableRequest::new(
+        "status",
+        json!({}),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.deadline = client.deadline;
+    let answer = client
+        .surface::<Value>(&request)
+        .await
+        .map_err(|error| error.failure("status"))?;
+    match answer.outcome {
+        command_surface::Outcome::Ok(status)
+        | command_surface::Outcome::Empty(status)
+        | command_surface::Outcome::Degraded { value: status, .. } => Ok(status),
+        command_surface::Outcome::Error(failure)
+        | command_surface::Outcome::ErrorAfter { error: failure, .. } => Err(failure),
+    }
+}
+
 /// Status when the daemon cannot answer it: why, with the local capture
 /// report, which stays readable without the daemon.
 fn status_error(failure: &Failure, state: Option<&std::path::Path>) -> ExitCode {
@@ -398,22 +466,10 @@ async fn main() -> ExitCode {
     let (name, sub) = match matches.subcommand() {
         Some((name, sub)) => (name.to_string(), sub.clone()),
         // Bare `sinexctl`: the status view until the Today view is built.
-        None => ("status".to_string(), matches.clone()),
+        None => return status(&matches, &matches).await,
     };
-    let capture_state = sub
-        .try_get_one::<PathBuf>("capture-state")
-        .ok()
-        .flatten()
-        .cloned()
-        .or_else(default_capture_state);
-    let capture_state = capture_state.as_deref();
-    let offline = sub
-        .try_get_one::<bool>("offline")
-        .ok()
-        .flatten()
-        .copied()
-        .unwrap_or(false);
     match name.as_str() {
+        "status" => return status(&matches, &sub).await,
         "doctor" => {
             let database = sub.get_one::<String>("database").expect("required");
             let store = sub.get_one::<PathBuf>("store").expect("required");
@@ -456,27 +512,10 @@ async fn main() -> ExitCode {
                 Err(failure) => fail(&failure, json),
             };
         }
-        "status" if offline => {
-            let Some(database) = sub.get_one::<String>("database") else {
-                return fail(
-                    &local(FailureKind::BadRequest, "status --offline needs --database"),
-                    json,
-                );
-            };
-            return match diagnostics::run("status", database, None).await {
-                Ok(mut v) => {
-                    capture_health::attach(&mut v, capture_state);
-                    print_json(&v);
-                    ExitCode::SUCCESS
-                }
-                Err(failure) => status_error(&failure, capture_state),
-            };
-        }
         _ => {}
     }
     let client = match client(&matches) {
         Ok(c) => c,
-        Err(failure) if name == "status" => return status_error(&failure, capture_state),
         Err(failure) => return fail(&failure, json),
     };
     if name == "mcp" {
@@ -579,14 +618,10 @@ async fn main() -> ExitCode {
     loop {
         let reply = match client.call(&request).await {
             Ok((_, reply)) => reply,
-            Err(e) if name == "status" => return status_error(&e.failure(&name), capture_state),
             Err(e) => return fail(&e.failure(&name), json),
         };
-        let mut result = match reply {
+        let result = match reply {
             Reply::Ok { result } => result,
-            Reply::Failed { failure } if name == "status" => {
-                return status_error(&failure, capture_state);
-            }
             Reply::Failed { failure } => return fail(&failure, json),
             Reply::StoppedEarly { failure, result } => {
                 if json {
@@ -605,9 +640,6 @@ async fn main() -> ExitCode {
                 return fail(&failure, json);
             }
         };
-        if name == "status" {
-            capture_health::attach(&mut result, capture_state);
-        }
         let paged = result["page"].is_object() && result["rows"].is_array();
         if !paged {
             if json {
@@ -641,24 +673,16 @@ async fn main() -> ExitCode {
         if all {
             collected.extend(result["rows"].as_array().cloned().unwrap_or_default());
             if let Some(c) = cursor {
-                request = if let Some(query) = result["query"].as_str() {
-                    Request::Query {
-                        query: query.into(),
-                        page_size: result["page"]["size"].as_u64(),
-                        cursor: Some(c),
-                    }
-                } else {
-                    let mut arguments = serde_json::to_value(&request)
-                        .expect("requests serialize")
-                        .as_object()
-                        .expect("request is an object")
-                        .clone();
-                    arguments.remove("method");
-                    arguments.insert("cursor".into(), Value::String(c));
-                    match Request::from_args(&name, arguments) {
-                        Ok(request) => request,
-                        Err(error) => return fail(&error, json),
-                    }
+                let mut arguments = serde_json::to_value(&request)
+                    .expect("requests serialize")
+                    .as_object()
+                    .expect("request is an object")
+                    .clone();
+                arguments.remove("method");
+                arguments.insert("cursor".into(), Value::String(c));
+                request = match Request::from_args(&name, arguments) {
+                    Ok(request) => request,
+                    Err(error) => return fail(&error, json),
                 };
                 continue;
             }
@@ -677,10 +701,7 @@ async fn main() -> ExitCode {
             print_json(&result);
         } else {
             let local = output::Local::new(result["resolved"]["zone"].as_str());
-            let hint = match result["query"].as_str() {
-                Some(query) => format!("sinexctl query '{}'", query.replace('\'', "'\\''")),
-                None => next_page_command(spec, &request),
-            };
+            let hint = next_page_command(spec, &request);
             output::emit(&output::answer(&result, &local, Some(&hint)));
         }
         let empty = cursor.is_none() && result["rows"].as_array().is_some_and(Vec::is_empty);
@@ -689,7 +710,7 @@ async fn main() -> ExitCode {
 }
 
 /// A read's exit: 0 when it found rows, 1 when it succeeded and matched
-/// nothing, so `sinexctl query … || handle` branches on an empty answer.
+/// nothing, so `sinexctl recall … || handle` branches on an empty answer.
 fn answered(empty: bool) -> ExitCode {
     if empty {
         ExitCode::from(EMPTY)

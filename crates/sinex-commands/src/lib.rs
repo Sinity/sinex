@@ -36,8 +36,8 @@ pub struct Status {}
 pub fn declarations() -> &'static Arc<OperationDeclarations> {
     static DECLARATIONS: LazyLock<Arc<OperationDeclarations>> = LazyLock::new(|| {
         let mut deadlines = Deadlines::default();
-        for command in sinex_protocol::COMMANDS {
-            deadlines.set(command.latency(), Some(command.default_deadline()));
+        for class in LatencyClass::ALL {
+            deadlines.set(class, Some(sinex_protocol::default_deadline(class)));
         }
         let mut table = OperationDeclarations::builder("sinex", deadlines);
         table
@@ -117,6 +117,7 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             FailureKind::NotFound,
             FailureKind::Refused,
             FailureKind::StoppedEarly,
+            FailureKind::NotBuilt,
             FailureKind::NotConfigured,
             FailureKind::NotRunning,
             FailureKind::Internal,

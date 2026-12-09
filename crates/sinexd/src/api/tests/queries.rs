@@ -95,28 +95,27 @@ async fn saved_queries_bind_parameters_and_replace_definitions_through_admission
     )
     .await
     .unwrap();
-    let (_, answer) = call_unbounded(
+    let (_, answer) = query(
         &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:in-directory(directory=\"/src/tide\")"}),
+        OPERATOR,
+        "query:in-directory(directory=\"/src/tide\")",
+        None,
+        None,
     )
     .await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    assert_eq!(answer["result"]["rows"][0]["count"], 2);
-    let (_, answer) = call_unbounded(
+    assert_eq!(answer["value"]["population"]["rows"][0]["count"], 2);
+    let (_, answer) = query(
         &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:in-directory(directory=\"x or source exists\")"}),
+        OPERATOR,
+        "query:in-directory(directory=\"x or source exists\")",
+        None,
+        None,
     )
     .await;
-    assert_eq!(answer["result"]["rows"][0]["count"], 0);
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"query:in-directory(directory=x)"}),
-    )
-    .await;
-    assert_eq!(answer["outcome"], "failed");
+    assert_eq!(answer["value"]["population"]["rows"][0]["count"], 0);
+    let (_, answer) = query(&w, READ, "query:in-directory(directory=x)", None, None).await;
+    assert_eq!(answer["outcome"], "error");
     save_question(
         &w,
         "in-directory",
@@ -127,17 +126,19 @@ async fn saved_queries_bind_parameters_and_replace_definitions_through_admission
     .unwrap();
     let (_, answer) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
     assert_eq!(answer["result"]["queries"].as_array().unwrap().len(), 1);
-    let (_, answer) = call_unbounded(
+    let (_, answer) = query(
         &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:in-directory(source=terminal.atuin)"}),
+        OPERATOR,
+        "query:in-directory(source=terminal.atuin)",
+        None,
+        None,
     )
     .await;
-    assert_eq!(answer["result"]["rows"][0]["count"], 2);
+    assert_eq!(answer["value"]["population"]["rows"][0]["count"], 2);
 }
 
 #[devkit::test]
-async fn context_windows_count_back_from_the_end_and_timeline_uses_the_same_query_rows(
+async fn context_windows_count_back_from_the_end_and_completion_names_payload_fields(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
@@ -166,10 +167,6 @@ async fn context_windows_count_back_from_the_end_and_timeline_uses_the_same_quer
             "synthetic within"
         );
     }
-    let (_,a) = call_unbounded(&w,Some(READ),json!({"method":"timeline","query":"where source = terminal.atuin AND when >= 2026-09-14T08:01:00Z"})).await;
-    let (_,b) = call_unbounded(&w,Some(READ),json!({"method":"query","query":"events where source = terminal.atuin AND when >= 2026-09-14T08:01:00Z"})).await;
-    assert_eq!(a["result"]["rows"], b["result"]["rows"]);
-    assert_eq!(a["result"]["total"], 2);
     let (_,completion) = call_unbounded(&w,Some(READ),json!({"method":"query-complete","query":"events where event_type = command.executed AND payload.dur"})).await;
     assert_eq!(
         completion["result"]["fields"][0]["name"],
@@ -238,10 +235,20 @@ async fn time_citations_follow_replaced_spans_and_recall_includes_states_already
     .await;
     assert_eq!(shown["outcome"], "ok", "{shown}");
     assert_eq!(shown["result"]["event"]["id"], second_id.to_string());
-    let (_,window) = call_unbounded(&w,Some(READ),json!({"method":"show","reference":"sinex:window/2026-09-14T08:30:00Z/2026-09-14T08:31:00Z"})).await;
+    let (_, window) = query(
+        &w,
+        READ,
+        "sinex:window/2026-09-14T08:30:00Z/2026-09-14T08:31:00Z",
+        None,
+        None,
+    )
+    .await;
     assert_eq!(window["outcome"], "ok", "{window}");
-    assert_eq!(window["result"]["total"], 1);
-    assert_eq!(window["result"]["rows"][0]["id"], second_id.to_string());
+    assert_eq!(window["value"]["population"]["total"], 1);
+    assert_eq!(
+        window["value"]["population"]["rows"][0]["id"],
+        second_id.to_string()
+    );
 }
 
 #[devkit::test]
@@ -263,18 +270,28 @@ async fn replacing_a_saved_definition_invalidates_its_previous_continuation(
     )
     .await
     .unwrap();
-    let (_, page) = call_unbounded(
+    let (_, page) = query(
         &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:paged(directory=\"/src/tide\")","page-size":1}),
+        OPERATOR,
+        "query:paged(directory=\"/src/tide\")",
+        Some(1),
+        None,
     )
     .await;
     assert_eq!(page["outcome"], "ok", "{page}");
-    let cursor = page["result"]["page"]["cursor"].clone();
-    assert!(cursor.is_string());
+    let cursor = page["value"]["population"]["page"]["cursor"]
+        .as_str()
+        .unwrap();
     save_question(&w,"paged","events where event_type = command.executed AND payload.cwd = $directory | sort by when desc | fields id",&["directory:text"]).await.unwrap();
-    let (_,continued) = call_unbounded(&w,Some(OPERATOR),json!({"method":"query","query":"query:paged(directory=\"/src/tide\")","page-size":1,"cursor":cursor})).await;
-    assert_eq!(continued["outcome"], "failed", "{continued}");
+    let (_, continued) = query(
+        &w,
+        OPERATOR,
+        "query:paged(directory=\"/src/tide\")",
+        Some(1),
+        Some(cursor),
+    )
+    .await;
+    assert_eq!(continued["outcome"], "error", "{continued}");
 }
 
 #[devkit::test]
@@ -321,18 +338,16 @@ async fn recall_page_counts_groups_separately_from_source_rows(db: devkit::pg::T
         ],
     )
     .await;
-    let (_, answer) = call_unbounded(
+    let (_, answer) = query(
         &w,
-        Some(READ),
-        json!({
-            "method": "query",
-            "query": "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z | group by source | agg count",
-            "page-size": 1,
-        }),
+        READ,
+        "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z | group by source | agg count",
+        Some(1),
+        None,
     )
     .await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    let result = &answer["result"];
+    let result = &answer["value"]["population"];
     assert_eq!(result["rows"].as_array().unwrap().len(), 1);
     assert_eq!(result["total"], 2);
     let sources = result["recall"]["by_source"].as_array().unwrap();
@@ -362,13 +377,12 @@ async fn recall_digest_obeys_row_filters_and_limits(db: devkit::pg::TestDatabase
         ),
         (" | count", 2, "synthetic last"),
     ] {
-        let query = format!(
+        let text = format!(
             "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z where source = terminal.atuin{suffix}"
         );
-        let (_, answer) =
-            call_unbounded(&w, Some(READ), json!({"method":"query","query":query})).await;
+        let (_, answer) = query(&w, READ, &text, None, None).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        let account = &answer["result"]["recall"];
+        let account = &answer["value"]["population"]["recall"];
         assert_eq!(account["by_source"].as_array().unwrap().len(), 1);
         assert_eq!(account["by_source"][0]["source"], "terminal.atuin");
         assert_eq!(account["by_source"][0]["events"], count);
@@ -389,17 +403,16 @@ async fn recall_digest_breaks_timestamp_ties_by_event_id(db: devkit::pg::TestDat
     second.payload["started_at"] = first.payload["started_at"].clone();
     let latest = first.id.0.max(second.id.0);
     admit_events(&w, vec![second, first]).await;
-    let (_, answer) = call_unbounded(
+    let (_, answer) = query(
         &w,
-        Some(READ),
-        json!({
-            "method": "query",
-            "query": "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z"
-        }),
+        READ,
+        "recall sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z",
+        None,
+        None,
     )
     .await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    let account = &answer["result"]["recall"];
+    let account = &answer["value"]["population"]["recall"];
     assert_eq!(account["by_source"][0]["events"], 2);
     assert_eq!(account["latest_by_source"][0]["id"], json!(latest));
 }
@@ -456,7 +469,7 @@ async fn ambiguous_saved_names_do_not_block_other_saved_questions(db: devkit::pg
     ] {
         save_question(&w, name, query, &parameters).await.unwrap();
     }
-    for query in [
+    for text in [
         "events where event_type = command.executed | count",
         "query:usable",
         " QUERY : usable ",
@@ -464,35 +477,23 @@ async fn ambiguous_saved_names_do_not_block_other_saved_questions(db: devkit::pg
         "query :usable",
         "query:indirect(source=terminal.atuin)",
     ] {
-        let (_, answer) =
-            call_unbounded(&w, Some(OPERATOR), json!({"method":"query","query":query})).await;
+        let (_, answer) = query(&w, OPERATOR, text, None, None).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        assert_eq!(answer["result"]["rows"][0]["count"], 2);
+        assert_eq!(answer["value"]["population"]["rows"][0]["count"], 2);
     }
-    for query in [
+    for text in [
         "query:clash@operator",
         "query:\"clash@synthetic other author\"",
     ] {
-        let (_, answer) =
-            call_unbounded(&w, Some(OPERATOR), json!({"method":"query", "query":query})).await;
+        let (_, answer) = query(&w, OPERATOR, text, None, None).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
     }
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query", "query":"query:clash@missing"}),
-    )
-    .await;
-    assert_eq!(answer["outcome"], "failed", "{answer}");
+    let (_, answer) = query(&w, OPERATOR, "query:clash@missing", None, None).await;
+    assert_eq!(answer["outcome"], "error", "{answer}");
     save_question(&w, "qualified", "query:clash@operator", &[])
         .await
         .unwrap();
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query", "query":"query:qualified"}),
-    )
-    .await;
+    let (_, answer) = query(&w, OPERATOR, "query:qualified", None, None).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     let (_, listed) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
     assert_eq!(listed["outcome"], "ok", "{listed}");
@@ -504,15 +505,10 @@ async fn ambiguous_saved_names_do_not_block_other_saved_questions(db: devkit::pg
         .collect();
     assert_eq!(clashes.len(), 2);
     assert_ne!(clashes[0]["by"], clashes[1]["by"]);
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:clash"}),
-    )
-    .await;
-    assert_eq!(answer["outcome"], "failed");
+    let (_, answer) = query(&w, OPERATOR, "query:clash", None, None).await;
+    assert_eq!(answer["outcome"], "error");
     assert!(
-        answer["failure"]["message"]
+        answer["error"]["message"]
             .as_str()
             .unwrap()
             .contains("several authors")
@@ -597,16 +593,14 @@ async fn indexed_word_candidates_obey_each_api_callers_grants(db: devkit::pg::Te
     )
     .await;
     for (token, expected) in [(READ, 1), (AGENT, 1), (OPERATOR, 2)] {
-        let (_, answer) = call_unbounded(
-            &w,
-            Some(token),
-            json!({"method":"query","query":"apiwordneedle"}),
-        )
-        .await;
+        let (_, answer) = query(&w, token, "apiwordneedle", None, None).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        assert_eq!(answer["result"]["total"], expected, "{answer}");
+        assert_eq!(answer["value"]["population"]["total"], expected, "{answer}");
         assert_eq!(
-            answer["result"]["rows"].as_array().unwrap().len(),
+            answer["value"]["population"]["rows"]
+                .as_array()
+                .unwrap()
+                .len(),
             expected as usize
         );
     }

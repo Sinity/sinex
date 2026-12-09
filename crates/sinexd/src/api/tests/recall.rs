@@ -101,18 +101,14 @@ async fn recall_last_selects_recorded_groups_and_includes_the_observed_upper_poi
     let mut all = first;
     all.extend(facts("box", &[(20, "/src/tidepool", None)], Class::Open));
     admit_events(&w, all).await;
-    let (_, listed) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"query","query":"shell-sessions | sort by start"}),
-    )
-    .await;
+    let (_, listed) = query(&w, READ, "shell-sessions | sort by start", None, None).await;
     assert_eq!(listed["outcome"], "ok", "{listed}");
-    assert_eq!(listed["result"]["total"], 2);
-    assert!(listed["result"]["rows"][0]["end"].is_null());
-    assert!(listed["result"]["rows"][0]["open"].is_null());
+    let sessions = &listed["value"]["population"];
+    assert_eq!(sessions["total"], 2);
+    assert!(sessions["rows"][0]["end"].is_null());
+    assert!(sessions["rows"][0]["open"].is_null());
     assert_eq!(
-        listed["result"]["rows"][0]["cwds"],
+        sessions["rows"][0]["cwds"],
         json!(["/src/tide", "/src/other", "/src/tide/tools"])
     );
     let (_, latest) =
@@ -144,22 +140,34 @@ async fn recall_last_selects_recorded_groups_and_includes_the_observed_upper_poi
             .sum::<u64>(),
         expected.len() as u64
     );
-    let (_, query) = call_unbounded(
+    let (_, written) = call_unbounded(
         &w,
         Some(READ),
-        json!({"method":"query","query":"recall last where cwds ^ /src/tide"}),
+        json!({"method":"recall","around":"last where cwds ^ /src/tide"}),
     )
     .await;
-    assert_eq!(ids(&query), ids(&scoped));
-    let (_, during) = call_unbounded(
+    assert_eq!(ids(&written), ids(&scoped));
+    let (_, during) = query(
         &w,
-        Some(READ),
-        json!({"method":"query","query":"commands where during (shell-sessions where cwds ^ /src/tide) at match.when"}),
+        READ,
+        "commands where during (shell-sessions where cwds ^ /src/tide) at match.when",
+        None,
+        None,
     )
     .await;
-    assert_eq!(during["result"]["total"], 3, "{during}");
-    let (_, containing) = call_unbounded(&w,Some(READ),json!({"method":"query","query":"shell-sessions where containing (commands where cwd = /src/tide/tools) at match.when"})).await;
-    assert_eq!(containing["result"]["total"], 1, "{containing}");
+    assert_eq!(during["value"]["population"]["total"], 3, "{during}");
+    let (_, containing) = query(
+        &w,
+        READ,
+        "shell-sessions where containing (commands where cwd = /src/tide/tools) at match.when",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(
+        containing["value"]["population"]["total"], 1,
+        "{containing}"
+    );
 }
 
 #[devkit::test]
@@ -312,7 +320,7 @@ async fn recall_last_never_spans_untimed_or_withheld_readings(db: devkit::pg::Te
     let (_, counted) = call_unbounded(
         &w,
         Some(READ),
-        json!({"method":"query","query":"recall last | count"}),
+        json!({"method":"recall","around":"last | count"}),
     )
     .await;
     assert_eq!(counted["result"]["total"], 1, "{counted}");
@@ -321,14 +329,16 @@ async fn recall_last_never_spans_untimed_or_withheld_readings(db: devkit::pg::Te
         counted["result"]["recall"]["status"],
         "no_known_timed_shell_session"
     );
-    let (_, observations) = call_unbounded(
+    let (_, observations) = query(
         &w,
-        Some(READ),
-        json!({"method":"query","query":"events where event_type = command.imported"}),
+        READ,
+        "events where event_type = command.imported",
+        None,
+        None,
     )
     .await;
-    assert_eq!(observations["result"]["total"], 1);
-    assert!(observations["result"]["rows"][0]["when"].is_null());
+    assert_eq!(observations["value"]["population"]["total"], 1);
+    assert!(observations["value"]["population"]["rows"][0]["when"].is_null());
     admit_events(
         &w,
         facts("public", &[(0, "/src/public", None)], Class::Open),
@@ -391,7 +401,7 @@ async fn recall_does_not_write(db: devkit::pg::TestDatabase) {
     for request in [
         json!({"method":"recall","around":"last","cwd":"/src/tide","page-size":1}),
         json!({"method":"recall"}),
-        json!({"method":"query","query":"recall 2026-09-14T08:00:00Z"}),
+        json!({"method":"recall","around":"2026-09-14T08:00:00Z"}),
     ] {
         let (_, recall) = call_unbounded(&w, Some(READ), request).await;
         assert_eq!(recall["outcome"], "ok", "{recall}");
@@ -427,23 +437,14 @@ async fn saved_recall_and_context_pages_keep_their_clock_and_grants(db: devkit::
     )
     .await
     .unwrap();
-    let (_, first) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:remember-tide","page-size":1}),
-    )
-    .await;
+    let (_, first) = query(&w, OPERATOR, "query:remember-tide", Some(1), None).await;
     assert_eq!(first["outcome"], "ok", "{first}");
-    assert!(first["result"]["text"].is_string(), "{first}");
-    let cursor = first["result"]["page"]["cursor"].as_str().unwrap();
-    let (_, next) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"query","query":"query:remember-tide","page-size":1,"cursor":cursor}),
-    )
-    .await;
+    let first = &first["value"]["population"];
+    assert!(first["recall"].is_object(), "{first}");
+    let cursor = first["page"]["cursor"].as_str().unwrap();
+    let (_, next) = query(&w, OPERATOR, "query:remember-tide", Some(1), Some(cursor)).await;
     assert_eq!(next["outcome"], "ok", "{next}");
-    assert_eq!(next["result"]["resolved"], first["result"]["resolved"]);
+    assert_eq!(next["value"]["population"]["resolved"], first["resolved"]);
     let request = json!({"method":"context","since":"2026-09-14T00:00:00Z","page-size":1});
     let context = assert_activity_context(&w, READ, &request, &activity_ids).await;
     assert_eq!(
@@ -581,14 +582,18 @@ async fn recall_context_excludes_saved_definitions_but_inherits_selected_activit
         .map(|event| event.id.to_string())
         .collect::<std::collections::BTreeSet<_>>();
     admit_events(&w, definitions).await;
-    let (_, saved_rows) = call_unbounded(
+    let (_, saved_rows) = query(
         &w,
-        Some(READ),
-        json!({"method":"query","query":"events where event_type = query.saved"}),
+        READ,
+        "events where event_type = query.saved",
+        None,
+        None,
     )
     .await;
     assert_eq!(saved_rows["outcome"], "ok", "{saved_rows}");
-    let saved_rows = saved_rows["result"]["rows"].as_array().unwrap();
+    let saved_rows = saved_rows["value"]["population"]["rows"]
+        .as_array()
+        .unwrap();
     assert_eq!(
         saved_rows
             .iter()
@@ -691,7 +696,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
     let (_, historical) = call_unbounded(
         &w,
         Some(READ),
-        json!({"method":"query","query":format!("recall last | as of seq {before}"),"page-size":1}),
+        json!({"method":"recall","around":format!("last | as of seq {before}"),"page-size":1}),
     )
     .await;
     assert_eq!(historical["outcome"], "ok", "{historical}");
@@ -718,7 +723,7 @@ async fn archived_parent_recall_is_an_explicit_historical_preview(db: devkit::pg
         packs
     );
     let cursor = historical["result"]["page"]["cursor"].as_str().unwrap();
-    let (_,next) = call_unbounded(&w,Some(READ),json!({"method":"query","query":format!("recall last | as of seq {before}"),"page-size":1,"cursor":cursor})).await;
+    let (_,next) = call_unbounded(&w,Some(READ),json!({"method":"recall","around":format!("last | as of seq {before}"),"page-size":1,"cursor":cursor})).await;
     assert_eq!(next["outcome"], "ok", "{next}");
     assert_eq!(next["result"]["resolved"], historical["result"]["resolved"]);
     let (_, current) =

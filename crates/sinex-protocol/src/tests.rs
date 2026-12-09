@@ -46,7 +46,7 @@ fn requests_have_stable_wire_names() {
         serde_json::to_value(&tombstone).unwrap()["method"],
         "tombstone"
     );
-    assert_eq!(Request::Status.access(), Access::Read);
+    assert_eq!(Request::ForecastReport.access(), Access::Read);
 }
 
 #[devkit::test]
@@ -55,13 +55,13 @@ fn missing_and_unknown_arguments_are_refused() {
     assert_eq!(missing.kind, FailureKind::BadRequest);
     assert!(missing.message.contains("reference"), "{missing:?}");
     let mut extra = Map::new();
-    extra.insert("query".into(), json!("tide"));
+    extra.insert("around".into(), json!("last"));
     extra.insert("bogus".into(), json!(1));
-    let unknown = Request::from_args("query", extra).unwrap_err();
+    let unknown = Request::from_args("recall", extra).unwrap_err();
     assert_eq!(unknown.kind, FailureKind::BadRequest);
     let nope = Request::from_args("nope", Map::new()).unwrap_err();
     assert_eq!(nope.kind, FailureKind::BadRequest);
-    assert!(nope.candidates().iter().any(|name| name == "query"));
+    assert!(nope.candidates().iter().any(|name| name == "recall"));
 }
 
 #[devkit::test]
@@ -102,13 +102,13 @@ fn duplicate_decisions_are_agent_commands_naming_two_records() {
 #[cfg(feature = "cli")]
 #[devkit::test]
 fn query_authoring_options_are_not_consumed_by_the_text_argument() {
-    let spec = command("timeline").unwrap();
+    let spec = command("recall").unwrap();
     let matches = crate::cli::subcommand(spec)
-        .try_get_matches_from(["timeline", "where source = synthetic", "--page-size", "2"])
+        .try_get_matches_from(["recall", "yesterday", "--page-size", "2"])
         .unwrap();
     let arguments = crate::cli::arguments(spec, &matches);
     assert_eq!(arguments["page-size"], json!(2));
-    Request::from_args("timeline", arguments).unwrap();
+    Request::from_args("recall", arguments).unwrap();
 }
 
 #[devkit::test]
@@ -157,14 +157,17 @@ fn curation_writes_arrive_as_typed_acts_and_a_malformed_write_is_refused() {
 fn deadlines_keep_absence_none_and_large_milliseconds_distinct() {
     use command_surface::Deadline;
     for (wire, expected) in [
-        (json!({"method":"status"}), Deadline::Default),
-        (json!({"method":"status","deadline":null}), Deadline::None),
+        (json!({"method":"forecast-report"}), Deadline::Default),
         (
-            json!({"method":"status","deadline":0}),
+            json!({"method":"forecast-report","deadline":null}),
+            Deadline::None,
+        ),
+        (
+            json!({"method":"forecast-report","deadline":0}),
             Deadline::Milliseconds(0),
         ),
         (
-            json!({"method":"status","deadline":u64::MAX}),
+            json!({"method":"forecast-report","deadline":u64::MAX}),
             Deadline::Milliseconds(u64::MAX),
         ),
     ] {
@@ -174,20 +177,23 @@ fn deadlines_keep_absence_none_and_large_milliseconds_distinct() {
     }
     for invalid in [json!(-1), json!(1.5), json!("none"), json!(true)] {
         assert!(
-            serde_json::from_value::<Call>(json!({"method":"status","deadline":invalid})).is_err()
+            serde_json::from_value::<Call>(json!({"method":"forecast-report","deadline":invalid}))
+                .is_err()
         );
     }
     assert!(
-        serde_json::from_value::<Call>(json!({"method":"status","deadline":null,"unknown":true}))
-            .is_err()
+        serde_json::from_value::<Call>(
+            json!({"method":"forecast-report","deadline":null,"unknown":true})
+        )
+        .is_err()
     );
     let call = Call::from_args(
-        "query",
-        serde_json::from_value(json!({"query":"events","deadline":null})).unwrap(),
+        "recall",
+        serde_json::from_value(json!({"around":"last","deadline":null})).unwrap(),
     )
     .unwrap();
     assert_eq!(call.deadline, Deadline::None);
-    assert_eq!(call.request.method(), "query");
+    assert_eq!(call.request.method(), "recall");
     assert_eq!(deadline("none").unwrap(), Deadline::None);
     assert_eq!(
         deadline(&u64::MAX.to_string()).unwrap(),
@@ -213,7 +219,7 @@ fn every_option_name_has_one_kind() {
         }
     }
     for (name, option, kind) in [
-        ("query", "page-size", ArgKind::Integer),
+        ("recall", "page-size", ArgKind::Integer),
         ("backup", "page-size", ArgKind::Integer),
         ("comparisons", "page-size", ArgKind::Integer),
         ("comparisons", "cursor", ArgKind::Text),

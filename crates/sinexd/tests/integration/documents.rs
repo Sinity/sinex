@@ -16,12 +16,16 @@ fn call(socket: &Path, request: Value) -> Value {
     daemon::call(socket, TOKEN, request)
 }
 
+fn read(socket: &Path, selection: &str) -> Value {
+    daemon::rows(socket, TOKEN, selection, 100)
+}
+
 async fn wait_rows(socket: &Path, words: &str, count: usize) -> Vec<Value> {
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let answer = call(
+        let answer = read(
             socket,
-            json!({"method":"search","words":format!("event_type = document.text AND {words}"),"page-size":100}),
+            &format!("events where event_type = document.text AND {words}"),
         );
         let rows = answer["rows"].as_array().unwrap();
         if rows.len() == count {
@@ -118,9 +122,9 @@ async fn assert_provenance(
     assert_eq!(payload["text"], text);
     let content = format!("blake3:{}", blake3::hash(&fixture.bytes));
     assert_eq!(payload["content"], content);
-    let trace = call(
+    let trace = read(
         socket,
-        json!({"method":"trace","reference":format!("sinex:ev/{}",row["id"].as_str().unwrap()),"page-size":100}),
+        &format!("trace sinex:ev/{}", row["id"].as_str().unwrap()),
     );
     let lineage = trace["rows"].as_array().unwrap();
     let copy = lineage
@@ -246,10 +250,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
         }
     }
     assert!(
-        call(
-            &socket,
-            json!({"method":"search","words":"hiddenhtmlscript"})
-        )["rows"]
+        read(&socket, "events where hiddenhtmlscript")["rows"]
             .as_array()
             .unwrap()
             .is_empty()
@@ -454,8 +455,8 @@ async fn captured_documents_are_searchable() {
         assert_eq!(payload["path"], path.to_str().unwrap());
         let content = format!("blake3:{}", blake3::hash(&fixture.bytes));
         assert_eq!(payload["content"], content);
-        // Plain word search, the same call a person or agent makes.
-        let found = call(&socket, json!({"method":"search","words":word}));
+        // Plain word search, the same read a person or agent makes.
+        let found = read(&socket, &format!("events where {word}"));
         assert!(
             found["rows"]
                 .as_array()
@@ -464,9 +465,9 @@ async fn captured_documents_are_searchable() {
                 .any(|row| row["id"] == rows[0]["id"]),
             "{word}: {found}"
         );
-        let trace = call(
+        let trace = read(
             &socket,
-            json!({"method":"trace","reference":format!("sinex:ev/{}",rows[0]["id"].as_str().unwrap()),"page-size":100}),
+            &format!("trace sinex:ev/{}", rows[0]["id"].as_str().unwrap()),
         );
         let lineage = trace["rows"].as_array().unwrap();
         let captured = lineage
@@ -481,7 +482,7 @@ async fn captured_documents_are_searchable() {
         assert_eq!(child["parents"], json!([captured["id"].clone()]));
     }
     assert!(
-        call(&socket, json!({"method":"search","words":"hiddencsvvalue"}))["rows"]
+        read(&socket, "events where hiddencsvvalue")["rows"]
             .as_array()
             .unwrap()
             .is_empty()

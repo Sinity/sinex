@@ -300,11 +300,11 @@ async fn call_unbounded(w: &World, token: Option<&str>, mut body: Value) -> (Sta
 #[devkit::test]
 async fn tokens_grant_levels(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    let (status, _) = call_unbounded(&w, None, json!({"method": "status"})).await;
+    let (status, _) = surface::status_call(&w, None, json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, _) = call_unbounded(&w, Some("wrong"), json!({"method": "status"})).await;
+    let (status, _) = surface::status_call(&w, Some("wrong"), json!({})).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
-    let (status, body) = call_unbounded(&w, Some(READ), json!({"method": "status"})).await;
+    let (status, body) = surface::status_call(&w, Some(READ), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["outcome"], json!("ok"));
     let (status, body) =
@@ -331,22 +331,12 @@ async fn tokens_grant_levels(db: devkit::pg::TestDatabase) {
 #[devkit::test]
 async fn bad_queries_are_refused_with_the_place(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    let (_, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events where exit_cod = 1"}),
-    )
-    .await;
-    assert_eq!(body["outcome"], json!("failed"));
-    assert_eq!(body["failure"]["kind"], json!("unknown_field"), "{body}");
-    assert!(body["failure"]["caret"].as_str().unwrap().contains('^'));
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "related x"}),
-    )
-    .await;
-    assert_eq!(body["failure"]["kind"], json!("not_built"), "{body}");
+    let (_, body) = query(&w, READ, "events where exit_cod = 1", None, None).await;
+    assert_eq!(body["outcome"], json!("error"));
+    assert_eq!(body["error"]["kind"], json!("unknown_field"), "{body}");
+    assert!(body["error"]["caret"].as_str().unwrap().contains('^'));
+    let (status, body) = query(&w, READ, "related x", None, None).await;
+    assert_eq!(body["error"]["kind"], json!("not_built"), "{body}");
     assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
 }
 
@@ -400,19 +390,14 @@ async fn replay_is_offered_through_the_api(db: devkit::pg::TestDatabase) {
 async fn archive_and_restore_go_through_the_writer(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     admit(&w, &["ls", "pwd"], 0).await;
-    let (_, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events where ls"}),
-    )
-    .await;
+    let (_, body) = query(&w, READ, "events where ls", None, None).await;
     assert_eq!(body["outcome"], "ok", "archive target query: {body}");
     assert_eq!(
-        body["result"]["rows"].as_array().map(Vec::len),
+        body["value"]["population"]["rows"].as_array().map(Vec::len),
         Some(1),
         "archive target query: {body}"
     );
-    let id = body["result"]["rows"][0]["id"]
+    let id = body["value"]["population"]["rows"][0]["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -428,13 +413,8 @@ async fn archive_and_restore_go_through_the_writer(db: devkit::pg::TestDatabase)
         json!("agent"),
         "{body}"
     );
-    let (_, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
-    assert_eq!(body["result"]["total"], json!(1));
+    let (_, body) = query(&w, READ, "events", None, None).await;
+    assert_eq!(body["value"]["population"]["total"], json!(1));
     let (_, body) =
         call_unbounded(&w, Some(READ), json!({"method": "show", "reference": id})).await;
     assert_eq!(body["result"]["event"]["state"], json!("archived"));
@@ -445,13 +425,8 @@ async fn archive_and_restore_go_through_the_writer(db: devkit::pg::TestDatabase)
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
-    let (_, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
-    assert_eq!(body["result"]["total"], json!(2));
+    let (_, body) = query(&w, READ, "events", None, None).await;
+    assert_eq!(body["value"]["population"]["total"], json!(2));
 }
 
 #[devkit::test]
@@ -892,47 +867,27 @@ async fn guarded_values_follow_the_token(db: devkit::pg::TestDatabase) {
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
     admit(&w, &["ssh vault.internal"], 0).await;
-    let rows = |body: &Value| body["result"]["rows"][0].to_string();
+    let rows = |body: &Value| body["value"]["population"]["rows"][0].to_string();
 
-    let (_, read) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
-    assert_eq!(read["result"]["total"], json!(1), "{read}");
+    let (_, read) = query(&w, READ, "events", None, None).await;
+    assert_eq!(read["value"]["population"]["total"], json!(1), "{read}");
     assert!(
         !rows(&read).contains("vault"),
         "read token sees a guarded value: {read}"
     );
-    let (_, agent) = call_unbounded(
-        &w,
-        Some(AGENT),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
+    let (_, agent) = query(&w, AGENT, "events", None, None).await;
     assert!(
         !rows(&agent).contains("vault"),
         "agent without a grant: {agent}"
     );
-    let (_, op) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method": "query", "query": "events"}),
-    )
-    .await;
+    let (_, op) = query(&w, OPERATOR, "events", None, None).await;
     assert!(
         rows(&op).contains("vault"),
         "the operator token holds guarded: {op}"
     );
-    let (_, s) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "search", "words": "vault"}),
-    )
-    .await;
+    let (_, s) = query(&w, READ, "events where vault", None, None).await;
     assert_eq!(
-        s["result"]["total"],
+        s["value"]["population"]["total"],
         json!(0),
         "search must not match withheld text: {s}"
     );
@@ -1022,9 +977,8 @@ async fn sealed_values_need_the_unlocked_operator_and_die_with_their_key(
         .unwrap();
     assert!(!stored.contains("diary"), "at rest the value is ciphertext");
 
-    let first = |body: &Value| body["result"]["rows"][0].to_string();
-    let query = json!({"method": "query", "query": "events"});
-    let (_, locked) = call_unbounded(&w, Some(OPERATOR), query.clone()).await;
+    let first = |body: &Value| body["value"]["population"]["rows"][0].to_string();
+    let (_, locked) = query(&w, OPERATOR, "events", None, None).await;
     assert!(!first(&locked).contains("diary"), "locked: {locked}");
     use age::secrecy::ExposeSecret;
     let (_, body) = call_unbounded(
@@ -1034,9 +988,9 @@ async fn sealed_values_need_the_unlocked_operator_and_die_with_their_key(
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
-    let (_, open) = call_unbounded(&w, Some(OPERATOR), query.clone()).await;
+    let (_, open) = query(&w, OPERATOR, "events", None, None).await;
     assert!(first(&open).contains("diary"), "unlocked operator: {open}");
-    let (_, agent) = call_unbounded(&w, Some(AGENT), query).await;
+    let (_, agent) = query(&w, AGENT, "events", None, None).await;
     assert!(
         !first(&agent).contains("diary"),
         "the agent never reads sealed: {agent}"
@@ -1275,4 +1229,32 @@ fn sql_request(
     request.cursor = cursor.map(str::to_owned);
     request.deadline = deadline;
     serde_json::to_value(request).unwrap()
+}
+
+/// A typed rows read of `selection`: one page of `page_size` rows, continuing
+/// from `cursor`, with no deadline.
+fn rows_request(selection: &str, page_size: Option<u64>, cursor: Option<&str>) -> Value {
+    let mut request = command_surface::RunnableRequest::new(
+        "rows",
+        serde_json::to_value(sinex_protocol::rows::Rows {
+            selection: Some(selection.into()),
+            page_size,
+            ..Default::default()
+        })
+        .unwrap(),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.cursor = cursor.map(str::to_owned);
+    request.deadline = command_surface::Deadline::None;
+    serde_json::to_value(request).unwrap()
+}
+
+async fn query(
+    w: &World,
+    token: &str,
+    selection: &str,
+    page_size: Option<u64>,
+    cursor: Option<&str>,
+) -> (StatusCode, Value) {
+    surface::rows_as(w, token, rows_request(selection, page_size, cursor)).await
 }
