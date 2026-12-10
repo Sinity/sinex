@@ -397,8 +397,8 @@ impl Ingress {
     }
 }
 
-/// One key of a producer's derivation. The derivation's name lies under the
-/// producer's write prefixes; its outputs are derived readings with parents.
+/// One key of a derivation covered exclusively by the authenticated
+/// producer's write grant. Its complete output set may be empty.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Replacement {
     pub derivation: String,

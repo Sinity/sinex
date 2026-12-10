@@ -47,10 +47,7 @@ impl Api {
         let ctx = self.context();
         let time_settings =
             sinex_model::time_settings::TimeSettings::from_parts(ctx.zone.clone(), ctx.day_start);
-        let settings = analysis::Settings {
-            label: time_settings.label(),
-            time_settings,
-        };
+        let settings = analysis::Settings { time_settings };
         let mut conn = self.acquire(caller).await?;
         let outcome: Result<Value> = async {
             match request {
@@ -74,22 +71,13 @@ impl Api {
                         admit_recorded: false,
                     };
                     let question = analysis::question(&mut conn, &ctx, &settings, "recipe", Some(recipe.id()),
-                        &METRICS.iter().filter(|m| m.tracked).collect::<Vec<_>>(),
+                        &analysis::tracked(),
                         analysis::parse_day(&first)?, analysis::parse_day(&last)?, eligibility).await?;
-                    analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
                         question, caller.actor, &self.host).await?;
-                    let run = analysis::run(
-                        &mut conn,
-                        &ctx,
-                        &settings,
-                        recipe,
-                        analysis::parse_day(&first)?,
-                        analysis::parse_day(&last)?,
-                        eligibility,
-                    )
-                    .await?;
+                    let run = analysis::answer(&mut conn, &request).await?;
                     Ok(json!({
-                        "recipe": recipe.id(), "as_of": run.as_of, "day_setting": settings.label,
+                        "recipe": recipe.id(), "as_of": run.as_of, "day_setting": settings.label(),
                         "tables": run.tables, "definition": run.definition, "producer_versions": run.producer_versions, "citation": run.citation,
                         "findings": run.findings.iter().map(|f| json!({"text": f.markdown(), "finding": f})).collect::<Vec<_>>(),
                     }))
@@ -103,20 +91,12 @@ impl Api {
                     let metrics = metrics(&metric.unwrap_or_default())?;
                     let question = analysis::question(&mut conn, &ctx, &settings, "panel", None, &metrics,
                         analysis::parse_day(&first)?, analysis::parse_day(&last)?, Default::default()).await?;
-                    analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
                         question, caller.actor, &self.host).await?;
-                    let p = analysis::panel(
-                        &mut conn,
-                        &ctx,
-                        &settings,
-                        &metrics,
-                        analysis::parse_day(&first)?,
-                        analysis::parse_day(&last)?,
-                    )
-                    .await?;
+                    let p = analysis::panel(&mut conn, &request).await?;
                     Ok(json!({
                         "text": analysis::table(&p, &metrics, by.as_deref()),
-                        "as_of": p.as_of, "day_setting": settings.label,
+                        "as_of": p.as_of, "day_setting": settings.label(),
                         "coverage": p.coverage, "coverage_evidence": p.coverage_observations, "cells": p.cells, "producer_versions": p.producer_versions, "citation": p.citation,
                     }))
                 }
@@ -129,22 +109,16 @@ impl Api {
                         analysis::parse_day(&last)?,
                     )
                     .await?;
-                    Ok(json!({ "day_setting": settings.label, "gaps": gaps }))
+                    Ok(json!({ "day_setting": settings.label(), "gaps": gaps }))
                 }
                 Request::AnalysisWhy { metric, day } => {
                     let metric = metrics(&[metric])?[0];
+                    let day = analysis::parse_day(&day)?;
                     let question = analysis::question(&mut conn, &ctx, &settings, "panel", None, &[metric],
-                        analysis::parse_day(&day)?, analysis::parse_day(&day)?, Default::default()).await?;
-                    analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                        day, day, Default::default()).await?;
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
                         question, caller.actor, &self.host).await?;
-                    let text = analysis::why_not(
-                        &mut conn,
-                        &ctx,
-                        &settings,
-                        metric,
-                        analysis::parse_day(&day)?,
-                    )
-                    .await?;
+                    let text = analysis::why_not(&mut conn, &request, &settings, metric, day).await?;
                     Ok(json!({ "text": text }))
                 }
                 Request::Brief { day, bytes } => {
@@ -157,7 +131,7 @@ impl Api {
                         Some(d) => analysis::parse_day(&d)?,
                         None => ctx.logical_date(ctx.now),
                     };
-                    let from = day.checked_sub(jiff::Span::new().days(56))?;
+                    let from = analysis::history_start(day)?;
                     let all_metrics: Vec<_> = METRICS.iter().collect();
                     let question = analysis::question(&mut conn, &ctx, &settings, "brief", None, &all_metrics,
                         from, day, Default::default()).await?;

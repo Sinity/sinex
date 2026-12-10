@@ -6,6 +6,7 @@ use sqlx::Executor;
 /// position beside each consumer's commit position, and a durable mark of the
 /// operation holding a dirty key.
 pub(super) async fn positions_in_three_tables(conn: &mut PgConnection) {
+    super::lifecycle::before_lifecycle_state(conn).await;
     conn.execute(include_str!(
         "../../tests/fixtures/positions-in-three-tables.sql"
     ))

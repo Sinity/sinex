@@ -10,7 +10,7 @@ async fn insert(conn: &mut PgConnection, kind: &str, payload: Value, class: &str
         .bind(id).bind(kind).bind(payload).bind(class).execute(&mut *conn).await.unwrap();
     if archived {
         sqlx::query(
-            "INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES($1,2,'archive')",
+            "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES($1,2,true,'archive')",
         )
         .bind(id)
         .execute(&mut *conn)

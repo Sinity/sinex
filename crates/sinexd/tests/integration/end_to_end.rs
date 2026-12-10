@@ -1019,7 +1019,7 @@ async fn comparisons_change_nothing_and_shared_bytes_survive_a_material_tombston
         "the tombstoned material's bytes are held by the other material"
     );
     let still: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM raw.materials WHERE blob = $1 AND status <> 'tombstoned'",
+        "SELECT count(*) FROM raw.material_state WHERE blob = $1 AND status <> 'tombstoned'",
     )
     .bind(&shared[0])
     .fetch_one(&mut c)

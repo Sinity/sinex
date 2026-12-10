@@ -302,8 +302,8 @@ async fn ranges_follow_membership_and_liveness(db: devkit::pg::TestDatabase) {
         .unwrap();
     declare_kinds(&mut conn).await;
     let output = event(KIND, json!({"label":"shared","start":at(10),"end":at(20)}));
-    let rows = "SELECT key->>'label', extract(epoch FROM ended_at - started_at)::bigint
-                FROM derivation.output_ranges WHERE derivation = $1 ORDER BY 1";
+    let rows = "SELECT key->>'label', extract(epoch FROM coverage_end - coverage_start)::bigint
+                FROM derivation.outputs WHERE derivation = $1 AND coverage_start IS NOT NULL ORDER BY 1";
     let first = vec![(json!({"label":"first"}), vec![output.clone()])];
     assert_eq!(
         admit_computed(&mut conn, &computed(NAME, first.clone()))
@@ -346,18 +346,21 @@ async fn ranges_follow_membership_and_liveness(db: devkit::pg::TestDatabase) {
         &NoDerivations,
     )
     .await;
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM derivation.output_ranges")
-        .fetch_one(&mut *conn)
-        .await
-        .unwrap();
-    assert_eq!(left, 0);
+    let (members, covered): (i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(coverage_start) FROM derivation.outputs WHERE derivation = $1",
+    )
+    .bind(NAME)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!((members, covered), (2, 0));
     assert!(dirtied(&mut probe, None).await.is_empty());
 }
 
 /// Rows the two lookup statements read from the range table, from their plans.
 async fn rows_read(conn: &mut PgConnection) -> (f64, f64) {
     fn read(node: &Value) -> f64 {
-        let own = if node["Relation Name"] == "output_ranges" {
+        let own = if node["Relation Name"] == "outputs" {
             (node["Actual Rows"].as_f64().unwrap()
                 + node["Rows Removed by Filter"].as_f64().unwrap_or(0.0)
                 + node["Rows Removed by Index Recheck"]
@@ -407,7 +410,7 @@ async fn the_lookup_reads_what_overlaps_however_much_is_stored(db: devkit::pg::T
     // Output `n` is one of sixteen keys' outputs. The odd ones cover ten
     // seconds from second `10 n`, so three or fewer overlap any 25 seconds;
     // the even ones are open.
-    let store = "INSERT INTO derivation.output_ranges (derivation, key, event_id, event_type, started_at, ended_at)
+    let store = "INSERT INTO derivation.outputs (derivation, key, event_id, coverage_type, coverage_start, coverage_end)
         SELECT $1, jsonb_build_object('label', n % 16), uuidv7(), $2,
                $3::timestamptz + n * interval '10 seconds',
                CASE WHEN n % 2 = 1 THEN $3::timestamptz + n * interval '10 seconds' + interval '10 seconds' END
@@ -423,7 +426,7 @@ async fn the_lookup_reads_what_overlaps_however_much_is_stored(db: devkit::pg::T
             .execute(&mut conn)
             .await
             .unwrap();
-        conn.execute("VACUUM (ANALYZE) derivation.output_ranges")
+        conn.execute("VACUUM (ANALYZE) derivation.outputs")
             .await
             .unwrap();
         read.push(rows_read(&mut conn).await);

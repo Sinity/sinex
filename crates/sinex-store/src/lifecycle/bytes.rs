@@ -88,13 +88,6 @@ pub(super) async fn tombstone_events(
     sqlx::query!("SELECT set_config('sinex.tombstone_operation', '', true)")
         .fetch_one(&mut *conn)
         .await?;
-    // Tombstoned is a state of its own; the archive history stays.
-    sqlx::query!(
-        "DELETE FROM audit.archived WHERE event_id = ANY($1)",
-        events
-    )
-    .execute(&mut *conn)
-    .await?;
     sqlx::query!(
         "UPDATE core.counters SET value = value + $1 WHERE name = 'tombstoned'",
         i64::try_from(deleted).expect("deleted count fits bigint"),
@@ -216,7 +209,7 @@ pub(super) async fn mark_removing(conn: &mut PgConnection, blob: &str) -> Result
 /// Whether no material that is not tombstoned and no event holds `blob`.
 pub(super) async fn unreferenced(conn: &mut PgConnection, blob: &str) -> Result<bool> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT NOT EXISTS (SELECT 1 FROM raw.materials WHERE blob = $1 AND status <> 'tombstoned')
+        r#"SELECT NOT EXISTS (SELECT 1 FROM raw.material_state WHERE blob = $1 AND status <> 'tombstoned')
              AND NOT EXISTS (SELECT 1 FROM core.event_blobs WHERE blob = $1) AS "gone!""#,
         blob
     )
@@ -277,16 +270,6 @@ pub async fn remove_unreferenced(
         )
         .execute(&mut *tx)
         .await?;
-        if !blobs.held_by_pending_chunk(&name)? {
-            sqlx::query!(
-                "DELETE FROM core.blob_extents WHERE hash=$1
-                 AND NOT EXISTS (SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob
-                                 WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed')",
-                name,
-            )
-            .execute(&mut *tx)
-            .await?;
-        }
         tx.commit().await?;
         removed.push(name);
     }

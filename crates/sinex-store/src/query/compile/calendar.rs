@@ -60,9 +60,8 @@ fn calendar_operands(operand: &Operand, out: &mut Vec<(TimeFn, FieldRef)>) {
 }
 fn expression_operands(e: &Expr, out: &mut Vec<(TimeFn, FieldRef)>) {
     query_language::depth::deeper(|| match e {
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            expression_operands(a, out);
-            expression_operands(b, out);
+        Expr::And(items) | Expr::Or(items) => {
+            items.iter().for_each(|item| expression_operands(item, out))
         }
         Expr::Not(e) => expression_operands(e, out),
         Expr::Compare { lhs, rhs, .. } => {
@@ -83,10 +82,12 @@ fn without_calendar_operands(e: &Expr) -> Option<Expr> {
         if needs.is_empty() {
             return Some(e.clone());
         }
-        if let Expr::And(a, b) = e {
-            match (without_calendar_operands(a), without_calendar_operands(b)) {
-                (Some(a), Some(b)) => Some(Expr::And(Box::new(a), Box::new(b))),
-                (a, b) => a.or(b),
+        if let Expr::And(items) = e {
+            let mut kept: Vec<_> = items.iter().filter_map(without_calendar_operands).collect();
+            match kept.len() {
+                0 => None,
+                1 => kept.pop(),
+                _ => Some(Expr::And(kept)),
             }
         } else {
             None
@@ -134,23 +135,57 @@ fn stage_operands(stage: &Stage) -> Vec<(TimeFn, FieldRef)> {
     }
     unique
 }
-fn needs_calendar(q: &Query) -> bool {
-    let mut out = Vec::new();
-    if let Some(e) = &q.filter {
-        expression_operands(e, &mut out);
+fn order_queries(filter: &Expr) -> Vec<&Join> {
+    let mut pending = vec![filter];
+    let mut orders = Vec::new();
+    while let Some(expr) = pending.pop() {
+        match expr {
+            Expr::Order(join) => orders.push(join.as_ref()),
+            Expr::And(items) | Expr::Or(items) => pending.extend(items.iter().rev()),
+            Expr::Not(inner) => pending.push(inner),
+            _ => {}
+        }
     }
-    !out.is_empty()
-        || q.stages.iter().any(|stage| {
-            !stage_operands(stage).is_empty()
-                || matches!(stage,Stage::Join(join) if needs_calendar(&join.inner))
-        })
+    orders
+}
+
+fn choice_operands(join: &Join) -> Vec<(TimeFn, FieldRef)> {
+    let mut fields = Vec::new();
+    for key in &join.pick {
+        if let SortBy::Operand(operand) = &key.key {
+            calendar_operands(operand, &mut fields);
+        }
+    }
+    fields
+}
+
+fn needs_calendar(q: &Plan) -> bool {
+    query_language::depth::deeper(|| {
+        let nested = |join: &Join| !choice_operands(join).is_empty() || needs_calendar(&join.inner);
+        let mut out = Vec::new();
+        if let Some(filter) = &q.filter {
+            expression_operands(filter, &mut out);
+            if order_queries(filter).into_iter().any(nested) {
+                return true;
+            }
+        }
+        !out.is_empty()
+            || q.stages.iter().any(|stage| {
+                !stage_operands(stage).is_empty()
+                    || match stage {
+                        Stage::Join(join) => nested(join),
+                        Stage::Where(filter) => order_queries(filter).into_iter().any(nested),
+                        _ => false,
+                    }
+            })
+    })
 }
 
 pub(crate) async fn compile(
     conn: &mut sqlx::PgConnection,
     ctx: &Context,
     seq: i64,
-    q: &Query,
+    q: &Plan,
 ) -> Result<Compiled> {
     let (compiled, _) = compile_with_stats(conn, ctx, seq, q).await?;
     Ok(compiled)
@@ -159,22 +194,23 @@ pub(crate) async fn compile_with_stats(
     conn: &mut sqlx::PgConnection,
     ctx: &Context,
     seq: i64,
-    q: &Query,
+    q: &Plan,
 ) -> Result<(Compiled, Stats)> {
     let (mut compiler, stats) = prepare_compiler(conn, ctx, seq, q).await?;
     Ok((compiler.compile(q)?, stats))
 }
 
-/// Select rows for an aggregate. A pending limit still takes rows in the
-/// declared order before the aggregate sees them.
-pub(crate) async fn compile_for_aggregate(
+/// Keep the authored selection and expose its native event columns.
+pub(in crate::query) async fn compile_native(
     conn: &mut sqlx::PgConnection,
     ctx: &Context,
     seq: i64,
-    q: &Query,
+    q: &Plan,
+    order: bool,
 ) -> Result<Compiled> {
     let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q).await?;
-    compiler.order_answer = false;
+    compiler.order_answer = order;
+    compiler.native_output = true;
     compiler.compile(q)
 }
 
@@ -182,7 +218,7 @@ async fn prepare_compiler<'c>(
     conn: &mut sqlx::PgConnection,
     ctx: &'c Context,
     seq: i64,
-    q: &Query,
+    q: &Plan,
 ) -> Result<(Compiler<'c>, Stats)> {
     let at_head = crate::query::current_seq(conn).await? == seq;
     if !needs_calendar(q) {
@@ -408,7 +444,7 @@ impl Preparation<'_> {
     async fn field(
         &mut self,
         conn: &mut sqlx::PgConnection,
-        prefix: &Query,
+        prefix: &Plan,
         field: &FieldRef,
         func: TimeFn,
     ) -> Result<()> {
@@ -431,12 +467,14 @@ impl Preparation<'_> {
         let (sql, params) = {
             let compiled = Compiler::with_calendar(self.ctx, self.seq).compile(&selected)?;
             let mut value = SqlFragment::text(compiled.output_column(&field.name())?);
-            if let FieldRef::TypedGroup(column) = field
+            if let FieldRef::Output(column) = field
                 && let Some(func @ (TimeFn::Day | TimeFn::Week | TimeFn::Month)) =
                     column.time_function()
             {
                 value =
                     Compiler::with_calendar(self.ctx, self.seq).time_bucket_label(func, value)?;
+            } else if matches!(Operand::Field(field.clone()).field_type()?, FieldType::Json) {
+                value = Compiler::typed_json(value, FieldType::Time);
             }
             let mut input = SqlFragment::text("SELECT DISTINCT (extract(epoch from ");
             input
@@ -496,19 +534,40 @@ impl Preparation<'_> {
         closed?;
         Ok(())
     }
+    async fn join(&mut self, conn: &mut sqlx::PgConnection, join: &Join) -> Result<()> {
+        self.query(conn, &join.inner).await?;
+        for (func, field) in choice_operands(join) {
+            let name = field.name();
+            let input = join
+                .columns
+                .iter()
+                .find(|column| column.column() == name)
+                .and_then(|column| match column.unnamed() {
+                    Operand::Field(input) => Some(input),
+                    _ => None,
+                })
+                .ok_or_else(|| invalid(format!("match candidate has no calendar input {name}")))?;
+            self.field(conn, &join.inner, input, func).await?;
+        }
+        Ok(())
+    }
+
     fn query<'a>(
         &'a mut self,
         conn: &'a mut sqlx::PgConnection,
-        q: &'a Query,
+        q: &'a Plan,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            let mut prefix = Query {
+            let mut prefix = Plan {
                 source: q.source.clone(),
                 filter: q.filter.as_ref().and_then(without_calendar_operands),
                 stages: vec![],
                 ranked: q.ranked,
             };
             if let Some(e) = &q.filter {
+                for join in order_queries(e) {
+                    self.join(conn, join).await?;
+                }
                 let mut fields = Vec::new();
                 expression_operands(e, &mut fields);
                 for (func, field) in fields {
@@ -517,8 +576,14 @@ impl Preparation<'_> {
             }
             prefix.filter = q.filter.clone();
             for stage in &q.stages {
-                if let Stage::Join(join) = stage {
-                    self.query(conn, &join.inner).await?;
+                match stage {
+                    Stage::Join(join) => self.join(conn, join).await?,
+                    Stage::Where(filter) => {
+                        for join in order_queries(filter) {
+                            self.join(conn, join).await?;
+                        }
+                    }
+                    _ => {}
                 }
                 let mut input = prefix.clone();
                 if let Stage::Where(e) = stage

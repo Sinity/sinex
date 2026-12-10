@@ -102,34 +102,31 @@ impl Selection {
                 // An empty input relation still runs the caller's stages,
                 // including count, fields and grouping.
                 let known = Expr::Exists(when());
-                Expr::And(
-                    Box::new(known.clone()),
-                    Box::new(Expr::Not(Box::new(known))),
-                )
+                Expr::And(vec![known.clone(), Expr::Not(Box::new(known))])
             }
             Self::Window {
                 from,
                 to,
                 inclusive: true,
                 ..
-            } => Expr::Or(
-                Box::new(observed_window(*from, *to)),
-                Box::new(Expr::Overlaps {
+            } => Expr::Or(vec![
+                observed_window(*from, *to),
+                Expr::Overlaps {
                     from: *from,
                     to: Some(*to),
-                }),
-            ),
-            Self::Window { from, to, .. } => Expr::Or(
-                Box::new(Expr::Within {
+                },
+            ]),
+            Self::Window { from, to, .. } => Expr::Or(vec![
+                Expr::Within {
                     lhs: when(),
                     from: *from,
                     to: *to,
-                }),
-                Box::new(Expr::Overlaps {
+                },
+                Expr::Overlaps {
                     from: *from,
                     to: Some(*to),
-                }),
-            ),
+                },
+            ]),
         }
     }
 
@@ -137,7 +134,7 @@ impl Selection {
         &self,
         conn: &mut PgConnection,
         seq: i64,
-        rows: &Query,
+        rows: &Plan,
         ctx: &Context,
     ) -> Result<Json> {
         match self {
@@ -179,7 +176,7 @@ async fn latest(
     seq: i64,
 ) -> Result<Option<Json>> {
     let alias = Alias::from_name("shell-sessions").expect("shell sessions declared");
-    let selector = Query {
+    let selector = Plan {
         source: Source::Table {
             table: Table::Events,
             alias: Some(alias),
@@ -215,18 +212,18 @@ fn observed_window(from: jiff::Timestamp, to: jiff::Timestamp) -> Expr {
             Table::Events.field("when").expect("when declared"),
         ))
     };
-    Expr::And(
-        Box::new(Expr::Compare {
+    Expr::And(vec![
+        Expr::Compare {
             lhs: when(),
             op: Op::Ge,
             rhs: Value::Time(from),
-        }),
-        Box::new(Expr::Compare {
+        },
+        Expr::Compare {
             lhs: when(),
             op: Op::Le,
             rhs: Value::Time(to),
-        }),
-    )
+        },
+    ])
 }
 
 async fn mark_links(

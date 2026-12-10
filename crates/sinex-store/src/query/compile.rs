@@ -9,7 +9,7 @@ use crate::{Error, Result};
 use sinex_query::text::{like_escape, regex_escape};
 use sinex_query::{
     AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, JoinOn, Op,
-    Operand, OrderingOp, Query, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
+    Operand, OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
 };
 use std::collections::BTreeMap;
 
@@ -35,7 +35,7 @@ fn required_words(filter: &Expr) -> Option<&Words> {
     while let Some(filter) = remaining.pop() {
         match filter {
             Expr::Words(words) => return Some(words),
-            Expr::And(left, right) => remaining.extend([right.as_ref(), left.as_ref()]),
+            Expr::And(items) => remaining.extend(items.iter().rev()),
             _ => {}
         }
     }
@@ -145,6 +145,7 @@ pub(crate) struct Compiler<'c> {
     calendar: Option<String>,
     indexed_words: bool,
     order_answer: bool,
+    native_output: bool,
 }
 
 /// How field names resolve in a relation.
@@ -254,6 +255,7 @@ fn value_param(v: &Value) -> Result<Param> {
             return Err(invalid("non-scalar SQL parameter"));
         }
         Value::PlaceholderText(_) => return Err(invalid("unbound saved-query parameter")),
+        Value::TimeRange { .. } => return Err(invalid("period comparison needs two bounds")),
     })
 }
 
@@ -275,9 +277,10 @@ fn expr_fields(e: &Expr, out: &mut Vec<FieldRef>) {
         Expr::Truth { operand, .. } | Expr::FieldWords { operand, .. } => {
             operand_fields(operand, out)
         }
-        Expr::And(a, b) | Expr::Or(a, b) => {
-            expr_fields(a, out);
-            expr_fields(b, out);
+        Expr::And(items) | Expr::Or(items) => {
+            for item in items {
+                expr_fields(item, out);
+            }
         }
         Expr::Not(a) => expr_fields(a, out),
         Expr::Order(join) => join_fields(join, out),
@@ -292,36 +295,14 @@ fn expr_fields(e: &Expr, out: &mut Vec<FieldRef>) {
     })
 }
 
-fn operand_fields(o: &Operand, out: &mut Vec<FieldRef>) {
-    query_language::depth::deeper(|| match o {
-        Operand::Field(f) | Operand::TimeFn(_, f) => out.push(f.clone()),
-        Operand::Arithmetic { left, right, .. } | Operand::Glob { left, right } => {
-            operand_fields(left, out);
-            operand_fields(right, out);
-        }
-        Operand::CaseEqual { left, right, value } => {
-            operand_fields(left, out);
-            operand_fields(right, out);
-            operand_fields(value, out);
-        }
-        Operand::Text(value)
-        | Operand::Absolute(value)
-        | Operand::Length(value)
-        | Operand::Named { operand: value, .. } => operand_fields(value, out),
-        Operand::Literal {
-            value: Value::Operand(value),
-            ..
-        } => operand_fields(value, out),
-        Operand::Literal { .. } => {}
-    })
+fn operand_fields(operand: &Operand, out: &mut Vec<FieldRef>) {
+    operand.visit_fields(&mut |field| out.push(field.clone()));
 }
 
 fn exposes_matched_row(expression: &Expr) -> bool {
     query_language::depth::deeper(|| match expression {
         Expr::Order(_) => true,
-        Expr::And(left, right) | Expr::Or(left, right) => {
-            exposes_matched_row(left) || exposes_matched_row(right)
-        }
+        Expr::And(items) | Expr::Or(items) => items.iter().any(exposes_matched_row),
         _ => false,
     })
 }
@@ -346,6 +327,7 @@ impl<'c> Compiler<'c> {
             calendar: None,
             indexed_words: false,
             order_answer: true,
+            native_output: false,
         }
     }
 
@@ -395,7 +377,7 @@ impl<'c> Compiler<'c> {
     }
 
     /// Compile a whole query into its numbered answer.
-    pub(crate) fn compile(&mut self, q: &Query) -> Result<Compiled> {
+    pub(crate) fn compile(&mut self, q: &Plan) -> Result<Compiled> {
         let order_candidates = q.ranked
             && matches!(
                 &q.source,
@@ -418,7 +400,7 @@ impl<'c> Compiler<'c> {
         Ok(compiled)
     }
 
-    fn compile_relation(&mut self, q: &Query, order_candidates: bool) -> Result<Compiled> {
+    fn compile_relation(&mut self, q: &Plan, order_candidates: bool) -> Result<Compiled> {
         let (table, alias, similar) = self.check_source(q)?;
         let t = self.alias("t");
         let a = self.alias("a");
@@ -434,11 +416,24 @@ impl<'c> Compiler<'c> {
             snippet_requested: needed.snippet_requested,
         };
         let mut state = self.base_relation(&base, needed, &search)?;
-        let source_filter = q
-            .filter
-            .as_ref()
-            .map(|expression| Stage::Where(expression.clone()));
-        for stage in source_filter.iter().chain(q.stages.iter()) {
+        // A recall account displays native rows even when its selection
+        // filters or orders by an intermediate user projection.
+        let native = self.native_output.then(|| {
+            let names = state
+                .columns
+                .iter()
+                .map(|name| {
+                    let alias = state.renamed[name].clone();
+                    (name.clone(), alias)
+                })
+                .collect::<BTreeMap<_, _>>();
+            state.internal.extend(names.values().cloned());
+            (state.columns.clone(), state.withheld_columns.clone(), names)
+        });
+        if let Some(expression) = &q.filter {
+            self.where_stage(&mut state, expression)?;
+        }
+        for stage in &q.stages {
             match stage {
                 Stage::Where(e) => self.where_stage(&mut state, e)?,
                 Stage::Sort(keys) => self.sort_stage(&mut state, keys)?,
@@ -454,12 +449,20 @@ impl<'c> Compiler<'c> {
                 }
             }
         }
-        self.numbered_answer(state)
+        let native = native.map(|(columns, withheld, names)| {
+            state
+                .internal
+                .retain(|column| !names.values().any(|alias| alias == column));
+            state.columns = columns;
+            state.withheld_columns = withheld;
+            names
+        });
+        self.numbered_answer(state, native.as_ref())
     }
 
     fn check_source(
         &self,
-        q: &Query,
+        q: &Plan,
     ) -> Result<(Table, Option<&'static Alias>, Option<uuid::Uuid>)> {
         let Source::Table { table, alias } = &q.source else {
             return Err(invalid(
@@ -480,7 +483,7 @@ impl<'c> Compiler<'c> {
         Ok((table, *alias, similar))
     }
 
-    fn word_search<'a>(&mut self, q: &'a Query, table: Table) -> (Option<&'a Words>, Vec<String>) {
+    fn word_search<'a>(&mut self, q: &'a Plan, table: Table) -> (Option<&'a Words>, Vec<String>) {
         let search = (table == Table::Events)
             .then(|| {
                 q.filter.as_ref().and_then(required_words).or_else(|| {
@@ -520,7 +523,7 @@ impl<'c> Compiler<'c> {
 
     fn needed_columns(
         &self,
-        q: &Query,
+        q: &Plan,
         table: Table,
         alias: Option<&'static Alias>,
     ) -> NeededColumns {
@@ -584,13 +587,11 @@ impl<'c> Compiler<'c> {
         needed.retain(|f| {
             !matches!(
                 f,
-                FieldRef::Group(_)
-                    | FieldRef::TypedGroup(_)
-                    | FieldRef::BuiltIn(BuiltInField::Snippet)
+                FieldRef::Output(_) | FieldRef::BuiltIn(BuiltInField::Snippet)
             )
         });
         let mut seen = std::collections::HashSet::new();
-        needed.retain(|f| seen.insert(column_name(f)));
+        needed.retain(|field| seen.insert(column_name(field)));
 
         NeededColumns {
             output,
@@ -680,8 +681,12 @@ impl<'c> Compiler<'c> {
         let mut renamed = BTreeMap::new();
         let mut select = Vec::new();
         for f in needed {
-            let (sql, _) = self.field(base, f)?;
-            let mut c = sql;
+            // Share the raw path across branches. Each consumer chooses
+            // its own extraction from the event types selected in that branch.
+            let mut c = match f {
+                FieldRef::Payload { path, .. } => Self::payload_path(base, path),
+                _ => self.field(base, f)?.0,
+            };
             let alias = self.alias("c");
             renamed.insert(column_name(f), alias.clone());
             c.push(format!(" AS {}", quote(&alias)));
@@ -801,11 +806,11 @@ impl<'c> Compiler<'c> {
         let r = self.alias("r");
         let cols = state.cols(&r);
 
-        let Some(e) = e.predicate() else {
+        if matches!(e, Expr::Similar { .. }) {
             return Ok(());
-        };
+        }
         state.rel = self.wrap(state, &r, &cols, false)?;
-        let matched = self.matched_rows(&cols, &e)?;
+        let matched = self.matched_rows(&cols, e)?;
         let condition_cols = cols.clone();
         if !matched.is_empty() {
             let order = self.order(
@@ -851,9 +856,9 @@ impl<'c> Compiler<'c> {
                 .append(row.lateral);
             state.rel = with_matched;
         }
-        let cond = self.expr(&condition_cols, &e)?;
-        let mut f = if exposes_matched_row(&e) {
-            let match_parents = self.predicate_parents(&condition_cols, &e)?;
+        let cond = self.expr(&condition_cols, e)?;
+        let mut f = if exposes_matched_row(e) {
+            let match_parents = self.predicate_parents(&condition_cols, e)?;
             let mut kept: Vec<_> = state
                 .renamed
                 .values()
@@ -1241,7 +1246,11 @@ impl<'c> Compiler<'c> {
         Ok(c)
     }
 
-    fn numbered_answer(&mut self, mut state: CompileState) -> Result<Compiled> {
+    fn numbered_answer(
+        &mut self,
+        mut state: CompileState,
+        native: Option<&BTreeMap<String, String>>,
+    ) -> Result<Compiled> {
         let r = self.alias("z");
         let cols = Cols::Named {
             r: r.clone(),
@@ -1264,7 +1273,10 @@ impl<'c> Compiler<'c> {
             .map(|(index, c)| {
                 format!(
                     "{} AS {}",
-                    Self::named(&cols, c),
+                    native.and_then(|names| names.get(c)).map_or_else(
+                        || Self::named(&cols, c),
+                        |alias| format!("{r}.{}", quote(alias)),
+                    ),
                     quote(&format!("_value{index}"))
                 )
             })

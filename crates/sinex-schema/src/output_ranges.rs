@@ -6,6 +6,54 @@
 //! answer "which outputs of this derivation overlap this range" and "which
 //! keys have an output with no end" at the cost of what they return.
 
+/// Key membership outlives a reading's visibility. A covered live membership
+/// has both a type and start. A covered output with no end is open.
+pub(crate) const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
+  derivation text NOT NULL,
+  key jsonb NOT NULL,
+  event_id uuid NOT NULL,
+  coverage_type text,
+  coverage_start timestamptz,
+  coverage_end timestamptz,
+  PRIMARY KEY (derivation, key, event_id),
+  CONSTRAINT outputs_coverage_check CHECK (
+    (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
+    OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL))
+)";
+
+pub(crate) const COVERAGE_INDEXES: &[&str] = &[
+    "CREATE INDEX outputs_coverage_ended ON derivation.outputs USING gist (derivation, coverage_type, tstzrange(least(coverage_start, coverage_end), greatest(coverage_start, coverage_end), '[]')) WHERE coverage_end IS NOT NULL",
+    "CREATE INDEX outputs_coverage_open ON derivation.outputs (derivation, coverage_type, key, coverage_start) WHERE coverage_start IS NOT NULL AND coverage_end IS NULL",
+];
+
+pub(crate) fn fold_into_outputs() -> Vec<String> {
+    [
+        "ALTER TABLE derivation.outputs ADD COLUMN coverage_type text,
+           ADD COLUMN coverage_start timestamptz, ADD COLUMN coverage_end timestamptz",
+        "ALTER TABLE derivation.outputs ADD CONSTRAINT outputs_coverage_check CHECK (
+           (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
+           OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL))",
+        "DO $$ BEGIN
+           IF EXISTS (SELECT 1 FROM derivation.output_ranges r
+                      WHERE NOT EXISTS (SELECT 1 FROM derivation.outputs o
+                        WHERE (o.derivation, o.key, o.event_id) = (r.derivation, r.key, r.event_id))) THEN
+             RAISE EXCEPTION 'schema 62: output range has no owning key membership';
+           END IF;
+         END $$",
+        "UPDATE derivation.outputs o SET coverage_type = r.event_type,
+           coverage_start = r.started_at, coverage_end = r.ended_at
+         FROM derivation.output_ranges r
+         WHERE (o.derivation, o.key, o.event_id) = (r.derivation, r.key, r.event_id)",
+        "DROP TABLE derivation.output_ranges",
+    ]
+    .into_iter()
+    .chain(COVERAGE_INDEXES.iter().copied())
+    .map(String::from)
+    .collect()
+}
+
+/// The version 53–61 projection. These definitions are for historical
+/// upgrades, where range data is filled before it moves onto key membership.
 /// One row per key and live output. `ended_at` is null for an output with
 /// no recorded end and no fence, and for one its payload declares open. An
 /// archived output has no row.

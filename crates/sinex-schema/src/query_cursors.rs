@@ -5,6 +5,7 @@ pub(crate) const RELATIONS: &[&str] = &[
     "core.manifests",
     "registry.sources",
     "raw.materials",
+    "raw.material_changes",
     "raw.inputs",
     "raw.revisions",
     "raw.failures",
@@ -24,7 +25,7 @@ pub(crate) fn triggers() -> Vec<String> {
     statements
 }
 /// The trigger that marks `table`'s rows changed for query cursors.
-fn trigger(table: &str) -> String {
+pub(crate) fn trigger(table: &str) -> String {
     format!(
         "CREATE TRIGGER query_metadata BEFORE INSERT OR UPDATE OR DELETE ON {table} FOR EACH STATEMENT EXECUTE FUNCTION core.advance_query_metadata()"
     )

@@ -34,15 +34,29 @@ pub async fn readings(
     after: Option<(i64, uuid::Uuid)>,
     limit: i64,
 ) -> Result<Vec<Reading>> {
-    Ok(sqlx::query_as("SELECT e.id,e.commit_seq,e.class,coalesce(h.archived,false) AS archived,h.commit_seq AS lifecycle_position,(h.commit_seq IS NULL AND (EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id AND a.archived_seq<=$1) OR coalesce((SELECT NOT c.archived FROM audit.archive_changes c WHERE c.event_id=e.id AND c.commit_seq>$1 ORDER BY c.commit_seq LIMIT 1),false))) AS history_unknown FROM core.events e LEFT JOIN LATERAL (SELECT c.archived,c.commit_seq FROM audit.archive_changes c WHERE c.event_id=e.id AND c.commit_seq<=$1 ORDER BY c.commit_seq DESC LIMIT 1) h ON true WHERE e.event_type=ANY($2) AND e.commit_seq<=$1 AND ($3::bigint IS NULL OR (e.commit_seq,e.id)>($3,$4::uuid)) AND e.class=ANY($6) ORDER BY e.commit_seq,e.id LIMIT $5")
-        .bind(selection.position)
-        .bind(selection.kinds)
-        .bind(after.map(|after| after.0))
-        .bind(after.map(|after| after.1))
-        .bind(limit)
-        .bind(selection.classes)
-        .fetch_all(conn)
-        .await?)
+    Ok(sqlx::query_as(
+        "SELECT e.id,e.commit_seq,e.class,coalesce(h.archived,false) AS archived,
+           h.commit_seq AS lifecycle_position,
+           (h.commit_seq IS NULL AND coalesce((
+              SELECT NOT c.archived FROM audit.archive_changes c
+              WHERE c.event_id=e.id AND c.commit_seq>$1 ORDER BY c.commit_seq LIMIT 1
+           ),false)) AS history_unknown
+         FROM core.events e LEFT JOIN LATERAL (
+           SELECT c.archived,c.commit_seq FROM audit.archive_changes c
+           WHERE c.event_id=e.id AND c.commit_seq<=$1 ORDER BY c.commit_seq DESC LIMIT 1
+         ) h ON true
+         WHERE e.event_type=ANY($2) AND e.commit_seq<=$1
+           AND ($3::bigint IS NULL OR (e.commit_seq,e.id)>($3,$4::uuid)) AND e.class=ANY($6)
+         ORDER BY e.commit_seq,e.id LIMIT $5",
+    )
+    .bind(selection.position)
+    .bind(selection.kinds)
+    .bind(after.map(|after| after.0))
+    .bind(after.map(|after| after.1))
+    .bind(limit)
+    .bind(selection.classes)
+    .fetch_all(conn)
+    .await?)
 }
 
 /// Whether a reading of these kinds at or below `position` was tombstoned

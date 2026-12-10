@@ -18,6 +18,7 @@ use sqlx::{Connection, Executor, PgConnection};
 mod backups;
 mod blob_chunks;
 mod library_copy_fields;
+mod lifecycle;
 mod live_intervals;
 mod output_ranges;
 mod query_cursors;
@@ -165,7 +166,6 @@ pub(crate) struct Checks {
     pub time_quality: String,
     pub record_state: String,
     pub class: String,
-    pub archive_reason: String,
     /// The archive reasons, and `restore` for a reading put back.
     pub archive_change_reason: String,
     pub material_status: String,
@@ -178,7 +178,6 @@ impl Checks {
             time_quality: TimeQuality::check("ts_quality"),
             record_state: RecordState::check("record_state"),
             class: Class::check("class"),
-            archive_reason: ArchiveReason::check("reason"),
             archive_change_reason: {
                 let mut reasons: Vec<String> = ArchiveReason::VALUES
                     .iter()
@@ -217,6 +216,8 @@ $$"
         VISIBLE_EVENTS.into(),
         VISIBLE_SEARCH_TEXT.into(),
         VISIBLE_EMBEDDING_VECTORS.into(),
+        lifecycle::ARCHIVED.into(),
+        lifecycle::MATERIAL_STATE.into(),
         status_readings::COVERAGE_VIEW.into(),
         status_readings::FUSION_VIEW.into(),
         status_readings::COVERAGE_FIELDS.into(),

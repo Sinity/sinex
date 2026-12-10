@@ -92,7 +92,7 @@ async fn missing_order_seed_takes_maxima_from_history_and_stored_counters(
         CASE WHEN g<8192 THEN 'synthetic.seed_record' ELSE 'synthetic.other_record' END,
         CASE WHEN g<8192 THEN 'synthetic.other' ELSE 'synthetic.seed' END,uuidv7(),ARRAY[uuidv7()],'unknown',g+10000,'{}','synthetic-key-'||(g%64)::text,9223372036854775800,decode(repeat('02',32),'hex'),'open'
         FROM generate_series(0,16383)g;
-      INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES('01700000-0000-7000-8000-000000001001',1,'archive');
+      INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES('01700000-0000-7000-8000-000000001001',1,true,'archive');
       ANALYZE core.events").await.unwrap();
     let mut small = Offers::default();
     small.push(0, false, Some((1_i64 << 62) + 7));

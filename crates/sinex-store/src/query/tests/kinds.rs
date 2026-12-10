@@ -472,3 +472,52 @@ async fn dynamic_json_uses_stored_row_types_without_losing_scalar_spelling(
         "the masked string controls the comparison type of an originally numeric value"
     );
 }
+
+#[devkit::test]
+async fn physical_payload_extraction_keeps_both_or_branch_types(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = mixed_payloads(&mut conn).await;
+    let numeric = "event_type = example.integer AND payload.value >= 1";
+    let textual = "event_type = example.text AND payload.value ~ 1";
+    for (first, second) in [(numeric, textual), (textual, numeric)] {
+        let answer = ask(
+            &mut conn,
+            &format!(
+                "events where ({first}) OR ({second}) | sort by when | fields id, payload.value"
+            ),
+        )
+        .await;
+        assert_eq!(answer.total, 2);
+        assert_eq!(
+            answer.rows,
+            [
+                json!({"id":ids[0], "payload.value":1}),
+                json!({"id":ids[1], "payload.value":"1"}),
+            ]
+        );
+    }
+}
+
+#[devkit::test]
+async fn nested_match_outputs_keep_inner_payload_and_projection_types(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let [outer, _, _] = mixed_payloads(&mut conn).await;
+    let query = format!(
+        "events where id = {outer} | join (
+            events where event_type = example.text AND payload.value:known
+            | join (events where event_type = example.integer | fields source, payload.value + 2 as score)
+                on source = source
+            | fields source, payload.value as label, match.score as score
+        ) on source = source | where match.label ~ 1 AND match.score >= 3
+        | fields match.label as label, match.score as score"
+    );
+    let answer = ask(&mut conn, &query).await;
+    assert_eq!(answer.total, 1);
+    assert_eq!(answer.rows, [json!({"label":"1", "score":3})]);
+}

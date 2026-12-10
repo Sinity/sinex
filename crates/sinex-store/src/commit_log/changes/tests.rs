@@ -52,9 +52,9 @@ async fn header_batches_preserve_order_duplicates_and_classes_on_compressed_hist
     }
 
     let unique = &ids[..256];
-    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) SELECT n,id,2,true,'archive' FROM unnest($1::uuid[]) WITH ORDINALITY selected(id,n)")
+    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) OVERRIDING SYSTEM VALUE SELECT n,id,2,true,'archive' FROM unnest($1::uuid[]) WITH ORDINALITY selected(id,n)")
         .bind(unique).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) VALUES(257,$1,3,false,'restore'),(258,$2,2,true,'archive'),(259,$3,2,true,'archive')")
+    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) OVERRIDING SYSTEM VALUE VALUES(257,$1,3,false,'restore'),(258,$2,2,true,'archive'),(259,$3,2,true,'archive')")
         .bind(ids[0]).bind(missing).bind(Uuid::parse_str("01800000-0000-7000-8000-00000000beef").unwrap()).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO core.event_tombstones(event_id,source,event_type,operation_id,commit_seq,original_commit_seq,class) VALUES($1,'synthetic-header','command.imported',$2,4,1,'guarded')")
         .bind(missing).bind(Uuid::now_v7()).execute(&mut *tx).await.unwrap();

@@ -672,7 +672,7 @@ async fn persist(
         .as_ref()
         .ok_or_else(|| Error::not_configured("signals require the writer"))?;
     if records.is_empty() {
-        writer.submit_signals(turn, None, commit).await?;
+        writer.submit_signals(turn, None, commit, None).await?;
         return Ok(());
     }
     crate::submit::request_checkpoint(

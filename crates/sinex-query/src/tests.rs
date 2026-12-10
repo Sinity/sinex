@@ -9,11 +9,11 @@ fn ctx() -> Context {
     )
 }
 
-fn q(text: &str) -> Query {
+fn q(text: &str) -> Plan {
     bind(text, &ctx()).unwrap_or_else(|e| panic!("{text}: {e:?}"))
 }
 
-fn parse_query(text: &str) -> Query {
+fn parse_query(text: &str) -> Plan {
     template::parse(text, &ctx())
         .and_then(|template| crate::template::bind(&template, &ctx()))
         .unwrap_or_else(|e| panic!("{text}: {e}"))
@@ -44,10 +44,9 @@ fn bare_words_search_events() {
         }
     );
     assert!(query.ranked);
-    let Some(Expr::And(a, b)) = &query.filter else {
+    let Some(Expr::And(terms)) = &query.filter else {
         panic!("two words are joined with and")
     };
-    let terms = [&**a, &**b];
     assert!(
         terms
             .iter()
@@ -63,10 +62,9 @@ fn bare_words_search_events() {
 #[devkit::test]
 fn quoted_phrases_and_prefixes() {
     let query = q(r#""cargo test" deploy*"#);
-    let Some(Expr::And(a, b)) = &query.filter else {
+    let Some(Expr::And(terms)) = &query.filter else {
         panic!()
     };
-    let terms = [&**a, &**b];
     assert!(
         terms
             .iter()
@@ -139,10 +137,9 @@ fn table_with_filter_and_clauses() {
     let query =
         q("commands where exit_code != 0 AND cwd ^ /src/tide | sort by when desc | limit 20");
     assert_eq!(query.source.alias().unwrap().name, "commands");
-    let Some(Expr::And(a, b)) = &query.filter else {
+    let Some(Expr::And(terms)) = &query.filter else {
         panic!()
     };
-    let terms = [&**a, &**b];
     assert!(terms.iter().any(|term| matches!(term,
         Expr::Compare { lhs: Operand::Field(FieldRef::Field(field)), op: Op::Ne, rhs: Value::Text(value) }
         if field.name == "exit_code" && field.ty == FieldType::Integer && value == "0"
@@ -168,10 +165,9 @@ fn field_colon_value_means_equals() {
 #[devkit::test]
 fn and_binds_tighter_than_or_and_both_bounds_are_kept() {
     let query = q("events where source = a OR source = b AND event_type = c");
-    let Some(Expr::Or(left, right)) = &query.filter else {
+    let Some(Expr::Or(branches)) = &query.filter else {
         panic!("or at the top")
     };
-    let branches = [&**left, &**right];
     assert!(branches.iter().any(|term| matches!(term,
         Expr::Compare { lhs: Operand::Field(FieldRef::Field(field)), op: Op::Eq, rhs: Value::Text(value) }
         if field.name == "source" && value == "a"
@@ -179,7 +175,7 @@ fn and_binds_tighter_than_or_and_both_bounds_are_kept() {
     let grouped = branches
         .iter()
         .find_map(|term| match term {
-            Expr::And(a, b) => Some([&**a, &**b]),
+            Expr::And(items) => Some(items),
             _ => None,
         })
         .expect("the AND branch stays grouped under OR");
@@ -286,16 +282,15 @@ fn a_bare_duration_with_an_ordering_is_refused() {
 #[devkit::test]
 fn payload_paths_use_their_schema_types() {
     let query = q("events where payload.exit_code > 0 AND payload.url ~ github");
-    let Some(Expr::And(a, b)) = &query.filter else {
+    let Some(Expr::And(terms)) = &query.filter else {
         panic!()
     };
-    let terms = [&**a, &**b];
     assert!(terms.iter().any(|term| matches!(term,
-        Expr::Compare { lhs: Operand::Field(FieldRef::TypedPayload { path, ty: FieldType::Integer }), op: Op::Gt, rhs: Value::Text(value) }
+        Expr::Compare { lhs: Operand::Field(FieldRef::Payload { path, ty: FieldType::Integer }), op: Op::Gt, rhs: Value::Text(value) }
         if path == &["exit_code"] && value == "0"
     )));
     assert!(terms.iter().any(|term| matches!(term,
-        Expr::Compare { lhs: Operand::Field(FieldRef::TypedPayload { path, ty: FieldType::Text }), op: Op::Contains, rhs: Value::Text(value) }
+        Expr::Compare { lhs: Operand::Field(FieldRef::Payload { path, ty: FieldType::Text }), op: Op::Contains, rhs: Value::Text(value) }
         if path == &["url"] && value == "github"
     )));
     let text = "materials where payload.x = 1";
@@ -313,10 +308,9 @@ fn payload_paths_use_their_schema_types() {
 fn lists_and_exists() {
     let query =
         q("events where event_type = (command.executed |command.imported) AND NOT material:known");
-    let Some(Expr::And(a, b)) = &query.filter else {
+    let Some(Expr::And(terms)) = &query.filter else {
         panic!()
     };
-    let terms = [&**a, &**b];
     assert!(terms.iter().any(|term| matches!(term,
         Expr::Compare { lhs: Operand::Field(FieldRef::Field(field)), op: Op::Eq, rhs: Value::List(values) }
         if field.name == "event_type" && values == &[Value::Text("command.executed".into()), Value::Text("command.imported".into())]
@@ -331,7 +325,7 @@ fn time_functions_and_differences() {
     let query = q("events where hour(when) >= 1 AND weekday(when) = Saturday AND seen - when > 1d");
     fn terms(expr: &Expr) -> Vec<&Expr> {
         match expr {
-            Expr::And(left, right) => [terms(left), terms(right)].concat(),
+            Expr::And(items) => items.iter().flat_map(terms).collect(),
             _ => vec![expr],
         }
     }
@@ -394,7 +388,7 @@ fn joins_take_an_inner_relation_and_expose_its_matched_schema() {
         ["when", "match.id", "match.exit_code"]
     );
     assert!(
-        matches!(columns[1].unnamed(), Operand::Field(FieldRef::TypedGroup(column)) if column.field_type() == Some(FieldType::Id))
+        matches!(columns[1].unnamed(), Operand::Field(FieldRef::Output(column)) if column.field_type() == FieldType::Id)
     );
     assert!(
         err("events | join near (commands | fields command) within 5m | fields match.id")
@@ -409,7 +403,7 @@ fn grouping_makes_a_relation_of_groups() {
         q("commands | group by cwd | count | where count > 1 | sort by count desc | limit 5");
     assert!(matches!(&query.stages[0], Stage::Group(g) if g.keys.len() == 1));
     assert!(
-        matches!(&query.stages[1], Stage::Where(Expr::Compare { lhs: Operand::Field(FieldRef::TypedGroup(c)), .. }) if c.name() == "count" && c.field_type() == Some(FieldType::Integer))
+        matches!(&query.stages[1], Stage::Where(Expr::Compare { lhs: Operand::Field(FieldRef::Output(c)), .. }) if c.name() == "count" && c.field_type() == FieldType::Integer)
     );
     // After grouping, row fields are gone.
     assert!(
@@ -618,7 +612,7 @@ fn record_citations_preserve_wide_unsigned_output_ordinals() {
 fn shared_until_dates_and_explicit_comparisons_keep_distinct_boundaries() {
     let until = q("events where until:2026-09-14");
     let before = q("events where when < 2026-09-14");
-    let get = |q: Query| match q.filter.or_else(|| {
+    let get = |q: Plan| match q.filter.or_else(|| {
         q.stages.into_iter().find_map(|s| {
             if let Stage::Where(e) = s {
                 Some(e)
@@ -656,10 +650,6 @@ fn shared_similarity_directives_cannot_change_filter_membership() {
         query.similar_reference().unwrap(),
         Some(id.parse().unwrap())
     );
-    assert!(matches!(
-        query.filter.unwrap().predicate(),
-        Some(Expr::Compare { .. })
-    ));
     for text in [
         format!("events where source = synthetic OR similar:sinex:ev/{id}"),
         format!("events where NOT similar:sinex:ev/{id}"),
@@ -676,7 +666,7 @@ fn shared_repeated_groups_bind_aggregates_to_their_incoming_relation() {
         panic!("second group")
     };
     assert!(
-        matches!(&group.aggregates[0].argument,Some(Operand::Field(FieldRef::TypedGroup(column))) if column.name()=="count" && column.field_type()==Some(FieldType::Integer))
+        matches!(&group.aggregates[0].argument,Some(Operand::Field(FieldRef::Output(column))) if column.name()=="count" && column.field_type()==FieldType::Integer)
     );
 }
 
@@ -795,7 +785,7 @@ mod depth {
 
     #[devkit::test]
     fn deeply_nested_negations_bind_and_read_back_without_overflowing_the_stack() {
-        let text = format!("events where {}source = 'synthetic'", "NOT ".repeat(3_000));
+        let text = format!("events where {}source = 'synthetic'", "NOT ".repeat(20_000));
         let query = q(&text);
         assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("not ("));
     }
@@ -813,31 +803,61 @@ mod depth {
 
     #[devkit::test]
     fn deeply_nested_arithmetic_binds_copies_and_reads_back() {
-        let text = format!(
-            "commands | fields {}exit_code as total",
-            // Binding arithmetic slows with depth faster than linearly
-            // (polylogue-sinex-common plnext-z6gq), so this depth keeps the
-            // test to seconds; the stack is what it checks.
-            "exit_code + ".repeat(300)
-        );
-        let query = q(&text);
-        assert_eq!(query.clone(), query);
-        assert!(!read_as(&query, &jiff::tz::TimeZone::UTC).is_empty());
+        let context = ctx();
+        QueryCatalog::bundled();
+        small_stack(move || {
+            let text = format!(
+                "commands | fields {}exit_code as total",
+                // The common binder constructs expression lineage for every
+                // subtree at the pinned revision.
+                "exit_code + ".repeat(300)
+            );
+            let query = bind(&text, &context).unwrap();
+            assert_eq!(query.clone(), query);
+            assert!(!read_as(&query, &jiff::tz::TimeZone::UTC).is_empty());
+        });
+    }
+
+    fn small_stack(f: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new()
+            .stack_size(64 * 1024)
+            .spawn(f)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[devkit::test]
+    fn a_small_stack_binds_and_reads_nested_boolean_conditions() {
+        let context = ctx();
+        QueryCatalog::bundled();
+        small_stack(move || {
+            let negated = format!("events where {}source = synthetic", "NOT ".repeat(1_000));
+            let nested = format!(
+                "events where {}source = synthetic{}",
+                "(source = other OR (source = other AND ".repeat(1_000),
+                "))".repeat(1_000)
+            );
+            for text in [negated, nested] {
+                let query = bind(&text, &context).unwrap();
+                assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("synthetic"));
+            }
+        });
     }
 
     #[devkit::test]
     fn a_long_chain_of_conditions_binds_reads_back_and_drops() {
         let text = format!(
             "events where {}",
-            (0..3_000)
+            (0..20_000)
                 .map(|i| format!("source = 's{i}'"))
                 .collect::<Vec<_>>()
                 .join(" AND ")
         );
         let query = q(&text);
         assert_eq!(query.clone(), query);
-        assert!(format!("{query:?}").contains("s2999"));
-        assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("s2999"));
+        assert!(format!("{query:?}").contains("s19999"));
+        assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("s19999"));
         drop(query);
     }
 }
@@ -845,7 +865,7 @@ mod depth {
 #[test]
 fn fixed_source_query_matches_bound_query() {
     assert_eq!(
-        Query::sources(),
+        Plan::sources(),
         bind("sources | sort by binding", &ctx()).unwrap()
     );
 }

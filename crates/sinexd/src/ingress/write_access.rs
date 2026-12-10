@@ -71,6 +71,76 @@ pub(crate) fn event<'a>(
     }
     Ok(grant)
 }
+/// Canonical grants reserve a derivation namespace. Otherwise a write prefix
+/// must name a single credential before it can authorize a whole-key write.
+pub(super) fn replacement(
+    grants: &fetch::ProducerGrants,
+    producer: &str,
+    derivation: &str,
+) -> Result<()> {
+    let write = write(grants, producer)?;
+    if !matches(&write.kind_prefixes, derivation) {
+        return Err(Error::refused(
+            "derivation is outside the producer's write prefixes",
+        ));
+    }
+    let canonical = matches(&write.canonical_prefixes, derivation);
+    let competing = grants.iter().any(|(identity, other)| {
+        identity != producer
+            && other.write.as_ref().is_some_and(|other| {
+                matches(&other.canonical_prefixes, derivation)
+                    || (!canonical && matches(&other.kind_prefixes, derivation))
+            })
+    });
+    if competing {
+        return Err(Error::refused(
+            "the producer does not have exclusive write access to the derivation",
+        ));
+    }
+    Ok(())
+}
+
+/// Recheck the capability over a stored member, including the source or
+/// canonical declaration that allowed its output kind.
+pub(super) fn member(
+    grants: &fetch::ProducerGrants,
+    producer: &str,
+    member: &sinex_store::admission::replacement::Member,
+) -> sinex_store::Result<bool> {
+    let class = member.class()?;
+    if class == Class::Sealed {
+        return Ok(false);
+    }
+    let Ok(grant) = event(grants, producer, &member.event_type, class) else {
+        return Ok(false);
+    };
+    // An erased output's retained key and visibility transition still make
+    // a plan stale if its kind and class are within the current write grant.
+    if member.tombstoned {
+        return Ok(true);
+    }
+    if member.producer_identity.as_deref() != Some(producer)
+        || member.producer_family.as_deref() != Some(grant.family.as_str())
+    {
+        return Ok(false);
+    }
+    let allowed = |kind: &sinex_model::KindDeclaration| {
+        kind.kind.name == member.event_type
+            && kind.kind.database_version().ok() == Some(member.kind_version)
+    };
+    Ok(match member.source_version {
+        Some(version) => {
+            matches(&grant.source_prefixes, &member.source)
+                && grant.source_declarations.iter().any(|source| {
+                    source.source.name == member.source
+                        && i64::from(source.source.version) == version
+                        && source.kinds.iter().any(allowed)
+                })
+        }
+        None => grant.canonical_kinds.iter().any(allowed),
+    })
+}
+
 pub(crate) fn validate(grants: &fetch::ProducerGrants) -> Result<()> {
     let mut publishers = std::collections::BTreeMap::new();
     let mut catalogs = std::collections::BTreeMap::new();

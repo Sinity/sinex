@@ -13,11 +13,11 @@ pub(super) struct SelectedPage {
     pub class: Class,
 }
 
-pub struct SelectedAnswer {
+pub struct RecallRead {
     pub answer: QueryPage,
     pub parents: Vec<EventId>,
     pub class: Class,
-    pub signature: String,
+    pub historical: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -25,17 +25,18 @@ pub(super) async fn capture(
     conn: &mut PgConnection,
     text: &str,
     template: &sinex_model::query_definition::Template,
-    query: &Query,
+    query: &Plan,
     ctx: &Context,
     seq: i64,
     grants: &str,
     selection: &recall::Selection,
-    rows: &Query,
+    rows: &Plan,
     account: &Json,
 ) -> Result<(QuerySelection, Vec<EventId>, Class)> {
     let selector = walk::recall_rows(rows);
     let (sql, values) = {
-        let compiled = super::compile_query(conn, ctx, seq, &selector).await?;
+        let compiled =
+            super::compile::calendar::compile_native(conn, ctx, seq, &selector, true).await?;
         let mut sql = SqlFragment::text(format!(
             "SELECT jsonb_build_object('row',{},'parents',to_jsonb(q.\"_parents\")) FROM (",
             compiled.json_object()
@@ -121,25 +122,18 @@ pub(super) async fn capture(
     Ok((selection, ids.into_iter().map(EventId).collect(), class))
 }
 
-/// Historical previews use the same selected rows and full provenance without
-/// admitting a new live output over inputs that may already be archived.
-pub async fn selected_page(
+/// Resolve saved recall and historical context in the same snapshot as the answer.
+pub async fn read_recall(
     conn: &mut PgConnection,
     text: &str,
     ctx: &Context,
     page: &Page,
-) -> Result<SelectedAnswer> {
+) -> Result<RecallRead> {
     let selected = run_inner(conn, text, None, ctx, page, true, None, None, None).await?;
-    let signature = selected
-        .selection
-        .as_ref()
-        .and_then(|selection| selection.selected["_fingerprint"].as_str())
-        .ok_or_else(|| Error::Invalid("selected query fingerprint is unavailable".into()))?
-        .to_owned();
-    Ok(SelectedAnswer {
+    Ok(RecallRead {
         answer: selected.answer,
         parents: selected.parents,
         class: selected.class,
-        signature,
+        historical: selected.selection.is_some(),
     })
 }

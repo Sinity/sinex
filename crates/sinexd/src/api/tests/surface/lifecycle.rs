@@ -185,7 +185,7 @@ async fn typed_lifecycle_moves_material_status_and_uses_hidden_run_identities(
     )
     .await;
     assert_eq!(receipt(&archived)["scope"]["materials"], json!([material]));
-    let status: String = sqlx::query_scalar("SELECT status FROM raw.materials WHERE id=$1")
+    let status: String = sqlx::query_scalar("SELECT status FROM raw.material_state WHERE id=$1")
         .bind(material)
         .fetch_one(&w.reads)
         .await
@@ -198,7 +198,7 @@ async fn typed_lifecycle_moves_material_status_and_uses_hidden_run_identities(
     )
     .await;
     assert_eq!(receipt(&restored)["cascade"]["materials"], 1);
-    let status: String = sqlx::query_scalar("SELECT status FROM raw.materials WHERE id=$1")
+    let status: String = sqlx::query_scalar("SELECT status FROM raw.material_state WHERE id=$1")
         .bind(material)
         .fetch_one(&w.reads)
         .await

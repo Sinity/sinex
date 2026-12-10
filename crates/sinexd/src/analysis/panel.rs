@@ -10,7 +10,6 @@ use sinex_analysis::methods::Point;
 use sinex_analysis::panel::{PanelCell, Unit};
 use sinex_analysis::{Cell, Span};
 use sinex_derivations::figures::Metric;
-use sinex_query::Context;
 use sqlx::PgConnection;
 
 /// Coverage reads use the admitted source observations that can parent products.
@@ -61,28 +60,9 @@ impl Panel {
     }
 }
 
-/// The cells of `metrics` over the days `from..=to`.
-pub(crate) async fn panel(
-    conn: &mut PgConnection,
-    ctx: &Context,
-    settings: &Settings,
-    metrics: &[&'static Metric],
-    from: jiff::civil::Date,
-    to: jiff::civil::Date,
-) -> Result<Panel> {
-    let question = super::access::question(
-        conn,
-        ctx,
-        settings,
-        "panel",
-        None,
-        metrics,
-        from,
-        to,
-        Default::default(),
-    )
-    .await?;
-    let payload = super::access::find(conn, "analysis.panel", &question.request)
+/// The stored cells for an admitted analysis request.
+pub(crate) async fn panel(conn: &mut PgConnection, request: &str) -> Result<Panel> {
+    let payload = super::access::find(conn, "analysis.panel", request)
         .await?
         .ok_or_else(|| {
             Error::not_built("analysis panel is not materialized; submit its request first")

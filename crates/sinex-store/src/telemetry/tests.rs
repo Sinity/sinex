@@ -309,21 +309,21 @@ async fn recent_samples_lookup_only_their_own_archive_membership(db: devkit::pg:
     // Unrelated old archive entries outnumber the recent samples, as on a
     // retained store. They must not be visited to answer this window.
     conn.execute(
-        "INSERT INTO audit.archived(event_id,archived_seq,reason)
-        SELECT ('01800000-0000-7000-8000-'||lpad(to_hex(n),12,'0'))::uuid,1,'archive'
+        "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+        SELECT ('01800000-0000-7000-8000-'||lpad(to_hex(n),12,'0'))::uuid,1,true,'archive'
         FROM generate_series(1,32768)n",
     )
     .await
     .unwrap();
     sqlx::query(
-        "INSERT INTO audit.archived(event_id,archived_seq,reason)
-        SELECT unnest($1::uuid[]),1,'archive'",
+        "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+        SELECT unnest($1::uuid[]),1,true,'archive'",
     )
     .bind(&archived)
     .execute(&mut *conn)
     .await
     .unwrap();
-    conn.execute("ANALYZE core.events; ANALYZE audit.archived")
+    conn.execute("ANALYZE core.events; ANALYZE audit.archive_changes")
         .await
         .unwrap();
     expected.sort_by(|a, b| {
@@ -356,13 +356,14 @@ async fn recent_samples_lookup_only_their_own_archive_membership(db: devkit::pg:
     fn archive_visits(value: &serde_json::Value) -> f64 {
         match value {
             serde_json::Value::Object(fields) => {
-                let own =
-                    if fields.get("Relation Name").and_then(|v| v.as_str()) == Some("archived") {
-                        fields["Actual Rows"].as_f64().unwrap()
-                            * fields["Actual Loops"].as_f64().unwrap()
-                    } else {
-                        0.0
-                    };
+                let own = if fields.get("Relation Name").and_then(|v| v.as_str())
+                    == Some("archive_changes")
+                {
+                    fields["Actual Rows"].as_f64().unwrap()
+                        * fields["Actual Loops"].as_f64().unwrap()
+                } else {
+                    0.0
+                };
                 own + fields.values().map(archive_visits).sum::<f64>()
             }
             serde_json::Value::Array(values) => values.iter().map(archive_visits).sum(),

@@ -11,36 +11,81 @@ pub async fn follow_position(conn: &mut PgConnection) -> Result<i64> {
     Ok(committed.min(indexed))
 }
 
-/// Keep every page inside the captured (after, through] interval, including
-/// commits admitted between the position read and the first query page.
-pub fn follow_query(query: &Query, after: i64, through: i64) -> Query {
-    let field = || {
-        FieldRef::Field(
-            Table::Events
-                .field("commit_seq")
-                .expect("events have commit_seq"),
-        )
-    };
-    let range = Expr::And(
-        Box::new(Expr::Compare {
-            lhs: Operand::Field(field()),
-            op: Op::Gt,
-            rhs: sinex_query::Value::Integer(after),
-        }),
-        Box::new(Expr::Compare {
-            lhs: Operand::Field(field()),
-            op: Op::Le,
-            rhs: sinex_query::Value::Integer(through),
-        }),
-    );
-    let mut query = query.clone();
-    query.filter = Some(match query.filter.take() {
-        Some(filter) => Expr::And(Box::new(filter), Box::new(range)),
-        None => range,
-    });
-    query.stages.push(Stage::Sort(vec![SortKey {
-        key: SortBy::Operand(Operand::Field(field())),
-        descending: false,
-    }]));
-    query
+#[derive(Clone, Copy)]
+pub(super) struct FollowRange {
+    pub(super) after: i64,
+    pub(super) through: i64,
+}
+
+impl FollowRange {
+    /// Apply the captured commit range to the plan bound at the page snapshot.
+    pub(super) fn apply(self, query: &mut Plan) -> Result<()> {
+        let follows_rows = matches!(
+            query.source,
+            Source::Table {
+                table: Table::Events,
+                ..
+            }
+        ) && !query.stages.iter().any(|stage| {
+            matches!(
+                stage,
+                Stage::Group(_) | Stage::GroupFirst { .. } | Stage::Limit(_) | Stage::AsOf(_)
+            )
+        });
+        if !follows_rows {
+            return Err(Error::Invalid(
+                "follow takes a query over events, without grouping, limit or as of".into(),
+            ));
+        }
+        let field = || {
+            FieldRef::Field(
+                Table::Events
+                    .field("commit_seq")
+                    .expect("events have commit_seq"),
+            )
+        };
+        let range = [
+            Expr::Compare {
+                lhs: Operand::Field(field()),
+                op: Op::Gt,
+                rhs: sinex_query::Value::Integer(self.after),
+            },
+            Expr::Compare {
+                lhs: Operand::Field(field()),
+                op: Op::Le,
+                rhs: sinex_query::Value::Integer(self.through),
+            },
+        ];
+        query.filter = Some(Expr::And(
+            query.filter.take().into_iter().chain(range).collect(),
+        ));
+        query.stages.push(Stage::Sort(vec![SortKey {
+            key: SortBy::Operand(Operand::Field(field())),
+            descending: false,
+        }]));
+        Ok(())
+    }
+}
+
+pub async fn read_follow(
+    conn: &mut PgConnection,
+    text: &str,
+    ctx: &Context,
+    page: &Page,
+    after: i64,
+    through: i64,
+) -> Result<QueryPage> {
+    run_inner(
+        conn,
+        text,
+        Some(FollowRange { after, through }),
+        ctx,
+        page,
+        false,
+        None,
+        None,
+        None,
+    )
+    .await
+    .map(|selected| selected.answer)
 }

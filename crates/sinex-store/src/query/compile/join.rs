@@ -14,7 +14,7 @@ pub(super) struct Joined {
 }
 
 impl Compiler<'_> {
-    fn inner_compiler(&self, query: &Query) -> Result<Compiler<'_>> {
+    fn inner_compiler(&self, query: &Plan) -> Result<Compiler<'_>> {
         for stage in &query.stages {
             if let Stage::AsOf(context) = stage {
                 if !matches!(context,sinex_query::AsOf::Seq(position) if *position == self.seq) {
@@ -55,8 +55,8 @@ impl Compiler<'_> {
                 fields.push(column.clone());
             } else if name == "snippet" {
                 fields.push(Operand::Named {
-                    operand: Box::new(Operand::Field(FieldRef::TypedGroup(
-                        sinex_query::BoundColumn::generated("snippet", FieldType::Text),
+                    operand: Box::new(Operand::Field(FieldRef::Output(
+                        sinex_query::OutputColumn::generated("snippet", FieldType::Text),
                     ))),
                     name,
                 });
@@ -263,41 +263,36 @@ impl Compiler<'_> {
     /// Event contributors of successful positive order predicates. Other
     /// predicates add none; negation never invents a positive match.
     pub(super) fn predicate_parents(&self, outer: &Cols, expression: &Expr) -> Result<SqlFragment> {
-        query_language::depth::deeper(|| {
-            match expression {
-                Expr::Order(join) => {
-                    let (inner, _display) = self.compile_inner(join)?;
-                    let condition =
-                        self.join_condition(outer, &join.on, &inner, "matched_inner")?;
-                    let mut out = SqlFragment::text(
-                        "ARRAY(SELECT DISTINCT unnest(matched_inner.\"_parents\") FROM (",
-                    );
-                    out.append(inner.answer)
-                        .push(") matched_inner WHERE ")
-                        .append(condition)
-                        .push(")");
-                    Ok(out)
-                }
-                Expr::And(left, right) | Expr::Or(left, right) => {
-                    let left = self.predicate_parents(outer, left)?;
-                    let right = self.predicate_parents(outer, right)?;
-                    // Calling this helper for a scalar-only condition emits no
-                    // second evaluation of that predicate.
-                    let empty = "ARRAY[]::uuid[]";
-                    if left.render().0 == empty && right.render().0 == empty {
-                        return Ok(SqlFragment::text(empty));
-                    }
-                    let mut out = SqlFragment::text("(CASE WHEN ");
-                    out.append(self.expr(outer, expression)?)
-                        .push(" IS TRUE THEN ARRAY(SELECT DISTINCT unnest(")
-                        .append(left)
-                        .push(" || ")
-                        .append(right)
-                        .push(")) ELSE ARRAY[]::uuid[] END)");
-                    Ok(out)
-                }
-                _ => Ok(SqlFragment::text("ARRAY[]::uuid[]")),
+        query_language::depth::deeper(|| match expression {
+            Expr::Order(join) => {
+                let (inner, _display) = self.compile_inner(join)?;
+                let condition = self.join_condition(outer, &join.on, &inner, "matched_inner")?;
+                let mut out = SqlFragment::text(
+                    "ARRAY(SELECT DISTINCT unnest(matched_inner.\"_parents\") FROM (",
+                );
+                out.append(inner.answer)
+                    .push(") matched_inner WHERE ")
+                    .append(condition)
+                    .push(")");
+                Ok(out)
             }
+            Expr::And(items) | Expr::Or(items) => {
+                let contributions = items
+                    .iter()
+                    .filter(|item| exposes_matched_row(item))
+                    .map(|item| self.predicate_parents(outer, item))
+                    .collect::<Result<Vec<_>>>()?;
+                if contributions.is_empty() {
+                    return Ok(SqlFragment::text("ARRAY[]::uuid[]"));
+                }
+                let mut out = SqlFragment::text("(CASE WHEN ");
+                out.append(self.expr(outer, expression)?)
+                    .push(" IS TRUE THEN ARRAY(SELECT DISTINCT unnest(")
+                    .append(SqlFragment::join(contributions, " || "))
+                    .push(")) ELSE ARRAY[]::uuid[] END)");
+                Ok(out)
+            }
+            _ => Ok(SqlFragment::text("ARRAY[]::uuid[]")),
         })
     }
 

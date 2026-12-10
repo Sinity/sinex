@@ -78,12 +78,13 @@ fn later_kind_filters_type_only_the_selected_rows() {
     assert_eq!(value.field_type().unwrap(), FieldType::Text);
 }
 
-fn field_types(query: &Query, name: &str) -> Vec<FieldType> {
+fn field_types(query: &Plan, name: &str) -> Vec<FieldType> {
     fn collect(expr: &Expr, name: &str, types: &mut Vec<FieldType>) {
         match expr {
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                collect(a, name, types);
-                collect(b, name, types);
+            Expr::And(items) | Expr::Or(items) => {
+                for item in items {
+                    collect(item, name, types);
+                }
             }
             Expr::Compare {
                 lhs: Operand::Field(field),
@@ -91,10 +92,8 @@ fn field_types(query: &Query, name: &str) -> Vec<FieldType> {
             } if field.name() == name => {
                 types.push(match field {
                     FieldRef::Field(field) => field.ty,
-                    FieldRef::TypedPayload { ty, .. } => *ty,
-                    FieldRef::TypedGroup(column) => {
-                        column.field_type().expect("bound physical type")
-                    }
+                    FieldRef::Payload { ty, .. } => *ty,
+                    FieldRef::Output(column) => column.field_type(),
                     _ => panic!("unbound field"),
                 });
             }
@@ -113,12 +112,13 @@ fn field_types(query: &Query, name: &str) -> Vec<FieldType> {
     result
 }
 
-fn values<'a>(query: &'a Query, field: &str) -> Vec<&'a Value> {
+fn values<'a>(query: &'a Plan, field: &str) -> Vec<&'a Value> {
     fn collect<'a>(expr: &'a Expr, field: &str, out: &mut Vec<&'a Value>) {
         match expr {
-            Expr::And(a, b) | Expr::Or(a, b) => {
-                collect(a, field, out);
-                collect(b, field, out);
+            Expr::And(items) | Expr::Or(items) => {
+                for item in items {
+                    collect(item, field, out);
+                }
             }
             Expr::Compare {
                 lhs: Operand::Field(f),
@@ -154,7 +154,10 @@ fn selected_schema_converts_scalars_without_using_their_quote_spelling() {
         (
             "at",
             "2026-09-14T10:00:00Z",
-            Value::Time(ts("2026-09-14T10:00:00Z")),
+            Value::TimeRange {
+                from: ts("2026-09-14T10:00:00Z"),
+                to: ts("2026-09-14T10:00:01Z"),
+            },
         ),
     ] {
         for literal in [literal.to_owned(), format!("\"{literal}\"")] {
@@ -222,21 +225,11 @@ fn branch_narrowing_and_late_catalog_binding_preserve_raw_scalar_text() {
     assert!(types.contains(&FieldType::Text));
     assert!(types.contains(&FieldType::Integer));
 
-    let mut query = parse(
+    let query = bind(
         "events where event_type = example.integer AND payload.mixed = \"001\"",
         &context,
     )
     .unwrap();
-    assert_eq!(
-        values(&query, "payload.mixed"),
-        [&Value::Text("001".into())]
-    );
-    context
-        .catalog
-        .as_ref()
-        .unwrap()
-        .bind(&mut query, &context)
-        .unwrap();
     assert_eq!(
         values(&query, "payload.mixed"),
         [&Value::Text("001".into())]
@@ -296,7 +289,10 @@ fn promoted_and_grouped_boolean_time_columns_keep_their_types() {
     assert_eq!(values(&query, "payload_flag"), [&Value::Bool(false)]);
     assert_eq!(
         values(&query, "payload_at"),
-        [&Value::Time(ts("2026-09-14T10:00:00Z"))]
+        [&Value::TimeRange {
+            from: ts("2026-09-14T10:00:00Z"),
+            to: ts("2026-09-14T10:00:01Z")
+        }]
     );
 }
 

@@ -5,24 +5,18 @@ use query_language::ast as syntax;
 
 pub(crate) use sinex_model::query_definition::{Direction, Operation, Subject, Template};
 
-pub fn bind(template: &Template, ctx: &Context) -> Result<Query, QueryError> {
+pub fn bind(template: &Template, ctx: &Context) -> Result<Plan, QueryError> {
     bind_mode(template, ctx, false)
 }
 
-pub fn validate(template: &Template, ctx: &Context) -> Result<Query, QueryError> {
+pub fn validate(template: &Template, ctx: &Context) -> Result<Plan, QueryError> {
     bind_mode(template, ctx, true)
 }
 
-fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Query, QueryError> {
-    let bind = |relation| {
-        if validating {
-            super::parse::validate_syntax(relation, ctx)
-        } else {
-            super::parse::bind_syntax(relation, ctx)
-        }
-    };
+fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Plan, QueryError> {
+    let bind = |relation: &syntax::Query| super::plan::bind_syntax(relation, ctx, None, validating);
     let source = match &template.operation {
-        None => return bind(template.relation.clone()),
+        None => return bind(&template.relation),
         Some(Operation::Walk {
             direction,
             reference,
@@ -47,7 +41,7 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Que
         Some(Operation::Recall {
             subject: Subject::Last { selector },
         }) => {
-            let selector = bind((**selector).clone())?;
+            let selector = bind(selector)?;
             if selector.source.alias().map(|alias| alias.name) != Some("shell-sessions")
                 || !selector.stages.is_empty()
             {
@@ -111,7 +105,7 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Que
             Source::Recall { from, to }
         }
     };
-    super::parse::bind_template(template.relation.clone(), ctx, source, validating)
+    super::plan::bind_syntax(&template.relation, ctx, Some(source), validating)
 }
 
 /// Spans locate authored text, and do not identify a question.

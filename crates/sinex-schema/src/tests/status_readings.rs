@@ -48,11 +48,7 @@ async fn status_upgrade_projects_compressed_coverage_and_counts_only_live_fusion
         .await
         .unwrap();
         if archived {
-            sqlx::query("INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES($1,7,'archive')")
-                .bind(id)
-                .execute(&mut conn)
-                .await
-                .unwrap();
+            super::lifecycle::archive_v60(&mut conn, &[id], 7).await;
         }
     }
     conn.execute("SELECT compress_chunk(chunk) FROM show_chunks('core.events') chunk")

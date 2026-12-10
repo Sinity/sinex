@@ -51,15 +51,13 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
     catch_up_search_text(&mut conn).await.unwrap();
     let context = ctx();
     let text = "commands where cargo";
-    let bound = bind(text, &context).unwrap();
-    let query = follow_query(&bound, after, through);
     let mut page = Page {
         size: Some(2),
         cursor: None,
     };
     let mut rows = Vec::new();
     loop {
-        let answer = run(&mut conn, text, Some(&query), &context, &page)
+        let answer = read_follow(&mut conn, text, &context, &page, after, through)
             .await
             .unwrap();
         rows.extend(column(&answer, "id"));
@@ -84,8 +82,8 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
         expected
     );
 
-    let next = follow_query(&bound, through, follow_position(&mut conn).await.unwrap());
-    let answer = run(&mut conn, text, Some(&next), &context, &Page::default())
+    let next = follow_position(&mut conn).await.unwrap();
+    let answer = read_follow(&mut conn, text, &context, &Page::default(), through, next)
         .await
         .unwrap();
     let expected: std::collections::BTreeSet<_> = later

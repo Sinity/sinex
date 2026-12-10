@@ -71,13 +71,12 @@ impl Submitter<'_> {
             |batch, check, _| {
                 let checkpoint = checkpoint.take();
                 async move {
-                    check()?;
                     let checkpoint = checkpoint.ok_or_else(|| {
                         Error::internal("signal transition spans multiple admission batches")
                     })?;
                     Ok(self
                         .writer
-                        .submit_signals(turn, Some(batch), checkpoint)
+                        .submit_signals(turn, Some(batch), checkpoint, Some(check))
                         .await?)
                     .map(|outcome| (outcome, None))
                 }

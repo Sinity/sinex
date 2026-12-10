@@ -17,7 +17,7 @@ mod selected;
 pub mod signals;
 pub use products::{current_grants, event_payload, key_dirty, live_payload};
 pub use saved::{saved_definitions, saved_records};
-pub use selected::{SelectedAnswer, selected_page};
+pub use selected::{RecallRead, read_recall};
 mod source_views;
 pub(crate) mod sql;
 mod walk;
@@ -31,12 +31,13 @@ pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
-use sinex_query::{AsOf, Context, Expr, FieldRef, Operand, Query, Source, Stage, Table, read_as};
+use sinex_query::{AsOf, Context, Expr, FieldRef, Operand, Plan, Source, Stage, Table, read_as};
 use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
 pub use cursor::context_for_page;
-pub use follow::{follow_position, follow_query};
+use follow::FollowRange;
+pub use follow::{follow_position, read_follow};
 pub use walk::{read_events, resolve, show};
 
 /// Which page of an answer to return.
@@ -154,7 +155,7 @@ pub async fn read_one_snapshot(conn: &mut PgConnection) -> Result<()> {
 /// Every current source row through the query compiler's source relation.
 /// Status needs these rows, without calendar scratch or authenticated pages.
 pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<Json>> {
-    let query = Query::sources();
+    let query = Plan::sources();
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
     sqlx::query!("SET LOCAL TimeZone = 'UTC'")
@@ -175,16 +176,15 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
     Ok(rows)
 }
 
-/// Parse and bind one question against this transaction's declarations. A
-/// supplied query is a programmatic query (including follow's commit filter).
+/// Bind the authored or structured question against this transaction's declarations.
 pub async fn run(
     conn: &mut PgConnection,
     text: &str,
-    query: Option<&Query>,
+    operation: Option<&sinex_model::query_definition::Template>,
     ctx: &Context,
     page: &Page,
 ) -> Result<QueryPage> {
-    run_inner(conn, text, query, ctx, page, false, None, None, None)
+    run_inner(conn, text, None, ctx, page, false, None, operation, None)
         .await
         .map(|selected| selected.answer)
 }
@@ -222,7 +222,7 @@ pub struct QueryRead {
 
 /// Once identities are accepted, mutable predicates and display limits no
 /// longer choose membership. Values retain the ordinary visibility boundary.
-fn accepted_subjects(query: &Query) -> Query {
+fn accepted_subjects(query: &Plan) -> Plan {
     let mut subjects = query.clone();
     subjects.filter = None;
     subjects.stages.retain(|stage| {
@@ -255,29 +255,17 @@ pub async fn run_operation(
     ctx: &Context,
     page: &Page,
 ) -> Result<QueryPage> {
-    run_inner(
-        conn,
-        text,
-        None,
-        ctx,
-        page,
-        false,
-        None,
-        Some(operation),
-        None,
-    )
-    .await
-    .map(|selected| selected.answer)
+    run(conn, text, Some(operation), ctx, page).await
 }
 
 #[allow(clippy::too_many_arguments)]
 async fn run_inner(
     conn: &mut PgConnection,
     text: &str,
-    query: Option<&Query>,
+    follow: Option<FollowRange>,
     ctx: &Context,
     page: &Page,
-    capture_selection: bool,
+    recall_only: bool,
     position: Option<i64>,
     operation: Option<&sinex_model::query_definition::Template>,
     population: Option<(sinex_model::OperationId, i64)>,
@@ -341,20 +329,22 @@ async fn run_inner(
     if let Some(declarations) = declarations {
         ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
     }
-    let programmatic = query.and_then(|q| {
-        let parsed = if input.operation.is_none() {
-            sinex_query::template::bind(&input, &ctx).ok()
-        } else {
-            None
-        };
-        (parsed.as_ref() != Some(q)).then(|| format!("{q:?}"))
-    });
+    let mut programmatic = None;
+    if let Some(operation) = operation
+        && position.is_none()
+    {
+        let explicit = sinex_query::template::identity(operation)?;
+        if explicit != sinex_query::template::identity(&input)? {
+            programmatic = Some(explicit.to_string());
+        }
+    }
+    if let Some(range) = follow {
+        programmatic = Some(serde_json::json!([range.after, range.through]).to_string());
+    }
     let mut saved_context = None;
     let expanded;
     let execution = if let Some(operation) = operation {
         Some(operation)
-    } else if query.is_some() {
-        None
     } else if let Some(name) = sinex_query::saved::reference_name(text) {
         let definitions = saved::saved_definitions(&mut tx, &name).await?;
         expanded = sinex_query::saved::template_saved(text, &ctx, &definitions)?;
@@ -363,29 +353,36 @@ async fn run_inner(
     } else {
         Some(&input)
     };
-    let bound = if let Some(query) = query {
-        // A programmatic query may have used a different declaration snapshot.
-        let mut bound = query.clone();
-        ctx.catalog
-            .as_ref()
-            .expect("loaded catalog")
-            .bind(&mut bound, &ctx)?;
-        bound
-    } else {
-        sinex_query::template::bind(execution.expect("execution template"), &ctx).map_err(
-            |mut error| {
-                // Expanded definition spans belong to stored text, not the invocation.
-                if saved_context
-                    .as_ref()
-                    .is_some_and(|definitions| !definitions.is_empty())
-                {
-                    error.at = None;
-                }
-                error
-            },
-        )?
-    };
+    let mut bound = sinex_query::template::bind(execution.expect("execution template"), &ctx)
+        .map_err(|mut error| {
+            // Expanded definition spans belong to stored text, not the invocation.
+            if saved_context
+                .as_ref()
+                .is_some_and(|definitions| !definitions.is_empty())
+            {
+                error.at = None;
+            }
+            error
+        })?;
+    if let Some(range) = follow {
+        range.apply(&mut bound)?;
+    }
     let query = &bound;
+    if recall_only
+        && !matches!(
+            query.source,
+            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
+        )
+    {
+        return Err(Error::Invalid(format!(
+            "{text} is not a recall question; read it with sinexctl '{text}'"
+        )));
+    }
+    let capture_selection = recall_only
+        && query
+            .stages
+            .iter()
+            .any(|stage| matches!(stage, Stage::AsOf(_)));
     let scope = sqlx::query!(
         r#"SELECT current_user::text AS "user!", coalesce(current_setting('sinex.grants', true), '') AS "grants!""#,
     )
@@ -578,19 +575,16 @@ async fn run_inner(
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             read.check_availability()?;
             let selection = recall::select(&mut tx, &query.source, &read.ctx, read.seq).await?;
-            let as_events = Query {
+            let as_events = Plan {
                 source: Source::Table {
                     table: Table::Events,
                     alias: None,
                 },
                 filter: Some(Expr::And(
-                    Box::new(selection.filter()),
-                    Box::new(match query.filter.clone() {
-                        Some(filter) => {
-                            Expr::And(Box::new(recall::input_filter()), Box::new(filter))
-                        }
-                        None => recall::input_filter(),
-                    }),
+                    vec![selection.filter(), recall::input_filter()]
+                        .into_iter()
+                        .chain(query.filter.clone())
+                        .collect(),
                 )),
                 stages: query.stages.clone(),
                 ranked: query.ranked,
@@ -642,7 +636,7 @@ async fn run_inner(
 
 /// Mutable metadata has one atomic write epoch; event rows use their commit
 /// position and only tombstoning invalidates their continuations.
-async fn availability(conn: &mut PgConnection, query: &Query) -> Result<Json> {
+async fn availability(conn: &mut PgConnection, query: &Plan) -> Result<Json> {
     let mut policy:Json=sqlx::query_scalar("SELECT jsonb_build_object('tombstoned',coalesce((SELECT value FROM core.counters WHERE name='tombstoned'),0))").fetch_one(&mut *conn).await?;
     if matches!(query.source,Source::Table{table,..} if !table.is_events()) {
         let metadata:Json=sqlx::query_scalar("SELECT jsonb_build_object('epoch',(SELECT value FROM core.counters WHERE name='query_metadata'),'head',(SELECT value FROM core.counters WHERE name='commit_seq'))").fetch_one(conn).await?;
@@ -819,7 +813,7 @@ async fn page_of(
     rendered: Rendered,
     table: String,
     text: &str,
-    query: &Query,
+    query: &Plan,
     read: &ReadPage,
     recall: Option<Json>,
 ) -> Result<(QueryPage, Vec<Option<uuid::Uuid>>)> {

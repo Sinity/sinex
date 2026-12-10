@@ -43,7 +43,7 @@ async fn fixture(conn: &mut PgConnection, a: EventId, b: EventId) -> (String, Ve
             .execute(&mut *conn).await.unwrap();
     }
     sqlx::query(
-        "INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES($1,30000,'archive')",
+        "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES($1,30000,true,'archive')",
     )
     .bind(ids[2])
     .execute(&mut *conn)

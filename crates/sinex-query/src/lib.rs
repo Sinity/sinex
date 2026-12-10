@@ -2,24 +2,27 @@
 //! parsed and bound here against a [`Context`] that fixes `now`, the zone and
 //! the logical-day start once, then compiled to SQL by `sinex-store::query`.
 //! Every query reads back as a sentence ([`read_as`]).
-mod ast;
 pub mod catalog;
 pub mod cursor;
+mod execution;
 mod fill;
 pub use catalog::QueryCatalog;
-mod parse;
+mod completion;
+mod plan;
 mod read_as;
+mod refinement;
+mod requirements;
 pub mod saved;
 pub mod syntax;
 pub mod tables;
 pub mod template;
 pub mod text;
 pub mod time;
-mod typed;
 
-pub use ast::*;
-pub use parse::{bind, parse};
+pub use execution::*;
+pub use plan::bind;
 mod reference;
+pub use completion::{Completion, complete};
 pub use read_as::read_as;
 pub use reference::{citation, parse_reference};
 pub use tables::{
@@ -27,7 +30,6 @@ pub use tables::{
     MaterialField, OperationField, RunField, SourceField, Table,
 };
 pub use time::Context;
-pub use typed::{Completion, complete};
 
 /// What kind of refusal a query met: one of the language's kinds, or a
 /// request for something the language defines but Sinex does not build yet,

@@ -157,22 +157,7 @@ impl Ingest {
             _ => format!("blake3:{}", blake3::hash(body).to_hex()),
         };
         if let Some(stored) = self.stored(producer, &name).await? {
-            if stored
-                .content_hash()
-                .is_some_and(|saved| saved != content_hash)
-            {
-                return Ok(Acknowledgment {
-                    number: stored.number,
-                    frame: name.clone(),
-                    content_hash: stored.outcome.0.content_hash,
-                    result: FrameResult::Refused {
-                        kind: FrameRefusal::Conflict,
-                        reason: "frame_body_conflict".into(),
-                    },
-                });
-            }
-            self.discard_recorded(producer, &stored, decoded.as_ref().ok());
-            return acknowledgment(stored);
+            return self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok());
         }
         let mut declarations = Vec::new();
         let configuration = self.configuration(producer).await?;
@@ -256,28 +241,30 @@ impl Ingest {
                     failures,
                     replace,
                     ..
-                }) => match self.check_planned_read(producer, planned_read).await {
-                    Ok(remainder) => {
-                        writer_read = Some(remainder);
-                        match self
+                }) => {
+                    async {
+                        if let Some(replace) = replace {
+                            self.authorize_replacement(producer, &replace.derivation)?;
+                        }
+                        writer_read = Some(self.check_planned_read(producer, planned_read).await?);
+                        let records = self
                             .events(producer, source.as_ref(), events, failures, false)
-                            .await
-                        {
-                            Ok(records) => match replace {
-                                Some(replace) => self
-                                    .replacement(producer, replace, planned_read, records)
-                                    .await
-                                    .map(|(frame, records)| {
-                                        replacement = Some(frame);
-                                        (None, records)
-                                    }),
-                                None => Ok((None, records)),
-                            },
-                            Err(check) => Err(check),
+                            .await?;
+                        match replace {
+                            Some(replace) => {
+                                let outputs = replacement_outputs(records)?;
+                                replacement = Some(sinex_model::FrameReplacement {
+                                    derivation: replace.derivation.clone(),
+                                    key: replace.key.clone(),
+                                    position: planned_read.position,
+                                });
+                                Ok((None, outputs))
+                            }
+                            None => Ok((None, records)),
                         }
                     }
-                    Err(check) => Err(check),
-                },
+                    .await
+                }
                 Ok(chunk @ Ingress::Chunk { .. }) => self
                     .receive_chunk(producer, chunk)
                     .await
@@ -339,83 +326,78 @@ impl Ingest {
         if let BatchKind::Ingress(frame) = &mut batch.kind {
             frame.content_hash = Some(content_hash.clone());
         }
-        let precondition = match writer_read {
-            Some(remainder) if matches!(&batch.kind, BatchKind::Ingress(frame) if frame.refusal.is_none()) => {
-                Some(crate::writer::unchanged_since(
-                    remainder,
-                    Some(self.readable_classes(producer)),
-                ))
-            }
-            _ => None,
+        let precondition = if let Some(remainder) = writer_read
+            && let BatchKind::Ingress(frame) = &batch.kind
+            && frame.refusal.is_none()
+        {
+            let unchanged =
+                crate::writer::unchanged_since(remainder, Some(self.readable_classes(producer)));
+            Some(match &frame.replace {
+                Some(replace) => self.replacement_check(producer, replace.clone(), unchanged),
+                None => unchanged,
+            })
+        } else {
+            None
         };
-        let submitted = match precondition {
-            Some(precondition) => {
-                self.writer
-                    .submit_checked(
-                        Priority::Live,
-                        batch,
-                        std::sync::Arc::new(|| Ok(())),
-                        Some(precondition),
-                    )
-                    .await
-            }
-            None => self.writer.submit(Priority::Live, batch).await,
-        };
-        match submitted {
-            Ok(_) => {}
-            // A planned write whose read changed: recorded as a conflict, so a
-            // retry of this frame gets the same answer and commits nothing.
-            Err(WriteError::Stale(reason)) if precondition_frame(decoded.as_ref().ok()) => {
-                let mut refused = self
-                    .refusal(run, producer, &name, details, Check::Stale(reason))
-                    .await?;
-                if let BatchKind::Ingress(frame) = &mut refused.kind {
-                    frame.content_hash = Some(content_hash.clone());
+        let mut admit = crate::writer::Admit::plain(batch.into());
+        admit.precondition = precondition;
+        let submitted = self.writer.admit(Priority::Live, admit).await;
+        if let Err(error) = submitted {
+            let check = match error {
+                WriteError::Stale(reason)
+                    if matches!(decoded.as_ref().ok(), Some(Ingress::Write { .. })) =>
+                {
+                    Check::Stale(reason)
                 }
-                self.writer.submit(Priority::Live, refused).await?;
-            }
-            Err(
-                error @ (WriteError::Unavailable(_)
-                | WriteError::StorageRefused(_)
-                | WriteError::Stopped
-                | WriteError::ReadDeadline
-                | WriteError::LifecycleBatchTimeout
-                | WriteError::Internal(_)
-                | WriteError::RequestConflict),
-            ) => {
-                return Err(error.into());
-            }
-            // Only signal steps compute from inputs that can move under them.
-            // Only a batch of computed keys is told to archive outputs first.
-            Err(error @ (WriteError::Stale(_) | WriteError::ArchiveFirst(_))) => {
-                return Err(error.into());
-            }
-            Err(error @ (WriteError::Refused(_) | WriteError::InvalidData(_))) => {
-                let reason = error.content_refusal().expect("matched a content refusal");
-                // Handled meanwhile by a redelivery: answer from the record.
-                if let Some(stored) = self.stored(producer, &name).await? {
-                    self.discard_recorded(producer, &stored, decoded.as_ref().ok());
-                    return acknowledgment(stored);
+                WriteError::Unauthorized(reason) => Check::Configuration(reason),
+                error @ (WriteError::Refused(_) | WriteError::InvalidData(_)) => {
+                    let reason = error.content_refusal().expect("matched a content refusal");
+                    Check::Refused(format!("admission refused it: {reason}"))
                 }
-                let mut refused = self
-                    .refusal(
-                        run,
-                        producer,
-                        &name,
-                        details,
-                        Check::Refused(format!("admission refused it: {reason}")),
-                    )
-                    .await?;
-                if let BatchKind::Ingress(frame) = &mut refused.kind {
-                    frame.content_hash = Some(content_hash.clone());
-                }
-                self.writer.submit(Priority::Live, refused).await?;
+                error => return Err(error.into()),
+            };
+            // The writer may have answered another delivery that was prepared
+            // before this one. Its receipt and content hash take precedence.
+            if let Some(stored) = self.stored(producer, &name).await? {
+                return self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok());
+            }
+            let mut refused = self.refusal(run, producer, &name, details, check).await?;
+            if let BatchKind::Ingress(frame) = &mut refused.kind {
+                frame.content_hash = Some(content_hash.clone());
+            }
+            match self.writer.submit(Priority::Live, refused).await {
+                Ok(_) | Err(WriteError::Refused(_)) => {}
+                Err(error) => return Err(error.into()),
             }
         }
         let stored = self.stored(producer, &name).await?.ok_or_else(|| {
             Error::internal(format!("frame {name} from {producer} was not recorded"))
         })?;
-        self.discard_recorded(producer, &stored, decoded.as_ref().ok());
+        self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok())
+    }
+
+    fn recorded_ack(
+        &self,
+        producer: &str,
+        stored: StoredFrame,
+        offered_hash: &str,
+        decoded: Option<&Ingress>,
+    ) -> Result<Acknowledgment> {
+        if stored
+            .content_hash()
+            .is_some_and(|saved| saved != offered_hash)
+        {
+            return Ok(Acknowledgment {
+                number: stored.number,
+                frame: stored.frame,
+                content_hash: stored.outcome.0.content_hash,
+                result: FrameResult::Refused {
+                    kind: FrameRefusal::Conflict,
+                    reason: "frame_body_conflict".into(),
+                },
+            });
+        }
+        self.discard_recorded(producer, &stored, decoded);
         acknowledgment(stored)
     }
 
@@ -589,67 +571,90 @@ impl Ingest {
         }
     }
 
-    /// A replacement's events as one key's complete outputs: derived
-    /// readings, one batch record, under a derivation the producer owns.
-    async fn replacement(
-        &mut self,
+    fn authorize_replacement(&self, producer: &str, derivation: &str) -> Result<(), Check> {
+        if self.daemon_derivations.contains(derivation) {
+            return Err(Check::Configuration(format!(
+                "derivation {derivation} is computed by the daemon; a producer cannot replace its outputs",
+            )));
+        }
+        if derivation.contains('\0') {
+            return Err(Check::Configuration("invalid derivation name".into()));
+        }
+        write_access::replacement(&self.grants, producer, derivation)
+            .map_err(|error| Check::Configuration(error.to_string()))
+    }
+
+    /// A complete set also changes the key's omitted outputs. Authorize
+    /// those against their stored provenance and the current grant, then
+    /// check the key at the original read position and the remaining scopes.
+    fn replacement_check(
+        &self,
         producer: &str,
-        replace: &sinex_protocol::Replacement,
-        read: &sinex_model::planned_read::PlannedRead,
-        records: Vec<RecordOutcome>,
-    ) -> Result<(sinex_model::FrameReplacement, Vec<RecordOutcome>), Check> {
-        let grant = write_access::write(&self.grants, producer)
-            .map_err(|error| Check::Configuration(error.to_string()))?;
-        if !write_access::matches(&grant.kind_prefixes, &replace.derivation) {
-            return Err(Check::Configuration(format!(
-                "derivation {} is outside the producer's write prefixes",
-                replace.derivation
-            )));
-        }
-        if self.daemon_derivations.contains(&replace.derivation) {
-            return Err(Check::Configuration(format!(
-                "derivation {} is computed by the daemon; a producer cannot replace its outputs",
-                replace.derivation
-            )));
-        }
-        let mut outputs = Vec::new();
-        for record in records {
-            match record {
-                RecordOutcome::Events {
-                    location: None,
-                    events,
-                } => outputs.extend(events),
-                _ => {
-                    return Err(Check::Refused(
-                        "a replacement's outputs are derived readings with parents".into(),
+        replace: sinex_model::FrameReplacement,
+        unchanged: crate::writer::Precondition,
+    ) -> crate::writer::Precondition {
+        let grants = self.grants.clone();
+        let producer = producer.to_owned();
+        let privacy_version = self.privacy_versions.get(&producer).copied();
+        std::sync::Arc::new(move |conn, batch| {
+            let (grants, producer, replace, unchanged) = (
+                grants.clone(),
+                producer.clone(),
+                replace.clone(),
+                unchanged.clone(),
+            );
+            Box::pin(async move {
+                let grant = write_access::write(&grants, &producer)
+                    .map_err(|error| WriteError::Unauthorized(error.to_string()))?;
+                let privacy = sinex_store::privacy::load(
+                    conn,
+                    [producer.as_str(), grant.family.as_str()].into_iter(),
+                )
+                .await?;
+                if sealed(&privacy)
+                    || privacy_version
+                        != Some((privacy.seq, privacy.minimum_classes.get(&producer).copied()))
+                {
+                    return Err(WriteError::Unauthorized(
+                        "privacy configuration changed; reconnect to check the configuration"
+                            .into(),
                     ));
                 }
-            }
-        }
-        let read_mark = sinex_store::ReadMark::now(&mut self.conn)
-            .await
-            .map_err(|error| Check::Unavailable(error.to_string()))?;
-        let scope = sinex_store::DerivedScope::Keys {
-            keys: vec![sinex_store::ComputedKey {
-                key: replace.key.clone(),
-                dirty_seq: read.position,
-                waiting: false,
-                refresh_at: None,
-                woken_by: None,
-            }],
-            read: read_mark,
-            replaces_at_most: Some(sinex_store::ARCHIVED_PER_TRANSACTION),
-        };
-        Ok((
-            sinex_model::FrameReplacement {
-                derivation: replace.derivation.clone(),
-                scope: scope.to_value(),
-            },
-            vec![RecordOutcome::Events {
-                location: None,
-                events: outputs,
-            }],
-        ))
+                let Some(members) = sinex_store::payloads::within_statement_timeout(
+                    conn,
+                    crate::writer::PLANNED_READ_CHECK,
+                    move |conn| {
+                        Box::pin(async move {
+                            sinex_store::admission::replacement::members(conn, &replace).await
+                        })
+                    },
+                )
+                .await?
+                else {
+                    return Err(WriteError::Stale(
+                        "the replacement key could not be checked within the planned read budget"
+                            .into(),
+                    ));
+                };
+                let mut changed = false;
+                for member in &members {
+                    let owned = write_access::member(&grants, &producer, member)?;
+                    if member.live && (!owned || member.shared) {
+                        return Err(WriteError::Unauthorized(
+                            "the producer cannot replace the key's existing outputs".into(),
+                        ));
+                    }
+                    changed |= member.changed && owned;
+                }
+                unchanged(conn, batch).await?;
+                if changed {
+                    return Err(WriteError::Stale(
+                        "the replacement key changed after the planned read".into(),
+                    ));
+                }
+                Ok(())
+            })
+        })
     }
 
     /// The classes of readings the producer can read, as stored. Sealed
@@ -1063,9 +1068,25 @@ const PLANNED_READ_SCOPES: usize = 64;
 /// sees it. A read older than this can check is refused as stale.
 const PLANNED_READ_OUTSIDE_CHECK: std::time::Duration = std::time::Duration::from_secs(2);
 
-/// Whether a frame's admission carries a planned read.
-fn precondition_frame(frame: Option<&Ingress>) -> bool {
-    matches!(frame, Some(Ingress::Write { .. }))
+fn replacement_outputs(records: Vec<RecordOutcome>) -> Result<Vec<RecordOutcome>, Check> {
+    let mut outputs = Vec::new();
+    for record in records {
+        match record {
+            RecordOutcome::Events {
+                location: None,
+                events,
+            } => outputs.extend(events),
+            _ => {
+                return Err(Check::Refused(
+                    "a replacement's outputs are derived readings with parents".into(),
+                ));
+            }
+        }
+    }
+    Ok(vec![RecordOutcome::Events {
+        location: None,
+        events: outputs,
+    }])
 }
 
 fn assigned_orders(frame: Option<&Ingress>, records: &[RecordOutcome]) -> Vec<EventId> {

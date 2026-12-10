@@ -11,14 +11,23 @@ fn bounds(
         let mut lower = |t| *from = Some(from.map_or(t, |old| old.max(t)));
         let mut upper = |t| *to = Some(to.map_or(t, |old| old.min(t)));
         match e {
-            Expr::And(a, b) => {
-                bounds(a, field, from, to);
-                bounds(b, field, from, to);
+            Expr::And(items) => {
+                for item in items {
+                    bounds(item, field, from, to);
+                }
             }
             Expr::Within {
                 lhs: Operand::Field(f),
                 from,
                 to,
+            } if f == field => {
+                lower(*from);
+                upper(*to);
+            }
+            Expr::Compare {
+                lhs: Operand::Field(f),
+                op: Op::Eq,
+                rhs: Value::TimeRange { from, to },
             } if f == field => {
                 lower(*from);
                 upper(*to);
@@ -46,12 +55,11 @@ fn bounds(
         }
     })
 }
-pub(super) fn bind(q: &mut Query, ctx: &Context) -> Result<(), QueryError> {
-    let mut filters: Vec<Expr> = q.filter.iter().cloned().collect();
+pub(super) fn bind(q: &mut Plan, ctx: &Context) -> Result<(), QueryError> {
+    let mut filters: Vec<&Expr> = q.filter.iter().collect();
     for s in &mut q.stages {
         match s {
-            Stage::Join(j) => bind(&mut j.inner, ctx)?,
-            Stage::Where(e) => filters.push(e.clone()),
+            Stage::Where(e) => filters.push(e),
             Stage::Group(g) => {
                 if let Some(fill) = &mut g.fill {
                     let times: Vec<_> = g
@@ -102,7 +110,7 @@ pub(super) fn bind(q: &mut Query, ctx: &Context) -> Result<(), QueryError> {
 /// Bounds that hold for every row at this phase. OR and later groups never
 /// supply a narrowing bound; callers can use the result as a safe candidate range.
 pub(super) fn finite_time_bounds(
-    q: &Query,
+    q: &Plan,
     field: &FieldRef,
 ) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
     let (mut from, mut to) = (None, None);

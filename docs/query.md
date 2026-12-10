@@ -16,10 +16,17 @@ record and a citation identify is in [events](events.md#identity).
 
 For a text read the parsed relation supplies both the question identity
 and the executable template. A continuation binds that template against
-its pinned declaration snapshot and clock. The compiler selects physical
-types for payload fields from the kinds that can reach each stage.
+its pinned declaration snapshot and clock. Text and structured templates
+use common's checked tree and scopes. Sinex plans PostgreSQL extraction
+from the kinds that can reach each branch and stage. Projected columns
+keep their physical types when grouped, joined, or selected through
+`match.*`. Follow adds its captured commit interval to the bound read.
+Recall accounts use the same row filters and ordering as the displayed
+selection, including filters on projected fields.
 
-Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison. Use `F:known` and `F:unknown` for presence tests, and `(A | B)` for a set of values. `glob(text, pattern)` performs case-sensitive whole-text matching with `*` as its only wildcard; `%`, `_` and backslash are literal. For example, `events where glob(source, "terminal.*") = true` selects that source family, while `source = "terminal.*"` names that exact source.
+Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison. A timestamp written to a minute or second compares for equality across
+that whole half-open period. Fractions compare to an instant.
+Use `F:known` and `F:unknown` for presence tests, and `(A | B)` for a set of values. `glob(text, pattern)` performs case-sensitive whole-text matching with `*` as its only wildcard; `%`, `_` and backslash are literal. For example, `events where glob(source, "terminal.*") = true` selects that source family, while `source = "terminal.*"` names that exact source.
 
 `| group by F | first N` selects the first N original rows in each group, preserving the incoming order and each row's identity and provenance. It keeps the original row fields for later filters and projections.
 

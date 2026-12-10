@@ -327,7 +327,7 @@ async fn lineage(
 
 /// What each source recorded in a recall window, and which sources had no
 /// data there: "no data", never "nothing happened".
-pub(super) fn recall_rows(rows: &sinex_query::Query) -> sinex_query::Query {
+pub(super) fn recall_rows(rows: &sinex_query::Plan) -> sinex_query::Plan {
     let mut selector = rows.clone();
     selector.stages = account_stages(&rows.stages).cloned().collect();
     selector
@@ -337,11 +337,10 @@ fn account_stages(stages: &[Stage]) -> impl Iterator<Item = &Stage> {
     stages
         .iter()
         .take_while(|stage| !matches!(stage, Stage::Group(_)))
-        .filter(|stage| !matches!(stage, Stage::Fields(_)))
 }
 
 /// The source counts give the page total when both use the same row selection.
-pub(super) fn recall_total(query: &sinex_query::Query, account: &Json) -> Option<i64> {
+pub(super) fn recall_total(query: &sinex_query::Plan, account: &Json) -> Option<i64> {
     if account_stages(&query.stages).count() != query.stages.len() {
         return None;
     }
@@ -360,12 +359,12 @@ pub(crate) async fn recall_summary(
     to: jiff::Timestamp,
     seq: i64,
     inclusive_end: bool,
-    rows: &sinex_query::Query,
+    rows: &sinex_query::Plan,
     ctx: &sinex_query::Context,
 ) -> Result<Json> {
     let selector = recall_rows(rows);
     let compiled =
-        super::compile::calendar::compile_for_aggregate(conn, ctx, seq, &selector).await?;
+        super::compile::calendar::compile_native(conn, ctx, seq, &selector, false).await?;
     let source = compiled.output_column("source")?;
     let when = compiled.output_column("when")?;
     let id = compiled.output_column("id")?;
@@ -382,7 +381,7 @@ pub(crate) async fn recall_summary(
            FROM ("
     ));
     account
-        .append(compiled.answer)
+        .append(compiled.answer.clone())
         .push(format!(") q GROUP BY q.{source}) q ORDER BY q.source"));
     let (sql, values) = account.render();
     let accounts: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&sql), values)
@@ -399,8 +398,6 @@ pub(crate) async fn recall_summary(
         .unzip();
     // The latest rows come from the same selection, narrowed to their IDs,
     // so the selection's visibility and output rules apply to them.
-    let compiled =
-        super::compile::calendar::compile_for_aggregate(conn, ctx, seq, &selector).await?;
     let mut latest = super::SqlFragment::text(format!(
         "SELECT jsonb_build_object('id', q.{id}, 'row', {}) FROM (",
         compiled.json_object()

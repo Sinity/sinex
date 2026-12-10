@@ -411,26 +411,24 @@ async fn follow(
             if now <= last {
                 continue;
             }
-            let q = sinex_store::query::follow_query(&bound, last, now);
             let mut page = Page {
                 size: Some(1000),
                 cursor: None,
             };
             loop {
-                let (reader, caller, text, q, ctx, selected) = (
+                let (reader, caller, text, ctx, selected) = (
                     api.clone(),
                     caller.clone(),
                     text.clone(),
-                    q.clone(),
                     ctx.clone(),
                     page.clone(),
                 );
                 let answer = match crate::request_deadline::run(duration, async move {
                     let mut conn = reader.acquire(&caller).await?;
-                    Ok(
-                        sinex_store::query::run(&mut conn, &text, Some(&q), &ctx, &selected)
-                            .await?,
+                    Ok(sinex_store::query::read_follow(
+                        &mut conn, &text, &ctx, &selected, last, now,
                     )
+                    .await?)
                 })
                 .await
                 {

@@ -14,6 +14,7 @@ pub(crate) enum Step {
         statements: fn() -> Vec<String>,
     },
     SearchText,
+    Lifecycle,
 }
 
 impl Step {
@@ -34,6 +35,7 @@ impl Step {
                 Ok(())
             }
             Self::SearchText => crate::search_text::upgrade(connection).await,
+            Self::Lifecycle => crate::lifecycle::upgrade(connection).await,
         }
     }
 }
@@ -125,6 +127,11 @@ pub(crate) const STEPS: &[Step] = &[
     Step::Sql {
         name: "shown_values_on_read",
         statements: shown_values_on_read,
+    },
+    Step::Lifecycle,
+    Step::Sql {
+        name: "coverage_on_output_membership",
+        statements: crate::output_ranges::fold_into_outputs,
     },
 ];
 

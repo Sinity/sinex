@@ -2,6 +2,29 @@
 use super::*;
 use sqlx::Connection;
 
+/// Admit catalog names in the owning transaction. Readmission can reclaim
+/// an extent whose marker committed before its bytes were punched.
+pub(crate) async fn register(
+    conn: &mut sqlx::PgConnection,
+    names: &[String],
+    sizes: &[i64],
+) -> Result<()> {
+    sqlx::query!(
+        r#"WITH registered AS (
+             INSERT INTO core.blobs (hash, size, status)
+             SELECT DISTINCT ON (b) b, s, 'present' FROM unnest($1::text[], $2::bigint[]) AS c(b, s)
+             ON CONFLICT (hash) DO UPDATE SET status = 'present'
+               WHERE core.blobs.status IN ('deleting', 'removed') RETURNING hash
+           ) UPDATE core.blob_extents SET deleting=false
+             WHERE hash IN (SELECT hash FROM registered) AND deleting"#,
+        names,
+        sizes,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 /// Groups covered by one database transaction. Acknowledgment follows its commit.
 pub struct Commit {
     groups: Vec<Arc<SyncedGroup>>,
@@ -290,12 +313,6 @@ pub async fn finish_deleting_extents(
         if blobs.held_by_pending_chunk(&name)? || !blobs.delete(conn, &name).await? {
             continue;
         }
-        sqlx::query!(
-            "DELETE FROM core.blob_extents WHERE hash=$1 AND deleting",
-            name
-        )
-        .execute(&mut *conn)
-        .await?;
         found.push(name);
     }
     Ok(found)

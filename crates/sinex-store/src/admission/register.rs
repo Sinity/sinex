@@ -178,18 +178,7 @@ async fn material(
 ) -> Result<bool> {
     let length =
         i64::try_from(m.length).map_err(|_| Error::Invalid("material length beyond i64".into()))?;
-    sqlx::query!(
-        r#"WITH registered AS (
-             INSERT INTO core.blobs (hash, size, status) VALUES ($1, $2, 'present')
-             ON CONFLICT (hash) DO UPDATE SET status = 'present'
-               WHERE core.blobs.status IN ('deleting', 'removed') RETURNING hash
-           ) UPDATE core.blob_extents SET deleting=false
-             WHERE hash IN (SELECT hash FROM registered) AND deleting"#,
-        m.blob,
-        length,
-    )
-    .execute(&mut *conn)
-    .await?;
+    crate::blobs::register(conn, std::slice::from_ref(&m.blob), &[length]).await?;
     Ok(sqlx::query!(
         r#"INSERT INTO raw.materials (id, input_id, revision_id, part_index, previous_part_id, blob, length, manifest, parser, parser_version)
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) ON CONFLICT (id) DO NOTHING"#,

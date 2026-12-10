@@ -294,7 +294,7 @@ async fn archiving_a_material_during_preparation_refuses_the_late_replacement(
         0,
         "preparation cannot resurrect readings of an archived material"
     );
-    let status: String = sqlx::query_scalar("SELECT status FROM raw.materials WHERE id=$1")
+    let status: String = sqlx::query_scalar("SELECT status FROM raw.material_state WHERE id=$1")
         .bind(materials[0].0)
         .fetch_one(&mut context.read_conn)
         .await

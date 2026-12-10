@@ -149,7 +149,7 @@ async fn a_planned_read_reports_what_changed_in_its_scopes_after_its_position(
     )
     .await;
     sqlx::query(
-        "INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) VALUES (1,$1,6,true,'archive')",
+        "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES ($1,6,true,'archive')",
     )
     .bind(first)
     .execute(&mut conn)
@@ -250,10 +250,10 @@ async fn a_planned_read_check_reads_only_changes_after_its_position(db: devkit::
          SELECT id,'fixture.note','fixture.gap',uuidv7(),uuidv7(),0,'unknown',n,
            jsonb_build_object('root','r'||n),1,decode(repeat('01',32),'hex')
          FROM gap;
-         INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason)
-         SELECT n, id, 100000+n, true, 'archive' FROM gap;
-         INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason)
-         SELECT 100001, id, 200001, false, 'restore' FROM gap WHERE n = 7;
+         INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+         SELECT id, 100000+n, true, 'archive' FROM gap;
+         INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+         SELECT id, 200001, false, 'restore' FROM gap WHERE n = 7;
          ANALYZE core.events; ANALYZE audit.archive_changes",
     )
     .await

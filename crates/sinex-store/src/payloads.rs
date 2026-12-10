@@ -215,12 +215,27 @@ pub async fn changed_since_read_within(
     classes: Option<&[String]>,
     budget: std::time::Duration,
 ) -> Result<Option<ReadChanges>> {
+    let read = read.clone();
+    let classes = classes.map(<[String]>::to_vec);
+    within_statement_timeout(conn, budget, move |conn| {
+        Box::pin(async move { changed_since_read(conn, &read, classes.as_deref()).await })
+    })
+    .await
+}
+
+/// Run a bounded database check in an open transaction. On timeout the
+/// transaction is aborted and its caller must roll it back.
+pub async fn within_statement_timeout<T>(
+    conn: &mut PgConnection,
+    budget: std::time::Duration,
+    check: impl for<'c> FnOnce(&'c mut PgConnection) -> futures::future::BoxFuture<'c, Result<T>>,
+) -> Result<Option<T>> {
     let previous: String =
         sqlx::query_scalar!(r#"SELECT current_setting('statement_timeout') AS "setting!""#)
             .fetch_one(&mut *conn)
             .await?;
     crate::lifecycle::set_batch_statement_timeout(conn, budget).await?;
-    match changed_since_read(conn, read, classes).await {
+    match check(conn).await {
         Ok(changes) => {
             sqlx::query!("SELECT set_config('statement_timeout', $1, true)", previous)
                 .fetch_one(&mut *conn)

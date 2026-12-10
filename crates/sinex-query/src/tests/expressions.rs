@@ -26,7 +26,7 @@ fn arithmetic_and_row_dependent_comparisons_keep_typed_operands() {
         operator: query_language::ast::Arithmetic::Subtract, ..
     })));
     assert!(matches!(&query.stages[1], Stage::Where(Expr::Compare {
-        lhs: Operand::Field(FieldRef::TypedGroup(column)),
+        lhs: Operand::Field(FieldRef::Output(column)),
         rhs: Value::Text(seconds), ..
     }) if column.name() == "latency" && seconds == "86400"));
 }
@@ -46,8 +46,8 @@ fn expression_group_aliases_are_available_to_later_stages() {
         Some(Operand::Arithmetic { .. })
     ));
     assert!(matches!(&query.stages[1], Stage::Where(Expr::Compare {
-        lhs: Operand::Field(FieldRef::TypedGroup(column)), ..
-    }) if column.name() == "elapsed" && column.field_type() == Some(FieldType::Number)));
+        lhs: Operand::Field(FieldRef::Output(column)), ..
+    }) if column.name() == "elapsed" && column.field_type() == FieldType::Number));
     assert!(
         err("commands | group by cwd as directory | fields cwd")
             .message
@@ -67,8 +67,8 @@ fn case_equal_preserves_its_value_argument_physical_type() {
         if value.field_type().unwrap() == FieldType::Id)
     );
     assert!(matches!(&query.stages[1], Stage::Where(Expr::Exists(
-        Operand::Field(FieldRef::TypedGroup(column))
-    )) if column.field_type() == Some(FieldType::Id)));
+        Operand::Field(FieldRef::Output(column))
+    )) if column.field_type() == FieldType::Id));
 }
 
 #[devkit::test]
@@ -106,8 +106,8 @@ fn natural_matches_follow_the_field_vocabulary() {
 fn year_is_integer_and_commands_need_an_operation() {
     let query = q("events | fields year(when) as calendar_year | where calendar_year >= 2026");
     assert!(matches!(&query.stages[1], Stage::Where(Expr::Compare {
-        lhs: Operand::Field(FieldRef::TypedGroup(column)), ..
-    }) if column.field_type() == Some(FieldType::Integer)));
+        lhs: Operand::Field(FieldRef::Output(column)), ..
+    }) if column.field_type() == FieldType::Integer));
     for command in [
         "recall yesterday",
         "trace sinex:ev/0190a0b0-0000-7000-8000-000000000001",

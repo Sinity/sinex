@@ -184,18 +184,7 @@ pub async fn register_unparsed(conn: &mut PgConnection, unparsed: &Unparsed) -> 
     .await?;
     let length = i64::try_from(unparsed.length)
         .map_err(|_| Error::Invalid("material length beyond i64".into()))?;
-    sqlx::query!(
-        r#"WITH registered AS (
-             INSERT INTO core.blobs (hash, size, status) VALUES ($1, $2, 'present')
-             ON CONFLICT (hash) DO UPDATE SET status = 'present'
-               WHERE core.blobs.status IN ('deleting', 'removed') RETURNING hash
-           ) UPDATE core.blob_extents SET deleting=false
-             WHERE hash IN (SELECT hash FROM registered) AND deleting"#,
-        unparsed.blob,
-        length,
-    )
-    .execute(&mut *conn)
-    .await?;
+    crate::blobs::register(conn, std::slice::from_ref(&unparsed.blob), &[length]).await?;
     sqlx::query!(
         r#"INSERT INTO raw.materials (id, input_id, revision_id, blob, length, manifest, parser, parser_version)
            VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL)"#,

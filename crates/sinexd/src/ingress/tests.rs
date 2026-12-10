@@ -844,11 +844,10 @@ async fn polylogue_session_reads_like_other_events(db: devkit::pg::TestDatabase)
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
     ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations));
-    let bound = sinex_query::bind(text, &ctx).unwrap();
     let answer = sinex_store::query::run(
         &mut conn,
         text,
-        Some(&bound),
+        None,
         &ctx,
         &sinex_store::query::Page {
             size: Some(10),
@@ -1424,7 +1423,7 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
     );
     assert_eq!(
         h.count(&format!(
-            "SELECT count(*) FROM raw.materials WHERE id = '{}' AND status = 'archived'",
+            "SELECT count(*) FROM raw.material_state WHERE id = '{}' AND status = 'archived'",
             mine.0
         ))
         .await,
@@ -1675,11 +1674,10 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
         jiff::tz::TimeZone::get("UTC").unwrap(),
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
-    let bound = sinex_query::bind("failures", &context).unwrap();
     let answer = sinex_store::query::run(
         &mut conn,
         "failures",
-        Some(&bound),
+        None,
         &context,
         &sinex_store::query::Page {
             size: None,

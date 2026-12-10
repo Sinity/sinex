@@ -195,17 +195,24 @@ async fn upgrade_fills_the_ranges_of_stored_live_outputs(db: devkit::pg::TestDat
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
     let stored: Vec<Row> = sqlx::query_as(
         "SELECT derivation, key->>'key', event_id,
-                (extract(epoch FROM started_at) * 1000000)::bigint,
-                (extract(epoch FROM ended_at) * 1000000)::bigint
-         FROM derivation.output_ranges",
+                (extract(epoch FROM coverage_start) * 1000000)::bigint,
+                (extract(epoch FROM coverage_end) * 1000000)::bigint
+         FROM derivation.outputs WHERE coverage_start IS NOT NULL",
     )
     .fetch_all(&mut conn)
     .await
     .unwrap();
     assert_eq!(stored.into_iter().collect::<BTreeSet<_>>(), expected);
     assert!(
+        sqlx::query_scalar::<_, bool>("SELECT to_regclass('derivation.output_ranges') IS NULL")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap()
+    );
+
+    assert!(
         !sqlx::query_scalar::<_, bool>(
-            "SELECT has_table_privilege('sinex_reader','derivation.output_ranges','SELECT')"
+            "SELECT has_table_privilege('sinex_reader','derivation.outputs','SELECT')"
         )
         .fetch_one(&mut conn)
         .await

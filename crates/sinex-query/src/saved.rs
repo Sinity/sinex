@@ -277,7 +277,7 @@ pub fn bind_saved(
     text: &str,
     ctx: &Context,
     saved: &BTreeMap<String, SavedQuery>,
-) -> Result<Query, QueryError> {
+) -> Result<Plan, QueryError> {
     with_resolved(template::parse(text, ctx)?, ctx, saved, |template| {
         template::bind(&template, ctx)
     })

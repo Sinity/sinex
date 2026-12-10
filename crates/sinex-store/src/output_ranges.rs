@@ -1,12 +1,7 @@
-//! The time each live output of a keyed derivation covers
-//! (`derivation.output_ranges`). An input can change a key whose stored
-//! output covers part of the input's range. A derivation declares, per output
-//! type, the payload fields that record what an output covers; admission
-//! keeps that range beside each key's membership when it admits the output
-//! and drops it when the output is archived, each in the transaction that
-//! changes the output. The keys an input's range touches are then found
-//! through two indexes, at the cost of the outputs that overlap and the keys
-//! that have an open output, whatever the derivation has stored.
+//! Key membership also stores the time a live output covers. A derivation
+//! declares the payload fields for each output type. Admission records them
+//! when it adds the membership and clears them on archive. Two indexes find
+//! overlapping outputs and keys with an open output without reading payloads.
 use crate::Result;
 use crate::admission::{AffectedRange, DirtyKeys};
 use serde_json::Value;
@@ -15,26 +10,25 @@ use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// Keep the ranges of the outputs a batch just made members of `derivation`'s
-/// keys: each pair of `keys` and `outputs` is a new membership. An output the
-/// batch admitted has its range read from its staged payload. One admitted
-/// earlier, which the batch repeats under another key, keeps the range stored
-/// with it. An output with no readable start covers nothing and gets no row.
-pub(crate) async fn record(
+/// Add key memberships and any coverage in one write. A staged reading
+/// supplies its declared range. An already live reading joining another key
+/// can reuse the coverage recorded with another membership. Keys that join
+/// outputs without a readable start still retain their membership.
+pub(crate) async fn join_outputs(
     conn: &mut PgConnection,
     derivation: &str,
     declared: &dyn DirtyKeys,
-    keys: Vec<Value>,
-    outputs: Vec<Uuid>,
+    keys: &[Value],
+    outputs: &[Uuid],
 ) -> Result<()> {
+    if outputs.is_empty() {
+        return Ok(());
+    }
     let declared: Vec<_> = declared
         .output_ranges()
         .into_iter()
         .filter(|range| range.derivation == derivation)
         .collect();
-    if declared.is_empty() || outputs.is_empty() {
-        return Ok(());
-    }
     let text = |field: fn(&crate::OutputRange) -> &'static str| -> Vec<String> {
         declared
             .iter()
@@ -47,64 +41,54 @@ pub(crate) async fn record(
             .map(|range| field(range).map(str::to_owned))
             .collect()
     };
-    // The stage holds the events this batch admitted, and no other.
-    let staged: HashSet<(Value, Uuid)> = sqlx::query!(
-        r#"INSERT INTO derivation.output_ranges (derivation, key, event_id, event_type, started_at, ended_at)
-           SELECT $1, f.key, s.id, s.event_type, r.started_at, r.ended_at
+    sqlx::query!(
+        r#"INSERT INTO derivation.outputs
+              (derivation, key, event_id, coverage_type, coverage_start, coverage_end)
+           SELECT $1, f.key, f.event_id,
+                  coalesce(staged.event_type, previous.coverage_type),
+                  coalesce(staged.started_at, previous.coverage_start),
+                  CASE WHEN staged.started_at IS NOT NULL THEN staged.ended_at
+                       ELSE previous.coverage_end END
            FROM unnest($2::jsonb[], $3::uuid[]) AS f(key, event_id)
-           JOIN admission_stage s ON s.id = f.event_id
-           JOIN unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
-             AS d(output_type, start_field, end_field, open_field, fence_field)
-             ON d.output_type = s.event_type
-           CROSS JOIN LATERAL (
-             SELECT core.payload_time(s.payload->>d.start_field) AS started_at,
-                    CASE WHEN s.payload->d.open_field = 'true'::jsonb THEN NULL
-                         ELSE coalesce(core.payload_time(s.payload->>d.end_field),
-                                       core.payload_time(s.payload->>d.fence_field)) END AS ended_at) r
-           WHERE r.started_at IS NOT NULL
-           ON CONFLICT DO NOTHING
-           RETURNING key, event_id"#,
+           LEFT JOIN LATERAL (
+             SELECT s.event_type, times.started_at, times.ended_at
+             FROM admission_stage s
+             JOIN unnest($4::text[], $5::text[], $6::text[], $7::text[], $8::text[])
+               AS d(output_type, start_field, end_field, open_field, fence_field)
+               ON d.output_type = s.event_type
+             CROSS JOIN LATERAL (
+               SELECT core.payload_time(s.payload->>d.start_field) AS started_at,
+                      CASE WHEN s.payload->d.open_field = 'true'::jsonb THEN NULL
+                           ELSE coalesce(core.payload_time(s.payload->>d.end_field),
+                                         core.payload_time(s.payload->>d.fence_field)) END AS ended_at
+             ) times
+             WHERE s.id = f.event_id AND times.started_at IS NOT NULL
+           ) staged ON true
+           LEFT JOIN LATERAL (
+             SELECT o.coverage_type, o.coverage_start, o.coverage_end FROM derivation.outputs o
+             WHERE o.event_id = f.event_id AND o.derivation = $1 AND o.coverage_start IS NOT NULL
+             ORDER BY o.key LIMIT 1
+           ) previous ON staged.started_at IS NULL AND cardinality($4::text[]) > 0
+           ON CONFLICT DO NOTHING"#,
         derivation,
-        &keys,
-        &outputs,
+        keys,
+        outputs,
         &text(|range| range.output_type),
         &text(|range| range.start_field),
         &text(|range| range.end_field),
         &optional(|range| range.open_field) as &[Option<String>],
         &optional(|range| range.fence_field) as &[Option<String>],
     )
-    .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|row| (row.key, row.event_id))
-    .collect();
-    let (keys, outputs): (Vec<Value>, Vec<Uuid>) = keys
-        .into_iter()
-        .zip(outputs)
-        .filter(|pair| !staged.contains(pair))
-        .unzip();
-    if !outputs.is_empty() {
-        sqlx::query!(
-            r#"INSERT INTO derivation.output_ranges (derivation, key, event_id, event_type, started_at, ended_at)
-               SELECT DISTINCT ON (f.key, x.event_id)
-                      $1, f.key, x.event_id, x.event_type, x.started_at, x.ended_at
-               FROM unnest($2::jsonb[], $3::uuid[]) AS f(key, event_id)
-               JOIN derivation.output_ranges x ON x.event_id = f.event_id AND x.derivation = $1
-               ON CONFLICT DO NOTHING"#,
-            derivation,
-            &keys,
-            &outputs,
-        )
-        .execute(&mut *conn)
-        .await?;
-    }
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 /// Forget the ranges of outputs that just left the live set.
 pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result<()> {
     sqlx::query!(
-        "DELETE FROM derivation.output_ranges WHERE event_id = ANY($1)",
+        "UPDATE derivation.outputs SET coverage_type = NULL, coverage_start = NULL, coverage_end = NULL
+         WHERE event_id = ANY($1) AND coverage_start IS NOT NULL",
         events
     )
     .execute(&mut *conn)

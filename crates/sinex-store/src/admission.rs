@@ -30,6 +30,7 @@ mod derived;
 mod kinds;
 mod orders;
 mod register;
+pub mod replacement;
 mod write;
 
 pub(crate) use archive::{archive_at, live_chain, position, remove_live, restore_at};
@@ -49,7 +50,7 @@ pub struct KeyInput<'a> {
 /// The time a stored output of a keyed derivation covers, by the payload
 /// fields that record it. Admission keeps this range for every live output
 /// of the type a batch of the derivation's keys admits
-/// (`derivation.output_ranges`).
+/// (`derivation.outputs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OutputRange {
     pub derivation: &'static str,
@@ -301,6 +302,7 @@ pub(crate) async fn admit(
         BatchKind::Ingress(frame) => frame.material.as_ref(),
         BatchKind::Derived { .. } | BatchKind::Api { .. } | BatchKind::Replay { .. } => None,
     };
+    let derived = derived::batch_scope(batch)?;
     let mut new_materials = Vec::new();
     if let Some(progress) = registered {
         new_materials.extend(register::source(conn, progress).await?);
@@ -365,6 +367,10 @@ pub(crate) async fn admit(
     if !events.is_empty() {
         let classified =
             classify::stage_and_classify(conn, &events, &new_materials, &mut outcome).await?;
+        if let BatchKind::Ingress(frame) = &batch.kind {
+            replacement::check_classified(conn, frame.replace.as_ref(), &events, &classified)
+                .await?;
+        }
         let started = std::time::Instant::now();
         sqlx::query!(
             "DELETE FROM admission_stage AS staged
@@ -390,9 +396,7 @@ pub(crate) async fn admit(
             )
             .await?;
         }
-        if matches!(&batch.kind, BatchKind::Derived { .. })
-            || matches!(&batch.kind, BatchKind::Ingress(frame) if frame.replace.is_some())
-        {
+        if derived.is_some() {
             admitted_reading_order = classified
                 .admit
                 .iter()
@@ -407,8 +411,19 @@ pub(crate) async fn admit(
     }
 
     let started = std::time::Instant::now();
-    if let BatchKind::Derived { derivation, scope } = &batch.kind {
-        let (dirty, held) = derived::apply_derived(
+    if let Some((derivation, mut scope)) = derived {
+        let public = matches!(&batch.kind, BatchKind::Ingress(_));
+        if public
+            && let DerivedScope::Keys {
+                replaces_at_most: Some(most),
+                ..
+            } = &mut scope
+        {
+            *most = most
+                .checked_sub(outcome.replaced)
+                .ok_or_else(|| replacement::archive_limit(outcome.replaced))?;
+        }
+        let applied = derived::apply_derived(
             conn,
             derivation,
             scope,
@@ -417,35 +432,19 @@ pub(crate) async fn admit(
             admitted_reading_order,
             keys,
         )
-        .await?;
-        outcome.dirty_keys += dirty;
-        hold_change = held;
-    }
-    // A producer's planned replacement of one key, under the frame's receipt.
-    // It archives its earlier outputs in this one transaction, so its scope
-    // bounds how many; more is refused, never applied in parts.
-    if let BatchKind::Ingress(frame) = &batch.kind
-        && let Some(replace) = &frame.replace
-    {
-        let (dirty, _) = derived::apply_derived(
-            conn,
-            &replace.derivation,
-            &replace.scope,
-            batch,
-            &resolved,
-            admitted_reading_order,
-            keys,
-        )
         .await
         .map_err(|error| match error {
-            crate::Error::ArchiveFirst(gone) => crate::Error::Invalid(format!(
-                "the replacement would archive {} earlier outputs of its key; one write archives at most {}",
-                gone.len(),
-                crate::ARCHIVED_PER_TRANSACTION
-            )),
+            crate::Error::ArchiveFirst(gone) if public => {
+                replacement::archive_limit(outcome.replaced + gone.len())
+            }
             other => other,
         })?;
-        outcome.dirty_keys += dirty;
+        outcome.dirty_keys += applied.dirty;
+        hold_change = applied.hold_change;
+        if public && let Some(position) = applied.archived_at {
+            let first = outcome.commit_seq.map_or(position, |(first, _)| first);
+            outcome.commit_seq = Some((first, position));
+        }
     }
     outcome.timings.insert("derived", started.elapsed());
     let started = std::time::Instant::now();
@@ -499,10 +498,12 @@ pub async fn parents_not_live(conn: &mut PgConnection, batch: &Batch) -> Result<
         return Ok(vec![]);
     }
     Ok(sqlx::query_scalar!(
-        r#"SELECT e.id FROM core.events e WHERE e.id = ANY($1::uuid[])
+        r#"SELECT e.id AS "id!" FROM core.events e WHERE e.id = ANY($1::uuid[])
            AND NOT EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
            AND NOT EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
-           ORDER BY e.id"#,
+           UNION ALL
+           SELECT t.event_id FROM core.event_tombstones t WHERE t.event_id = ANY($1::uuid[])
+           ORDER BY "id!""#,
         &parents,
     )
     .fetch_all(&mut *conn)

@@ -9,7 +9,6 @@
 //!
 //! The keyed product derivation evaluates the pure methods. Read surfaces
 //! retrieve its admitted answer and selected coverage instead of computing.
-use super::Settings;
 use super::panel::Panel;
 use crate::{Error, Result};
 use serde_json::{Value, json};
@@ -19,7 +18,6 @@ use sinex_analysis::methods::correlation::family;
 use sinex_analysis::methods::fdr::bh_qvalues;
 use sinex_analysis::methods::{self, MethodInput};
 use sinex_derivations::figures::{METRICS, Metric};
-use sinex_query::Context;
 use sqlx::PgConnection;
 
 /// A shipped recipe.
@@ -74,7 +72,7 @@ pub(crate) struct RecipeRun {
     pub as_of: i64,
 }
 
-pub(super) fn tracked() -> Vec<&'static Metric> {
+pub(crate) fn tracked() -> Vec<&'static Metric> {
     METRICS.iter().filter(|m| m.tracked).collect()
 }
 
@@ -90,29 +88,9 @@ pub(super) fn input(p: &Panel, eligibility: Eligibility) -> MethodInput {
     input
 }
 
-/// Run a recipe over the days `from..=to`.
-pub(crate) async fn run(
-    conn: &mut PgConnection,
-    ctx: &Context,
-    settings: &Settings,
-    recipe: Recipe,
-    from: jiff::civil::Date,
-    to: jiff::civil::Date,
-    eligibility: Eligibility,
-) -> Result<RecipeRun> {
-    let question = super::access::question(
-        conn,
-        ctx,
-        settings,
-        "recipe",
-        Some(recipe.id()),
-        &tracked(),
-        from,
-        to,
-        eligibility,
-    )
-    .await?;
-    let payload = super::access::find(conn, "recipe.answer", &question.request)
+/// The maintained answer to an admitted recipe request.
+pub(crate) async fn answer(conn: &mut PgConnection, request: &str) -> Result<RecipeRun> {
+    let payload = super::access::find(conn, "recipe.answer", request)
         .await?
         .ok_or_else(|| {
             Error::not_built("analysis answer is not materialized; submit its request first")

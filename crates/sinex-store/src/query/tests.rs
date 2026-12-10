@@ -30,12 +30,24 @@ async fn admit_commands_with_duration(
     commands: &[(&str, &str)],
     duration_ns: i64,
 ) -> Vec<(Uuid, Uuid)> {
+    admit_commands_at(conn, commands, duration_ns, |index| {
+        Timestamp::from_unix_secs(BASE + 60 * index as i64).unwrap()
+    })
+    .await
+}
+
+async fn admit_commands_at(
+    conn: &mut crate::AdmissionContext,
+    commands: &[(&str, &str)],
+    duration_ns: i64,
+    started_at: impl Fn(usize) -> Timestamp,
+) -> Vec<(Uuid, Uuid)> {
     let mut events = Vec::new();
     let mut ids = Vec::new();
     // Source record coordinates remain distinct across fixture acquisitions.
     let acquisition = Uuid::now_v7();
     for (i, (command, cwd)) in commands.iter().enumerate() {
-        let started_at = Timestamp::from_unix_secs(BASE + 60 * i as i64).unwrap();
+        let started_at = started_at(i);
         let exit_code = if i == 2 { None } else { Some((i % 2) as i64) };
         let observed = Event::build(
             &CommandExecuted {
@@ -184,6 +196,57 @@ async fn written_period_until_and_fractional_instant_select_boundary_rows(
     ] {
         let answer = ask(&mut conn, query).await;
         assert_eq!(column(&answer, "command"), expected, "{query}");
+    }
+}
+
+#[devkit::test]
+async fn a_written_minute_selects_exactly_its_events(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let offsets = [-1_000, 0, 500_000_000, 59_999_000_000, 60_000_000_000];
+    admit_commands_at(
+        &mut conn,
+        &[
+            ("before", "/"),
+            ("start", "/"),
+            ("inside-second", "/"),
+            ("inside-minute", "/"),
+            ("after", "/"),
+        ],
+        0,
+        |index| Timestamp::from_unix_ns(i128::from(BASE) * 1_000_000_000 + offsets[index]).unwrap(),
+    )
+    .await;
+    for (filter, expected) in [
+        (
+            "when = 2026-09-14T08:00Z",
+            &["start", "inside-second", "inside-minute"][..],
+        ),
+        (
+            "when:2026-09-14T08:00Z",
+            &["start", "inside-second", "inside-minute"],
+        ),
+        ("when = 2026-09-14T08:00:00Z", &["start", "inside-second"]),
+        ("when:2026-09-14T08:00:00Z", &["start", "inside-second"]),
+        ("when = 2026-09-14T08:00:00.500Z", &["inside-second"]),
+        ("when != 2026-09-14T08:00Z", &["before", "after"]),
+        (
+            "until:2026-09-14T08:00Z",
+            &["before", "start", "inside-second", "inside-minute"],
+        ),
+    ] {
+        let answer = ask(
+            &mut conn,
+            &format!("commands where {filter} | sort by when | fields command"),
+        )
+        .await;
+        assert_eq!(answer.total as usize, expected.len(), "{filter}");
+        assert_eq!(
+            column(&answer, "command"),
+            expected.iter().map(|name| json!(name)).collect::<Vec<_>>(),
+            "{filter}"
+        );
     }
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::Context;
 use crate::{Expr, FieldRef, FieldType, Operand, Stage, Value};
 use serde_json::json;
 
@@ -130,7 +131,7 @@ fn each_query_and_join_binds_to_its_selected_saved_kinds() {
     let mut ctx = Context::utc("2026-10-27T15:00:00Z".parse().unwrap());
     ctx.catalog = Some(QueryCatalog::new([text, number]));
     let query = crate::bind("events where event_type = example.text AND payload.value = 7 | join near (events where event_type = example.number AND payload.value = 7 | fields payload.value) within 5m | fields payload.value", &ctx).unwrap();
-    assert!(query.stages.iter().any(|stage| matches!(stage, Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::TypedPayload { ty: FieldType::Text, .. })))));
+    assert!(query.stages.iter().any(|stage| matches!(stage, Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::Payload { ty: FieldType::Text, .. })))));
     let inner = query
         .stages
         .iter()
@@ -142,7 +143,7 @@ fn each_query_and_join_binds_to_its_selected_saved_kinds() {
             }
         })
         .unwrap();
-    assert!(inner.stages.iter().any(|stage| matches!(stage, Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::TypedPayload { ty: FieldType::Integer, .. })))));
+    assert!(inner.stages.iter().any(|stage| matches!(stage, Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::Payload { ty: FieldType::Integer, .. })))));
     assert!(
         crate::bind(
             "events where event_type = example.number AND payload.value = wrong",
@@ -153,20 +154,28 @@ fn each_query_and_join_binds_to_its_selected_saved_kinds() {
 }
 
 #[test]
-fn schema_binding_rechecks_programmatic_payload_fields() {
+fn structured_input_binds_payloads_against_the_selected_catalog() {
     let first = declaration(json!({"type":"object","properties":{"value":{"type":"string"}}}));
     let mut ctx = Context::utc("2026-10-27T15:00:00Z".parse().unwrap());
     ctx.catalog = Some(QueryCatalog::new([first]));
-    let mut query = crate::bind(
+    let input = crate::template::parse(
         "events where event_type = example.reading | fields payload.value",
         &ctx,
     )
     .unwrap();
+    let first = crate::template::bind(&input, &ctx).unwrap();
+    assert_eq!(
+        match &first.stages[0] {
+            Stage::Fields(fields) => fields[0].field_type().unwrap(),
+            _ => panic!("expected fields"),
+        },
+        FieldType::Text
+    );
     let next = declaration(json!({"type":"object","properties":{"value":{"type":"integer"}}}));
-    let catalog = QueryCatalog::new([next]);
-    catalog.bind(&mut query, &ctx).unwrap();
+    ctx.catalog = Some(QueryCatalog::new([next]));
+    let query = crate::template::bind(&input, &ctx).unwrap();
     assert!(
-        matches!(&query.stages[0], Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::TypedPayload { ty: FieldType::Integer, .. })))
+        matches!(&query.stages[0], Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::Payload { ty: FieldType::Integer, .. })))
     );
 }
 

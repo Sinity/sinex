@@ -23,7 +23,6 @@ impl Api {
                     "cwd applies only to recall last; a saved question holds its own filters",
                 ));
             }
-            self.saved_recall_question(caller, saved).await?;
             return self
                 .recall(
                     caller,
@@ -59,27 +58,6 @@ impl Api {
         .await
     }
 
-    /// Refuse a saved question that is not a recall: it is read as rows.
-    async fn saved_recall_question(&self, caller: &Caller, text: &str) -> Result<()> {
-        let mut conn = self.acquire(caller).await?;
-        let name = query::saved::reference_name(text).expect("a saved reference");
-        let definitions = queries::definitions(&mut conn, &name).await?;
-        let mut ctx = self.context();
-        ctx.catalog = Some(query::QueryCatalog::new(
-            sinex_schema::kinds::all(&mut conn).await?.into_values(),
-        ));
-        let bound = query::saved::bind_saved(text, &ctx, &definitions)
-            .map_err(|error| Error::from(error).in_query(text))?;
-        match bound.source {
-            query::Source::Recall { .. }
-            | query::Source::RecallLast { .. }
-            | query::Source::RecallMark { .. } => Ok(()),
-            _ => Err(Error::bad_request(format!(
-                "{text} is not a recall question; read it with sinexctl '{text}'"
-            ))),
-        }
-    }
-
     pub(super) async fn recall(&self, caller: &Caller, text: &str, page: Page) -> Result<Reply> {
         self.recall_in(caller, text, page, self.context()).await
     }
@@ -104,24 +82,15 @@ impl Api {
         caller: &Caller,
         text: &str,
         page: Page,
-        mut ctx: Context,
+        ctx: Context,
     ) -> Result<Value> {
         let mut conn = self.acquire(caller).await?;
         let text = text.trim();
-        ctx.catalog = Some(query::QueryCatalog::new(
-            sinex_schema::kinds::all(&mut conn).await?.into_values(),
-        ));
-        if reads_history(&mut conn, text, &ctx).await? {
-            return self
-                .recall_preview(&mut conn, caller, text, &ctx, &page)
-                .await;
+        let selected = sinex_store::query::read_recall(&mut conn, text, &ctx, &page).await?;
+        if selected.historical {
+            return self.recall_preview(&mut conn, caller, selected).await;
         }
-        let read = if query::saved::reference_name(text).is_some() {
-            sinex_store::query::run(&mut conn, text, None, &ctx, &page).await
-        } else {
-            let operation = query::template::parse(text, &ctx)?;
-            sinex_store::query::run_operation(&mut conn, text, &operation, &ctx, &page).await
-        }?;
+        let read = selected.answer;
         let mut answer = serde_json::to_value(&read)?;
         let parents: Vec<sinex_model::EventId> = read
             .rows
@@ -154,11 +123,8 @@ impl Api {
         &self,
         conn: &mut sqlx::PgConnection,
         caller: &Caller,
-        text: &str,
-        ctx: &Context,
-        page: &Page,
+        selected: sinex_store::query::RecallRead,
     ) -> Result<Value> {
-        let selected = sinex_store::query::selected_page(conn, text, ctx, page).await?;
         let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
         let mut answer = serde_json::to_value(&selected.answer)?;
         let sections = crate::recall::sections(&answer);
@@ -200,22 +166,6 @@ impl Api {
         answer["producer_versions"] = versions;
         Ok(answer)
     }
-}
-
-/// Whether the question names an earlier read position (`as of`), which is
-/// answered as a labelled historical preview.
-async fn reads_history(conn: &mut sqlx::PgConnection, text: &str, ctx: &Context) -> Result<bool> {
-    let bound = if let Some(name) = query::saved::reference_name(text) {
-        let definitions = queries::definitions(conn, &name).await?;
-        query::saved::bind_saved(text, ctx, &definitions)?
-    } else {
-        query::template::parse(text, ctx)
-            .and_then(|operation| query::template::bind(&operation, ctx))?
-    };
-    Ok(bound
-        .stages
-        .iter()
-        .any(|stage| matches!(stage, query::Stage::AsOf(_))))
 }
 
 /// The clock a surface's first page was read at, carried by its cursor.

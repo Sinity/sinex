@@ -154,13 +154,7 @@ async fn upgrade_fills_live_intervals_of_every_interval_kind(db: devkit::pg::Tes
     expected.insert((id, "command.executed".into(), None, START, Some(START + 2)));
     let unrelated = lasting(IntervalEnd::At("ended_at"), MINUTE);
     store(&mut conn, "fixture.unrelated", unrelated, true).await;
-    sqlx::query(
-        "INSERT INTO audit.archived(event_id,archived_seq,reason) SELECT id,1,'archive' FROM unnest($1::uuid[]) id",
-    )
-    .bind(&archived)
-    .execute(&mut conn)
-    .await
-    .unwrap();
+    super::lifecycle::archive_v60(&mut conn, &archived, 1).await;
     conn.execute("SELECT compress_chunk(chunk) FROM show_chunks('core.events') chunk")
         .await
         .unwrap();

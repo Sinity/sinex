@@ -503,73 +503,111 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
         class: Class::Open,
     };
     let replace_key =
-        |frame: &str, derivation: &str, key: &str, outputs: Vec<ProducerEvent>| Ingress::Write {
-            frame: frame.into(),
-            source: Some(test_source("example")),
-            planned_read: PlannedRead::new(input.commit_seq().unwrap()),
-            events: outputs,
-            failures: vec![],
-            replace: Some(sinex_protocol::Replacement {
-                derivation: derivation.into(),
-                key: json!(key),
-            }),
+        |frame: &str, position, derivation: &str, key: &str, outputs: Vec<ProducerEvent>| {
+            Ingress::Write {
+                frame: frame.into(),
+                source: Some(test_source("example")),
+                planned_read: PlannedRead::new(position),
+                events: outputs,
+                failures: vec![],
+                replace: Some(sinex_protocol::Replacement {
+                    derivation: derivation.into(),
+                    key: json!(key),
+                }),
+            }
         };
-    let replace = |frame: &str, derivation: &str, outputs: Vec<ProducerEvent>| {
-        replace_key(frame, derivation, "k", outputs)
+    let input_position = input.commit_seq().unwrap();
+    let replace = |frame: &str, position, derivation: &str, outputs: Vec<ProducerEvent>| {
+        replace_key(frame, position, derivation, "k", outputs)
     };
     let live = "SELECT count(*) FROM core.events e WHERE e.event_type='example.summary' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)";
     let members = "SELECT count(*) FROM derivation.outputs WHERE derivation='example.totals'";
     let first = h
         .send(
             "host-a",
-            &replace("first", "example.totals", vec![output("s1")]),
+            &replace(
+                "first",
+                input_position,
+                "example.totals",
+                vec![output("s1")],
+            ),
         )
         .await;
     assert_eq!(first.refusal(), None);
     assert_eq!(h.count(live).await, 1);
-    let second = h
-        .send(
-            "host-a",
-            &replace("second", "example.totals", vec![output("s2"), output("s3")]),
-        )
-        .await;
+    let update = replace(
+        "second",
+        first.commit_seq().unwrap(),
+        "example.totals",
+        vec![output("s2"), output("s3")],
+    );
+    let second = h.send("host-a", &update).await;
     assert_eq!(second.refusal(), None);
     assert_eq!(h.count(live).await, 2, "the earlier output is archived");
     assert_eq!(h.count(members).await, 3);
     let cleared = h
-        .send("host-a", &replace("cleared", "example.totals", vec![]))
+        .send(
+            "host-a",
+            &replace(
+                "cleared",
+                second.commit_seq().unwrap(),
+                "example.totals",
+                vec![],
+            ),
+        )
         .await;
     assert_eq!(cleared.refusal(), None);
     assert_eq!(h.count(live).await, 0, "an empty set clears the key");
-    let retried = h
-        .send(
-            "host-a",
-            &replace("second", "example.totals", vec![output("s2"), output("s3")]),
-        )
-        .await;
+    let retried = h.send("host-a", &update).await;
     assert_eq!(retried, second, "a retry is answered from the receipt");
     assert_eq!(h.count(live).await, 0);
     let foreign = h
         .send(
             "host-a",
-            &replace("foreign", "other.totals", vec![output("s4")]),
+            &replace(
+                "foreign",
+                input_position,
+                "other.totals",
+                vec![output("s4")],
+            ),
         )
         .await;
     assert_eq!(
         foreign.refusal().map(|(kind, _)| kind),
         Some(FrameRefusal::Configuration)
     );
-    let daemons = h.send("host-a", &replace("daemons", &owned, vec![])).await;
+    let daemons = h
+        .send(
+            "host-a",
+            &replace("daemons", input_position, &owned, vec![]),
+        )
+        .await;
     let (kind, reason) = daemons.refusal().expect("a daemon derivation is refused");
     assert_eq!(kind, FrameRefusal::Configuration);
     assert!(reason.contains("computed by the daemon"), "{reason}");
 
     // One reading is the output of one key: an equal identity under another
     // key or another derivation would make the keys replace each other.
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let after_clear = cleared
+        .commit_seq()
+        .expect("an archive has a commit position");
+    let archived_at: i64 =
+        sqlx::query_scalar("SELECT archived_seq FROM audit.archived WHERE event_id=$1")
+            .bind(second.admitted()[0].0)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(after_clear, archived_at);
     let kept = h
         .send(
             "host-a",
-            &replace("kept", "example.totals", vec![output("shared")]),
+            &replace(
+                "kept",
+                after_clear,
+                "example.totals",
+                vec![output("shared")],
+            ),
         )
         .await;
     assert_eq!(kept.refusal(), None);
@@ -580,14 +618,15 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
         let shared = h
             .send(
                 "host-a",
-                &replace_key(frame, derivation, key, vec![output("shared")]),
+                &replace_key(frame, after_clear, derivation, key, vec![output("shared")]),
             )
             .await;
         let (_, reason) = shared.refusal().expect("a shared output is refused");
         assert!(
-            reason.contains("is the live output of example.totals key"),
+            reason.contains("a live reading identity is already in use outside the offered key"),
             "{reason}"
         );
+        assert!(!reason.contains("example.totals"), "{reason}");
     }
     assert_eq!(h.count(live).await, 1, "the kept output stays live");
 
@@ -596,14 +635,23 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
     let most = sinex_store::ARCHIVED_PER_TRANSACTION;
     let many: Vec<_> = (0..=most).map(|n| output(&format!("m{n}"))).collect();
     let large = h
-        .send_large("host-a", &replace_key("many", "example.totals", "m", many))
+        .send_large(
+            "host-a",
+            &replace_key("many", after_clear, "example.totals", "m", many),
+        )
         .await;
     assert_eq!(large.refusal(), None);
     let before = h.count(live).await;
     let too_many = h
         .send(
             "host-a",
-            &replace_key("too-many", "example.totals", "m", vec![]),
+            &replace_key(
+                "too-many",
+                large.commit_seq().unwrap(),
+                "example.totals",
+                "m",
+                vec![],
+            ),
         )
         .await;
     let (_, reason) = too_many
@@ -618,7 +666,6 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
 
     // The parent a write cites is part of what it was planned on: archived
     // since, the write is a conflict to read again over.
-    let mut conn = PgConnection::connect(&h.url).await.unwrap();
     let archived = crate::lifecycle::run(
         &mut conn,
         &h.writer,
@@ -638,7 +685,12 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
     let late = h
         .send(
             "host-a",
-            &replace("late", "example.totals", vec![output("late")]),
+            &replace(
+                "late",
+                input_position,
+                "example.totals",
+                vec![output("late")],
+            ),
         )
         .await;
     let (kind, reason) = late.refusal().expect("an archived parent is refused");
@@ -647,4 +699,386 @@ async fn a_planned_write_replaces_one_keys_complete_outputs(db: devkit::pg::Test
         reason.contains("was archived after the planned read"),
         "{reason}"
     );
+}
+
+/// Two planning callers can hold the same snapshot. Only one can change the
+/// same key before the other has to plan again, even with no payload scopes.
+#[devkit::test]
+async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::planned_read::PlannedRead;
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([
+            ("host-a".into(), grant("example", true)),
+            ("host-b".into(), grant("example", false)),
+        ]),
+    )
+    .await;
+    let raw = declaration("example.raw", true);
+    let summary = declaration("example.summary", false);
+    assert_eq!(
+        h.send(
+            "host-a",
+            &Ingress::RegisterKinds {
+                frame: "definitions".into(),
+                declarations: vec![raw.clone(), summary.clone()],
+            }
+        )
+        .await
+        .refusal(),
+        None
+    );
+    let input_material = material(&h, "host-a").await;
+    let input = h
+        .send(
+            "host-a",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "input".into(),
+                events: vec![event(&raw.kind, input_material, "input", "input")],
+                failures: vec![],
+            },
+        )
+        .await;
+    let position = input.commit_seq().unwrap();
+    let output = |id| ProducerEvent {
+        kind: summary.kind.clone(),
+        payload: json!({"copy":"derived","id":id,"text":"summary"}),
+        location: None,
+        output_index: 0,
+        parents: vec![input.admitted()[0]],
+        reading_order: None,
+        class: Class::Open,
+    };
+    let offer = |frame: &str, derivation: &str, position, events| Ingress::Write {
+        frame: frame.into(),
+        source: Some(test_source("example")),
+        planned_read: PlannedRead::new(position),
+        events,
+        failures: vec![],
+        replace: Some(sinex_protocol::Replacement {
+            derivation: derivation.into(),
+            key: json!("k"),
+        }),
+    };
+    let derivation = "example.summary.totals";
+    for (producer, frame, name) in [
+        ("host-b", "foreign-empty", derivation),
+        ("host-a", "ambiguous-a", "example.totals"),
+        ("host-b", "ambiguous-b", "example.totals"),
+    ] {
+        let receipt = h
+            .send(producer, &offer(frame, name, position, vec![]))
+            .await;
+        assert_eq!(
+            receipt.refusal().map(|r| r.0),
+            Some(FrameRefusal::Configuration)
+        );
+    }
+
+    let first = offer("first-plan", derivation, position, vec![output("first")]);
+    let second = offer("second-plan", derivation, position, vec![output("second")]);
+    let (a, b) = tokio::join!(h.send("host-a", &first), h.send("host-a", &second));
+    let (winner, winner_frame, loser, loser_frame) = if a.refusal().is_none() {
+        (a, first, b, second)
+    } else {
+        (b, second, a, first)
+    };
+    assert_eq!(winner.admitted().len(), 1);
+    assert_eq!(loser.refusal().map(|r| r.0), Some(FrameRefusal::Conflict));
+    assert_eq!(h.send("host-a", &loser_frame).await, loser);
+    let live = "SELECT count(*) FROM core.events e WHERE e.event_type='example.summary' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)";
+    assert_eq!(h.count(live).await, 1);
+
+    let wanted = winner.commit_seq().unwrap();
+    let clear = offer("clear", derivation, wanted, vec![]);
+    assert_eq!(h.send("host-a", &clear).await.refusal(), None);
+    assert_eq!(h.count(live).await, 0);
+    let after_clear = h
+        .send(
+            "host-a",
+            &offer("old-after-clear", derivation, wanted, vec![output("third")]),
+        )
+        .await;
+    assert_eq!(
+        after_clear.refusal().map(|r| r.0),
+        Some(FrameRefusal::Conflict)
+    );
+    assert_eq!(h.send("host-a", &winner_frame).await, winner);
+    assert_eq!(h.count(live).await, 0);
+
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let planned = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    for act in [
+        sinex_model::lifecycle::Act::Archive,
+        sinex_model::lifecycle::Act::Tombstone,
+    ] {
+        let result = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            act,
+            "operator",
+            sinex_model::lifecycle::Scope::Materials {
+                materials: vec![input_material],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, crate::lifecycle::Answer::Done(_)),
+            "{result:?}"
+        );
+    }
+    let parent_gone = h
+        .send(
+            "host-a",
+            &offer("erased-parent", derivation, planned, vec![output("fourth")]),
+        )
+        .await;
+    assert_eq!(
+        parent_gone.refusal().map(|r| r.0),
+        Some(FrameRefusal::Conflict)
+    );
+    assert_eq!(h.count(live).await, 0);
+
+    // The broker hint points at the original receipt even when a resend
+    // changes content. Check the handler's typed response to that delivery.
+    let mut ingester = Ingest::new(
+        h.subjects.clone(),
+        h.writer.clone(),
+        PgConnection::connect(&h.url).await.unwrap(),
+        h.blobs.clone(),
+        "test".into(),
+        Default::default(),
+    )
+    .unwrap();
+    let changed = offer(winner_frame.frame(), derivation, wanted, vec![]);
+    let conflict = ingester
+        .handle("host-a", &serde_json::to_vec(&changed).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        conflict.refusal(),
+        Some((FrameRefusal::Conflict, "frame_body_conflict"))
+    );
+    assert_eq!(conflict.number, winner.number);
+    assert_eq!(conflict.content_hash, winner.content_hash);
+}
+
+/// Grant changes do not reassign live outputs. Seed memberships that the old
+/// prefix-only check could have left, with no key or payload in the refusal.
+#[devkit::test]
+async fn keyed_writes_preserve_historical_live_memberships(db: devkit::pg::TestDatabase) {
+    use sinex_model::planned_read::PlannedRead;
+    let derivation = "example.totals";
+    let raw = declaration("example.raw", true);
+    let mut summary = declaration("example.summary", false);
+    summary.replace_rule = Some(sinex_model::ReplaceRule::ReplaceWhenNewer);
+    let mut owner = grant("example", true);
+    owner.write.as_mut().unwrap().canonical_prefixes = vec![derivation.into()];
+    let mut previous = grant("example", false);
+    for rights in [&mut owner, &mut previous] {
+        rights.write.as_mut().unwrap().source_declarations[0].kinds[1] = summary.clone();
+    }
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([("host-a".into(), owner), ("host-b".into(), previous)]),
+    )
+    .await;
+    assert_eq!(
+        h.send(
+            "host-b",
+            &Ingress::RegisterKinds {
+                frame: "definitions".into(),
+                declarations: vec![raw.clone(), summary.clone()],
+            }
+        )
+        .await
+        .refusal(),
+        None
+    );
+    let material = material(&h, "host-b").await;
+    let input = h
+        .send(
+            "host-b",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "input".into(),
+                events: vec![event(&raw.kind, material, "input", "input")],
+                failures: vec![],
+            },
+        )
+        .await;
+    let derived = |text, order| ProducerEvent {
+        kind: summary.kind.clone(),
+        payload: json!({"copy":"derived","id":"historical","text":text}),
+        location: None,
+        output_index: 0,
+        parents: vec![input.admitted()[0]],
+        reading_order: Some(order),
+        class: Class::Open,
+    };
+    let accepted = h
+        .send(
+            "host-b",
+            &Ingress::Events {
+                source: Some(test_source("example")),
+                frame: "historical".into(),
+                events: vec![derived("private input", 1)],
+                failures: vec![],
+            },
+        )
+        .await;
+    let historical = accepted.admitted()[0].0;
+    let position = accepted.commit_seq().unwrap();
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    sqlx::query("INSERT INTO derivation.outputs (derivation, key, event_id) VALUES ($1, $2, $3)")
+        .bind(derivation)
+        .bind(json!("historical key"))
+        .bind(historical)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let clear = Ingress::Write {
+        frame: "legacy-clear".into(),
+        source: Some(test_source("example")),
+        planned_read: PlannedRead::new(position),
+        events: vec![],
+        failures: vec![],
+        replace: Some(sinex_protocol::Replacement {
+            derivation: derivation.into(),
+            key: json!("historical key"),
+        }),
+    };
+    let denied = h.send("host-a", &clear).await;
+    let (kind, reason) = denied.refusal().unwrap();
+    assert_eq!(kind, FrameRefusal::Configuration);
+    assert_eq!(
+        reason,
+        "the producer cannot replace the key's existing outputs"
+    );
+    assert_eq!(h.send("host-a", &clear).await, denied);
+
+    // Another ingress frame cannot reach the protected reading by its source
+    // key, even when the producer is allowed to emit the kind as ordinary capture.
+    let direct = h
+        .send(
+            "host-b",
+            &Ingress::Write {
+                frame: "bypass".into(),
+                source: Some(test_source("example")),
+                planned_read: PlannedRead::new(position),
+                events: vec![derived("new input", 99)],
+                failures: vec![],
+                replace: None,
+            },
+        )
+        .await;
+    assert!(direct.refusal().is_some());
+    let live: String = sqlx::query_scalar(
+        "SELECT e.payload->>'text' FROM core.events e JOIN core.live_equivalence l ON l.event_id=e.id WHERE e.id=$1",
+    ).bind(historical).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(live, "private input");
+
+    let other_key = h
+        .send(
+            "host-a",
+            &Ingress::Write {
+                frame: "other-key-supersede".into(),
+                source: Some(test_source("example")),
+                planned_read: PlannedRead::new(position),
+                events: vec![derived("new output", 99)],
+                failures: vec![],
+                replace: Some(sinex_protocol::Replacement {
+                    derivation: derivation.into(),
+                    key: json!("other key"),
+                }),
+            },
+        )
+        .await;
+    assert_eq!(
+        other_key.refusal(),
+        Some((
+            FrameRefusal::Configuration,
+            "a live reading identity is already in use outside the offered key"
+        )),
+    );
+
+    // Narrow the original writer's grant to the derivation. Its receipt
+    // remains readable, but the grant can no longer retire this output kind.
+    let mut narrowed = grant("example", false);
+    let write = narrowed.write.as_mut().unwrap();
+    write.kind_prefixes = vec![derivation.into()];
+    write.canonical_prefixes = vec![derivation.into()];
+    write.source_prefixes.clear();
+    write.source_declarations.clear();
+    let grants = std::collections::BTreeMap::from([("host-b".into(), narrowed)]);
+    write_access::validate(&grants).unwrap();
+    let mut revoked = Ingest::new(
+        h.subjects.clone(),
+        h.writer.clone(),
+        PgConnection::connect(&h.url).await.unwrap(),
+        h.blobs.clone(),
+        "test".into(),
+        Arc::new(grants),
+    )
+    .unwrap();
+    let revoked_clear = Ingress::Write {
+        frame: "revoked-clear".into(),
+        source: None,
+        planned_read: PlannedRead::new(position),
+        events: vec![],
+        failures: vec![],
+        replace: Some(sinex_protocol::Replacement {
+            derivation: derivation.into(),
+            key: json!("historical key"),
+        }),
+    };
+    let refusal = revoked
+        .handle("host-b", &serde_json::to_vec(&revoked_clear).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        refusal.refusal(),
+        Some((FrameRefusal::Configuration, reason))
+    );
+    let historical_frame = RecordedQuery {
+        frames: vec!["historical".into()],
+        ..Default::default()
+    };
+    let page: sinex_protocol::RecordedPage = sinex_transport::replies::request_json(
+        &h.client,
+        h.subjects.recorded("host-b"),
+        "host-b",
+        &historical_frame,
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(page.acknowledgments, vec![accepted]);
+
+    // A blocked membership check is a durable conflict, not an empty commit.
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("LOCK TABLE derivation.outputs IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let timed = Ingress::Write {
+        frame: "timed".into(),
+        source: Some(test_source("example")),
+        planned_read: PlannedRead::new(position),
+        events: vec![],
+        failures: vec![],
+        replace: Some(sinex_protocol::Replacement {
+            derivation: derivation.into(),
+            key: json!("another key"),
+        }),
+    };
+    let receipt = h.send("host-a", &timed).await;
+    assert_eq!(receipt.refusal().map(|r| r.0), Some(FrameRefusal::Conflict));
+    tx.rollback().await.unwrap();
+    assert_eq!(h.send("host-a", &timed).await, receipt);
 }

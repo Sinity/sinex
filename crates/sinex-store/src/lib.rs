@@ -99,6 +99,8 @@ pub enum Error {
     Blob(#[from] hashed_blobs::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("a live reading identity is already in use outside the offered key")]
+    KeyOwnership,
     #[error("{0}")]
     PrivacyChangeRefused(String),
     /// A named record (an event, an operation, a rule) that does not exist

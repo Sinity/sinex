@@ -51,7 +51,6 @@ const TOMBSTONES: &str = "CREATE TABLE core.event_tombstones (
 
 /// The chains an operation archived, and the readings it restored: what a
 /// restore or an undo of that operation moves.
-const ARCHIVED_OPERATION: &str = "CREATE INDEX archived_operation ON audit.archived (operation_id) WHERE operation_id IS NOT NULL";
 const ARCHIVE_CHANGES_RESTORED: &str = "CREATE INDEX archive_changes_restored ON audit.archive_changes (operation_id) WHERE NOT archived";
 
 /// Every change of a material's status at its writer position, so an
@@ -347,21 +346,10 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         FRAMES_BY_MATERIAL.into(),
         FRAMES_REFUSED_AT.into(),
         FRAMES_MALFORMED_BY_PRODUCER.into(),
-        // Archiving moves nothing: archived rows stay in core.events. This is
-        // the current state; archive_changes holds every transition.
-        format!("CREATE TABLE audit.archived (
-  event_id uuid PRIMARY KEY,
-  change_seq bigint GENERATED ALWAYS AS IDENTITY UNIQUE,
-  archived_seq bigint NOT NULL,
-  reason text NOT NULL {archive_reason},
-  replaced_by uuid,
-  operation_id uuid,
-  archived_at timestamptz NOT NULL DEFAULT now()
-)", archive_reason = c.archive_reason),
         // Every visibility change at its writer position, so an as-of read
         // sees the visibility that held at that position.
         format!("CREATE TABLE audit.archive_changes (
-  change_seq bigint PRIMARY KEY,
+  change_seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   event_id uuid NOT NULL,
   commit_seq bigint NOT NULL,
   archived boolean NOT NULL,
@@ -373,7 +361,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   CHECK (archived = (reason <> 'restore'))
 )", archive_change_reason = c.archive_change_reason),
         "CREATE INDEX archive_changes_position ON audit.archive_changes (event_id, commit_seq DESC)".into(),
-        ARCHIVED_OPERATION.into(),
+        crate::lifecycle::ARCHIVE_OPERATION.into(),
         ARCHIVE_CHANGES_RESTORED.into(),
         EVENTS_FEED.into(),
         "CREATE INDEX archive_changes_feed ON audit.archive_changes (commit_seq,change_seq,event_id)".into(),
@@ -444,13 +432,11 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   length bigint NOT NULL CHECK (length >= 0),
   manifest jsonb NOT NULL,
 {parser_columns}
-  status text NOT NULL DEFAULT 'live' {material_status},
-  status_operation uuid,
   {parser_with_version}
-)", material_status = c.material_status,
-    parser_columns = PARSER_COLUMNS,
+)", parser_columns = PARSER_COLUMNS,
     parser_with_version = PARSER_WITH_VERSION),
         "CREATE INDEX materials_input ON raw.materials (input_id, part_index)".into(),
+        crate::lifecycle::MATERIALS_BLOB.into(),
         material_changes(c),
         MATERIAL_CHANGES_OPERATION.into(),
         // One row per record a parser could not read; the bytes stay in the
@@ -531,14 +517,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         DERIVATION_REFUSALS.into(),
         DERIVATION_REFUSALS_LATEST.into(),
         DERIVATION_REFUSALS_INPUT.into(),
-        // Each key's current outputs, so a recompute replaces the key's
-        // outputs as a set: outputs no longer produced are archived.
-        "CREATE TABLE derivation.outputs (
-  derivation text NOT NULL,
-  key jsonb NOT NULL,
-  event_id uuid NOT NULL,
-  PRIMARY KEY (derivation, key, event_id)
-)".into(),
+        crate::output_ranges::OUTPUTS.into(),
         "CREATE INDEX outputs_event ON derivation.outputs (event_id)".into(),
         WAITING_WITH_WAKERS.into(),
         WAITING_ANY_INPUT.into(),
@@ -639,7 +618,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
     tables.extend([
         crate::live_intervals::INTERVAL_END.into(),
         crate::live_intervals::TABLE.into(),
-        crate::output_ranges::TABLE.into(),
         crate::status_readings::COVERAGE_TABLE.into(),
         crate::status_readings::FUSION_READINGS.into(),
         crate::status_readings::FUSION_COUNTS.into(),
@@ -660,7 +638,7 @@ pub(crate) fn after_tables() -> Vec<String> {
         crate::library_copy_fields::INDEXES
             .iter()
             .chain(crate::live_intervals::INDEXES)
-            .chain(crate::output_ranges::INDEXES)
+            .chain(crate::output_ranges::COVERAGE_INDEXES)
             .chain(crate::status_readings::COVERAGE_INDEXES)
             .map(|sql| (*sql).into()),
     );

@@ -109,12 +109,12 @@ pub struct IngressFrame {
     pub replace: Option<FrameReplacement>,
 }
 
-/// The key a frame's events are the complete outputs of: the derivation's
-/// name and the store's scope for that one key.
+/// The key a frame replaces and the position it was planned against.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FrameReplacement {
     pub derivation: String,
-    pub scope: serde_json::Value,
+    pub key: serde_json::Value,
+    pub position: i64,
 }
 
 /// What a producer must do after a refused frame.

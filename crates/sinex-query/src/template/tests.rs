@@ -123,3 +123,35 @@ fn provenance_operations_refuse_unexecuted_relation_transforms_at_binding() {
         assert!(matches!(plain.source, Source::Walk { .. }));
     }
 }
+
+#[test]
+fn structured_queries_refuse_empty_conditions_and_zero_row_limits() {
+    use query_language::ast::{ConditionKind, Source, TransformKind};
+    let ctx = Context::utc(jiff::Timestamp::UNIX_EPOCH);
+    let mut empty = parse("events where source = synthetic", &ctx).unwrap();
+    let Source::Unit {
+        condition: Some(condition),
+        ..
+    } = &mut empty.relation.source
+    else {
+        panic!("expected an event condition");
+    };
+    condition.kind = ConditionKind::And {
+        conditions: Vec::new(),
+    };
+    assert!(
+        bind(&empty, &ctx)
+            .unwrap_err()
+            .message
+            .contains("empty condition")
+    );
+
+    let mut zero = parse("events | limit 1", &ctx).unwrap();
+    zero.relation.transforms[0].kind = TransformKind::Limit { count: 0 };
+    assert!(
+        bind(&zero, &ctx)
+            .unwrap_err()
+            .message
+            .contains("positive integer")
+    );
+}

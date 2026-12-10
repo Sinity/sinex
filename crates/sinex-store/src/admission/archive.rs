@@ -22,7 +22,7 @@ pub(super) async fn replay_scope(
     // Preparation runs outside the writer. A lifecycle operation may have
     // archived or tombstoned a selected material since it was read.
     if let Some(material) = sqlx::query!(
-        "SELECT id,status FROM raw.materials WHERE id=ANY($1) AND status <> 'live' LIMIT 1",
+        r#"SELECT id AS "id!",status AS "status!" FROM raw.material_state WHERE id=ANY($1) AND status <> 'live' LIMIT 1"#,
         &materials,
     )
     .fetch_optional(&mut *conn)

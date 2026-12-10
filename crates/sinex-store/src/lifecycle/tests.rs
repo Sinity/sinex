@@ -887,7 +887,7 @@ async fn archive_material_archives_readings(db: devkit::pg::TestDatabase) {
         assert_eq!(state(&mut conn, event).await, "archived");
     }
     let status: (String, uuid::Uuid) =
-        sqlx::query_as("SELECT status, status_operation FROM raw.materials WHERE id = $1")
+        sqlx::query_as("SELECT status, status_operation FROM raw.material_state WHERE id = $1")
             .bind(m.0)
             .fetch_one(&mut conn)
             .await
@@ -912,7 +912,7 @@ async fn archive_material_archives_readings(db: devkit::pg::TestDatabase) {
     for event in [&a, &b, &child] {
         assert_eq!(state(&mut conn, event).await, "live");
     }
-    let status: String = sqlx::query_scalar("SELECT status FROM raw.materials WHERE id = $1")
+    let status: String = sqlx::query_scalar("SELECT status FROM raw.material_state WHERE id = $1")
         .bind(m.0)
         .fetch_one(&mut conn)
         .await

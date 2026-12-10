@@ -131,7 +131,7 @@ async fn tombstone_fixture(conn: &mut PgConnection, n: i64) {
         .unwrap();
     sqlx::query("INSERT INTO core.event_tombstones(event_id,source,event_type,operation_id,commit_seq,original_commit_seq,class) SELECT md5(i::text)::uuid,'fixture','command.executed',$2,$1+2,i,'open' FROM generate_series(1,$1) i")
         .bind(n).bind(Uuid::now_v7()).execute(&mut *tx).await.unwrap();
-    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) SELECT i,md5(i::text)::uuid,$1+1,true,'archive' FROM generate_series(1,$1) i")
+    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) OVERRIDING SYSTEM VALUE SELECT i,md5(i::text)::uuid,$1+1,true,'archive' FROM generate_series(1,$1) i")
         .bind(n).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 }

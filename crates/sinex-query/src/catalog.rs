@@ -1,5 +1,4 @@
 //! Owned field descriptions from one immutable declaration snapshot.
-use super::{Context, Query, QueryError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sinex_model::{KindDeclaration, KindRef};
@@ -95,12 +94,6 @@ impl QueryCatalog {
 
     pub fn field(&self, path: &[String]) -> Option<&FieldDescription> {
         self.fields.get(&path_name(path))
-    }
-
-    pub fn bind(&self, query: &mut Query, ctx: &Context) -> Result<(), QueryError> {
-        let mut ctx = ctx.clone();
-        ctx.catalog = Some(self.clone());
-        super::typed::check(query, &ctx)
     }
 }
 
@@ -286,7 +279,7 @@ fn add_properties(
     }
 }
 
-fn path_name(path: &[String]) -> String {
+pub(super) fn path_name(path: &[String]) -> String {
     path.iter()
         .map(|p| p.replace('\\', "\\\\").replace('.', "\\."))
         .collect::<Vec<_>>()

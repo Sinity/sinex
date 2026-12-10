@@ -206,7 +206,7 @@ async fn current_and_historical_coverage_keep_the_same_visibility_and_latest_nul
     .fetch_one(&mut *conn)
     .await
     .unwrap();
-    sqlx::query("INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason) VALUES(1,$1,20,true,'archive'),(2,$1,30,false,'restore')").bind(archived).execute(&mut *conn).await.unwrap();
+    sqlx::query("INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES($1,20,true,'archive'),($1,30,false,'restore')").bind(archived).execute(&mut *conn).await.unwrap();
     conn.execute("UPDATE core.counters SET value=40 WHERE name='commit_seq'")
         .await
         .unwrap();

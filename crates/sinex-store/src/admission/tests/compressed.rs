@@ -3,7 +3,7 @@
 //! tables, so no statement decompresses a chunk. Only a tombstone deletes rows.
 use super::*;
 use crate::query::{Page, run};
-use sinex_query::{Context, bind};
+use sinex_query::Context;
 
 /// `keyed`'s event with an ID made `days` ago, so it lands in an old chunk.
 fn old(key: u8, days: u64) -> Event {
@@ -26,8 +26,7 @@ fn material_of(e: &Event) -> MaterialId {
 
 async fn total(conn: &mut PgConnection, text: &str) -> i64 {
     let ctx = Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
-    let q = bind(text, &ctx).unwrap();
-    run(conn, text, Some(&q), &ctx, &Page::default())
+    run(conn, text, None, &ctx, &Page::default())
         .await
         .unwrap()
         .total

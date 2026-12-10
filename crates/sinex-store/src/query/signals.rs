@@ -44,10 +44,6 @@ pub async fn standing_query(
     } else {
         sinex_query::template::bind(&sinex_query::template::parse(text, &ctx)?, &ctx)?
     };
-    ctx.catalog
-        .as_ref()
-        .expect("loaded declarations")
-        .bind(&mut bound, &ctx)?;
     let mut seq = seq;
     for stage in &bound.stages {
         match stage {
@@ -79,7 +75,7 @@ pub async fn standing_query(
             alias: None,
         };
         bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(Box::new(selection.filter()), Box::new(filter)),
+            Some(filter) => Expr::And(vec![selection.filter(), filter]),
             None => selection.filter(),
         });
     }
@@ -93,16 +89,13 @@ pub async fn standing_query(
             op: sinex_query::Op::Prefix,
             rhs: sinex_query::Value::Text("signal.".into()),
         }));
-        let product_delivery = Expr::Exists(Operand::Field(FieldRef::TypedPayload {
+        let product_delivery = Expr::Exists(Operand::Field(FieldRef::Payload {
             path: vec!["extra".into(), "signal_origin".into()],
             ty: sinex_query::tables::FieldType::Json,
         }));
-        let exclude = Expr::And(
-            Box::new(exclude),
-            Box::new(Expr::Not(Box::new(product_delivery))),
-        );
+        let exclude = Expr::And(vec![exclude, Expr::Not(Box::new(product_delivery))]);
         bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(Box::new(filter), Box::new(exclude)),
+            Some(filter) => Expr::And(vec![filter, exclude]),
             None => exclude,
         });
     }
@@ -125,7 +118,7 @@ pub async fn standing_query(
             rhs: sinex_query::Value::Text(value.into()),
         }));
         bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(Box::new(filter), Box::new(exclude)),
+            Some(filter) => Expr::And(vec![filter, exclude]),
             None => exclude,
         });
     }
@@ -139,14 +132,6 @@ pub async fn standing_query(
         {
             selector.stages.truncate(group);
         }
-        selector
-            .stages
-            .retain(|stage| !matches!(stage, Stage::Fields(_)));
-        selector
-            .stages
-            .push(Stage::Fields(vec![Operand::Field(FieldRef::Field(
-                Table::Events.field("id").expect("event ID field"),
-            ))]));
         let (sql, params) = {
             let compiled = super::compile_query(conn, &ctx, seq, &selector).await?;
             let mut sql = SqlFragment::text("SELECT DISTINCT unnest(q.\"_parents\") FROM (");

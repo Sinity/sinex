@@ -344,19 +344,7 @@ async fn record_citations(conn: &mut PgConnection, events: &[Event], ords: &[i64
     if ids.is_empty() {
         return Ok(());
     }
-    sqlx::query!(
-        r#"WITH registered AS (
-             INSERT INTO core.blobs (hash, size, status)
-             SELECT DISTINCT ON (b) b, s, 'present' FROM unnest($1::text[], $2::bigint[]) AS c(b, s)
-             ON CONFLICT (hash) DO UPDATE SET status = 'present'
-               WHERE core.blobs.status IN ('deleting', 'removed') RETURNING hash
-           ) UPDATE core.blob_extents SET deleting=false
-             WHERE hash IN (SELECT hash FROM registered) AND deleting"#,
-        &blobs,
-        &sizes,
-    )
-    .execute(&mut *conn)
-    .await?;
+    crate::blobs::register(conn, &blobs, &sizes).await?;
     sqlx::query!(
         r#"INSERT INTO core.event_blobs (event_id, blob)
            SELECT * FROM unnest($1::uuid[], $2::text[]) ON CONFLICT DO NOTHING"#,

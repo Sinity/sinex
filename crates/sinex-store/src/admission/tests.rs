@@ -228,7 +228,7 @@ async fn replaced_readings_are_archived_with_their_successor(db: devkit::pg::Tes
     let out = admit_one(&mut conn, &batch(vec![second.clone()])).await;
     assert_eq!((out.admitted, out.replaced), (1, 1));
     let archived = sqlx::query!(
-        "SELECT reason, replaced_by FROM audit.archived WHERE event_id = $1",
+        r#"SELECT reason AS "reason!", replaced_by FROM audit.archived WHERE event_id = $1"#,
         first.id.0
     )
     .fetch_one(&mut conn)

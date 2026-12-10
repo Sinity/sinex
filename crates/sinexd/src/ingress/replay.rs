@@ -409,19 +409,25 @@ impl Ingest {
                 Err(error @ (WriteError::Stale(_) | WriteError::ArchiveFirst(_))) => {
                     return Err(error.into());
                 }
-                Err(error @ (WriteError::Refused(_) | WriteError::InvalidData(_))) => {
-                    let reason = error.content_refusal().expect("matched a content refusal");
+                Err(
+                    error @ (WriteError::Refused(_)
+                    | WriteError::InvalidData(_)
+                    | WriteError::Unauthorized(_)),
+                ) => {
+                    let (kind, reason) = match error {
+                        WriteError::Unauthorized(reason) => {
+                            (sinex_model::FrameRefusal::Configuration, reason)
+                        }
+                        error => (
+                            sinex_model::FrameRefusal::Content,
+                            error.content_refusal().expect("matched a content refusal"),
+                        ),
+                    };
                     self.writer
                         .submit(
                             Priority::Live,
                             frozen_refusal(
-                                refusal(
-                                    run,
-                                    producer,
-                                    frame,
-                                    sinex_model::FrameRefusal::Content,
-                                    reason,
-                                ),
+                                refusal(run, producer, frame, kind, reason),
                                 &request.content_hash,
                             ),
                         )

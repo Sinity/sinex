@@ -476,7 +476,7 @@ async fn consistent(target: &Target) {
         "acquisition-based reading order never precedes the rows its cursor covers"
     );
     let names: Vec<String> =
-        sqlx::query_scalar("SELECT blob FROM raw.materials WHERE status <> 'tombstoned'")
+        sqlx::query_scalar("SELECT blob FROM raw.material_state WHERE status <> 'tombstoned'")
             .fetch_all(&mut c)
             .await
             .unwrap();
@@ -1014,7 +1014,7 @@ macro_rules! replay_steps {
 
 replay_steps! {
     replay_killed_recording_the_operation: lock("core.operations");
-    replay_killed_archiving_what_it_rereads: lock("audit.archived");
+    replay_killed_archiving_what_it_rereads: lock("audit.archive_changes");
     replay_killed_admitting_new_readings: lock("core.events");
     replay_killed_journaling_the_chain: lock("core.replayed_sequences");
 }
@@ -1169,11 +1169,12 @@ async fn tombstone_survives(lock_sql: &str) {
         [Some("ok".to_owned())],
         "one tombstone, ended ok"
     );
-    let status: String = sqlx::query_scalar("SELECT status FROM raw.materials WHERE id = $1::uuid")
-        .bind(&material)
-        .fetch_one(&mut c)
-        .await
-        .unwrap();
+    let status: String =
+        sqlx::query_scalar("SELECT status FROM raw.material_state WHERE id = $1::uuid")
+            .bind(&material)
+            .fetch_one(&mut c)
+            .await
+            .unwrap();
     assert_eq!(status, "tombstoned");
     let bytes: String = sqlx::query_scalar("SELECT status FROM core.blobs WHERE hash = $1")
         .bind(&blob)

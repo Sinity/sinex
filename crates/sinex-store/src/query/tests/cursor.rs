@@ -12,8 +12,7 @@ async fn ask_at(
             .map_err(|error| crate::Error::Invalid(error.to_string()))?;
         run_operation(conn, text, &operation, &fixed, &page).await
     } else {
-        let bound = bind(text, &fixed).unwrap();
-        run(conn, text, Some(&bound), &fixed, &page).await
+        run(conn, text, None, &fixed, &page).await
     }
 }
 
@@ -109,8 +108,7 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
                 .is_err()
         );
     }
-    let mut changed = bind(text, &ctx).unwrap();
-    changed.stages.push(Stage::Limit(1));
+    let changed = sinex_query::template::parse(&format!("{text} | limit 1"), &ctx).unwrap();
     assert!(
         run(&mut conn, text, Some(&changed), &ctx, &page)
             .await

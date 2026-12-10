@@ -533,11 +533,11 @@ pub async fn producer_materials(
 ) -> Result<Vec<ProducerMaterial>> {
     Ok(sqlx::query_as!(
         ProducerMaterial,
-        r#"SELECT f.number AS "number!", f.frame, m.id AS material_id, i.kind, i.locator, i.host,
-                  m.blob, m.length AS length, m.part_index, m.previous_part_id AS previous_part,
-                  m.parser AS "parser!", m.parser_version AS "parser_version!", m.manifest, core.blob_descriptors(m.blob) AS "extents!"
+        r#"SELECT f.number AS "number!", f.frame, m.id AS "material_id!", i.kind, i.locator, i.host,
+                  m.blob AS "blob!", m.length AS "length!", m.part_index AS "part_index!", m.previous_part_id AS previous_part,
+                  m.parser AS "parser!", m.parser_version AS "parser_version!", m.manifest AS "manifest!", core.blob_descriptors(m.blob) AS "extents!"
            FROM core.ingress_frames f
-           JOIN raw.materials m ON m.id = f.material_id
+           JOIN raw.material_state m ON m.id = f.material_id
            JOIN raw.inputs i ON i.id = m.input_id
            WHERE core.blob_descriptors(m.blob) IS NOT NULL AND f.producer = $1 AND f.refusal IS NULL AND f.number > $2
              AND m.status <> 'tombstoned'
@@ -613,7 +613,7 @@ pub async fn recorded_material(
         core.blob_descriptors(m.blob) AS "material_extents?",m.blob AS "blob?",m.length AS "length?",
         f.source_name,f.source_version,f.source_fingerprint,f.family,f.write_kind_prefixes,f.producer_host,
         (m.id IS NOT NULL AND core.blob_descriptors(m.blob) IS NOT NULL AND m.status <> 'tombstoned') AS "available!"
-        FROM core.ingress_frames f LEFT JOIN raw.materials m ON m.id=f.material_id
+        FROM core.ingress_frames f LEFT JOIN raw.material_state m ON m.id=f.material_id
         WHERE f.producer=$1 AND f.frame=$2"#,producer,frame)
         .fetch_optional(conn).await?;
     Ok(row.map(|row| RecordedMaterial {

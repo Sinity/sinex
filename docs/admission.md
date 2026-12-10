@@ -29,6 +29,19 @@ restored after the position refuses the batch as a conflict, nothing
 commits, and the caller plans again. Library curation is planned this way. The writer holds no lock across a
 caller's planning.
 
+The writer uses one admission transaction for checked and plain batches,
+source cursors and stage accounting, durable request steps and their replies,
+and signal decisions with their checkpoints. A source content refusal may
+record failed records and advance its cursor in a fresh transaction once the
+original admission rolls back. A signal decision can commit a checkpoint by
+itself, or commit a report and its delivery readings with that checkpoint.
+The decision still checks its observed position and checkpoint revision.
+Delivery attempts and acknowledgments keep their own durable state.
+
+Replay sequences share one transaction across their batches and can roll it
+back after comparison. Lifecycle batches, owned-blob release, stage-only
+inventory and backup operations have their own transaction boundaries.
+
 A producer is told success only after commit. Detector hits are not written here: they are a [read model](#read-models).
 Derived-parent checks deduplicate the requested IDs before forming
 SQL arrays, then read class and current membership in transfer pages of 256.

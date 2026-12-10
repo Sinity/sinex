@@ -15,26 +15,26 @@ pub(crate) mod stored;
 
 pub(crate) use access::materialize;
 pub(crate) use access::question;
-pub(crate) use brief::{render_pack, why_not};
+pub(crate) use brief::{history_start, render_pack, why_not};
 pub(crate) use panel::{gaps, panel, table};
-pub(crate) use recipes::{Recipe, run};
+pub(crate) use recipes::{Recipe, answer, tracked};
 
 /// The day setting the figures are derived under.
 #[derive(Clone)]
 pub(crate) struct Settings {
     pub time_settings: TimeSettings,
-    /// The effective day boundary and named zone, reported with every answer.
-    pub label: String,
 }
 
 impl Settings {
+    /// The effective day boundary and named zone, reported with every answer.
+    pub(crate) fn label(&self) -> String {
+        self.time_settings.label()
+    }
+
     #[cfg(test)]
     pub(crate) fn operator_default() -> Self {
         let time_settings = TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting");
-        Self {
-            label: time_settings.label(),
-            time_settings,
-        }
+        Self { time_settings }
     }
 
     pub(crate) fn day_span(

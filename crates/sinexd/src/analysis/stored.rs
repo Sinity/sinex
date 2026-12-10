@@ -183,10 +183,7 @@ fn settings(request: &AnalysisRequest) -> Result<Settings> {
         .map_err(|e| Error::from(e).within("day start"))?;
     let zone = jiff::tz::TimeZone::get(&request.zone)?;
     let time_settings = TimeSettings::from_parts(zone, start);
-    Ok(Settings {
-        label: time_settings.label(),
-        time_settings,
-    })
+    Ok(Settings { time_settings })
 }
 fn coverage(inputs: &[&Event]) -> Vec<Coverage> {
     let mut rows: Vec<_> = inputs
@@ -391,7 +388,7 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec
             request: request.request.clone(),
             started_at: request.started_at,
             ended_at: request.ended_at,
-            day_setting: settings.label.clone(),
+            day_setting: settings.label(),
             units: json!(p.units),
             cells: json!(p.cells),
             coverage: json!(p.coverage),
@@ -419,7 +416,7 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec
                 recipe_version: definition.version(),
                 method_versions: json!(sinex_analysis::methods::catalog().into_iter().filter(|(name, _, _)| definition.methods().contains(name)).map(|(name, version, _)| (name, version)).collect::<std::collections::BTreeMap<_, _>>()),
                 parameters: json!({"from":request.from,"to":request.to,"metrics":request.metrics,"min_observed_fraction":request.min_observed_fraction,"admit_recorded":false}),
-                day_setting: settings.label.clone(),
+                day_setting: settings.label(),
                 coverage_hash: blake3::hash(serde_json::to_string(&coverage_evidence).expect("coverage serializes").as_bytes()).to_hex().to_string(),
                 producer_versions: None,
                 coverage_evidence: json!(coverage_evidence),
@@ -480,7 +477,7 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec
                 parents.iter().copied(),
             )?);
         }
-        outputs.push(derived(&ContextPack { evaluated_at: Some(env.now), day_setting: Some(settings.label.clone()), producer_versions: None, read_as: None,
+        outputs.push(derived(&ContextPack { evaluated_at: Some(env.now), day_setting: Some(settings.label()), producer_versions: None, read_as: None,
             analysis: Some(json!({"request": request.request, "day": request.to, "sections": sections, "panel": {"cells": today.cells, "coverage": today.coverage}, "coverage_evidence": coverage_evidence})),
             pack: format!("query:{}", request.request), episode: String::new(), at: request.started_at,
             stated_goal: None, trail: vec![], last_edit: None, last_edit_path: None, open_failures: vec![],

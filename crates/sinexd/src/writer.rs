@@ -39,6 +39,8 @@ pub(crate) enum WriteError {
     LifecycleBatchTimeout,
     #[error("admission refused the batch: {0}")]
     Refused(String),
+    #[error("{0}")]
+    Unauthorized(String),
     #[error("admission refused the batch: database refused invalid data ({0})")]
     InvalidData(String),
     #[error("storage refused admission: {0}")]
@@ -101,6 +103,7 @@ impl From<WriteError> for command_surface::Failure {
             WriteError::Refused(_) | WriteError::InvalidData(_) => {
                 Failure::new(FailureKind::BadValue, message)
             }
+            WriteError::Unauthorized(_) => Failure::new(FailureKind::Refused, message),
             WriteError::StorageRefused(_) => {
                 Failure::new(FailureKind::Refused, message).with_code("storage_refused")
             }
@@ -154,11 +157,6 @@ enum WriterJob {
         reply: Reply<sinex_store::requests::Accepted>,
     },
     FinishRequest(OperationId, bool, Reply<()>),
-    Signals(
-        Option<Batch>,
-        Box<sinex_store::signals::Commit>,
-        Reply<Outcome>,
-    ),
     Replay(Box<ReplaySequence>, Reply<(Vec<Outcome>, Diff)>),
     Lifecycle {
         operation: Box<lifecycle::Operation>,
@@ -212,7 +210,7 @@ pub(crate) struct StageCheckpoint {
 /// One batch for admission: what must hold for it to commit, and what
 /// commits beside it in its transaction.
 pub(crate) struct Admit {
-    pub batch: Arc<Batch>,
+    batch: Option<Arc<Batch>>,
     /// Run before and after admission (cancellation, unlock expiry).
     pub check: AdmissionCheck,
     pub precondition: Option<Precondition>,
@@ -223,7 +221,11 @@ pub(crate) struct Admit {
 }
 
 impl Admit {
-    fn plain(batch: Arc<Batch>) -> Self {
+    pub(crate) fn plain(batch: Arc<Batch>) -> Self {
+        Self::new(Some(batch))
+    }
+
+    fn new(batch: Option<Arc<Batch>>) -> Self {
         Self {
             batch,
             check: Arc::new(|| Ok(())),
@@ -240,6 +242,8 @@ pub(crate) enum SideWrite {
     Stage(StageCheckpoint),
     /// A request step's answer; a retry of the step is answered from it.
     Request(RequestStep),
+    /// A complete signal decision, including any handed-off deliveries.
+    Signals(Box<sinex_store::signals::Commit>),
 }
 
 /// The committed answer is computed from admission's actual outcome.
@@ -572,12 +576,17 @@ impl WriterHandle {
         turn: &SignalTurn,
         batch: Option<Batch>,
         checkpoint: sinex_store::signals::Commit,
+        check: Option<AdmissionCheck>,
     ) -> Result<Outcome, WriteError> {
         let _ = &turn.0;
-        self.ask(Priority::Live, |reply| {
-            WriterJob::Signals(batch, Box::new(checkpoint), reply)
-        })
-        .await
+        let mut admit = Admit::new(batch.map(Arc::new));
+        if let Some(check) = check {
+            admit.check = check;
+        }
+        admit.side_write = Some(SideWrite::Signals(Box::new(checkpoint)));
+        self.admit(Priority::Live, admit)
+            .await
+            .map(|admitted| admitted.outcome)
     }
 
     /// Submit a batch and wait until it is committed (or refused).
@@ -889,13 +898,6 @@ pub(crate) async fn run_notifying(
                 }
             }};
         }
-        macro_rules! batch_answer {
-            ($reply:expr, $events:expr, $result:expr) => {{
-                let result = $result;
-                let result = batch_timings(result, $events, queue_time, service_started.elapsed());
-                answer!($reply, result);
-            }};
-        }
         match job.work {
             WriterJob::FinishRequest(operation, failed, reply) => {
                 let result: Result<_, WriteError> = async {
@@ -933,33 +935,18 @@ pub(crate) async fn run_notifying(
                 answer!(reply, result);
             }
             WriterJob::Admit(admit, reply) => {
-                let events = admit.batch.event_count();
+                let events = admit.batch.as_deref().map(Batch::event_count);
                 let result = admit_batch(&mut connection, &admit, keys.as_ref(), store).await;
-                let result = match result {
-                    Ok(Admitted { outcome, reply }) => batch_timings(
-                        Ok(outcome),
-                        Some(events),
+                let result = result.map(|mut admitted| {
+                    batch_timings(
+                        &mut admitted.outcome,
+                        events,
                         queue_time,
                         service_started.elapsed(),
-                    )
-                    .map(|outcome| Admitted { outcome, reply }),
-                    Err(error) => Err(error),
-                };
+                    );
+                    admitted
+                });
                 answer!(reply, result);
-            }
-            WriterJob::Signals(batch, checkpoint, reply) => {
-                batch_answer!(
-                    reply,
-                    batch.as_ref().map(Batch::event_count),
-                    admit_signals(
-                        &mut connection,
-                        batch.as_ref(),
-                        keys.as_ref(),
-                        store,
-                        &checkpoint
-                    )
-                    .await
-                );
             }
             WriterJob::Replay(mut sequence, reply) => {
                 answer!(
@@ -1106,35 +1093,27 @@ async fn answer<R>(
     true
 }
 
-fn batch_timings(
-    mut result: Result<Outcome, WriteError>,
-    events: Option<usize>,
-    queue: Duration,
-    service: Duration,
-) -> Result<Outcome, WriteError> {
-    if let Ok(outcome) = &mut result {
-        outcome.timings.insert("queue", queue);
-        outcome.timings.insert("service", service);
-        if let Some(events) = events
-            && std::env::var_os("SINEX_BENCH_TIMINGS").is_some()
-        {
-            let timings: std::collections::BTreeMap<_, _> = outcome
-                .timings
-                .iter()
-                .map(|(name, duration)| (*name, duration.as_secs_f64() * 1000.0))
-                .collect();
-            eprintln!(
-                "{}",
-                serde_json::json!({"admission_batch": {
-                    "events": events, "admitted": outcome.admitted,
-                    "repeats": outcome.repeats, "replaced": outcome.replaced,
-                    "older": outcome.older, "superseded": outcome.superseded,
-                    "failures": outcome.failures, "timings_ms": timings
-                }})
-            );
-        }
+fn batch_timings(outcome: &mut Outcome, events: Option<usize>, queue: Duration, service: Duration) {
+    outcome.timings.insert("queue", queue);
+    outcome.timings.insert("service", service);
+    if let Some(events) = events
+        && std::env::var_os("SINEX_BENCH_TIMINGS").is_some()
+    {
+        let timings: std::collections::BTreeMap<_, _> = outcome
+            .timings
+            .iter()
+            .map(|(name, duration)| (*name, duration.as_secs_f64() * 1000.0))
+            .collect();
+        eprintln!(
+            "{}",
+            serde_json::json!({"admission_batch": {
+                "events": events, "admitted": outcome.admitted,
+                "repeats": outcome.repeats, "replaced": outcome.replaced,
+                "older": outcome.older, "superseded": outcome.superseded,
+                "failures": outcome.failures, "timings_ms": timings
+            }})
+        );
     }
-    result
 }
 
 /// Admit one batch in one transaction, with its precondition and side write.
@@ -1144,20 +1123,12 @@ async fn admit_batch(
     keys: &dyn DirtyKeys,
     store: Option<&Blobs>,
 ) -> Result<Admitted, WriteError> {
-    let batch = admit.batch.as_ref();
+    let batch = admit.batch.as_deref();
     let check = &*admit.check;
-    let stage = match &admit.side_write {
-        Some(SideWrite::Stage(stage)) => Some(stage),
-        _ => None,
-    };
-    let request = match &admit.side_write {
-        Some(SideWrite::Request(step)) => Some(step),
-        _ => None,
-    };
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
     let checks_started = std::time::Instant::now();
     check().map_err(|error| WriteError::Refused(error.to_string()))?;
-    for name in batch.stored_bytes() {
+    for name in batch.into_iter().flat_map(Batch::stored_bytes) {
         let present = match store {
             Some(store) => store
                 .contains(connection, name)
@@ -1175,7 +1146,7 @@ async fn admit_batch(
     let begin_started = std::time::Instant::now();
     let mut tx = connection.begin().await?;
     let begin_time = begin_started.elapsed();
-    if let Some(step) = request
+    if let Some(SideWrite::Request(step)) = &admit.side_write
         && let Some(recorded) =
             sinex_store::requests::step(tx.connection(), step.operation, step.index).await?
     {
@@ -1187,41 +1158,45 @@ async fn admit_batch(
             reply: Some(recorded.reply),
         });
     }
-    if let Some(precondition) = &admit.precondition
+    if let Some(batch) = batch
+        && let Some(precondition) = &admit.precondition
         && let Err(refusal) = precondition(tx.connection(), batch).await
     {
         tx.rollback().await?;
         return Err(refusal);
     }
-    match tx.admit(batch, keys).await {
+    if let Some(SideWrite::Signals(commit)) = &admit.side_write
+        && let Some(expected) = commit.observed_seq
+        && sinex_store::query::current_seq(&mut tx).await? != expected
+    {
+        tx.rollback().await?;
+        return Err(WriteError::Stale(
+            "signal evaluation input snapshot changed".into(),
+        ));
+    }
+    let admitted = match batch {
+        Some(batch) => tx.admit(batch, keys).await,
+        None => Ok(Outcome::default()),
+    };
+    match admitted {
         Ok(mut outcome) => {
-            if let Err(error) = check() {
-                tx.rollback().await?;
-                return Err(WriteError::Refused(error.to_string()));
-            }
-            if let Some(stage) = stage
-                && let Err(error) = save_stage(tx.connection(), batch, stage, &outcome).await
-            {
-                tx.rollback().await?;
-                return Err(WriteError::from(error));
-            }
-            let reply = if let Some(step) = request {
-                let reply = (step.response)(&outcome)
-                    .map_err(|error| WriteError::Internal(error.to_string()))?;
-                sinex_store::runs::end(tx.connection(), batch.run).await?;
-                let recorded = sinex_store::requests::CommittedStep::new(reply.clone(), &outcome);
-                let recorded = serde_json::to_value(recorded)
-                    .map_err(|error| WriteError::Internal(error.to_string()))?;
-                sinex_store::requests::save_step(
-                    tx.connection(),
-                    step.operation,
-                    step.index,
-                    &recorded,
-                )
-                .await?;
-                Some(reply)
-            } else {
-                None
+            let reply = save_side_write(
+                &mut tx,
+                batch,
+                admit.side_write.as_ref(),
+                &mut outcome,
+                keys,
+            )
+            .await;
+            let reply = match reply.and_then(|reply| {
+                check().map_err(|error| WriteError::Refused(error.to_string()))?;
+                Ok(reply)
+            }) {
+                Ok(reply) => reply,
+                Err(error) => {
+                    tx.rollback().await?;
+                    return Err(error);
+                }
             };
             let started = std::time::Instant::now();
             tx.commit().await?;
@@ -1239,83 +1214,73 @@ async fn admit_batch(
             let error = WriteError::from(error);
             if may_record
                 && let Some(reason) = error.content_refusal()
+                && let Some(batch) = batch
                 && let Some(failed) = refused_source(batch, &reason)
             {
                 check().map_err(|error| WriteError::Refused(error.to_string()))?;
                 let mut tx = connection.begin().await?;
-                let outcome = tx.admit(&failed, keys).await?;
+                let mut outcome = tx.admit(&failed, keys).await?;
+                let reply = save_side_write(
+                    &mut tx,
+                    Some(&failed),
+                    admit.side_write.as_ref(),
+                    &mut outcome,
+                    keys,
+                )
+                .await?;
                 check().map_err(|error| WriteError::Refused(error.to_string()))?;
-                if let Some(stage) = stage {
-                    save_stage(tx.connection(), &failed, stage, &outcome).await?;
-                }
                 tx.commit().await?;
-                return Ok(Admitted {
-                    outcome,
-                    reply: None,
-                });
+                return Ok(Admitted { outcome, reply });
             }
             Err(error)
         }
     }
 }
 
-/// One signal step in one transaction: its outcome and report records, the
-/// deliveries it handed off, and the checkpoint that produced them, saved
-/// only if no other step committed since it was loaded.
-async fn admit_signals(
-    connection: &mut AdmissionContext,
-    batch: Option<&Batch>,
-    keys: &dyn DirtyKeys,
-    store: Option<&Blobs>,
-    commit: &sinex_store::signals::Commit,
-) -> Result<Outcome, WriteError> {
-    for name in batch.into_iter().flat_map(Batch::stored_bytes) {
-        let present = match store {
-            Some(store) => store
-                .contains(connection, name)
-                .await
-                .map_err(|e| WriteError::Unavailable(e.to_string()))?,
-            None => false,
-        };
-        if !present {
-            return Err(WriteError::Unavailable(format!(
-                "the content store does not hold {name}; store the bytes again and resubmit"
-            )));
-        }
-    }
-    let mut tx = connection.begin().await?;
-    let result = signal_step(&mut tx, batch, keys, commit).await;
-    match result {
-        Ok(outcome) => {
-            tx.commit().await?;
-            Ok(outcome)
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
-}
-
-/// The writes of one signal step inside its open transaction. A named
-/// function rather than an async block keeps the writer future `Send`.
-async fn signal_step(
+/// Side writes use the actual admission outcome and share its transaction.
+async fn save_side_write(
     tx: &mut sinex_store::AdmissionTransaction<'_>,
     batch: Option<&Batch>,
+    side_write: Option<&SideWrite>,
+    outcome: &mut Outcome,
+    keys: &dyn DirtyKeys,
+) -> Result<Option<Value>, WriteError> {
+    match side_write {
+        None => {}
+        Some(SideWrite::Stage(stage)) => {
+            let batch = batch.expect("a stage checkpoint accompanies a source batch");
+            save_stage(tx.connection(), batch, stage, outcome).await?;
+        }
+        Some(SideWrite::Request(step)) => {
+            let batch = batch.expect("a request step accompanies an admission batch");
+            let reply = (step.response)(outcome)
+                .map_err(|error| WriteError::Internal(error.to_string()))?;
+            sinex_store::runs::end(tx.connection(), batch.run).await?;
+            let recorded = sinex_store::requests::CommittedStep::new(reply.clone(), outcome);
+            let recorded = serde_json::to_value(recorded)
+                .map_err(|error| WriteError::Internal(error.to_string()))?;
+            sinex_store::requests::save_step(
+                tx.connection(),
+                step.operation,
+                step.index,
+                &recorded,
+            )
+            .await?;
+            return Ok(Some(reply));
+        }
+        Some(SideWrite::Signals(commit)) => save_signal_commit(tx, keys, commit, outcome).await?,
+    }
+    Ok(None)
+}
+
+/// A signal checkpoint may be accompanied by several deliveries. Each is
+/// admitted in the same transaction before recording the handoff.
+async fn save_signal_commit(
+    tx: &mut sinex_store::AdmissionTransaction<'_>,
     keys: &dyn DirtyKeys,
     commit: &sinex_store::signals::Commit,
-) -> Result<Outcome, WriteError> {
-    let mut outcome = Outcome::default();
-    if let Some(expected) = commit.observed_seq
-        && sinex_store::query::current_seq(tx).await? != expected
-    {
-        return Err(WriteError::Stale(
-            "signal evaluation input snapshot changed".into(),
-        ));
-    }
-    if let Some(batch) = batch {
-        outcome += tx.admit(batch, keys).await?;
-    }
+    outcome: &mut Outcome,
+) -> Result<(), WriteError> {
     if let Some(handed) = &commit.deliveries {
         for (event, read) in &handed.events {
             let delivery = Batch {
@@ -1347,7 +1312,7 @@ async fn signal_step(
                     "signal delivery inputs stopped being available".into(),
                 ));
             }
-            outcome += admitted;
+            *outcome += admitted;
         }
     }
     let mut state = commit.checkpoint.clone();
@@ -1355,7 +1320,7 @@ async fn signal_step(
         state.observed_seq = sinex_store::query::current_seq(tx).await?;
     }
     sinex_store::signals::save(tx, &commit.host, commit.expected_revision, &state).await?;
-    Ok(outcome)
+    Ok(())
 }
 
 fn refused_source(batch: &Batch, reason: &str) -> Option<Batch> {
@@ -1411,6 +1376,7 @@ impl From<sinex_store::Error> for WriteError {
         }
         match error {
             Error::RequestConflict => Self::RequestConflict,
+            Error::KeyOwnership => Self::Unauthorized(error.to_string()),
             Error::StaleCheckpoint => Self::Stale("signal checkpoint changed".into()),
             Error::ArchiveFirst(outputs) => Self::ArchiveFirst(outputs),
             Error::Blob(hashed_blobs::Error::Refused(_) | hashed_blobs::Error::Corrupt { .. }) => {

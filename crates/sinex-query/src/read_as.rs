@@ -1,11 +1,11 @@
 //! Every query reads back as a sentence: each table, field, operator and clause
 //! has a phrase, joined in order, with the defaults the query relies on stated.
 //! No model is involved, so the reading is exact.
-use super::ast::*;
+use super::execution::*;
 use jiff::{Timestamp, tz::TimeZone};
 
 /// Describe the resolved query in the answer's time zone.
-pub fn read_as(q: &Query, zone: &TimeZone) -> String {
+pub fn read_as(q: &Plan, zone: &TimeZone) -> String {
     let mut out = source(&q.source, zone);
     if let Some(f) = &q.filter {
         out.push_str(" where ");
@@ -163,15 +163,48 @@ fn reference_text(r: &Reference, zone: &TimeZone) -> String {
 }
 
 fn expr(e: &Expr, zone: &TimeZone) -> String {
+    let mut out = String::new();
+    write_expression(e, false, zone, &mut out);
+    out
+}
+
+fn write_expression(e: &Expr, inside_and: bool, zone: &TimeZone, out: &mut String) {
     query_language::depth::deeper(|| match e {
+        Expr::And(items) | Expr::Or(items) => {
+            let and = matches!(e, Expr::And(_));
+            let parens = inside_and && !and;
+            if parens {
+                out.push('(');
+            }
+            for (index, item) in items.iter().enumerate() {
+                if index != 0 {
+                    out.push_str(if and { " and " } else { " or " });
+                }
+                write_expression(item, and, zone, out);
+            }
+            if parens {
+                out.push(')');
+            }
+        }
+        Expr::Not(inner) => {
+            out.push_str("not (");
+            write_expression(inner, false, zone, out);
+            out.push(')');
+        }
+        other => out.push_str(&atom(other, zone)),
+    })
+}
+
+fn atom(e: &Expr, zone: &TimeZone) -> String {
+    match e {
         Expr::Order(j) => format!("having a match {}", join(j, zone)),
         Expr::Truth {
             value,
             operand: field,
         } => format!("{} matches {value:?}", operand(field, zone)),
-        Expr::And(a, b) => format!("{} and {}", grouped(a, true, zone), grouped(b, true, zone)),
-        Expr::Or(a, b) => format!("{} or {}", grouped(a, false, zone), grouped(b, false, zone)),
-        Expr::Not(inner) => format!("not ({})", expr(inner, zone)),
+        Expr::And(_) | Expr::Or(_) | Expr::Not(_) => {
+            unreachable!("boolean expression is written in place")
+        }
         Expr::Compare { lhs, op, rhs } => {
             let verb = match op {
                 Op::Eq => {
@@ -230,13 +263,6 @@ fn expr(e: &Expr, zone: &TimeZone) -> String {
             ),
             None => format!("its span contains {}", time(from, zone)),
         },
-    })
-}
-
-fn grouped(e: &Expr, inside_and: bool, zone: &TimeZone) -> String {
-    match e {
-        Expr::Or(..) if inside_and => format!("({})", expr(e, zone)),
-        _ => expr(e, zone),
     }
 }
 
@@ -292,8 +318,8 @@ fn field_phrase(f: &FieldRef) -> String {
 fn comparison_value(v: &Value, lhs: &Operand, zone: &TimeZone) -> String {
     let ty = match lhs {
         Operand::Field(FieldRef::Field(field)) => Some(field.ty),
-        Operand::Field(FieldRef::TypedPayload { ty, .. }) => Some(*ty),
-        Operand::Field(FieldRef::TypedGroup(column)) => column.field_type(),
+        Operand::Field(FieldRef::Payload { ty, .. }) => Some(*ty),
+        Operand::Field(FieldRef::Output(column)) => Some(column.field_type()),
         Operand::TimeFn(TimeFn::Hour | TimeFn::Year, _) => Some(super::FieldType::Integer),
         _ => None,
     };
@@ -328,6 +354,11 @@ fn value(v: &Value, zone: &TimeZone) -> String {
         Value::Number(n) => n.to_string(),
         Value::Bool(b) => b.to_string(),
         Value::Time(t) => time(t, zone),
+        Value::TimeRange { from, to } => format!(
+            "the period from {} until {}",
+            time(from, zone),
+            time(to, zone)
+        ),
         Value::Id(id) => id.to_string(),
         Value::Operand(o) => operand(o, zone),
         Value::List(items) => {

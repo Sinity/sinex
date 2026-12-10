@@ -35,46 +35,36 @@ impl Compiler<'_> {
                     .ok_or_else(|| invalid(format!("no SQL for field {}", field.name)))?;
                 Ok((self.positioned(cols, &sql), Kind::Typed(field.ty)))
             }
-            (_, FieldRef::Payload(_)) => {
-                Err(invalid("payload path must be bound to its event schema"))
-            }
-            (Cols::Base { .. }, FieldRef::TypedPayload { path, ty }) => {
-                let mut raw = SqlFragment::text(Self::template(cols, "({t}.payload #> "));
-                raw.param(text_array(path)).push("::text[])");
-                Ok((Self::typed_json(raw, *ty), Kind::Typed(*ty)))
-            }
-            (Cols::Base { .. }, FieldRef::Group(name)) => Err(invalid(format!(
-                "`{name}` names a group column outside a grouping"
-            ))),
-            (Cols::Base { .. }, FieldRef::TypedGroup(column)) => Err(invalid(format!(
+            (Cols::Base { .. }, FieldRef::Payload { path, ty }) => Ok((
+                Self::typed_json(Self::payload_path(cols, path), *ty),
+                Kind::Typed(*ty),
+            )),
+            (Cols::Base { .. }, FieldRef::Output(column)) => Err(invalid(format!(
                 "`{}` names a group column outside a grouping",
                 column.name()
             ))),
-            (Cols::Named { .. }, FieldRef::Group(name)) => {
-                Err(invalid(format!("`{name}` has no bound output column type")))
-            }
-            // Shared binding supplies column lineage; the product resolves its
-            // SQL scalar type against the current declaration snapshot.
-            (Cols::Named { .. }, FieldRef::TypedGroup(column)) => Ok((
+            (Cols::Named { .. }, FieldRef::Output(column)) => Ok((
                 SqlFragment::text(Self::named(cols, column.name())),
-                Kind::Typed(
-                    column
-                        .field_type()
-                        .ok_or_else(|| invalid("bound output column type is unavailable"))?,
-                ),
+                Kind::Typed(column.field_type()),
             )),
             (Cols::Named { .. }, FieldRef::Field(field)) => Ok((
                 SqlFragment::text(Self::named(cols, field.name)),
                 Kind::Typed(field.ty),
             )),
-            (Cols::Named { .. }, FieldRef::TypedPayload { ty, .. }) => Ok((
-                SqlFragment::text(Self::named(cols, &column_name(f))),
+            (Cols::Named { .. }, FieldRef::Payload { ty, .. }) => Ok((
+                Self::typed_json(SqlFragment::text(Self::named(cols, &column_name(f))), *ty),
                 Kind::Typed(*ty),
             )),
         }
     }
 
-    fn typed_json(raw: SqlFragment, ty: FieldType) -> SqlFragment {
+    pub(super) fn payload_path(cols: &Cols, path: &[String]) -> SqlFragment {
+        let mut raw = SqlFragment::text(Self::template(cols, "({t}.payload #> "));
+        raw.param(text_array(path)).push("::text[])");
+        raw
+    }
+
+    pub(super) fn typed_json(raw: SqlFragment, ty: FieldType) -> SqlFragment {
         let mut out = SqlFragment::new();
         if ty == FieldType::Time {
             out.push("core.payload_time(")
@@ -357,7 +347,7 @@ impl Compiler<'_> {
                     Kind::Typed(FieldType::Time),
                 ))
             }
-            Operand::Field(FieldRef::TypedGroup(column))
+            Operand::Field(FieldRef::Output(column))
                 if matches!(
                     column.time_function(),
                     Some(TimeFn::Day | TimeFn::Week | TimeFn::Month)
@@ -521,6 +511,19 @@ impl Compiler<'_> {
             // `= [a, b]` is any of; `!= [a, b]` is none of.
             let sep = if op == Op::Ne { " AND " } else { " OR " };
             return Ok(SqlFragment::join(parts, sep).parenthesized());
+        }
+        if let Value::TimeRange { from, to } = v {
+            let mut range = SqlFragment::text(if op == Op::Ne { "(NOT (" } else { "((" });
+            range
+                .append(lhs.clone())
+                .push(" >= ")
+                .param(time_value(*from)?)
+                .push(" AND ")
+                .append(lhs)
+                .push(" < ")
+                .param(time_value(*to)?)
+                .push("))");
+            return Ok(range);
         }
         if matches!(kind, Kind::Typed(FieldType::PathList | FieldType::TextList)) {
             let paths = kind == Kind::Typed(FieldType::PathList);
@@ -736,94 +739,115 @@ impl Compiler<'_> {
     }
 
     pub(super) fn expr(&self, cols: &Cols, e: &Expr) -> Result<SqlFragment> {
+        let mut sql = SqlFragment::new();
+        self.write_expr(cols, e, &mut sql)?;
+        Ok(sql)
+    }
+
+    fn write_expr(&self, cols: &Cols, e: &Expr, sql: &mut SqlFragment) -> Result<()> {
         query_language::depth::deeper(|| {
-            Ok(match e {
-                Expr::Order(join) => self.order_predicate(cols, join)?,
-                Expr::And(a, b) => {
-                    let mut f = SqlFragment::text("(");
-                    f.append(self.expr(cols, a)?)
-                        .push(" AND ")
-                        .append(self.expr(cols, b)?)
-                        .push(")");
-                    f
+            match e {
+                Expr::And(items) | Expr::Or(items) => {
+                    let and = matches!(e, Expr::And(_));
+                    sql.push("(");
+                    for (index, item) in items.iter().enumerate() {
+                        if index > 0 {
+                            sql.push(if and { " AND " } else { " OR " });
+                        }
+                        self.write_expr(cols, item, sql)?;
+                    }
+                    sql.push(")");
                 }
-                Expr::Or(a, b) => {
-                    let mut f = SqlFragment::text("(");
-                    f.append(self.expr(cols, a)?)
-                        .push(" OR ")
-                        .append(self.expr(cols, b)?)
-                        .push(")");
-                    f
-                }
-                Expr::Not(a) => {
-                    let mut f = SqlFragment::text("(NOT ");
-                    f.append(self.expr(cols, a)?).push(")");
-                    f
-                }
-                Expr::Truth { value, operand } => {
-                    self.operand(cols, operand)?;
-                    SqlFragment::text(match value {
-                        query_language::semantics::Truth::True => "true",
-                        query_language::semantics::Truth::False => "false",
-                        query_language::semantics::Truth::Unknown => "NULL::boolean",
-                    })
-                }
-                Expr::Compare { lhs, op, rhs } => {
-                    if let Value::Operand(right) = rhs {
-                        let (left, left_kind) = self.semantic_operand(cols, lhs)?;
-                        let (right, right_kind) = self.semantic_operand(cols, right)?;
-                        self.compare_operands(left, left_kind, *op, right, right_kind)?
-                    } else {
-                        let (left, kind) = self.operand(cols, lhs)?;
-                        self.compare(left, kind, *op, rhs)?
+                Expr::Not(inner) => {
+                    let mut positive = false;
+                    let mut inner = inner.as_ref();
+                    while let Expr::Not(next) = inner {
+                        positive = !positive;
+                        inner = next;
+                    }
+                    if !positive {
+                        sql.push("(NOT ");
+                    }
+                    self.write_expr(cols, inner, sql)?;
+                    if !positive {
+                        sql.push(")");
                     }
                 }
-                Expr::Exists(o) => {
-                    let (l, kind) = self.operand(cols, o)?;
-                    let mut f = SqlFragment::text("(");
-                    if matches!(kind, Kind::Typed(FieldType::Json)) {
-                        f.append(l.clone())
-                            .push(" IS NOT NULL AND jsonb_typeof(")
-                            .append(l)
-                            .push(") <> 'null'");
-                    } else {
-                        f.append(l).push(" IS NOT NULL");
-                    }
-                    f.push(")");
-                    f
+                _ => {
+                    sql.append(self.atom(cols, e)?);
                 }
-                Expr::Words(w) => self.words(cols, w)?,
-                Expr::FieldWords { operand, words } => {
-                    let (value, _) = self.operand(cols, operand)?;
-                    let mut out = SqlFragment::text("(CASE WHEN ");
-                    out.append(value.clone()).push(" IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM regexp_split_to_table(lower(")
+            }
+            Ok(())
+        })
+    }
+
+    fn atom(&self, cols: &Cols, e: &Expr) -> Result<SqlFragment> {
+        Ok(match e {
+            Expr::Order(join) => self.order_predicate(cols, join)?,
+            Expr::And(_) | Expr::Or(_) | Expr::Not(_) => {
+                unreachable!("boolean expression is emitted in place")
+            }
+            Expr::Truth { value, operand } => {
+                self.operand(cols, operand)?;
+                SqlFragment::text(match value {
+                    query_language::semantics::Truth::True => "true",
+                    query_language::semantics::Truth::False => "false",
+                    query_language::semantics::Truth::Unknown => "NULL::boolean",
+                })
+            }
+            Expr::Compare { lhs, op, rhs } => {
+                if let Value::Operand(right) = rhs {
+                    let (left, left_kind) = self.semantic_operand(cols, lhs)?;
+                    let (right, right_kind) = self.semantic_operand(cols, right)?;
+                    self.compare_operands(left, left_kind, *op, right, right_kind)?
+                } else {
+                    let (left, kind) = self.operand(cols, lhs)?;
+                    self.compare(left, kind, *op, rhs)?
+                }
+            }
+            Expr::Exists(o) => {
+                let (l, kind) = self.operand(cols, o)?;
+                let mut f = SqlFragment::text("(");
+                if matches!(kind, Kind::Typed(FieldType::Json)) {
+                    f.append(l.clone())
+                        .push(" IS NOT NULL AND jsonb_typeof(")
+                        .append(l)
+                        .push(") <> 'null'");
+                } else {
+                    f.append(l).push(" IS NOT NULL");
+                }
+                f.push(")");
+                f
+            }
+            Expr::Words(w) => self.words(cols, w)?,
+            Expr::FieldWords { operand, words } => {
+                let (value, _) = self.operand(cols, operand)?;
+                let mut out = SqlFragment::text("(CASE WHEN ");
+                out.append(value.clone()).push(" IS NULL THEN NULL ELSE EXISTS (SELECT 1 FROM regexp_split_to_table(lower(")
                     .append(value).push("), '[^[:alnum:]]+') AS matched_word(word) WHERE word = ")
                     .param(words.words.join(" ")).push(") END)");
-                    out
-                }
-                Expr::Within { lhs, from, to } => {
-                    let (l, kind) = self.semantic_operand(cols, lhs)?;
-                    let l = if kind == Kind::Typed(FieldType::Json) {
-                        Self::typed_json(l, FieldType::Time)
-                    } else {
-                        l
-                    };
-                    let mut f = SqlFragment::text("(");
-                    f.append(l.clone())
-                        .push(" >= ")
-                        .param(time_value(*from)?)
-                        .push(" AND ")
-                        .append(l)
-                        .push(" < ")
-                        .param(time_value(*to)?)
-                        .push(")");
-                    f
-                }
-                Expr::Similar { .. } => {
-                    return Err(invalid("rank directive reached predicate compiler"));
-                }
-                Expr::Overlaps { from, to } => self.overlaps(cols, *from, *to)?,
-            })
+                out
+            }
+            Expr::Within { lhs, from, to } => {
+                let (l, kind) = self.semantic_operand(cols, lhs)?;
+                let l = if kind == Kind::Typed(FieldType::Json) {
+                    Self::typed_json(l, FieldType::Time)
+                } else {
+                    l
+                };
+                let mut f = SqlFragment::text("(");
+                f.append(l.clone())
+                    .push(" >= ")
+                    .param(time_value(*from)?)
+                    .push(" AND ")
+                    .append(l)
+                    .push(" < ")
+                    .param(time_value(*to)?)
+                    .push(")");
+                f
+            }
+            Expr::Similar { .. } => SqlFragment::text("true"),
+            Expr::Overlaps { from, to } => self.overlaps(cols, *from, *to)?,
         })
     }
 

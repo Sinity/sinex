@@ -1,4 +1,4 @@
-//! Sinex vocabulary for the shared grammar. Storage binding lives in `parse`.
+//! Sinex vocabulary for shared parsing and semantic binding.
 use super::{ALIASES, Context, FieldType, QueryCatalog, QueryError, Table};
 use query_language::catalog::{Catalog, Field, FieldKind, ReferenceForm, Unit};
 
@@ -10,11 +10,11 @@ pub fn catalog(ctx: &Context) -> Catalog {
     let payload = || {
         declarations
             .fields
-            .values()
-            .map(|f| Field {
-                name: format!("payload.{}", f.path.join(".")),
-                // Kind narrowing and conflicting payload schemas are checked by the
-                // Sinex binder, after the whole condition has selected its kinds.
+            .keys()
+            .map(|name| Field {
+                name: format!("payload.{name}"),
+                // The SQL extraction type depends on the kinds that can reach
+                // the point where this path is used.
                 kind: FieldKind::Json,
                 ..Field::default()
             })
@@ -166,5 +166,7 @@ pub fn parse_in(text: &str, catalog: &Catalog) -> Result<query_language::ast::Qu
             format!("`{first}` is a Sinex operation, not a relation query"),
         ));
     }
-    query_language::parse::parse(text, catalog).map_err(QueryError::from)
+    // Parsing also creates common's expression lineage.
+    query_language::depth::deeper(|| query_language::parse::parse(text, catalog))
+        .map_err(QueryError::from)
 }

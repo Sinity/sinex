@@ -1,11 +1,11 @@
-//! The bound query: parsed, type-checked against the table's fields, with every
-//! relative time resolved once against the [`Context`](super::Context).
+//! PostgreSQL plans contain resolved times, typed extraction and physical
+//! relation operations. The shared checked tree owns query semantics.
 use super::tables::{Alias, Field, Table};
 use jiff::Timestamp;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Query {
+pub struct Plan {
     pub source: Source,
     pub filter: Option<Expr>,
     pub stages: Vec<Stage>,
@@ -85,9 +85,8 @@ pub enum Reference {
     },
 }
 
-/// A condition. `and`, `or` and `not` nest one level each, so a query nests
-/// as deeply as its text; copying, comparing, printing and dropping go one
-/// level at a time through [`query_language::depth::deeper`].
+/// A PostgreSQL predicate. Conjunctions and disjunctions retain the shared
+/// tree's flat siblings so long filters do not build chains of SQL fragments.
 pub enum Expr {
     Order(Box<Join>),
     Truth {
@@ -98,8 +97,8 @@ pub enum Expr {
     Similar {
         reference: Uuid,
     },
-    And(Box<Expr>, Box<Expr>),
-    Or(Box<Expr>, Box<Expr>),
+    And(Vec<Expr>),
+    Or(Vec<Expr>),
     Not(Box<Expr>),
     Compare {
         lhs: Operand,
@@ -133,10 +132,9 @@ impl Drop for Expr {
             reference: Uuid::nil(),
         };
         match self {
-            Expr::And(left, right) | Expr::Or(left, right) => {
-                let left = std::mem::replace(&mut **left, leaf());
-                let right = std::mem::replace(&mut **right, leaf());
-                query_language::depth::deeper(move || drop((left, right)));
+            Expr::And(items) | Expr::Or(items) => {
+                let items = std::mem::take(items);
+                query_language::depth::deeper(move || drop(items));
             }
             Expr::Not(inner) => {
                 let inner = std::mem::replace(&mut **inner, leaf());
@@ -158,8 +156,8 @@ impl Clone for Expr {
             Expr::Similar { reference } => Expr::Similar {
                 reference: *reference,
             },
-            Expr::And(left, right) => Expr::And(left.clone(), right.clone()),
-            Expr::Or(left, right) => Expr::Or(left.clone(), right.clone()),
+            Expr::And(items) => Expr::And(items.clone()),
+            Expr::Or(items) => Expr::Or(items.clone()),
             Expr::Not(inner) => Expr::Not(inner.clone()),
             Expr::Compare { lhs, op, rhs } => Expr::Compare {
                 lhs: lhs.clone(),
@@ -197,9 +195,7 @@ impl PartialEq for Expr {
                 },
             ) => value == other_value && operand == other_operand,
             (Expr::Similar { reference }, Expr::Similar { reference: other }) => reference == other,
-            (Expr::And(a, b), Expr::And(c, d)) | (Expr::Or(a, b), Expr::Or(c, d)) => {
-                a == c && b == d
-            }
+            (Expr::And(a), Expr::And(b)) | (Expr::Or(a), Expr::Or(b)) => a == b,
             (Expr::Not(a), Expr::Not(b)) => a == b,
             (
                 Expr::Compare { lhs, op, rhs },
@@ -251,8 +247,8 @@ impl std::fmt::Debug for Expr {
                 .debug_struct("Similar")
                 .field("reference", reference)
                 .finish(),
-            Expr::And(left, right) => f.debug_tuple("And").field(left).field(right).finish(),
-            Expr::Or(left, right) => f.debug_tuple("Or").field(left).field(right).finish(),
+            Expr::And(items) => f.debug_tuple("And").field(items).finish(),
+            Expr::Or(items) => f.debug_tuple("Or").field(items).finish(),
             Expr::Not(inner) => f.debug_tuple("Not").field(inner).finish(),
             Expr::Compare { lhs, op, rhs } => f
                 .debug_struct("Compare")
@@ -506,6 +502,30 @@ impl std::fmt::Debug for Operand {
 }
 
 impl Operand {
+    /// Visit the fields needed to evaluate this physical operand.
+    pub fn visit_fields(&self, visit: &mut impl FnMut(&FieldRef)) {
+        query_language::depth::deeper(|| match self {
+            Self::Field(field) | Self::TimeFn(_, field) => visit(field),
+            Self::Arithmetic { left, right, .. } | Self::Glob { left, right } => {
+                left.visit_fields(visit);
+                right.visit_fields(visit);
+            }
+            Self::CaseEqual { left, right, value } => {
+                left.visit_fields(visit);
+                right.visit_fields(visit);
+                value.visit_fields(visit);
+            }
+            Self::Text(value)
+            | Self::Absolute(value)
+            | Self::Length(value)
+            | Self::Named { operand: value, .. }
+            | Self::Literal {
+                value: Value::Operand(value),
+                ..
+            } => value.visit_fields(visit),
+            Self::Literal { .. } => {}
+        })
+    }
     pub fn name(&self) -> String {
         query_language::depth::deeper(|| match self {
             Operand::Field(f) => f.name(),
@@ -537,9 +557,8 @@ impl Operand {
         match self {
             Self::Field(FieldRef::BuiltIn(field)) => super::syntax::field_kind(field.field_type()),
             Self::Field(FieldRef::Field(field)) => super::syntax::field_kind(field.ty),
-            Self::Field(FieldRef::TypedPayload { ty, .. }) => super::syntax::field_kind(*ty),
-            Self::Field(FieldRef::TypedGroup(column)) => column.info().field.kind.clone(),
-            Self::Field(_) => K::Json,
+            Self::Field(FieldRef::Payload { ty, .. }) => super::syntax::field_kind(*ty),
+            Self::Field(FieldRef::Output(column)) => column.kind.clone(),
             Self::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Self::Length(_) => K::Integer,
             Self::TimeFn(TimeFn::Day | TimeFn::Week | TimeFn::Month, _) => K::Time,
             Self::TimeFn(_, _) => K::Text,
@@ -552,7 +571,7 @@ impl Operand {
         }
     }
     pub fn field_type(&self) -> Result<super::FieldType, super::QueryError> {
-        super::typed::operand_type(self)
+        super::plan::operand_type(self)
     }
     pub fn unnamed(&self) -> &Self {
         match self {
@@ -586,17 +605,13 @@ impl Operand {
 pub enum FieldRef {
     BuiltIn(BuiltInField),
     Field(&'static Field),
-    /// `payload.a.b`: a path into the payload.
-    Payload(Vec<String>),
-    /// A payload path bound to the registered event schemas.
-    TypedPayload {
+    /// A path into the payload, with the SQL extraction type for this use.
+    Payload {
         path: Vec<String>,
         ty: super::FieldType,
     },
-    /// A column of a grouped stage: a key or an aggregate.
-    Group(String),
-    /// A shared-bound output column whose physical type is refreshed by binding.
-    TypedGroup(BoundColumn),
+    /// A materialized SQL output of a projection, group, or match.
+    Output(OutputColumn),
 }
 
 /// Product-owned values generated from the source relation's reading context.
@@ -634,70 +649,65 @@ impl BuiltInField {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct BoundColumn {
-    info: std::sync::Arc<query_language::scope::FieldInfo>,
-    physical: Option<super::FieldType>,
+pub struct OutputColumn {
+    name: String,
+    physical: super::FieldType,
+    kind: query_language::catalog::FieldKind,
+    calendar: Option<TimeFn>,
+    search_text: bool,
 }
-impl BoundColumn {
-    pub(super) fn new(info: query_language::scope::FieldInfo) -> Self {
+impl OutputColumn {
+    pub(super) fn from_info(info: &query_language::scope::FieldInfo, ty: super::FieldType) -> Self {
+        use query_language::scope::{FieldInfo, Origin};
+        fn original_text(info: &FieldInfo) -> bool {
+            query_language::depth::deeper(|| match &info.origin {
+                Origin::Catalog { field, .. } => field == "text",
+                Origin::Group { input, .. } => original_text(input),
+                _ => false,
+            })
+        }
         Self {
-            info: std::sync::Arc::new(info),
-            physical: None,
+            name: info.field.name.clone(),
+            physical: ty,
+            kind: info.field.kind.clone(),
+            calendar: super::refinement::calendar_lineage(info),
+            search_text: original_text(info),
         }
     }
     pub fn name(&self) -> &str {
-        &self.info.field.name
+        &self.name
     }
-    pub fn field_type(&self) -> Option<super::FieldType> {
+    pub fn field_type(&self) -> super::FieldType {
         self.physical
     }
     /// Calendar label lineage kept through projection and grouping.
     pub fn time_function(&self) -> Option<TimeFn> {
-        use query_language::scope::{FieldInfo, Origin, TypeRule};
-        fn function(info: &FieldInfo) -> Option<TimeFn> {
-            match &info.origin {
-                Origin::Group { input, .. } | Origin::Matched { input } => function(input),
-                Origin::Function {
-                    arguments,
-                    rule: TypeRule::Input(index),
-                    ..
-                } => arguments.get(*index).and_then(function),
-                Origin::Aggregate {
-                    inputs,
-                    rule: TypeRule::Input(index),
-                    ..
-                } => inputs.get(*index).and_then(function),
-                Origin::Function {
-                    name,
-                    rule: TypeRule::Fixed,
-                    ..
-                } => TimeFn::from_name(name),
-                _ => None,
-            }
-        }
-        function(&self.info)
+        self.calendar
     }
-    pub(super) fn info(&self) -> &query_language::scope::FieldInfo {
-        &self.info
+    pub(super) fn renamed(mut self, name: String) -> Self {
+        self.name = name;
+        self.search_text = false;
+        self
+    }
+    pub(super) fn with_kind(mut self, kind: query_language::catalog::FieldKind) -> Self {
+        self.kind = kind;
+        self
+    }
+    pub(super) fn generated_with_kind(
+        name: impl Into<String>,
+        ty: super::FieldType,
+        kind: query_language::catalog::FieldKind,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            physical: ty,
+            kind,
+            calendar: None,
+            search_text: false,
+        }
     }
     pub fn generated(name: impl Into<String>, ty: super::FieldType) -> Self {
-        Self {
-            info: std::sync::Arc::new(query_language::scope::FieldInfo {
-                field: query_language::catalog::Field {
-                    name: name.into(),
-                    kind: super::syntax::field_kind(ty),
-                    ..Default::default()
-                },
-                origin: query_language::scope::Origin::Generated,
-            }),
-            physical: Some(ty),
-        }
-    }
-    pub(super) fn clear_binding(&mut self) {
-        self.physical = None;
-    }
-    pub(super) fn bind(&mut self, ty: super::FieldType) {
-        self.physical = Some(ty);
+        Self::generated_with_kind(name, ty, super::syntax::field_kind(ty))
     }
 }
 
@@ -706,11 +716,10 @@ impl FieldRef {
         match self {
             FieldRef::BuiltIn(field) => field.name().into(),
             FieldRef::Field(f) => f.name.to_string(),
-            FieldRef::Payload(path) | FieldRef::TypedPayload { path, .. } => {
-                format!("payload.{}", path.join("."))
+            FieldRef::Payload { path, .. } => {
+                format!("payload.{}", super::catalog::path_name(path))
             }
-            FieldRef::Group(name) => name.clone(),
-            FieldRef::TypedGroup(column) => column.name().to_owned(),
+            FieldRef::Output(column) => column.name().to_owned(),
         }
     }
 }
@@ -770,11 +779,14 @@ pub enum Value {
     Text(String),
     /// A text parameter checked for its type while saving a definition.
     PlaceholderText(String),
-    /// A text value with `*` wildcards.
     Integer(i64),
     Number(f64),
     Bool(bool),
     Time(Timestamp),
+    TimeRange {
+        from: Timestamp,
+        to: Timestamp,
+    },
     Id(Uuid),
     /// Any of: `field = [a, b]`.
     List(Vec<Value>),
@@ -805,7 +817,7 @@ pub struct Join {
     pub on: JoinOn,
     /// Empty selects the language's nearest matching row; explicit keys select first.
     pub pick: Vec<SortKey>,
-    pub inner: Box<Query>,
+    pub inner: Box<Plan>,
     /// Every visible column of the bound inner relation, with physical lineage.
     pub columns: Vec<Operand>,
     /// Matched fields read by the containing relation.
@@ -945,7 +957,7 @@ pub enum SortBy {
     Rank,
 }
 
-impl Query {
+impl Plan {
     /// Every source in binding order, without parsing a user question or
     /// consulting event payload declarations.
     pub fn sources() -> Self {
@@ -989,13 +1001,11 @@ impl Query {
                         }
                         *found = Some(*reference);
                     }
-                    Expr::And(a, b) => {
-                        visit(a, allowed, found)?;
-                        visit(b, allowed, found)?;
-                    }
-                    Expr::Or(a, b) => {
-                        visit(a, false, found)?;
-                        visit(b, false, found)?;
+                    Expr::And(items) | Expr::Or(items) => {
+                        let allowed = allowed && matches!(e, Expr::And(_));
+                        for item in items {
+                            visit(item, allowed, found)?;
+                        }
                     }
                     Expr::Not(e) => visit(e, false, found)?,
                     _ => {}
@@ -1023,77 +1033,56 @@ impl Query {
 impl Expr {
     /// Search terms in this relation, excluding negated predicates and inner queries.
     pub fn positive_words(&self) -> Vec<&Words> {
-        fn original_text(info: &query_language::scope::FieldInfo) -> bool {
-            use query_language::scope::Origin;
-            match &info.origin {
-                Origin::Catalog { field, .. } => field == "text",
-                Origin::Group { input, .. } => original_text(input),
-                _ => false,
-            }
-        }
-        match self {
-            Self::Words(words) => vec![words],
-            Self::FieldWords { operand, words }
-                if match operand {
+        let mut words = Vec::new();
+        let mut pending = vec![self];
+        while let Some(e) = pending.pop() {
+            match e {
+                Self::Words(value) => words.push(value),
+                Self::FieldWords {
+                    operand,
+                    words: value,
+                } if match operand {
                     Operand::Field(FieldRef::Field(field)) => field.name == "text",
-                    Operand::Field(FieldRef::TypedGroup(column)) => original_text(column.info()),
+                    Operand::Field(FieldRef::Output(column)) => column.search_text,
                     _ => false,
                 } =>
-            {
-                vec![words]
+                {
+                    words.push(value)
+                }
+                Self::And(items) | Self::Or(items) => pending.extend(items.iter().rev()),
+                _ => {}
             }
-            Self::And(left, right) | Self::Or(left, right) => {
-                let mut words = left.positive_words();
-                words.extend(right.positive_words());
-                words
-            }
-            _ => Vec::new(),
         }
+        words
     }
 
-    fn positive_order_count(&self) -> usize {
-        match self {
-            Self::Order(_) => 1,
-            Self::And(left, right) => {
-                (left.positive_order_count() + right.positive_order_count()).min(2)
-            }
-            _ => 0,
-        }
-    }
     /// Only one order under positive AND conditions exposes its chosen row.
     /// Every predicate operand still reads the relation entering that filter.
     pub fn exposed_order(&self) -> Option<&Join> {
-        if self.positive_order_count() != 1 {
-            return None;
+        let mut found = None;
+        let mut pending = vec![self];
+        while let Some(e) = pending.pop() {
+            match e {
+                Self::Order(join) if found.is_none() => found = Some(join.as_ref()),
+                Self::Order(_) => return None,
+                Self::And(items) => pending.extend(items),
+                _ => {}
+            }
         }
-        match self {
-            Self::Order(join) => Some(join),
-            Self::And(left, right) => left.exposed_order().or_else(|| right.exposed_order()),
-            _ => None,
-        }
-    }
-    pub(super) fn exposed_order_mut(&mut self) -> Option<&mut Join> {
-        if self.positive_order_count() != 1 {
-            return None;
-        }
-        match self {
-            Self::Order(join) => Some(join),
-            Self::And(left, right) => left
-                .exposed_order_mut()
-                .or_else(|| right.exposed_order_mut()),
-            _ => None,
-        }
+        found
     }
 
-    /// Remove rank directives structurally before compiling the predicate.
-    pub fn predicate(&self) -> Option<Expr> {
-        match self {
-            Self::Similar { .. } => None,
-            Self::And(a, b) => match (a.predicate(), b.predicate()) {
-                (Some(a), Some(b)) => Some(Self::And(Box::new(a), Box::new(b))),
-                (a, b) => a.or(b),
-            },
-            _ => Some(self.clone()),
+    pub(super) fn exposed_order_mut(&mut self) -> Option<&mut Join> {
+        let mut found = None;
+        let mut pending = vec![self];
+        while let Some(e) = pending.pop() {
+            match e {
+                Self::Order(join) if found.is_none() => found = Some(join.as_mut()),
+                Self::Order(_) => return None,
+                Self::And(items) => pending.extend(items),
+                _ => {}
+            }
         }
+        found
     }
 }

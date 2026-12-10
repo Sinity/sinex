@@ -1,4 +1,4 @@
-//! Archived state, its history, the live count of each source, the live
+//! Archive history, the live count of each source, the live
 //! intervals and the ranges live outputs cover are written together.
 use crate::Result;
 use sinex_model::{ArchiveReason, DbCheck};
@@ -28,14 +28,17 @@ pub(crate) async fn archive_at(
     }
     let first = ids.iter().min();
     let last = ids.iter().max();
-    sqlx::query!(r#"WITH added AS (
-        INSERT INTO audit.archived(event_id,archived_seq,reason,replaced_by,operation_id)
-        SELECT event_id,$3,$4,replaced_by,$5 FROM unnest($1::uuid[],$2::uuid[]) AS r(event_id,replaced_by)
-        ON CONFLICT(event_id) DO NOTHING
-        RETURNING change_seq,event_id,archived_seq,reason,replaced_by,operation_id,archived_at),
-      changes AS (
-        INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason,replaced_by,operation_id,recorded_at)
-        SELECT change_seq,event_id,archived_seq,true,reason,replaced_by,operation_id,archived_at FROM added),
+    sqlx::query!(r#"WITH selected AS (
+        SELECT DISTINCT ON (event_id) event_id, replaced_by, ordinal
+        FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY AS r(event_id,replaced_by,ordinal)
+        ORDER BY event_id, ordinal),
+      added AS (
+        INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason,replaced_by,operation_id)
+        SELECT r.event_id,$3,true,$4,r.replaced_by,$5 FROM selected r
+        WHERE NOT coalesce((SELECT c.archived FROM audit.archive_changes c
+                            WHERE c.event_id=r.event_id ORDER BY c.commit_seq DESC LIMIT 1),false)
+        ORDER BY r.ordinal
+        RETURNING event_id,replaced_by),
       resolved AS (
         SELECT added.event_id, live.source FROM added
         -- A replaced reading's live row already names its replacement, a
@@ -77,18 +80,23 @@ pub(crate) async fn restore_at(
     position: i64,
     operation: Uuid,
 ) -> Result<Vec<Uuid>> {
-    let restored = sqlx::query_scalar!(r#"WITH restored AS (
-        DELETE FROM audit.archived WHERE event_id = ANY($1) RETURNING event_id),
-      changes AS (
-        INSERT INTO audit.archive_changes(change_seq,event_id,commit_seq,archived,reason,operation_id)
-        SELECT nextval(pg_get_serial_sequence('audit.archived','change_seq')),event_id,$2,false,'restore',$3 FROM restored),
+    let restored = sqlx::query_scalar!(
+        r#"WITH restored AS (
+        INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason,operation_id)
+        SELECT event_id,$2,false,'restore',$3 FROM audit.archived WHERE event_id = ANY($1)
+        RETURNING event_id),
       counted AS (
         UPDATE core.source_counts c SET events = c.events + back.n
         FROM (SELECT e.source, count(*) AS n FROM core.events e
               WHERE e.id IN (SELECT event_id FROM restored) GROUP BY e.source) back
         WHERE c.source = back.source)
-      SELECT event_id AS "event_id!" FROM restored"#,events,position,operation)
-      .fetch_all(&mut *conn).await?;
+      SELECT event_id AS "event_id!" FROM restored"#,
+        events,
+        position,
+        operation
+    )
+    .fetch_all(&mut *conn)
+    .await?;
     crate::live_intervals::restored(conn, &restored).await?;
     crate::status_readings::set_live(conn, &restored, true).await?;
     Ok(restored)

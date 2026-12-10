@@ -5,7 +5,7 @@ use super::super::*;
 use crate::derivation_runner::DerivationRunner;
 use crate::dirty_keys::Registered as Keys;
 use crate::writer::{self, Priority};
-use sinex_analysis::{Cell, Eligibility};
+use sinex_analysis::Cell;
 use sinex_model::event_types::code::GitCommit;
 use sinex_model::{
     Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
@@ -164,25 +164,17 @@ async fn a_panel_reads_the_derived_figures_with_their_coverage(db: devkit::pg::T
     .await;
     let mut conn = w.conn().await;
     let commits = sinex_derivations::figures::metric("git.commits").unwrap();
-    w.prepare(
-        &mut conn,
-        "panel",
-        None,
-        &[commits],
-        parse_day("2026-09-14").unwrap(),
-        parse_day("2026-09-15").unwrap(),
-    )
-    .await;
-    let p = panel(
-        &mut conn,
-        &context(),
-        &Settings::operator_default(),
-        &[commits],
-        parse_day("2026-09-14").unwrap(),
-        parse_day("2026-09-15").unwrap(),
-    )
-    .await
-    .unwrap();
+    let request = w
+        .prepare(
+            &mut conn,
+            "panel",
+            None,
+            &[commits],
+            parse_day("2026-09-14").unwrap(),
+            parse_day("2026-09-15").unwrap(),
+        )
+        .await;
+    let p = panel(&mut conn, &request).await.unwrap();
     let totals: Vec<(&str, &Cell<f64>)> = p
         .cells
         .iter()
@@ -228,41 +220,22 @@ async fn a_recipe_answers_from_the_figures_and_refuses_when_it_must(db: devkit::
         parse_day("2026-09-01").unwrap(),
         parse_day("2026-09-14").unwrap(),
     );
-    w.prepare(
-        &mut conn,
-        "recipe",
-        Some("trends"),
-        &super::super::recipes::tracked(),
-        from,
-        to,
-    )
-    .await;
-    let first = run(
-        &mut conn,
-        &context(),
-        &Settings::operator_default(),
-        Recipe::Trends,
-        from,
-        to,
-        Eligibility::default(),
-    )
-    .await
-    .unwrap();
+    let request = w
+        .prepare(
+            &mut conn,
+            "recipe",
+            Some("trends"),
+            &super::super::recipes::tracked(),
+            from,
+            to,
+        )
+        .await;
+    let first = answer(&mut conn, &request).await.unwrap();
     // No tracked metric has an observed series here: every method refused,
     // and the refusals are the answer.
     let refusal = &first.tables["metrics"][0]["trend"];
     assert_eq!(refusal["status"], "not_estimable");
-    let again = run(
-        &mut conn,
-        &context(),
-        &Settings::operator_default(),
-        Recipe::Trends,
-        from,
-        to,
-        Eligibility::default(),
-    )
-    .await
-    .unwrap();
+    let again = answer(&mut conn, &request).await.unwrap();
     assert_eq!(again.as_of, first.as_of);
     assert_eq!(
         again.tables, first.tables,

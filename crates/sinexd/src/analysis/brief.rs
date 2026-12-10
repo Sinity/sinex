@@ -13,11 +13,14 @@ use sinex_model::presentation::{self, Context as Presented, Presentation};
 
 type Section = presentation::Section<Finding>;
 use sinex_derivations::figures::{METRICS, Metric};
-use sinex_query::Context;
 use sqlx::PgConnection;
 
 /// Days before the brief's day the departures and associations look back.
 const HISTORY_DAYS: i64 = 56;
+
+pub(crate) fn history_start(day: jiff::civil::Date) -> Result<jiff::civil::Date> {
+    Ok(day.checked_sub(jiff::Span::new().days(HISTORY_DAYS))?)
+}
 
 pub(crate) async fn render_pack(
     conn: &mut PgConnection,
@@ -364,12 +367,12 @@ fn completeness_name(c: Completeness) -> String {
 /// each of its sources had.
 pub(crate) async fn why_not(
     conn: &mut PgConnection,
-    ctx: &Context,
+    request: &str,
     settings: &Settings,
     metric: &'static Metric,
     day: jiff::civil::Date,
 ) -> Result<String> {
-    let p = panel(conn, ctx, settings, &[metric], day, day).await?;
+    let p = panel(conn, request).await?;
     let span = settings.day_span(day, day)?;
     let mut out = String::new();
     for c in p.cells.iter().filter(|c| c.dimension.is_empty()) {

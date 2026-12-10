@@ -491,3 +491,71 @@ async fn text_cast_preserves_identity_strings_and_refuses_json_arrays(
         "{error}"
     );
 }
+
+#[devkit::test]
+async fn recall_account_keeps_filters_on_projected_columns(db: devkit::pg::TestDatabase) {
+    let mut conn = fixture(&db).await;
+    let answer = read_recall(
+        &mut conn,
+        "recall 2026-09-14 | where event_type = command.fused | fields id, len(payload.command) as width | where width >= 3",
+        &ctx(),
+        &Page::default(),
+    ).await.unwrap();
+    assert_eq!(answer.answer.total, 1);
+    assert_eq!(column(&answer.answer, "width"), [json!(4)]);
+    let account = answer.answer.recall.unwrap();
+    assert_eq!(account["by_source"][0]["events"], 1);
+}
+
+#[devkit::test]
+async fn a_temporal_predicate_in_a_long_conjunction_keeps_linear_sql_work(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = fixture(&db).await;
+    let context = ctx();
+    let position = current_seq(&mut conn).await.unwrap();
+    let mut counts = Vec::new();
+    for terms in [1, 128, 256, 512] {
+        let text = format!(
+            "commands where {} near (commands where command = bbbb) within 2m
+            | fields command, match.command as matched",
+            "cwd = /one AND ".repeat(terms)
+        );
+        let plan = bind(&text, &context).unwrap();
+        let compiled = compile::Compiler::new(&context, position)
+            .compile(&plan)
+            .unwrap();
+        let (_, parameters) = compiled.answer.render();
+        counts.push(parameters.len());
+        let answer = ask(&mut conn, &text).await;
+        assert_eq!(answer.total, 2);
+        assert_eq!(
+            answer.rows,
+            [
+                json!({"command":"a", "matched":"bbbb"}),
+                json!({"command":"cc", "matched":"bbbb"}),
+            ]
+        );
+    }
+    assert_eq!(
+        counts[3] - counts[2],
+        2 * (counts[2] - counts[1]),
+        "{counts:?}"
+    );
+    assert_eq!(counts[2] - counts[1], 2 * 128, "{counts:?}");
+}
+
+#[devkit::test]
+async fn order_candidates_prepare_calendar_for_inner_and_pick_operands(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = fixture(&db).await;
+    let answer = ask(
+        &mut conn,
+        "commands where command = bbbb AND near
+        (commands where command != bbbb AND hour(when) = 8) within 1m
+        pick first by day(when), when | fields command, match.command as matched",
+    )
+    .await;
+    assert_eq!(answer.rows, [json!({"command":"bbbb", "matched":"a"})]);
+}

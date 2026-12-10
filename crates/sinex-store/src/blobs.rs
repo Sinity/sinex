@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 mod database;
 mod located;
+pub(crate) use database::register;
 pub use database::{commit_pending_extents, delete_unreferenced_extents, finish_deleting_extents};
 pub use hashed_blobs::DEFAULT_FRAME as BLOB_FRAME_BYTES;
 pub use located::{ChunkBytes, Located};
@@ -355,7 +356,8 @@ impl Blobs {
             out,
         )?)
     }
-    /// The caller has already committed the deleting marker. Recovery repeats this punch.
+    /// Complete a marked deletion. A blob name can be released while shared
+    /// bytes stay available to another blob. A held extent remains marked.
     pub async fn delete(&self, conn: &mut sqlx::PgConnection, name: &str) -> Result<bool> {
         let hash = parse(name)?;
         let chunked = self.state()?.unrecorded_chunk_lists.contains_key(&hash)
@@ -391,6 +393,12 @@ impl Blobs {
             return Ok(false);
         }
         self.punch(name, extent.as_ref())?;
+        sqlx::query!(
+            "DELETE FROM core.blob_extents WHERE hash=$1 AND deleting",
+            name
+        )
+        .execute(conn)
+        .await?;
         Ok(true)
     }
     /// A prepared chunk list can reuse an extent before its SQL reference commits.

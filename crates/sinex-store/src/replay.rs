@@ -193,7 +193,7 @@ pub async fn select(
     until: Option<time::OffsetDateTime>,
 ) -> Result<Vec<Uuid>> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT m.id FROM raw.materials m LEFT JOIN raw.inputs i ON i.id = m.input_id
+        r#"SELECT m.id AS "id!" FROM raw.material_state m LEFT JOIN raw.inputs i ON i.id = m.input_id
            WHERE m.id = ANY($1)
               OR ($2::text IS NOT NULL AND i.binding = $2 AND m.status = 'live')
               OR (cardinality($1) = 0 AND m.status = 'live' AND $2::text IS NULL AND EXISTS (
@@ -220,9 +220,10 @@ pub async fn materials_of(
     loose: &[Uuid],
 ) -> Result<Vec<Stored>> {
     sqlx::query!(
-        r#"SELECT m.id, m.input_id, m.previous_part_id, m.part_index, m.blob, m.length, m.parser, m.parser_version,
-                  m.manifest, i.binding AS "binding?", i.host AS "host?", m.status
-           FROM raw.materials m LEFT JOIN raw.inputs i ON i.id = m.input_id
+        r#"SELECT m.id AS "id!", m.input_id, m.previous_part_id, m.part_index AS "part_index!", m.blob AS "blob!",
+                  m.length AS "length!", m.parser, m.parser_version, m.manifest AS "manifest!",
+                  i.binding AS "binding?", i.host AS "host?", m.status AS "status!"
+           FROM raw.material_state m LEFT JOIN raw.inputs i ON i.id = m.input_id
            WHERE m.input_id = ANY($1) OR m.id = ANY($2)
            ORDER BY m.input_id, m.part_index, m.id"#,
         inputs,

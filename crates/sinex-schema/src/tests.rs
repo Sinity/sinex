@@ -37,7 +37,7 @@ fn declarations_are_deterministic_and_named() {
         "core.live_locations",
         "core.live_equivalence",
         "core.commit_log",
-        "audit.archived",
+        "audit.archive_changes",
         "raw.materials",
         "raw.positions",
         "derivation.dirty",
@@ -461,11 +461,7 @@ async fn copy_fields_upgrade_indexes_only_copy_payloads_including_archived_readi
             .bind(event).bind(kind).bind(sequence as i64 + 1).bind(payload)
             .execute(&mut conn).await.unwrap();
     }
-    sqlx::query("INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES($1,4,'archive')")
-        .bind(archived)
-        .execute(&mut conn)
-        .await
-        .unwrap();
+    lifecycle::archive_v60(&mut conn, &[archived], 4).await;
     conn.execute("SELECT compress_chunk(chunk) FROM show_chunks('core.events') chunk")
         .await
         .unwrap();
@@ -508,6 +504,7 @@ async fn copy_fields_upgrade_indexes_only_copy_payloads_including_archived_readi
 }
 
 mod compression;
+mod lifecycle;
 mod live_intervals;
 mod output_ranges;
 mod positions;
@@ -592,12 +589,13 @@ async fn shown_value_table_drop_runs_twice(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     for _ in 0..2 {
+        lifecycle::before_lifecycle_state(&mut conn).await;
         sqlx::query("DELETE FROM sinex_schema.applied")
             .execute(&mut conn)
             .await
             .unwrap();
         sqlx::query("INSERT INTO sinex_schema.applied (version) VALUES ($1)")
-            .bind(VERSION - 1)
+            .bind(59)
             .execute(&mut conn)
             .await
             .unwrap();

@@ -204,24 +204,45 @@ refused as content, one that fails inside the server is refused as
 malformed (a defect, with no reading failed), and only a database that
 cannot be reached delays the frame to its next delivery.
 
-A Write frame may also name a **replacement**: a derivation under the
-producer's write prefixes and one key. Its events are then that key's
-complete outputs, derived readings with parents, and admission replaces the
-key's earlier outputs in the same transaction, archiving those not produced
-again; an empty set clears the key. This is the in-daemon keyed batch's
-replacement, reached through the frame and its receipt. The replacement
-archives the key's earlier outputs in the frame's one transaction, so a
-replacement that would archive more than 4,096 of them is refused, naming the
-count; it is never applied in parts. A derivation the daemon computes itself
-is refused even under a matching prefix: replacing its key would archive
-outputs the daemon owns and clear the mark that recomputes them. An output's
-identity does not name its derivation or key, so an output that resolves to
-the live output of another key or derivation is refused rather than shared.
-A derived parent archived after the planned read, in a scope or not, makes
-the write a conflict: the producer reads again. Sinex never
-recomputes an outside key: when inputs are archived or replayed, the
-outputs move with their chains, and the producer learns of it on the
-confirmed stream and writes the key again from a new planned read.
+A Write frame may also name a **replacement** for one key. The derivation
+name must match the authenticated credential's write prefixes. A matching
+canonical prefix reserves the namespace to its credential. If there is no
+canonical reservation, exactly one configured write credential must cover the
+name. When canonical prefixes overlap across families, the overlap grants
+neither credential whole-key authority. Daemon derivations are reserved to the
+daemon. These checks apply to empty keys and empty output sets.
+
+The frame's events are the key's complete set of parent-citing outputs. An
+empty set clears its live outputs. The transaction checks that every existing
+live member was written by the same credential and family, is still covered by
+the current kind, source and class grants, and belongs exclusively to this key.
+A change of grant does not transfer live memberships. A live member with
+unknown provenance requires an explicit operator decision. Refusals expose
+neither the member's ID nor its key or payload. The ordinary record-identity
+path cannot directly supersede a keyed reading. Within a replacement, a
+resolved live identity must already belong to the offered key. To publish an
+output under a key, give it an identity reserved for that key.
+
+The original planned-read position also covers the key's outputs. A publication
+or clear after that position conflicts with a later submission prepared from
+the same snapshot, even with no payload scopes. Changes to archived members
+are checked through their retained membership and visibility history. A
+tombstoned member that left the live set after the plan counts conservatively
+under its retained kind and class. The writer gives the membership check its
+own 250 ms statement budget. A cited parent archived after the planned read,
+inside or outside the scopes, also makes the plan stale.
+
+The frame uses the same keyed admission as daemon derivations. It saves outputs,
+archives and its receipt together. Its commit range includes the archive
+position even when the replacement admits no new output. A public replacement
+refuses a batch that would directly retire more than 4,096 earlier outputs of
+the key. It applies the whole replacement in one transaction. The daemon
+runner can archive earlier outputs in advance and then submit its result.
+
+Sinex never recomputes an outside key. Archive, restore and replay still follow
+whole-chain lifecycle rules. If a keyed output needs computation after an input
+changes, its producer observes the confirmed stream and submits a fresh
+replacement.
 
 The target public contract uses the existing admission and operation owners.
 An application reads a fixed context and submits its input references and

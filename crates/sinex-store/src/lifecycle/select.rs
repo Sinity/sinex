@@ -87,7 +87,7 @@ pub(super) async fn roots(
         (Scope::Materials { materials }, _) => {
             let materials: Vec<Uuid> = materials.iter().map(|m| m.0).collect();
             sqlx::query_scalar!(
-                r#"SELECT e.id FROM core.events e JOIN raw.materials m ON m.id = e.material_id
+                r#"SELECT e.id FROM core.events e JOIN raw.material_state m ON m.id = e.material_id
                    WHERE e.material_id = ANY($1) AND e.id > $2 AND e.commit_seq <= $3
                      AND CASE WHEN $4 THEN
                        EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
@@ -271,7 +271,7 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
             let wanted = if wants_live { "live" } else { "archived" };
             for r in sqlx::query!(
                 r#"SELECT n.id AS "id!", m.status AS "status?"
-                   FROM unnest($1::uuid[]) n(id) LEFT JOIN raw.materials m ON m.id = n.id"#,
+                   FROM unnest($1::uuid[]) n(id) LEFT JOIN raw.material_state m ON m.id = n.id"#,
                 &materials
             )
             .fetch_all(&mut *conn)

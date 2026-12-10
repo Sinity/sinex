@@ -170,23 +170,48 @@ impl DerivedScope {
     }
 }
 
+/// The same keyed admission serves producer replacements and internal derivations.
+pub(super) fn batch_scope(batch: &Batch) -> Result<Option<(&str, DerivedScope)>> {
+    Ok(match &batch.kind {
+        BatchKind::Derived { derivation, scope } => Some((
+            derivation.as_str(),
+            serde_json::from_value(scope.clone())
+                .map_err(|error| Error::Invalid(format!("derived batch scope: {error}")))?,
+        )),
+        BatchKind::Ingress(frame) => frame.replace.as_ref().map(|r| {
+            (
+                r.derivation.as_str(),
+                DerivedScope::Keys {
+                    keys: vec![ComputedKey {
+                        key: r.key.clone(),
+                        dirty_seq: r.position,
+                        waiting: false,
+                        refresh_at: None,
+                        woken_by: None,
+                    }],
+                    read: ReadMark::default(),
+                    replaces_at_most: Some(crate::ARCHIVED_PER_TRANSACTION),
+                },
+            )
+        }),
+        _ => None,
+    })
+}
+
 /// Apply a derived batch: replace each key's output set, clear its dirty
 /// mark, record whether it waits; or advance a per-event position. Set-based
 /// over the batch's keys, so a batch of many keys costs a few statements.
-/// Returns how many keys it marked dirty and what it changes about the keys
-/// held for a version switch.
 pub(super) async fn apply_derived(
     conn: &mut PgConnection,
     derivation: &str,
-    scope: &Value,
+    scope: DerivedScope,
     batch: &Batch,
     resolved: &[Option<Uuid>],
     admitted_reading_order: Option<i64>,
     keys: &dyn DirtyKeys,
-) -> Result<(usize, Option<HoldChange>)> {
-    let scope: DerivedScope = serde_json::from_value(scope.clone())
-        .map_err(|e| Error::Invalid(format!("derived batch scope: {e}")))?;
+) -> Result<Applied> {
     let mut hold_change = None;
+    let mut archived_at = None;
     let dirty: Result<usize> = match scope {
         DerivedScope::Refused {
             inputs,
@@ -432,30 +457,6 @@ pub(super) async fn apply_derived(
                 at += n;
             }
             let all_keys: Vec<Value> = scoped.iter().map(|s| s.key.clone()).collect();
-            // An outside producer's output identity does not name its
-            // derivation or key, so two keys emitting equal identities would
-            // share one reading and replace each other's outputs.
-            if matches!(&batch.kind, BatchKind::Ingress(_))
-                && let Some(shared) = sqlx::query!(
-                    r#"SELECT o.event_id AS "event_id!", o.derivation AS "derivation!", o.key AS "key!"
-                       FROM unnest($2::uuid[], $3::jsonb[]) AS p(id, k)
-                       JOIN derivation.outputs o ON o.event_id = p.id
-                       WHERE NOT (o.derivation = $1 AND o.key = p.k)
-                       AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = o.event_id)
-                         OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = o.event_id))
-                       LIMIT 1"#,
-                    derivation,
-                    &out_ids,
-                    &out_keys,
-                )
-                .fetch_optional(&mut *conn)
-                .await?
-            {
-                return Err(Error::Invalid(format!(
-                    "output {} is the live output of {} key {}; a reading is the output of one key",
-                    shared.event_id, shared.derivation, shared.key
-                )));
-            }
             refusals::clear_keys(conn, derivation, &all_keys).await?;
             // Previous outputs not produced again and still live go to the
             // archive. Live as the chain read finds it, so a batch told to
@@ -477,6 +478,7 @@ pub(super) async fn apply_derived(
             let mut dirty = 0;
             if !gone.is_empty() {
                 let seq = super::archive::position(conn).await?;
+                archived_at = Some(seq);
                 let computed = all_keys.iter().cloned().collect();
                 dirty += archive_chains(
                     conn,
@@ -491,22 +493,7 @@ pub(super) async fn apply_derived(
             }
             // Keep the key that produced each archived reading, so restoring
             // an aggregate requests a new computation rather than reviving it.
-            let joined = sqlx::query!(
-                r#"INSERT INTO derivation.outputs (derivation, key, event_id)
-                   SELECT $1, k, id FROM unnest($2::jsonb[], $3::uuid[]) AS o(k, id) ON CONFLICT DO NOTHING
-                   RETURNING key, event_id"#,
-                derivation,
-                &out_keys,
-                &out_ids,
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            let (joined_keys, joined_outputs) = joined
-                .into_iter()
-                .map(|row| (row.key, row.event_id))
-                .unzip();
-            crate::output_ranges::record(conn, derivation, keys, joined_keys, joined_outputs)
-                .await?;
+            crate::output_ranges::join_outputs(conn, derivation, keys, &out_keys, &out_ids).await?;
             let seqs: Vec<i64> = scoped.iter().map(|s| s.dirty_seq).collect();
             sqlx::query!(
                 r#"DELETE FROM derivation.dirty d USING unnest($2::jsonb[], $3::bigint[]) AS s(k, seq)
@@ -548,7 +535,17 @@ pub(super) async fn apply_derived(
             Ok(dirty)
         }
     };
-    Ok((dirty?, hold_change))
+    Ok(Applied {
+        dirty: dirty?,
+        hold_change,
+        archived_at,
+    })
+}
+
+pub(super) struct Applied {
+    pub dirty: usize,
+    pub hold_change: Option<HoldChange>,
+    pub archived_at: Option<i64>,
 }
 
 /// A derived batch without the outputs that cite an input which stopped
@@ -827,20 +824,13 @@ pub(crate) async fn archive_chains(
 pub(super) fn computed_keys(
     batch: &Batch,
 ) -> Result<Option<(&str, std::collections::HashSet<Value>)>> {
-    let BatchKind::Derived { derivation, scope } = &batch.kind else {
-        return Ok(None);
-    };
-    Ok(
-        match serde_json::from_value::<DerivedScope>(scope.clone())
-            .map_err(|error| Error::Invalid(format!("derived batch scope: {error}")))?
-        {
-            DerivedScope::Keys { keys, .. } => Some((
-                derivation.as_str(),
-                keys.into_iter().map(|scope| scope.key).collect(),
-            )),
-            _ => None,
-        },
-    )
+    Ok(match batch_scope(batch)? {
+        Some((derivation, DerivedScope::Keys { keys, .. })) => Some((
+            derivation,
+            keys.into_iter().map(|scope| scope.key).collect(),
+        )),
+        _ => None,
+    })
 }
 
 /// How many selected events one payload read covers. A compressed batch

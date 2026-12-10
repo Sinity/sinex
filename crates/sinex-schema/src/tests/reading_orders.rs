@@ -21,7 +21,7 @@ async fn reading_order_upgrade_keeps_old_maxima_and_positions(db: devkit::pg::Te
         CASE WHEN n>8192 THEN 9223372036854775790 WHEN (n-1)%2048=0 THEN 4398046511104+(n-1)/2048 ELSE n END,
         decode(repeat('01',32),'hex'),'open',CASE WHEN n=2049 THEN 'removed' ELSE 'present' END
       FROM generate_series(1,16384)n;
-      INSERT INTO audit.archived(event_id,archived_seq,reason) VALUES('01800000-0000-7000-8000-000000000001',1,'archive');
+      INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES('01800000-0000-7000-8000-000000000001',1,true,'archive');
       ANALYZE core.runs; ANALYZE core.events").await.unwrap();
 
     conn.execute("INSERT INTO registry.derivations(name,version,kind,inputs,outputs)
