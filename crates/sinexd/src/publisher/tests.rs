@@ -517,6 +517,12 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     // The shape before the step that drops the table of published copies
     // (version 47), without what the later steps add.
     sqlx::raw_sql(include_str!(
+        "../../../sinex-schema/tests/fixtures/lifecycle-v60.sql"
+    ))
+    .execute(&mut publisher_conn)
+    .await
+    .unwrap();
+    sqlx::raw_sql(include_str!(
         "../../../sinex-schema/tests/fixtures/positions-in-three-tables.sql"
     ))
     .execute(&mut publisher_conn)
@@ -544,7 +550,11 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
          DROP TABLE derivation.inputs;
          ALTER TABLE derivation.waiting DROP COLUMN woken_by;
          DROP TABLE core.live_intervals;
-         DROP TABLE derivation.output_ranges;
+         DROP TABLE derivation.outputs;
+         CREATE TABLE derivation.outputs (
+           derivation text NOT NULL, key jsonb NOT NULL, event_id uuid NOT NULL,
+           PRIMARY KEY (derivation, key, event_id));
+         CREATE INDEX outputs_event ON derivation.outputs (event_id);
          DROP FUNCTION core.interval_end(text, timestamptz, jsonb);
          ALTER TABLE registry.derivations ADD COLUMN build text NOT NULL DEFAULT '';
          UPDATE sinex_schema.applied SET version = 47",
@@ -556,6 +566,10 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
         sinex_schema::apply(&mut publisher_conn).await.unwrap(),
         sinex_schema::Applied::Upgraded { .. }
     ));
+    sqlx::query("DROP VIEW audit.archived_v61")
+        .execute(&mut publisher_conn)
+        .await
+        .unwrap();
     let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('core.published')::text")
         .fetch_one(&mut publisher_conn)
         .await
