@@ -50,6 +50,7 @@ fn parses_words() {
     assert_eq!(duration("3d"), Some(259_200.0));
     assert_eq!(duration("5x"), None);
     assert_eq!(month("2026-08"), Some((2026, 8)));
+    assert_eq!(clock("14:05"), Some(Time::constant(14, 5, 0, 0)));
     let c = ctx();
     assert_eq!(
         instant(&c, "2026-03-02T14:05").unwrap().to_string(),

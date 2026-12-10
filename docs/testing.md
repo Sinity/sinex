@@ -226,8 +226,14 @@ performance is measured, never asserted: no test checks elapsed time.
   lookup of stored outputs an input's range touches over generated ranges of
   one derivation at 10,000, 100,000 and 1,000,000 stored outputs, and
   records the rows each read from its plan.
-- Benchmark PostgreSQL directories are released after shutdown. The
-  PostgreSQL logs and benchmark results stay with the run.
+- The workstation sets `SINEX_ROOT` to the canonical checkout. Its project
+  home owns the benchmark sample manifest under `analysis/bench` and the
+  shared sample and disk outputs under `bench`. `SINEX_BENCH_HOME` can
+  select a different sample and output directory. Real-input runs share
+  the lease in `SINNIX_TEMPORARY_ROOT`.
+- Benchmark PostgreSQL directories are released after shutdown. Temporary
+  stores, synthetic inputs, copied binaries and runtime state leave with
+  the processes that use them. Manifests, measurements and logs stay.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

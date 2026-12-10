@@ -97,6 +97,18 @@ pub fn month(word: &str) -> Option<(i16, i8)> {
     (1..=12).contains(&month).then_some((year, month))
 }
 
+/// `14:05` or `14:05:30`.
+pub fn clock(word: &str) -> Option<Time> {
+    let parts: Vec<&str> = word.split(':').collect();
+    if !(2..=3).contains(&parts.len()) || parts.iter().any(|p| p.len() != 2) {
+        return None;
+    }
+    let h: i8 = parts[0].parse().ok()?;
+    let m: i8 = parts[1].parse().ok()?;
+    let s: i8 = parts.get(2).map_or(Some(0), |s| s.parse().ok())?;
+    Time::new(h, m, s, 0).ok()
+}
+
 /// An instant: RFC 3339 with an offset, or a local `2026-03-02T14:05[:30]`.
 pub fn instant(ctx: &Context, word: &str) -> Option<Timestamp> {
     query_language::time::resolve(word, &ctx.clock().ok()?)
