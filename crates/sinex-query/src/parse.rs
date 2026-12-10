@@ -6,31 +6,38 @@ use query_language::ast as syntax;
 use query_language::scope::{FieldInfo, NodePath, Origin, Scope, Typing};
 
 pub fn bind(text: &str, ctx: &Context) -> Result<Query, QueryError> {
-    bind_syntax(super::syntax::parse(text, ctx)?, ctx)
+    let mut query = parse(text, ctx)?;
+    finish(&mut query, ctx)?;
+    Ok(query)
 }
+
 pub fn parse(text: &str, ctx: &Context) -> Result<Query, QueryError> {
-    lower(
-        shared_bound(super::syntax::parse(text, ctx)?, ctx)?,
-        ctx,
-        false,
-    )
+    let catalog = super::syntax::catalog(ctx);
+    let input = super::syntax::parse_in(text, &catalog)?;
+    let bound = query_language::bind::bind(&input, &catalog)?;
+    lower(bound, ctx, false)
 }
+
 fn shared_bound(
     input: syntax::Query,
     ctx: &Context,
 ) -> Result<query_language::bind::BoundQuery, QueryError> {
     query_language::bind::bind(&input, &super::syntax::catalog(ctx)).map_err(QueryError::from)
 }
+
+fn finish(query: &mut Query, ctx: &Context) -> Result<(), QueryError> {
+    super::typed::check(query, ctx)?;
+    super::fill::bind(query, ctx)
+}
+
 pub(super) fn bind_syntax(input: syntax::Query, ctx: &Context) -> Result<Query, QueryError> {
-    let mut q = lower(shared_bound(input, ctx)?, ctx, false)?;
-    super::typed::check(&mut q, ctx)?;
-    super::fill::bind(&mut q, ctx)?;
-    Ok(q)
+    let mut query = lower(shared_bound(input, ctx)?, ctx, false)?;
+    finish(&mut query, ctx)?;
+    Ok(query)
 }
 pub(super) fn validate_syntax(input: syntax::Query, ctx: &Context) -> Result<Query, QueryError> {
     let mut q = lower(shared_bound(input, ctx)?, ctx, true)?;
-    super::typed::check(&mut q, ctx)?;
-    super::fill::bind(&mut q, ctx)?;
+    finish(&mut q, ctx)?;
     Ok(q)
 }
 pub(super) fn bind_template(
@@ -41,8 +48,7 @@ pub(super) fn bind_template(
 ) -> Result<Query, QueryError> {
     let mut query = lower(shared_bound(input, ctx)?, ctx, validating)?;
     query.source = source;
-    super::typed::check(&mut query, ctx)?;
-    super::fill::bind(&mut query, ctx)?;
+    finish(&mut query, ctx)?;
     Ok(query)
 }
 fn lower(

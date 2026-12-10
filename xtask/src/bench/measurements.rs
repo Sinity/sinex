@@ -531,6 +531,7 @@ pub(super) fn with_consumers(
     binary: &Path,
     cluster: &Cluster,
     out: &Path,
+    work: &Path,
     inputs: &[SyntheticInput],
     expected: ConsumerCounts,
     memory_max: &str,
@@ -551,7 +552,7 @@ pub(super) fn with_consumers(
                 &monitoring.to_string(),
                 "-sd",
             ])
-            .arg(out.join("nats"))
+            .arg(work.join("nats"))
             .stdout(Stdio::null())
             .stderr(nats_log)
             .spawn()
@@ -594,8 +595,10 @@ pub(super) fn with_consumers(
         "sources.json",
         &json!({"discovery": {"inputs": discovered}, "derivations": derivations}),
     )?;
-    let runtime = out.join("runtime");
-    fs::create_dir_all(&runtime).map_err(|e| e.to_string())?;
+    let runtime = tempfile::Builder::new()
+        .prefix("r")
+        .tempdir_in(out)
+        .map_err(|error| error.to_string())?;
     let daemon_log = fs::File::create(out.join("daemon.log")).map_err(|e| e.to_string())?;
     let unit = format!(
         "sinex-bench-{}-{}",
@@ -634,11 +637,11 @@ pub(super) fn with_consumers(
                 "bench",
                 "--store",
             ])
-            .arg(out.join("store"))
+            .arg(work.join("store"))
             .arg("--socket")
-            .arg(runtime.join("api.sock"))
+            .arg(runtime.path().join("api.sock"))
             .arg("--tokens")
-            .arg(&runtime)
+            .arg(runtime.path())
             .arg("--sources")
             .arg(out.join("sources.json"))
             .env("SINEX_BENCH_TIMINGS", "1")

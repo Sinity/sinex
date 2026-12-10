@@ -129,23 +129,7 @@ pub async fn selected_page(
     ctx: &Context,
     page: &Page,
 ) -> Result<SelectedAnswer> {
-    let template = if sinex_query::saved::reference_name(text).is_some() {
-        None
-    } else {
-        Some(sinex_query::template::parse(text, ctx)?)
-    };
-    let selected = run_inner(
-        conn,
-        text,
-        None,
-        ctx,
-        page,
-        true,
-        None,
-        template.as_ref(),
-        None,
-    )
-    .await?;
+    let selected = run_inner(conn, text, None, ctx, page, true, None, None, None).await?;
     let signature = selected
         .selection
         .as_ref()

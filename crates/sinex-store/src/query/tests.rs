@@ -1107,6 +1107,8 @@ mod search;
 
 mod gaps;
 
+mod conformance;
+
 mod kinds;
 
 mod signals;

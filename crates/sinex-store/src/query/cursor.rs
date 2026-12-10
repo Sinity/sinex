@@ -127,8 +127,8 @@ pub async fn context_for_page(
         ));
     }
     let grants = current_grants(conn).await?;
-    let query_id =
-        continuation::identity("query", &continuation::query_identity(text, &ctx)?, &grants)?;
+    let (_, question) = continuation::query_input(text, &ctx)?;
+    let query_id = continuation::identity("query", &question, &grants)?;
     let seal = continuation::seal_key(conn).await?;
     Ok(Cursor::decode(
         &seal,

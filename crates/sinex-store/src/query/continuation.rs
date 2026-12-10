@@ -21,15 +21,21 @@ pub fn identity(surface: &str, question: &Json, grants: &str) -> Result<QueryId>
         .map_err(|e| Error::Invalid(e.to_string()))?;
     Ok(QueryId(*blake3::hash(&bytes).as_bytes()))
 }
-pub fn query_identity(text: &str, ctx: &Context) -> Result<Json> {
+pub(super) fn query_input(
+    text: &str,
+    ctx: &Context,
+) -> Result<(sinex_model::query_definition::Template, Json)> {
+    use sinex_model::query_definition::Template;
     if sinex_query::template::is_command(text) {
-        return sinex_query::template::identity(&sinex_query::template::parse(text, ctx)?)
-            .map_err(Error::Query);
+        let operation = sinex_query::template::parse(text, ctx)?;
+        let identity = sinex_query::template::identity(&operation)?;
+        return Ok((operation, identity));
     }
     let catalog = sinex_query::syntax::catalog(ctx);
-    let parsed = sinex_query::syntax::parse(text, ctx)?;
-    query_language::identity::normal_form(&parsed, &catalog)
-        .map_err(|e| Error::Invalid(e.to_string()))
+    let parsed = sinex_query::syntax::parse_in(text, &catalog)?;
+    let identity = query_language::identity::normal_form(&parsed, &catalog)
+        .map_err(|e| Error::Invalid(e.to_string()))?;
+    Ok((Template::query(parsed), identity))
 }
 pub fn open(
     seal: &CursorSeal,

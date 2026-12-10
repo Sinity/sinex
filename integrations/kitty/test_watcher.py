@@ -1,6 +1,5 @@
 """Synthetic repository identity checks; no Kitty process is needed."""
 import importlib.util
-import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -12,7 +11,7 @@ spec.loader.exec_module(watcher)
 
 class IdentityTests(unittest.TestCase):
     def test_worktrees_share_capture_identity_and_missing_repo_stays_unknown(self):
-        with tempfile.TemporaryDirectory(prefix="sinex-identity-", dir=os.environ.get("TMPDIR", "/realm/tmp/work")) as tmp:
+        with tempfile.TemporaryDirectory(prefix="sinex-identity-") as tmp:
             root = Path(tmp) / "repo"
             subprocess.run(["git", "init", "-q", str(root)], check=True)
             subprocess.run(["git", "-C", str(root), "-c", "user.name=Example", "-c", "user.email=example@example.invalid",

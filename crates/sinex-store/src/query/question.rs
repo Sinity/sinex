@@ -42,11 +42,6 @@ impl Question {
         }
         context.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
         let mut query = sinex_query::template::bind(&self.template, &context)?;
-        context
-            .catalog
-            .as_ref()
-            .expect("declaration snapshot")
-            .bind(&mut query, &context)?;
         let Source::Table { table, .. } = query.source else {
             return Err(Error::Invalid(
                 "archive and restore need event, material or run rows".into(),
@@ -214,12 +209,7 @@ impl Question {
         context.catalog = Some(sinex_query::QueryCatalog::new(
             sinex_schema::kinds::load(conn, &refs).await?.into_values(),
         ));
-        let mut query = sinex_query::template::bind(&self.template, &context)?;
-        context
-            .catalog
-            .as_ref()
-            .expect("declaration snapshot")
-            .bind(&mut query, &context)?;
+        let query = sinex_query::template::bind(&self.template, &context)?;
         if !matches!(query.source, Source::Table { table,.. } if !table.is_events()) {
             return Ok(());
         }

@@ -7,7 +7,9 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         return Err("case benchmarks require disk storage".into());
     }
     let (built, build) = sinexd_binary_measured(&out)?;
-    let binary = out.join("sinexd");
+    let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
+    let binary = work.path().join("sinexd");
+    let store_path = work.path().join("store");
     fs::copy(built, &binary).map_err(|e| e.to_string())?;
     let mut cluster = Cluster::start(&out.join("pg"), true, &[])?;
     apply_schema(&binary, &cluster.url())?;
@@ -22,8 +24,8 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     for (name, changed) in [("new", false), ("repeat", false), ("replace", true)] {
         let phase = out.join(name);
         fs::create_dir(&phase).map_err(|e| e.to_string())?;
-        let input = phase.join("takeout.zip");
-        let generator = phase.join("generate.py");
+        let input = work.path().join(format!("{name}-takeout.zip"));
+        let generator = work.path().join("generate.py");
         fs::write(&generator, include_str!("cases.py")).map_err(|e| e.to_string())?;
         let generated = Command::new("python3")
             .arg(generator)
@@ -49,7 +51,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
                     &cluster.url(),
                     "--store",
                 ])
-                .arg(out.join("store"))
+                .arg(&store_path)
                 .output()
                 .map_err(|e| e.to_string())?;
             fs::write(phase.join("archive.stdout"), output.stdout).map_err(|e| e.to_string())?;
@@ -74,7 +76,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
                 "--database".as_ref(),
                 cluster.url().as_ref(),
                 "--store".as_ref(),
-                out.join("store").as_os_str(),
+                store_path.as_os_str(),
                 "--host".as_ref(),
                 "bench".as_ref(),
             ],
@@ -97,7 +99,15 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             ));
         }
         let expected = counts(&cluster)?;
-        let consumers = measurements::with_consumers(&binary, &cluster, &out, &[], expected, "6G")?;
+        let consumers = measurements::with_consumers(
+            &binary,
+            &cluster,
+            &out,
+            work.path(),
+            &[],
+            expected,
+            "6G",
+        )?;
         keep_consumer_logs(&out, &phase)?;
         let after = measurements::snapshot(&cluster)?;
         save(&phase, "before.json", &before)?;
@@ -121,7 +131,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     }
     let phase = out.join("derived");
     fs::create_dir(&phase).map_err(|e| e.to_string())?;
-    let inputs = measurements::synthetic_inputs(&phase, 1, false)?;
+    let inputs = measurements::synthetic_inputs(work.path(), 1, false)?;
     sinexd_recorded(
         &binary,
         "6G",
@@ -134,7 +144,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             "--database".as_ref(),
             cluster.url().as_ref(),
             "--store".as_ref(),
-            out.join("store").as_os_str(),
+            store_path.as_os_str(),
             "--host".as_ref(),
             "bench".as_ref(),
         ],
@@ -153,7 +163,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
             "--database".as_ref(),
             cluster.url().as_ref(),
             "--store".as_ref(),
-            out.join("store").as_os_str(),
+            store_path.as_os_str(),
             "--host".as_ref(),
             "bench".as_ref(),
         ],
@@ -169,7 +179,8 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
         return Err("derivation case did not produce valid parent links".into());
     }
     let expected = counts(&cluster)?;
-    let consumers = measurements::with_consumers(&binary, &cluster, &out, &[], expected, "6G")?;
+    let consumers =
+        measurements::with_consumers(&binary, &cluster, &out, work.path(), &[], expected, "6G")?;
     keep_consumer_logs(&out, &phase)?;
     phases.push(json!({"name": "derived", "result": result, "parents": derived, "consumers": consumers, "stages": measurements::stage_summary(&phase)?}));
     let execution_s = started.elapsed().as_secs_f64();

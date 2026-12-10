@@ -148,7 +148,10 @@ pub fn field_kind(ty: FieldType) -> FieldKind {
     }
 }
 pub fn parse(text: &str, ctx: &Context) -> Result<query_language::ast::Query, QueryError> {
-    let catalog = catalog(ctx);
+    parse_in(text, &catalog(ctx))
+}
+
+pub fn parse_in(text: &str, catalog: &Catalog) -> Result<query_language::ast::Query, QueryError> {
     let input = text.trim_start();
     let first = input.split_whitespace().next().unwrap_or("");
     // Command routing belongs to the product. A quoted command word remains
@@ -163,5 +166,5 @@ pub fn parse(text: &str, ctx: &Context) -> Result<query_language::ast::Query, Qu
             format!("`{first}` is a Sinex operation, not a relation query"),
         ));
     }
-    query_language::parse::parse(text, &catalog).map_err(QueryError::from)
+    query_language::parse::parse(text, catalog).map_err(QueryError::from)
 }

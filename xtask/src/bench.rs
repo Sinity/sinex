@@ -15,7 +15,7 @@
 //! stratum.
 //!
 //! `bench sample` writes the manifest. `bench run` copies the sample once,
-//! starts its own PostgreSQL with TimescaleDB (on /realm for `disk`, on
+//! starts its own PostgreSQL with TimescaleDB (under the bench home for `disk`, on
 //! /dev/shm for `memory`), stages each input separately with a memory cap
 //! (one process per input, so each has its own peak memory), runs every
 //! derivation once, and records periodic host-load observations. Each stage
@@ -23,6 +23,8 @@
 //! unit with the memory cap whose peak memory, CPU time and bytes read and
 //! written are kept with its result. Failed commands remain in the output,
 //! but only complete runs enter benchmark history, under `completed-stage`.
+//! Disposable copies of inputs, binaries, and stores live inside the run
+//! directory until the processes using them stop. Logs and measurements stay.
 //! Every command it runs runs inside its AgentCTL job and holds the real-data
 //! lock.
 //!
@@ -47,21 +49,32 @@ use std::{
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
 
-fn bench_home() -> PathBuf {
-    env::var_os("SINEX_BENCH_HOME")
+fn project_home() -> Result<PathBuf, String> {
+    env::var_os("SINEX_ROOT")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/realm/project/sinex/bench"))
+        .and_then(|repo| repo.parent().map(Path::to_owned))
+        .filter(|path| path.is_absolute())
+        .ok_or_else(|| "SINEX_ROOT must name the absolute path of the Sinex repository".into())
 }
 
-fn analysis() -> PathBuf {
-    PathBuf::from("/realm/project/sinex/analysis/bench")
+fn bench_home() -> Result<PathBuf, String> {
+    if let Some(path) = env::var_os("SINEX_BENCH_HOME") {
+        return Ok(PathBuf::from(path));
+    }
+    Ok(project_home()?.join("bench"))
 }
 
-fn manifest_path() -> PathBuf {
-    analysis().join("sinex-sample.json")
+fn analysis() -> Result<PathBuf, String> {
+    Ok(project_home()?.join("analysis/bench"))
 }
 
-const LOCK: &str = "/realm/tmp/work/realdata.lock";
+fn real_data_lock() -> Result<PathBuf, String> {
+    env::var_os("SINNIX_TEMPORARY_ROOT")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|root| root.join("realdata.lock"))
+        .ok_or_else(|| "SINNIX_TEMPORARY_ROOT must name the shared host scratch directory".into())
+}
 
 #[derive(Debug, clap::Subcommand)]
 pub enum Bench {
@@ -75,8 +88,8 @@ pub enum Bench {
     },
     /// Stage and derive over the sample, and record it.
     Run {
-        /// `disk` puts PostgreSQL and the content store on /realm like the
-        /// deployment; `memory` puts them in /dev/shm.
+        /// `disk` puts PostgreSQL and the content store under the bench home;
+        /// `memory` puts them in /dev/shm.
         #[arg(long, default_value = "disk", value_parser = ["disk", "memory"])]
         storage: String,
         /// Memory cap per stage process (systemd `MemoryMax`). A stage that
@@ -184,7 +197,7 @@ struct Input {
 }
 
 fn inputs() -> Result<Vec<Input>, String> {
-    let path = analysis().join("sources.tsv");
+    let path = analysis()?.join("sources.tsv");
     let text = fs::read_to_string(&path).map_err(|e| {
         format!(
             "{}: {e} (one `format<TAB>path<TAB>files|whole` per line)",
@@ -287,13 +300,14 @@ fn sample(per_input: u64, seed: u64) -> Result<(), String> {
     }
     let manifest = Manifest::build("sinex", &all, &chosen, per_input, seed)
         .map_err(|e| format!("hash the sample: {e}"))?;
+    let path = analysis()?.join("sinex-sample.json");
     manifest
-        .write(&manifest_path())
-        .map_err(|e| format!("write {}: {e}", manifest_path().display()))?;
+        .write(&path)
+        .map_err(|e| format!("write {}: {e}", path.display()))?;
     println!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "manifest": manifest_path(),
+            "manifest": path,
             "id": manifest.id(),
             "files": manifest.entries.len(),
             "representativeness": manifest.representativeness(),
@@ -546,7 +560,10 @@ fn sinexd_recorded(
     out: Option<&Path>,
 ) -> Result<Value, String> {
     let process = if out.is_none() {
-        Process::new("flock").args(["-o", LOCK]).arg(binary)
+        Process::new("flock")
+            .arg("-o")
+            .arg(real_data_lock()?)
+            .arg(binary)
     } else {
         Process::new(binary)
     }
@@ -599,11 +616,11 @@ fn dir_mb(path: &Path) -> f64 {
         / 1e6
 }
 
-/// An empty output directory for one run: on /realm for `disk`, in /dev/shm
+/// An empty output directory for one run: in the bench home for `disk`, in /dev/shm
 /// for `memory` when it has room for about four times `input_bytes`.
 fn output_dir(storage: &str, input_bytes: u64) -> Result<PathBuf, String> {
     let out = match storage {
-        "disk" => bench_home().join("out"),
+        "disk" => bench_home()?.join("out"),
         "memory" => PathBuf::from("/dev/shm/sinex-bench"),
         other => return Err(format!("storage is disk or memory, not {other}")),
     };
@@ -692,10 +709,11 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     let build = Instant::now();
     let (built_binary, build_times) = sinexd_binary_measured(&out)?;
     let build_s = build.elapsed().as_secs_f64();
-    let binary = out.join("sinexd");
+    let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
+    let binary = work.path().join("sinexd");
     fs::copy(&built_binary, &binary).map_err(|e| e.to_string())?;
     let setup = Instant::now();
-    let inputs = measurements::synthetic_inputs(&out, events, mixed)?;
+    let inputs = measurements::synthetic_inputs(work.path(), events, mixed)?;
     let mut cluster = Cluster::start(&out.join("pg"), storage == "disk", &settings)?;
     let url = cluster.url();
     apply_schema(&binary, &url)?;
@@ -719,11 +737,14 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
     if prefill_keys > 0 {
         let prefill = out.join("prefill");
         fs::create_dir(&prefill).map_err(|e| e.to_string())?;
-        let input = measurements::journal_input(&prefill, prefill_keys, "prefill")?;
+        let prefill_input = work.path().join("prefill");
+        fs::create_dir(&prefill_input).map_err(|error| error.to_string())?;
+        let input = measurements::journal_input(&prefill_input, prefill_keys, "prefill")?;
         measurements::with_consumers(
             &binary,
             &cluster,
             &out,
+            work.path(),
             &[input],
             measurements::ConsumerCounts::all_new(prefill_keys),
             &memory_max,
@@ -759,6 +780,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             &binary,
             &cluster,
             &out,
+            work.path(),
             &inputs,
             measurements::ConsumerCounts::all_new(
                 events
@@ -768,7 +790,7 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
             &memory_max,
         )
     } else {
-        let store = out.join("store");
+        let store = work.path().join("store");
         let mut args: Vec<std::ffi::OsString> = ["admin", "stage", "--database", &url, "--store"]
             .into_iter()
             .map(Into::into)
@@ -914,14 +936,11 @@ fn synthetic(options: SyntheticOptions) -> Result<(), String> {
 }
 
 fn run(storage: &str, memory_max: &str) -> Result<(), String> {
-    let manifest = Manifest::read(&manifest_path()).map_err(|e| {
-        format!(
-            "{}: {e} (run `xtask bench sample` first)",
-            manifest_path().display()
-        )
-    })?;
+    let path = analysis()?.join("sinex-sample.json");
+    let manifest = Manifest::read(&path)
+        .map_err(|e| format!("{}: {e} (run `xtask bench sample` first)", path.display()))?;
     let inputs = inputs()?;
-    let home = bench_home().join("sample");
+    let home = bench_home()?.join("sample");
     let fresh = manifest
         .materialize(&home)
         .map_err(|e| format!("materialize the sample: {e}"))?;
@@ -933,11 +952,12 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
         if fresh { ", copied" } else { "" }
     );
     let out = output_dir(storage, manifest.bytes())?;
+    let work = tempfile::tempdir_in(&out).map_err(|error| error.to_string())?;
     let binary = sinexd_binary(&out)?;
     let load = LoadMonitor::start()?;
     let mut cluster = Cluster::start(&out.join("pg"), storage == "disk", &[])?;
     let url = cluster.url();
-    let store_dir = out.join("store");
+    let store_dir = work.path().join("store");
     apply_schema(&binary, &url)?;
     let shape = manifest.representativeness();
     let scale_of = |label: &str| -> Option<f64> {
@@ -1007,6 +1027,8 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
     });
     metrics["teardown_s"] = json!(cluster.stop()?);
     let load = load.finish()?;
+    measurements::save(&out, "metrics.json", &metrics)?;
+    measurements::save(&out, "load.json", &load.to_json())?;
     let id = if complete {
         let store = Store::open().map_err(|e| e.to_string())?;
         let checkout = env::current_dir().map_err(|e| e.to_string())?;
@@ -1030,9 +1052,6 @@ fn run(storage: &str, memory_max: &str) -> Result<(), String> {
         json!({"run": id, "storage": bench::storage_of(&out),
                "load": load.to_json(), "metrics": metrics})
     );
-    if storage == "memory" {
-        let _ = fs::remove_dir_all(&out);
-    }
     if complete {
         Ok(())
     } else {

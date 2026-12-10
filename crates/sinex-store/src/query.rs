@@ -198,9 +198,6 @@ pub async fn read_at(
     page: &Page,
     position: i64,
 ) -> Result<QueryPage> {
-    let operation = sinex_query::template::is_command(text)
-        .then(|| sinex_query::template::parse(text, ctx))
-        .transpose()?;
     run_inner(
         conn,
         text,
@@ -209,7 +206,7 @@ pub async fn read_at(
         page,
         false,
         Some(position),
-        operation.as_ref(),
+        None,
         None,
     )
     .await
@@ -243,21 +240,7 @@ pub async fn read_page(
     ctx: &Context,
     page: &Page,
 ) -> Result<QueryRead> {
-    let operation = sinex_query::template::is_command(text)
-        .then(|| sinex_query::template::parse(text, ctx))
-        .transpose()?;
-    let selected = run_inner(
-        conn,
-        text,
-        None,
-        ctx,
-        page,
-        false,
-        None,
-        operation.as_ref(),
-        None,
-    )
-    .await?;
+    let selected = run_inner(conn, text, None, ctx, page, false, None, None, None).await?;
     Ok(QueryRead {
         answer: selected.answer,
         event_ids: selected.event_ids,
@@ -320,7 +303,7 @@ async fn run_inner(
         ));
     }
     let grants = current_grants(&mut tx).await?;
-    let question_form = continuation::query_identity(text, &ctx)?;
+    let (input, question_form) = continuation::query_input(text, &ctx)?;
     let query_id = continuation::identity("query", &question_form, &grants)?;
     let seal = continuation::seal_key(&mut tx).await?;
     let pinned = if let Some(raw) = page.cursor.as_deref() {
@@ -359,30 +342,38 @@ async fn run_inner(
         ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
     }
     let programmatic = query.and_then(|q| {
-        let parsed = sinex_query::bind(text, &ctx).ok();
+        let parsed = if input.operation.is_none() {
+            sinex_query::template::bind(&input, &ctx).ok()
+        } else {
+            None
+        };
         (parsed.as_ref() != Some(q)).then(|| format!("{q:?}"))
     });
     let mut saved_context = None;
+    let expanded;
     let execution = if let Some(operation) = operation {
-        Some(operation.clone())
-    } else if query.is_none() {
-        if let Some(name) = sinex_query::saved::reference_name(text) {
-            let definitions = saved::saved_definitions(&mut tx, &name).await?;
-            let template = sinex_query::saved::template_saved(text, &ctx, &definitions)?;
-            saved_context = Some(definitions);
-            Some(template)
-        } else {
-            Some(sinex_model::query_definition::Template::query(
-                sinex_query::syntax::parse(text, &ctx)?,
-            ))
-        }
-    } else {
+        Some(operation)
+    } else if query.is_some() {
         None
+    } else if let Some(name) = sinex_query::saved::reference_name(text) {
+        let definitions = saved::saved_definitions(&mut tx, &name).await?;
+        expanded = sinex_query::saved::template_saved(text, &ctx, &definitions)?;
+        saved_context = Some(definitions);
+        Some(&expanded)
+    } else {
+        Some(&input)
     };
-    let mut bound = match query {
-        Some(query) => query.clone(),
-        None => sinex_query::template::bind(execution.as_ref().expect("execution template"), &ctx)
-            .map_err(|mut error| {
+    let bound = if let Some(query) = query {
+        // A programmatic query may have used a different declaration snapshot.
+        let mut bound = query.clone();
+        ctx.catalog
+            .as_ref()
+            .expect("loaded catalog")
+            .bind(&mut bound, &ctx)?;
+        bound
+    } else {
+        sinex_query::template::bind(execution.expect("execution template"), &ctx).map_err(
+            |mut error| {
                 // Expanded definition spans belong to stored text, not the invocation.
                 if saved_context
                     .as_ref()
@@ -391,13 +382,9 @@ async fn run_inner(
                     error.at = None;
                 }
                 error
-            })?,
+            },
+        )?
     };
-    ctx.catalog
-        .as_ref()
-        .expect("loaded catalog")
-        .bind(&mut bound, &ctx)
-        .map_err(Error::Query)?;
     let query = &bound;
     let scope = sqlx::query!(
         r#"SELECT current_user::text AS "user!", coalesce(current_setting('sinex.grants', true), '') AS "grants!""#,
@@ -619,7 +606,7 @@ async fn run_inner(
                 let (context, parents, class) = selected::capture(
                     &mut tx,
                     text,
-                    execution.as_ref().expect("recall template"),
+                    execution.expect("recall template"),
                     query,
                     &read.ctx,
                     read.seq,

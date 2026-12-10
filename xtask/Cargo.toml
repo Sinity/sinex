@@ -10,6 +10,4 @@ clap = { version = "4", features = ["derive"] }
 devkit = { workspace = true, features = ["bench"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-
-[dev-dependencies]
 tempfile = "3"
