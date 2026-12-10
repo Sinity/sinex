@@ -210,6 +210,13 @@ public queries. A search backlog or failures recorded in
 the last 24 hours are informational doctor results; a backlog alone does not
 mean the daemon has failed.
 
+After moving an input, check both the source row in `sinexctl status --json`
+and the current reader failures in `read_failures`. The source row uses stored
+coverage. A missing outcome for a retired path can keep the source stalled
+after the reader starts producing records from the new path. Read a record
+from the new binding to verify capture there. An empty `read_failures` list
+only confirms the daemon has no current reader failure to report.
+
 Doctor also reports `located_files` as information: the number of retained live
 located contents with no current recorded path available on this machine.
 It reads directory listing facts and checks file presence only when doctor is
