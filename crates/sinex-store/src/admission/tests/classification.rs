@@ -178,7 +178,7 @@ async fn classification_matches_offered_rows_among_many_live_keys(db: devkit::pg
     )
     .await
     .unwrap();
-    let actual = sqlx::query_file!("src/admission/classification.sql", &[] as &[Uuid])
+    let actual = sqlx::query_file!("src/admission/classification.sql", &[] as &[Uuid], false)
         .fetch_all(&mut *conn)
         .await
         .unwrap();
