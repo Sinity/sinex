@@ -304,7 +304,7 @@ impl Api {
             None
         };
         let records;
-        let mut references = Vec::new();
+        let mut event_ids = Vec::new();
         let population;
         let position;
         if !reads {
@@ -356,7 +356,7 @@ impl Api {
                 }
             };
             position = at;
-            references = ids.into_iter().map(|id| format!("sinex:ev/{id}")).collect();
+            event_ids = ids;
             records = selected;
             population = None;
         } else {
@@ -403,9 +403,7 @@ impl Api {
             let page = selected.answer;
             position = page.resolved.commit_seq;
             context.now = page.resolved.now.parse()?;
-            for id in selected.event_ids.into_iter().flatten() {
-                references.push(format!("sinex:ev/{id}"));
-            }
+            event_ids.extend(selected.event_ids.into_iter().flatten());
             records = page.rows.clone();
             population = Some(page);
         }
@@ -521,24 +519,14 @@ impl Api {
                         .unwrap_or(position);
                     match read.view {
                         ReadView::Full => {
-                            if references.len() == records.len() {
-                                let ids = references
-                                    .iter()
-                                    .map(|reference| {
-                                        reference
-                                            .strip_prefix("sinex:ev/")
-                                            .ok_or_else(|| {
-                                                Error::internal(
-                                                    "selected event reference is malformed",
-                                                )
-                                            })?
-                                            .parse::<uuid::Uuid>()
-                                            .map_err(|error| Error::internal(error.to_string()))
-                                    })
-                                    .collect::<Result<Vec<_>>>()?;
+                            if event_ids.len() == records.len() {
                                 Ok(StepReply::Records(
-                                    sinex_store::query::read_events(&mut conn, &ids, Some(at))
-                                        .await?,
+                                    sinex_store::query::read_events(
+                                        &mut conn,
+                                        &event_ids,
+                                        Some(at),
+                                    )
+                                    .await?,
                                 ))
                             } else if at == position {
                                 Ok(StepReply::Records(records.clone()))
@@ -551,17 +539,16 @@ impl Api {
                             }
                         }
                         ReadView::Trace => {
-                            if references.len() != records.len() {
+                            if event_ids.len() != records.len() {
                                 return Err(Error::bad_request(
                                     "trace needs event references, not grouped rows",
                                 ));
                             }
                             let mut pages = Vec::new();
-                            for reference in &references {
-                                let text = format!("trace {reference}");
-                                let page = sinex_store::query::read_at(
+                            for id in &event_ids {
+                                let page = sinex_store::query::trace_at(
                                     &mut conn,
-                                    &text,
+                                    *id,
                                     &context,
                                     &Page {
                                         size: read.page_size,
@@ -575,7 +562,7 @@ impl Api {
                                     continued.cursor = Some(cursor.clone());
                                     continued.at = Some(at.to_string());
                                     let call = Rows {
-                                        references: Some(vec![reference.clone()]),
+                                        references: Some(vec![format!("sinex:ev/{id}")]),
                                         steps: vec![Step::Read(continued)],
                                         ..Rows::default()
                                     };
@@ -635,7 +622,10 @@ impl Api {
             .is_some_and(|page| page.table == sinex_query::Table::Sources.name());
         let mut reply = RowsReply {
             population,
-            references,
+            references: event_ids
+                .into_iter()
+                .map(|id| format!("sinex:ev/{id}"))
+                .collect(),
             steps: reports,
         };
         if caller.grants.split(',').any(|grant| grant == "sealed") {

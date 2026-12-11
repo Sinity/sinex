@@ -6,14 +6,7 @@ async fn ask_at(
     ctx: &Context,
     page: Page,
 ) -> Result<QueryPage> {
-    let fixed = context_for_page(conn, ctx, &page, text).await?;
-    if sinex_query::template::is_command(text) {
-        let operation = sinex_query::template::parse(text, &fixed)
-            .map_err(|error| crate::Error::Invalid(error.to_string()))?;
-        run_operation(conn, text, &operation, &fixed, &page).await
-    } else {
-        run(conn, text, None, &fixed, &page).await
-    }
+    run(conn, text, None, ctx, &page).await
 }
 
 #[devkit::test]
@@ -102,7 +95,7 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
             jiff::civil::Time::constant(6, 0, 0, 0),
         ),
     ] {
-        let error = context_for_page(&mut conn, &changed, &page, text)
+        let error = ask_at(&mut conn, text, &changed, page.clone())
             .await
             .unwrap_err();
         let failure = command_surface::Failure::from(error);
@@ -188,7 +181,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
         .await
         .unwrap();
     let ids = world(&mut conn).await;
-    let text = format!("trace {}", ids[0].0);
+    let text = format!("trace sinex:ev/{}", ids[0].0);
     let first = ask_at(
         &mut conn,
         &text,
@@ -200,14 +193,15 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
     )
     .await
     .unwrap();
-    let next = ask_at(
+    let next = trace_at(
         &mut conn,
-        &text,
+        ids[0].0,
         &ctx(),
-        Page {
+        &Page {
             size: Some(1),
             cursor: first.page.cursor.clone(),
         },
+        first.resolved.commit_seq,
     )
     .await
     .unwrap();

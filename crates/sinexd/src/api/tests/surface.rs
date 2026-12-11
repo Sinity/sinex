@@ -107,7 +107,7 @@ pub(super) async fn request_as(
 }
 
 #[devkit::test]
-async fn declared_rows_trace_uses_the_selected_identity_after_projection(
+async fn declared_rows_read_steps_use_the_selected_identity_after_projection(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
@@ -116,7 +116,7 @@ async fn declared_rows_trace_uses_the_selected_identity_after_projection(
     admit_events(&w, vec![event]).await;
     let (status, answer) = rows_call(&w, json!({
         "operation":"rows", "deadline":null, "format":"json",
-        "arguments":{"selection":"events | fields text as id", "steps":[{"verb":"read","view":"trace"}]},
+        "arguments":{"selection":"events | fields text as id", "steps":[{"verb":"read","view":"trace"},{"verb":"read","view":"full"}]},
     })).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(
@@ -127,6 +127,9 @@ async fn declared_rows_trace_uses_the_selected_identity_after_projection(
         answer["value"]["steps"][0]["outcome"]["status"], "done",
         "{answer}"
     );
+    let full = &answer["value"]["steps"][1]["outcome"];
+    assert_eq!(full["status"], "done", "{answer}");
+    assert_eq!(full["reply"]["reply"][0]["id"], id.to_string());
     let graph = &answer["value"]["steps"][0]["outcome"]["reply"]["reply"][0];
     assert_eq!(graph["rows"][0]["id"], id.to_string());
     assert_eq!(

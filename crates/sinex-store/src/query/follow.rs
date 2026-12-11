@@ -77,7 +77,7 @@ pub async fn read_follow(
 ) -> Result<QueryPage> {
     run_inner(
         conn,
-        text,
+        super::ReadInput::Text(text),
         Some(FollowRange { after, through }),
         ctx,
         page,

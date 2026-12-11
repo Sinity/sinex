@@ -30,14 +30,6 @@ fn invalid() -> Error {
     Error::Invalid("invalid or obsolete query cursor; start the query again".into())
 }
 impl Cursor {
-    pub(super) fn decode(
-        seal: &CursorSeal,
-        raw: &str,
-        query_id: QueryId,
-        ctx: &Context,
-    ) -> Result<Self> {
-        Self::decode_authenticated(continuation::authenticate(seal, raw)?, query_id, ctx)
-    }
     pub(super) fn decode_authenticated(
         authenticated: query_language::cursor::AuthenticatedCursor,
         query_id: QueryId,
@@ -109,34 +101,6 @@ impl Cursor {
             after,
         )
     }
-}
-pub async fn context_for_page(
-    conn: &mut PgConnection,
-    ctx: &Context,
-    page: &Page,
-    text: &str,
-) -> Result<Context> {
-    if page.cursor.is_none() {
-        ctx.clock()?;
-        return Ok(ctx.clone());
-    }
-    let mut ctx = ctx.clone();
-    if ctx.catalog.is_none() {
-        ctx.catalog = Some(sinex_query::QueryCatalog::new(
-            sinex_schema::kinds::all(conn).await?.into_values(),
-        ));
-    }
-    let grants = current_grants(conn).await?;
-    let (_, question) = continuation::query_input(text, &ctx)?;
-    let query_id = continuation::identity("query", &question, &grants)?;
-    let seal = continuation::seal_key(conn).await?;
-    Ok(Cursor::decode(
-        &seal,
-        page.cursor.as_deref().expect("cursor present"),
-        query_id,
-        &ctx,
-    )?
-    .ctx)
 }
 pub(super) fn question_identity(
     identity: Json,

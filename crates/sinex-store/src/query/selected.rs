@@ -129,7 +129,18 @@ pub async fn read_recall(
     ctx: &Context,
     page: &Page,
 ) -> Result<RecallRead> {
-    let selected = run_inner(conn, text, None, ctx, page, true, None, None, None).await?;
+    let selected = run_inner(
+        conn,
+        super::ReadInput::Text(text),
+        None,
+        ctx,
+        page,
+        true,
+        None,
+        None,
+        None,
+    )
+    .await?;
     Ok(RecallRead {
         answer: selected.answer,
         parents: selected.parents,

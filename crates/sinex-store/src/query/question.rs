@@ -305,7 +305,7 @@ impl Question {
         let context = self.binding_context(conn).await?;
         let selected = run_inner(
             conn,
-            &self.text,
+            super::ReadInput::Text(&self.text),
             None,
             &context,
             page,
