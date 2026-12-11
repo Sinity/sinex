@@ -30,12 +30,12 @@ fn counts(family: &str, undecided: i64, decided: i64, ambiguous_fused: i64) -> F
 
 async fn project_fusion_readings(conn: &mut PgConnection) {
     conn.execute(
-        "INSERT INTO core.fusion_readings (event_id, name, figure, class, live)
-         SELECT e.id, f.name, f.figure, e.class,
-                NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+        "INSERT INTO core.fusion_readings (event_id, name, figure, class)
+         SELECT e.id, f.name, f.figure, e.class
          FROM core.events e CROSS JOIN LATERAL core.fusion_figure(e.event_type, e.payload) f;
          INSERT INTO core.fusion_counts (name, figure, class, count)
-         SELECT name, figure, class, count(*) FROM core.fusion_readings WHERE live
+         SELECT name, figure, class, count(*) FROM core.fusion_readings reading
+         WHERE NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = reading.event_id)
          GROUP BY name, figure, class",
     )
     .await

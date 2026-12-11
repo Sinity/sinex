@@ -10,6 +10,45 @@ pub(super) async fn before_status_readings(conn: &mut PgConnection) {
 }
 
 #[devkit::test]
+async fn fusion_status_upgrade_preserves_figures_and_class_counts(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    conn.execute(
+        "ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL;
+         UPDATE sinex_schema.applied SET version = 63;
+         INSERT INTO core.fusion_readings (event_id, name, figure, class, live) VALUES
+           ('01700000-0000-7000-8000-000000000001','command','undecided','open',true),
+           ('01700000-0000-7000-8000-000000000002','command','undecided','guarded',true),
+           ('01700000-0000-7000-8000-000000000003','command','undecided','guarded',false);
+         INSERT INTO core.fusion_counts (name, figure, class, count) VALUES
+           ('command','undecided','open',1), ('command','undecided','guarded',1);",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 63,
+            to: VERSION
+        }
+    );
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    let counts: Vec<(String, i64)> =
+        sqlx::query_as("SELECT class, count FROM core.fusion_counts ORDER BY class")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(counts, [("guarded".into(), 1), ("open".into(), 1)]);
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT right(event_id::text, 1) FROM core.fusion_readings ORDER BY event_id",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(ids, ["1", "2", "3"]);
+}
+
+#[devkit::test]
 async fn status_upgrade_projects_compressed_coverage_and_counts_only_live_fusion(
     db: devkit::pg::TestDatabase,
 ) {

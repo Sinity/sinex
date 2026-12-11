@@ -28,7 +28,7 @@ pub(crate) async fn archive_at(
     }
     let first = ids.iter().min();
     let last = ids.iter().max();
-    sqlx::query!(r#"WITH selected AS (
+    let applied = sqlx::query_scalar!(r#"WITH selected AS (
         SELECT DISTINCT ON (event_id) event_id, replaced_by, ordinal
         FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY AS r(event_id,replaced_by,ordinal)
         ORDER BY event_id, ordinal),
@@ -51,15 +51,17 @@ pub(crate) async fn archive_at(
         SELECT source FROM resolved WHERE source IS NOT NULL
         UNION ALL
         SELECT e.source FROM core.events e JOIN resolved r ON r.event_id = e.id
-        WHERE r.source IS NULL AND e.id = ANY($1) AND e.id >= $6 AND e.id <= $7)
-      UPDATE core.source_counts c SET events = c.events - left_live.n
-      FROM (SELECT source, count(*) AS n FROM sources GROUP BY source) left_live
-      WHERE c.source = left_live.source"#,
+        WHERE r.source IS NULL AND e.id = ANY($1) AND e.id >= $6 AND e.id <= $7),
+      counted AS (
+        UPDATE core.source_counts c SET events = c.events - left_live.n
+        FROM (SELECT source, count(*) AS n FROM sources GROUP BY source) left_live
+        WHERE c.source = left_live.source)
+      SELECT event_id AS "event_id!" FROM added"#,
       ids,replacements,position,reason.as_db(),operation,first,last)
-      .execute(&mut *conn).await?;
+      .fetch_all(&mut *conn).await?;
     crate::live_intervals::archived(conn, ids).await?;
     crate::output_ranges::archived(conn, ids).await?;
-    crate::status_readings::set_live(conn, ids, false).await?;
+    crate::status_readings::visibility_changed(conn, &applied, false).await?;
     // The input is no longer eligible for derivation. Its original reading
     // remains archived; the current-work diagnosis has no remaining owner.
     let inputs: Vec<String> = ids.iter().map(Uuid::to_string).collect();
@@ -98,6 +100,6 @@ pub(crate) async fn restore_at(
     .fetch_all(&mut *conn)
     .await?;
     crate::live_intervals::restored(conn, &restored).await?;
-    crate::status_readings::set_live(conn, &restored, true).await?;
+    crate::status_readings::visibility_changed(conn, &restored, true).await?;
     Ok(restored)
 }

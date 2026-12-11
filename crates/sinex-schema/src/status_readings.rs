@@ -37,8 +37,7 @@ pub(crate) const FUSION_READINGS: &str = "CREATE TABLE core.fusion_readings (
   event_id uuid PRIMARY KEY,
   name text NOT NULL,
   figure text NOT NULL CHECK (figure IN ('undecided', 'decided', 'ambiguous')),
-  class text NOT NULL,
-  live boolean NOT NULL
+  class text NOT NULL
 )";
 
 pub(crate) const FUSION_COUNTS: &str = "CREATE TABLE core.fusion_counts (
@@ -66,9 +65,16 @@ LANGUAGE sql IMMUTABLE AS $$
 $$";
 
 pub(crate) fn upgrade() -> Vec<String> {
+    const FUSION_READINGS_AT_54: &str = "CREATE TABLE core.fusion_readings (
+      event_id uuid PRIMARY KEY,
+      name text NOT NULL,
+      figure text NOT NULL CHECK (figure IN ('undecided', 'decided', 'ambiguous')),
+      class text NOT NULL,
+      live boolean NOT NULL
+    )";
     let mut statements = [
         COVERAGE_TABLE,
-        FUSION_READINGS,
+        FUSION_READINGS_AT_54,
         FUSION_COUNTS,
         COVERAGE_FIELDS,
         FUSION_FIGURE,
@@ -100,4 +106,8 @@ pub(crate) fn upgrade() -> Vec<String> {
     );
     statements.extend(COVERAGE_INDEXES.iter().map(|sql| (*sql).into()));
     statements
+}
+
+pub(crate) fn fusion_counts_from_archive() -> Vec<String> {
+    vec!["ALTER TABLE core.fusion_readings DROP COLUMN live".into()]
 }

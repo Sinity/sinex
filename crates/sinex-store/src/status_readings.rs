@@ -43,8 +43,8 @@ pub(crate) async fn admitted(
     if fused {
         sqlx::query!(
             "WITH added AS (
-                 INSERT INTO core.fusion_readings (event_id, name, figure, class, live)
-                 SELECT p.id, f.name, f.figure, p.class, true
+                 INSERT INTO core.fusion_readings (event_id, name, figure, class)
+                 SELECT p.id, f.name, f.figure, p.class
                  FROM admission_stage p CROSS JOIN LATERAL core.fusion_figure(p.event_type, p.payload) f
                  WHERE p.event_type = ANY($1::text[])
                  RETURNING name, figure, class
@@ -60,7 +60,13 @@ pub(crate) async fn admitted(
     Ok(())
 }
 
-pub(crate) async fn set_live(conn: &mut PgConnection, events: &[Uuid], live: bool) -> Result<()> {
+/// The archive writer supplies only the readings whose visibility changed.
+/// Fusion reads their immutable figures to avoid reopening cold event payloads.
+pub(crate) async fn visibility_changed(
+    conn: &mut PgConnection,
+    events: &[Uuid],
+    live: bool,
+) -> Result<()> {
     if events.is_empty() {
         return Ok(());
     }
@@ -68,14 +74,11 @@ pub(crate) async fn set_live(conn: &mut PgConnection, events: &[Uuid], live: boo
         "WITH coverage AS (
              UPDATE core.coverage_readings SET live = $2
              WHERE event_id = ANY($1) AND live <> $2
-         ), moved AS (
-             UPDATE core.fusion_readings SET live = $2
-             WHERE event_id = ANY($1) AND live <> $2
-             RETURNING name, figure, class
          )
          INSERT INTO core.fusion_counts AS counts (name, figure, class, count)
          SELECT name, figure, class, count(*) * CASE WHEN $2 THEN 1 ELSE -1 END
-         FROM moved GROUP BY name, figure, class
+         FROM core.fusion_readings WHERE event_id = ANY($1)
+         GROUP BY name, figure, class
          ON CONFLICT (name, figure, class) DO UPDATE SET count = counts.count + EXCLUDED.count",
         events,
         live,

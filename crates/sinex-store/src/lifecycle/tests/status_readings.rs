@@ -48,11 +48,11 @@ async fn status_readings_follow_admission_archive_restore_and_replay(db: devkit:
         },
         output_index: 0,
     };
-    let pair = |state, hash: u8| {
+    let pair = |state, hash: u8, offset: u64, class| {
         Event::build(
             &ConsideredPair {
                 family: "command".into(),
-                left: "left".into(),
+                left: format!("left-{offset}"),
                 right: "right".into(),
                 left_source: "fixture.left".into(),
                 right_source: "fixture.right".into(),
@@ -66,10 +66,10 @@ async fn status_readings_follow_admission_archive_restore_and_replay(db: devkit:
                 other_decisions: vec![],
             },
             "fixture.fusion",
-            origin(0),
+            origin(offset),
             ReadingOrder(hash.into()),
             [hash; 32],
-            Class::Open,
+            class,
         )
         .unwrap()
     };
@@ -98,7 +98,7 @@ async fn status_readings_follow_admission_archive_restore_and_replay(db: devkit:
         )
         .unwrap()
     };
-    let waiting = pair(PairState::Undecided, 1);
+    let waiting = pair(PairState::Undecided, 1, 0, Class::Open);
     let missing = coverage(CoverageState::Missing, 1);
     admit(&mut conn, &batch(vec![waiting.clone(), missing.clone()])).await;
     assert_eq!(parts(&mut conn).await, (1, 0, "stalled".into()));
@@ -117,7 +117,7 @@ async fn status_readings_follow_admission_archive_restore_and_replay(db: devkit:
         &mut conn,
         material,
         &[
-            pair(PairState::Same, 2),
+            pair(PairState::Same, 2, 0, Class::Open),
             coverage(CoverageState::Observed, 2),
         ],
     )
@@ -126,4 +126,46 @@ async fn status_readings_follow_admission_archive_restore_and_replay(db: devkit:
     let (waiting, decided, source) = parts(&mut conn).await;
     assert_eq!((waiting, decided), (0, 1));
     assert!(matches!(source.as_str(), "capturing" | "quiet"), "{source}");
+
+    let guarded = pair(PairState::Same, 1, 2, Class::Guarded);
+    admit(&mut conn, &batch(vec![guarded.clone()])).await;
+    crate::query::set_grants(&mut conn, "").await.unwrap();
+    assert_eq!(parts(&mut conn).await.1, 1);
+    crate::query::set_grants(&mut conn, "guarded")
+        .await
+        .unwrap();
+    assert_eq!(parts(&mut conn).await.1, 2);
+
+    let selected = events(&[&guarded, &guarded]);
+    assert!(matches!(
+        operate(&mut conn, Act::Tombstone, selected.clone(), 16).await,
+        Ended::Refused(_)
+    ));
+    for _ in 0..2 {
+        operate(&mut conn, Act::Archive, selected.clone(), 16).await;
+        assert_eq!(parts(&mut conn).await.1, 1);
+    }
+    for _ in 0..2 {
+        operate(&mut conn, Act::Restore, selected.clone(), 16).await;
+        assert_eq!(parts(&mut conn).await.1, 2);
+    }
+    crate::query::set_grants(&mut conn, "").await.unwrap();
+    assert_eq!(parts(&mut conn).await.1, 1);
+    crate::query::set_grants(&mut conn, "guarded")
+        .await
+        .unwrap();
+    operate(&mut conn, Act::Archive, selected.clone(), 16).await;
+    assert!(matches!(
+        operate(&mut conn, Act::Tombstone, selected, 16).await,
+        Ended::Ok { .. }
+    ));
+    assert_eq!(parts(&mut conn).await.1, 1);
+    let erased: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT 1 FROM core.fusion_readings WHERE event_id=$1)",
+    )
+    .bind(guarded.id.0)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert!(erased);
 }

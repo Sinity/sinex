@@ -137,6 +137,10 @@ pub(crate) const STEPS: &[Step] = &[
         name: "selected_output_memberships",
         statements: crate::output_ranges::select_output_memberships,
     },
+    Step::Sql {
+        name: "fusion_counts_from_archive",
+        statements: crate::status_readings::fusion_counts_from_archive,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
