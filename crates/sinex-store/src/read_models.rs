@@ -4,7 +4,7 @@ use crate::Result;
 use crate::commit_log::Committed;
 use sinex_model::kinds::Search;
 use sinex_model::search_text;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection, Postgres, Transaction};
 
 /// The search read model's consumer name.
 pub const SEARCH_TEXT: &str = "read.search_text";
@@ -12,6 +12,16 @@ pub const SEARCH_TEXT: &str = "read.search_text";
 // Distinct from the database writer's advisory lock. Index maintenance
 // does not need this lock because it cannot reinsert a deleted event.
 const SEARCH_UPDATE_LOCK: i64 = 0x7369_6e65_7853_5243;
+
+/// Open the transaction for a read-model page. Give each lock acquisition
+/// one second so a blocked model returns control to the shared reader.
+pub async fn begin_page(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
+    let mut tx = conn.begin().await?;
+    sqlx::query!("SELECT set_config('lock_timeout', '1s', true)")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
 
 /// Reserve the indexes whose readers could restore deleted data. A busy
 /// index never makes the writer wait. The caller rolls back on false;

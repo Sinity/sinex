@@ -11,7 +11,9 @@
 use crate::{Error, Result};
 use futures::future::BoxFuture;
 use sinex_store::commit_log::{self, Committed};
-use sqlx::{Connection, PgConnection};
+#[cfg(test)]
+use sqlx::Connection;
+use sqlx::PgConnection;
 use std::time::Duration;
 use tokio::sync::watch;
 use tokio::time::Instant;
@@ -324,12 +326,7 @@ impl Consumer for ReadModelRunner {
         conn: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            let mut tx = conn.begin().await?;
-            // Roll back a page blocked on a model's lock so the reader can
-            // offer the remaining models their next page.
-            sqlx::query("SET LOCAL lock_timeout = '1s'")
-                .execute(&mut *tx)
-                .await?;
+            let mut tx = sinex_store::read_models::begin_page(conn).await?;
             self.0.apply(events, &mut tx).await?;
             self.0.save_position(&mut tx, up_to).await?;
             tx.commit().await.map_err(Error::from)
