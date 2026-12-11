@@ -3,19 +3,22 @@
     "record_offset": 0,
     "events": [
       {
-        "type": "window.span",
+        "type": "window.row",
         "ts": "2020-09-13T12:26:40Z",
         "time": "Intrinsic",
-        "key": "b711b9af7aa4a0878681446ce17ddf72645914216763287c5b57642adae6ebba",
+        "key": "be8f9207345cc8ed53de4f70d7a581046abd7bc911edd149d7296c5edf9feebd",
         "state": "Present",
         "payload": {
+          "scope": null,
+          "host": null,
+          "database_generation": "oldhost:7:11",
           "bucket": "aw-watcher-window_oldhost",
-          "span_id": 20,
+          "row": 20,
+          "subject": "79c6d70fc0456471f8454fdff213edd164d1feaaa2e99c40966fa388f7cb21a7",
           "started_at": "2020-09-13T12:26:40Z",
           "ended_at": "2020-09-13T12:26:41Z",
           "app": "emacs",
-          "title": "notes.org",
-          "merged": 1
+          "title": "notes.org"
         }
       }
     ]

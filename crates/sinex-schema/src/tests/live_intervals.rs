@@ -57,7 +57,7 @@ async fn store(conn: &mut PgConnection, event_type: &str, payload: Value, known:
 
 type Row = (Uuid, String, Option<String>, i64, Option<i64>);
 
-/// Every interval kind's stored events get their rows: the live ones that
+/// Every interval kind installed before this upgrade gets its rows: the live ones that
 /// last or are open, with the end the window read used to compute from the
 /// payload or the bound of an unknown end, and none for an instant, an
 /// archived reading or an unknown time.
@@ -74,7 +74,12 @@ async fn upgrade_fills_live_intervals_of_every_interval_kind(db: devkit::pg::Tes
 
     let mut expected: BTreeSet<Row> = BTreeSet::new();
     let mut archived = Vec::new();
-    for kind in INTERVAL_KINDS {
+    // Window rows first enter the store through admission or binding replay,
+    // both of which index their intervals in the admission transaction.
+    for kind in INTERVAL_KINDS
+        .iter()
+        .filter(|kind| kind.event_type != "window.row")
+    {
         let open_when_absent = matches!(kind.end, IntervalEnd::At(_));
         let event_type = kind.event_type;
         let narrowing = kind.narrowed_by.map(|_| "chosen".to_owned());

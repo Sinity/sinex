@@ -3,19 +3,22 @@
     "record_offset": 0,
     "events": [
       {
-        "type": "window.span",
+        "type": "window.row",
         "ts": "2023-11-14T22:13:20Z",
         "time": "Intrinsic",
-        "key": "9972d7d35737b2d7282958838a09f5225d149473bea482d6b35770074cb550f6",
+        "key": "bde6b5e017c806d61bcdbe390e67f05e62f7b0b8df83a915b13c86fe4653faaa",
         "state": "Present",
         "payload": {
+          "scope": "[\"box\",null]",
+          "host": "box",
+          "database_generation": "box:7:11",
           "bucket": "aw-watcher-window_box",
-          "span_id": 1,
+          "row": 1,
+          "subject": "c502e02bba3076ededdd8f1860993ab368b43aaa2d21e8c3073bf9a3fbecb633",
           "started_at": "2023-11-14T22:13:20Z",
           "ended_at": "2023-11-14T22:13:25Z",
           "app": "kitty",
-          "title": "claude",
-          "merged": 1
+          "title": "claude"
         }
       }
     ]
@@ -24,19 +27,22 @@
     "record_offset": 191,
     "events": [
       {
-        "type": "window.span",
-        "ts": "2023-11-14T22:13:20Z",
+        "type": "window.row",
+        "ts": "2023-11-14T22:13:25Z",
         "time": "Intrinsic",
-        "key": "9972d7d35737b2d7282958838a09f5225d149473bea482d6b35770074cb550f6",
+        "key": "304a77a76507fdff36bfbeaa2573f22b2a017d77451cbd3041c76ba7792b8c0a",
         "state": "Present",
         "payload": {
+          "scope": "[\"box\",null]",
+          "host": "box",
+          "database_generation": "box:7:11",
           "bucket": "aw-watcher-window_box",
-          "span_id": 1,
-          "started_at": "2023-11-14T22:13:20Z",
+          "row": 2,
+          "subject": "c502e02bba3076ededdd8f1860993ab368b43aaa2d21e8c3073bf9a3fbecb633",
+          "started_at": "2023-11-14T22:13:25Z",
           "ended_at": "2023-11-14T22:13:30Z",
           "app": "kitty",
-          "title": "claude",
-          "merged": 2
+          "title": "claude"
         }
       }
     ]
@@ -45,19 +51,22 @@
     "record_offset": 382,
     "events": [
       {
-        "type": "window.span",
+        "type": "window.row",
         "ts": "2023-11-14T22:13:30Z",
         "time": "Intrinsic",
-        "key": "d996a1258f1590e2c5ab3488f767256b2a2594c9381078a10b03aaf781b15bda",
+        "key": "821df751a8997ec105f656c5a639c13b0625add188825ad527f7ab9b4f9655da",
         "state": "Present",
         "payload": {
+          "scope": "[\"box\",null]",
+          "host": "box",
+          "database_generation": "box:7:11",
           "bucket": "aw-watcher-window_box",
-          "span_id": 3,
+          "row": 3,
+          "subject": "4f8eeb6ec917292e434019d42dffa0fe77b2f6ee39b0e3f670e31fe1a79d4df8",
           "started_at": "2023-11-14T22:13:30Z",
           "ended_at": "2023-11-14T22:13:32Z",
           "app": "firefox",
-          "title": "⠋ not a spinner app",
-          "merged": 1
+          "title": "⠋ not a spinner app"
         }
       }
     ]

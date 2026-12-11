@@ -94,7 +94,7 @@ pub struct DesktopOther {
 /// One row of ActivityWatch's window watcher. Heartbeats revise the row in
 /// place. The database generation and row identify the native observation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 1, type = "window.row", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 2, type = "window.row", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct WindowRow {
     pub scope: Option<String>,
     pub host: Option<String>,

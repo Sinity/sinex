@@ -9,7 +9,7 @@ use sinex_model::event_types::code::GitCommit;
 use sinex_model::event_types::communication::{
     ChatLineKind, ChatMessage, ConversationMessage, MailMessage,
 };
-use sinex_model::event_types::desktop::{PresenceSpan, WindowFocused, WindowSpan};
+use sinex_model::event_types::desktop::{PresenceSpan, WindowFocused, WindowRow};
 use sinex_model::event_types::health::HealthRecord;
 use sinex_model::event_types::machine::JournalEntry;
 use sinex_model::event_types::media::MusicPlayed;
@@ -17,6 +17,30 @@ use sinex_model::event_types::query::Mark;
 use sinex_model::event_types::session::{ClipboardCopied, NotificationShown, PlayerChanged};
 use sinex_model::event_types::social::PostPublished;
 use sinex_model::{EventPayload, Origin};
+
+const WINDOW_GENERATION: &str = "box:7:11";
+const WINDOW_BUCKET: &str = "aw-watcher-window_box";
+const CONTINUATION_ROW: i64 = 2 * 86_400;
+
+fn window(row: i64, start: i64, end: i64, app: &str, title: String, offset: u64) -> Event {
+    let subject = serde_json::to_vec(&(WINDOW_GENERATION, WINDOW_BUCKET, app, &title)).unwrap();
+    captured(
+        &WindowRow {
+            database_generation: WINDOW_GENERATION.into(),
+            scope: None,
+            host: None,
+            bucket: WINDOW_BUCKET.into(),
+            row,
+            subject: blake3::hash(&subject).to_hex().to_string(),
+            started_at: at(start),
+            ended_at: at(end),
+            app: app.into(),
+            title,
+        },
+        "desktop.activitywatch",
+        offset,
+    )
+}
 
 fn captured<P: EventPayload>(payload: &P, source: &str, record_offset: u64) -> Event {
     Event::build(
@@ -158,20 +182,12 @@ fn world() -> Vec<Event> {
                 "desktop.hyprland",
                 next(),
             ));
-            out.push(captured(
-                &WindowSpan {
-                    database_generation: None,
-                    scope: None,
-                    host: None,
-                    bucket: "aw-watcher-window_box".into(),
-                    span_id: base + i,
-                    started_at: at(s + 30),
-                    ended_at: at(s + 600),
-                    app: if i % 2 == 0 { "kitty" } else { "firefox" }.into(),
-                    title: format!("title {i}"),
-                    merged: 1,
-                },
-                "desktop.activitywatch",
+            out.push(window(
+                base + i,
+                s + 30,
+                if s == 0 { 315 } else { s + 600 },
+                if i % 2 == 0 { "kitty" } else { "firefox" },
+                format!("title {i}"),
                 next(),
             ));
             out.push(captured(
@@ -541,6 +557,16 @@ fn world() -> Vec<Event> {
     ] {
         out.push(journal(kind, seconds, payload, next()));
     }
+    // The first focus has two contributors in different admission pieces.
+    // The later contributor is read first in the reversed run.
+    out.push(window(
+        CONTINUATION_ROW,
+        315,
+        600,
+        "kitty",
+        "title 0".into(),
+        next(),
+    ));
     out
 }
 
@@ -669,14 +695,47 @@ async fn derive_all(w: &World) {
     d.catch_up().await.unwrap();
 }
 
+async fn assert_merged_window(w: &World, parents: &[uuid::Uuid]) {
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let spans: Vec<(Value, Vec<uuid::Uuid>)> = sqlx::query_as(
+        "SELECT e.payload, e.parents FROM core.events e
+         JOIN core.live_equivalence l ON l.event_id = e.id
+         WHERE e.source = 'activitywatch.windows' AND e.event_type = 'window.span'
+           AND (e.payload->>'span_id')::bigint IN (0, $1)",
+    )
+    .bind(CONTINUATION_ROW)
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        spans,
+        [(
+            json!({
+                "database_generation": WINDOW_GENERATION, "bucket": WINDOW_BUCKET,
+                "span_id": 0, "started_at": at(30), "ended_at": at(600),
+                "app": "kitty", "title": "title 0", "merged": 2,
+            }),
+            parents.to_vec()
+        )]
+    );
+}
+
 #[devkit::test]
 async fn every_derivation_gives_the_same_outputs_at_once_and_piece_by_piece(
     db: devkit::pg::TestDatabase,
 ) {
     let events = world();
+    let mut parents: Vec<_> = events
+        .iter()
+        .filter(|e| e.event_type == WindowRow::EVENT_TYPE)
+        .filter(|e| matches!(e.payload["row"].as_i64(), Some(0 | CONTINUATION_ROW)))
+        .map(|e| e.id.0)
+        .collect();
+    parents.sort_unstable();
     let once = declared_world(db).await;
     once.admit(events.clone()).await;
     derive_all(&once).await;
+    assert_merged_window(&once, &parents).await;
     let expected = derived_set(&once).await;
 
     // Every derivation in the derivations produced something from this world.
@@ -714,6 +773,7 @@ async fn every_derivation_gives_the_same_outputs_at_once_and_piece_by_piece(
         pieces.admit(piece.to_vec()).await;
         derive_all(&pieces).await;
     }
+    assert_merged_window(&pieces, &parents).await;
     let got = derived_set(&pieces).await;
     let only_once: Vec<_> = expected
         .iter()
