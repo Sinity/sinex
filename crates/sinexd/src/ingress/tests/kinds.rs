@@ -152,6 +152,62 @@ async fn a_material_archive_refuses_an_events_frame_arriving_after_it(
 }
 
 #[devkit::test]
+async fn producer_reading_needs_family_and_source_on_the_same_positive_receipt(
+    db: devkit::pg::TestDatabase,
+) {
+    let d = declaration("example.reading");
+    let h = Harness::start_with_source(db, "example", vec![d.clone()]).await;
+    assert_eq!(
+        h.send(
+            "example",
+            &Ingress::RegisterKinds {
+                frame: "paired-origin-declarations".into(),
+                declarations: vec![d.clone()],
+            }
+        )
+        .await
+        .refusal(),
+        None,
+    );
+    let (id, frame) = h.material_for("example", "paired-origin", b"one\n");
+    assert_eq!(material(&h.send("example", &frame).await), Some(id));
+
+    // A retained, differently scoped positive row cannot join its source to
+    // another receipt's family. The authoritative receipt may have either pair.
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    sqlx::query("UPDATE core.ingress_frames SET source_name='other' WHERE material_id=$1")
+        .bind(id.0)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        r#"INSERT INTO core.ingress_frames(producer,frame,material_id,outcome,family,source_name,source_version)
+           VALUES ('other','retained-positive',$1,'{"result":"admitted"}','other','example',1)"#,
+    ).bind(id.0).execute(&mut conn).await.unwrap();
+    let readings = |frame: &str| Ingress::Events {
+        source: Some(test_source("example")),
+        frame: frame.into(),
+        events: vec![event(&d, id, "exact receipt", 10)],
+        failures: vec![],
+    };
+    let separated = h.send("example", &readings("cross-pair")).await;
+    assert!(
+        separated
+            .refusal()
+            .unwrap()
+            .1
+            .contains("material and event sources differ"),
+        "{separated:?}",
+    );
+
+    sqlx::query("UPDATE core.ingress_frames SET source_name='example' WHERE material_id=$1 AND producer='example'")
+        .bind(id.0).execute(&mut conn).await.unwrap();
+    let paired = h.send("example", &readings("same-pair")).await;
+    assert_eq!(paired.refusal(), None, "{paired:?}");
+    assert_eq!(paired.admitted().len(), 1);
+}
+
+#[devkit::test]
 async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     db: devkit::pg::TestDatabase,
 ) {

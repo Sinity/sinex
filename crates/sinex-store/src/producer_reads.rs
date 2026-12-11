@@ -4,12 +4,6 @@ use sinex_model::InputRef;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub async fn material_families(
-    conn: &mut PgConnection,
-    ids: &[Uuid],
-) -> Result<Vec<(Option<Uuid>, Option<String>)>> {
-    Ok(sqlx::query!("SELECT material_id,family FROM core.ingress_frames WHERE material_id=ANY($1) AND refusal IS NULL",ids).fetch_all(conn).await?.into_iter().map(|row|(row.material_id,row.family)).collect())
-}
 pub async fn family_unknown(
     conn: &mut PgConnection,
     producer: &str,
@@ -39,25 +33,70 @@ pub async fn replay_custody(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec
     .fetch_all(conn)
     .await?)
 }
-pub struct MaterialOrigin {
+/// One positive receipt describes a material admission. Its family and source
+/// are coordinates of the same acceptance, including when another producer
+/// legitimately holds a separate receipt for the material.
+pub struct MaterialReceipt {
+    pub material: Uuid,
+    pub producer: String,
     pub family: Option<String>,
     pub write_kind_prefixes: Option<Vec<String>>,
     pub source_name: Option<String>,
     pub source_version: Option<i64>,
 }
 
-/// A material page uses one original positive receipt for its authority
-/// and its source metadata. Later frames cannot supply either field.
-pub async fn material_origin(conn: &mut PgConnection, id: Uuid) -> Result<Option<MaterialOrigin>> {
+impl MaterialReceipt {
+    pub fn matches_source(
+        &self,
+        family: &str,
+        source: &sinex_model::SourceRef,
+        replay: bool,
+    ) -> bool {
+        self.family.as_deref() == Some(family)
+            && self.source_name.as_deref() == Some(source.name.as_str())
+            && (replay || self.source_version == Some(i64::from(source.version)))
+    }
+}
+
+/// A material page uses its original positive receipt for both authority and
+/// source metadata. Later receipts cannot supply either field for this read.
+pub async fn material_origin(conn: &mut PgConnection, id: Uuid) -> Result<Option<MaterialReceipt>> {
+    Ok(receipts(conn, &[id], Some(1)).await?.into_iter().next())
+}
+
+pub async fn material_receipts(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<Vec<MaterialReceipt>> {
+    receipts(conn, ids, None).await
+}
+
+async fn receipts(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    per_material: Option<i64>,
+) -> Result<Vec<MaterialReceipt>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
     Ok(sqlx::query_as!(
-        MaterialOrigin,
-        "SELECT family,write_kind_prefixes,source_name,source_version FROM core.ingress_frames
-         WHERE material_id=$1 AND refusal IS NULL ORDER BY number LIMIT 1",
-        id,
+        MaterialReceipt,
+        r#"SELECT requested.id AS "material!", f.producer, f.family, f.write_kind_prefixes,
+                  f.source_name, f.source_version
+           FROM unnest($1::uuid[]) requested(id)
+           CROSS JOIN LATERAL (
+               SELECT producer, family, write_kind_prefixes, source_name, source_version
+               FROM core.ingress_frames
+               WHERE material_id=requested.id AND refusal IS NULL
+               ORDER BY number LIMIT $2
+           ) f"#,
+        ids,
+        per_material
     )
-    .fetch_optional(conn)
+    .fetch_all(conn)
     .await?)
 }
+
 pub struct MaterialOutput {
     pub kind: String,
     pub class: String,
@@ -110,16 +149,6 @@ pub async fn descriptors(conn: &mut PgConnection, hash: &str) -> Result<Option<V
             .fetch_one(conn)
             .await?,
     )
-}
-
-/// The source recorded with the material's original frame, never inferred
-/// from a current parser or a producer-controlled input label.
-pub async fn material_sources(
-    conn: &mut PgConnection,
-    ids: &[uuid::Uuid],
-) -> crate::Result<Vec<(uuid::Uuid, Option<String>, Option<i64>)>> {
-    Ok(sqlx::query_as("SELECT material_id,source_name,source_version FROM core.ingress_frames WHERE material_id=ANY($1)")
-        .bind(ids).fetch_all(conn).await?)
 }
 
 pub async fn event_source(

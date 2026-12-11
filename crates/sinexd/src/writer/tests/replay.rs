@@ -6,9 +6,8 @@ fn sequence(batches: Vec<Batch>) -> ReplaySequence {
         actor: "test".into(),
         scope: serde_json::json!({}),
         root: uuid::Uuid::now_v7(),
-        compare: false,
+        mode: ReplayMode::Apply,
         batches: crate::replay::prepared::Batches::ready(batches),
-        ingress: None,
         check: Arc::new(|| Ok(())),
     }
 }

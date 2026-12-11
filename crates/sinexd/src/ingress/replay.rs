@@ -221,12 +221,14 @@ pub(crate) async fn check_scope(
         .iter()
         .map(|material| material.id.0)
         .collect::<Vec<_>>();
-    let material_sources = sinex_store::producer_reads::material_sources(conn, &material_ids)
+    let receipts = sinex_store::producer_reads::material_receipts(conn, &material_ids)
         .await
         .map_err(|error| Check::Unavailable(error.to_string()))?;
     if material_ids.iter().any(|id| {
-        !material_sources.iter().any(|(known, name, _)| {
-            known == id && name.as_deref() == Some(sequence.source.name.as_str())
+        !receipts.iter().any(|receipt| {
+            receipt.material == *id
+                && receipt.producer == request.producer
+                && receipt.matches_source(&request.family, &sequence.source, true)
         })
     }) {
         return Err(Check::Configuration(

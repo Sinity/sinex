@@ -42,7 +42,9 @@ Producer positions and unacknowledged journals use the same encoding and one syn
 
 The original positive material receipt supplies both the recorded source in
 the reply and the writer's recorded scope used for the grant check. Continuing
-at a returned offset requires current permission for the next page.
+at a returned offset requires current permission for the next page. Ingress
+and replay match family and source together on one positive receipt. Material
+inventory reports each accepted registration's own source and version.
 
 **Event outcomes** are the admission function's: admitted, repeated, superseded, older, removed, failed, superseded-in-batch, and dropped as `superseded_input`, with the committed position and the event IDs Sinex assigned. A producer is told success only after commit.
 

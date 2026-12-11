@@ -505,6 +505,8 @@ pub async fn producer_material_registered(
 pub struct ProducerMaterial {
     pub number: i64,
     pub frame: String,
+    pub source_name: Option<String>,
+    pub source_version: Option<i64>,
     pub material_id: Uuid,
     pub kind: String,
     pub locator: String,
@@ -529,7 +531,7 @@ pub async fn producer_materials(
 ) -> Result<Vec<ProducerMaterial>> {
     Ok(sqlx::query_as!(
         ProducerMaterial,
-        r#"SELECT f.number AS "number!", f.frame, m.id AS "material_id!", i.kind, i.locator, i.host,
+        r#"SELECT f.number AS "number!", f.frame, f.source_name, f.source_version, m.id AS "material_id!", i.kind, i.locator, i.host,
                   m.blob AS "blob!", m.length AS "length!", m.part_index AS "part_index!", m.previous_part_id AS previous_part,
                   m.parser AS "parser!", m.parser_version AS "parser_version!", m.manifest AS "manifest!"
            FROM core.ingress_frames f
