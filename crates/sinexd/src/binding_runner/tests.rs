@@ -189,15 +189,40 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
         .execute(&mut conn)
         .await
         .unwrap();
+    // Telemetry writes its spool in the daemon and declares no launcher callback.
+    let telemetry = Binding::of(
+        &sources::telemetry::SPEC,
+        &root.path().join("telemetry"),
+        Settings::new("synthetic-host"),
+    );
+    std::fs::create_dir(&telemetry.input).unwrap();
+    assert_eq!(
+        backup_bindings(
+            &mut conn,
+            vec![telemetry.clone()],
+            "synthetic-host",
+            root.path()
+        )
+        .await
+        .unwrap(),
+        vec![spool_binding.clone(), telemetry.clone()]
+    );
+    let material = save_binding_with_material(&mut conn, &telemetry, &telemetry.parser).await;
+    sqlx::query("UPDATE raw.positions SET cursor=$2 WHERE binding=$1")
+        .bind(&telemetry.name)
+        .bind(json!({"segment":0,"inner":{},"part_base":0,"last_material":material}))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let selected = backup_bindings(
         &mut conn,
-        vec![spool_binding.clone(), old.clone()],
+        vec![spool_binding.clone(), telemetry.clone(), old.clone()],
         "synthetic-host",
         root.path(),
     )
     .await
     .unwrap();
-    assert_eq!(selected, vec![spool_binding.clone()]);
+    assert_eq!(selected, vec![spool_binding.clone(), telemetry.clone()]);
     assert_eq!(
         std::fs::read(&historical).unwrap(),
         b"original historical capture\n"
@@ -207,7 +232,7 @@ async fn backup_keeps_spool_apart_from_same_named_lake_file(db: devkit::pg::Test
         backup_bindings(&mut conn, vec![], "synthetic-host", root.path())
             .await
             .unwrap(),
-        vec![spool_binding]
+        vec![spool_binding, telemetry]
     );
 }
 

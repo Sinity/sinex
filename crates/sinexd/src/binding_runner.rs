@@ -175,7 +175,9 @@ pub(crate) async fn backup_bindings(
                     binding.name, binding.parser
                 ))
             })?;
-        if format.capture.is_none() {
+        // Spool discovery includes daemon-owned capture without a launcher
+        // callback, such as telemetry. The bound reader owns the layout.
+        if format.discovery.streams.is_empty() {
             return Ok(None);
         }
         let reader = format
@@ -212,7 +214,7 @@ pub(crate) async fn backup_bindings(
         }
         if !formats
             .iter()
-            .any(|format| format.capture.is_some() && format.reads(&row.source))
+            .any(|format| !format.discovery.streams.is_empty() && format.reads(&row.source))
         {
             continue;
         }

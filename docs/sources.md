@@ -372,11 +372,10 @@ exclusions, input health and unpositioned failure counts are unknown and return
 to historical evidence. Select individual event rows for lifecycle operations
 at a historical position.
 
-Run lifetimes and the catalog shape used to interpret them are current
-metadata. The inferred `gaps` relation requires a current read. Query recorded
-`gaps` and `source.coverage` events for evidence at an earlier position.
-A capture gap's bounds come from its stream, and each unknown bound stays
-unknown. A completed directory walk establishes which selected files were
+The `gaps` relation projects recorded capture gaps at the accepted cut,
+under the caller's current grants. Admission run lifetimes describe the
+admission process. A capture gap's bounds come from its stream, and each
+unknown bound stays unknown. A completed directory walk establishes which selected files were
 found at that check. Read-attempt timestamps record when Sinex looked and
 do not establish temporal coverage. A failed subtree cannot establish that
 its members disappeared.
