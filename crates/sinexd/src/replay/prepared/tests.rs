@@ -44,6 +44,7 @@ fn preparation_preserves_valid_deep_payloads_and_unknown_source_time() {
         source: None,
         host: None,
         records: records.clone(),
+        removals: Vec::new(),
     };
     let encoded = serde_json::to_vec(&batch).unwrap();
     assert!(

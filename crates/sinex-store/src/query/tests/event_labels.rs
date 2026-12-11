@@ -284,6 +284,7 @@ async fn focus_alias_marks_withheld_fields(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     let payload = sinex_model::event_types::desktop::WindowSpan {
+        database_generation: None,
         scope: None,
         host: None,
         bucket: "window-watcher".into(),

@@ -203,6 +203,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<session::FrameCaptured>(),
     info::<session::ScreenText>(),
     info::<session::PageFetched>(),
+    info::<desktop::WindowRow>(),
     info::<desktop::WindowSpan>(),
     info::<desktop::PresenceSpan>(),
     info::<desktop::PresenceInterval>(),

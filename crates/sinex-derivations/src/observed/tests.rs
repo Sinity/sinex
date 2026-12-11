@@ -38,6 +38,7 @@ pub(crate) fn hyprland(class: &str, title: &str, from: f64, to: Option<f64>) -> 
 pub(crate) fn activitywatch(app: &str, title: &str, from: f64, to: f64) -> Event {
     captured(
         &WindowSpan {
+            database_generation: None,
             scope: None,
             host: Some("box".into()),
             bucket: "aw-watcher-window_box".into(),

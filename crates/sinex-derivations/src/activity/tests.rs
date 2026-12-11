@@ -100,6 +100,7 @@ fn agent_focus_and_commits_while_the_operator_is_away_do_not_extend_windows() {
     let mut events = vec![physical(0), physical(20)];
     let focus = captured(
         &WindowSpan {
+            database_generation: None,
             scope: None,
             host: None,
             bucket: "aw-watcher-window_agent".into(),

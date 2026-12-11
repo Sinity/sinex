@@ -59,6 +59,17 @@
     {
       "history": "recompute",
       "inputs": [
+        "window.row"
+      ],
+      "kind": "keyed",
+      "name": "activitywatch.windows",
+      "outputs": [
+        "window.span"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
         "input.logger"
       ],
       "kind": "keyed",
@@ -584,6 +595,7 @@
         "window.focused",
         "window.moved",
         "window.opened",
+        "window.row",
         "window.sampled",
         "window.span",
         "window.title_changed",
@@ -1998,7 +2010,7 @@
         }
       ],
       "eventTypes": [
-        "window.span",
+        "window.row",
         "presence.span",
         "browser.tab_active",
         "activitywatch.other"

@@ -176,6 +176,19 @@ pub(crate) fn to_window(q: &InputQuery, now: Timestamp) -> Window {
                 end_field,
                 gap_ns: *gap_ns,
             },
+            sinex_derivations::InputRange::IntervalEnvelope {
+                kind,
+                subject,
+                start,
+                end,
+                gap_us,
+            } => derivations::InputRange::IntervalEnvelope {
+                kind: kinds(std::slice::from_ref(kind)).remove(0),
+                subject: subject.clone(),
+                start: start.0,
+                end: end.0,
+                gap_us: *gap_us,
+            },
             sinex_derivations::InputRange::Extent { kinds: selected } => {
                 derivations::InputRange::Extent {
                     kinds: kinds(selected),

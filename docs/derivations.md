@@ -327,7 +327,7 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - The `intervals` and `now` query aliases show an open end as unknown and the evidence's age separately.
 - Every presence span updates the presence intervals for its starting day. An AFK report also searches for earlier focus and workspace intervals it may close in the same scope.
 - A presence span with an observed end after the computation time ends at that current time. Its key stays waiting and schedules a refresh at the observed end, so the final span reaches its recorded end even without another input.
-- Repairs of malformed source records (ActivityWatch heartbeats, for example) belong to the source's parser, not to this derivation.
+- ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
 Adjacent-transition reads first find the day's touched scopes. Indexed reverse
 pages select their prior state and matching interruptions. Those boundary records

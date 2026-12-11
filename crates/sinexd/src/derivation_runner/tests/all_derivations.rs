@@ -160,6 +160,7 @@ fn world() -> Vec<Event> {
             ));
             out.push(captured(
                 &WindowSpan {
+                    database_generation: None,
                     scope: None,
                     host: None,
                     bucket: "aw-watcher-window_box".into(),

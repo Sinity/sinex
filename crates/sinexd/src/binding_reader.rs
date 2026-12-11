@@ -459,6 +459,14 @@ async fn restore(
     access: Access<'_>,
     stop: &watch::Receiver<bool>,
 ) -> Result<()> {
+    if b.binding.source == sinex_sources::sources::activitywatch::SPEC.name
+        && sinex_store::bindings::has_legacy_activitywatch_windows(conn, &b.binding.name).await?
+    {
+        return Err(Error::refused(format!(
+            "{}: replay the full ActivityWatch binding before reading new rows",
+            b.binding.name
+        )));
+    }
     let Reading::Polled(reader) = &mut b.reading else {
         return Ok(());
     };

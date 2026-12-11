@@ -2,7 +2,7 @@
 
 The opt-in `tag.applier` derivation classifies window focus records by the
 rules in `services.sinex.tags`, also read from `tags` in the sources JSON
-configuration. ActivityWatch's `window.span` records carry `app` and `title`;
+configuration. ActivityWatch’s derived `window.span` events carry `app` and `title`;
 the compositor's focus intervals are `state.interval` records with
 `state_kind = "desktop.focus"` and the window in `attributes.class` and
 `attributes.title`. A rule names one event type, so classifying both sources

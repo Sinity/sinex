@@ -91,17 +91,33 @@ pub struct DesktopOther {
     pub data: String,
 }
 
-/// ActivityWatch's window watcher: the focused application and title over a
-/// span. ActivityWatch extends a span in place while the window stays the
-/// same, and the source joins adjacent identical events, so a newer reading
-/// of the span replaces the older one.
+/// One row of ActivityWatch's window watcher. Heartbeats revise the row in
+/// place. The database generation and row identify the native observation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "window.span", key = ["bucket", "span_id"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 1, type = "window.row", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+pub struct WindowRow {
+    pub scope: Option<String>,
+    pub host: Option<String>,
+    pub database_generation: String,
+    pub bucket: String,
+    pub row: i64,
+    pub subject: String,
+    pub started_at: Timestamp,
+    pub ended_at: Timestamp,
+    pub app: String,
+    pub title: String,
+}
+
+/// Adjacent window rows with the same app and corrected title.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 3, type = "window.span", key = ["database_generation", "bucket", "span_id"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct WindowSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    #[serde(default)]
+    pub database_generation: Option<String>,
     pub bucket: String,
     /// The row ID of the first ActivityWatch event in this span.
     pub span_id: i64,

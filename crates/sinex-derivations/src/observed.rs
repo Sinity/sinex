@@ -82,7 +82,12 @@ impl Family {
         payload.insert("started_at".into(), json!(start));
         payload.entry("ended_at").or_insert(Value::Null);
         payload.insert("record".into(), json!(record_identity(event)));
-        payload.insert("source".into(), json!(event.source));
+        let source = if event.source == crate::activitywatch::PRODUCER {
+            "desktop.activitywatch"
+        } else {
+            &event.source
+        };
+        payload.insert("source".into(), json!(source));
         Some(Value::Object(payload))
     }
 }

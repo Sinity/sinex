@@ -87,6 +87,13 @@ pub enum InputRange {
         end_field: &'static str,
         gap_ns: i128,
     },
+    IntervalEnvelope {
+        kind: Kind,
+        subject: Option<String>,
+        start: OffsetDateTime,
+        end: OffsetDateTime,
+        gap_us: i64,
+    },
     Extent {
         kinds: Vec<Kind>,
     },
@@ -177,6 +184,36 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
                 .checked_add(*gap_ns)
                 .and_then(|ns| Timestamp::from_unix_ns(ns).ok())
                 .map(|at| at.0);
+        }
+        InputRange::IntervalEnvelope {
+            kind,
+            subject,
+            start,
+            end,
+            gap_us,
+        } => {
+            let narrow_field = sinex_model::clock::IntervalKind::of(&kind.event_type)
+                .and_then(|kind| kind.narrowed_by)
+                .ok_or_else(|| {
+                    crate::Error::Invalid("interval envelope needs a narrowing field".into())
+                })?;
+            let bounds = sqlx::query_file!(
+                "src/derivations/sql/interval-envelope.sql",
+                &kind.event_type,
+                subject.as_deref(),
+                narrow_field,
+                &kind.contains,
+                start,
+                end,
+                *gap_us,
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            if bounds.start.is_none() {
+                return Ok(None);
+            }
+            resolved.start = bounds.start;
+            resolved.end = bounds.until;
         }
         InputRange::Extent { kinds } => {
             let (types, contains) = kind_arrays(kinds);

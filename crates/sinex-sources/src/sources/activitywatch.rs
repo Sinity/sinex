@@ -3,30 +3,18 @@
 //! extends the latest event of a bucket in place while nothing changes
 //! (heartbeat merging), so rows change after they are first read.
 //!
-//! Two capture defects are corrected here, while reading, and not in a later
-//! layer. The stored rows keep the bytes exactly as ActivityWatch wrote them;
-//! only the reading is corrected, and a replay re-derives it.
-//!
-//! - **Spinner titles.** Coding agents in kitty animate the window title with
-//!   a spinner glyph, and every tick defeated ActivityWatch's merging: one
-//!   agent session became thousands of near-zero events. The glyph is
-//!   stripped and adjacent identical events become one span.
-//! - **False not-AFK nights** (missing idle transitions) need evidence from
-//!   other sources (keyboard, shell); that is a derivation over presence and
-//!   those sources, not something a single row can show.
-//!
-//! The correction parameters live in [`CORRECTIONS`], one declaration.
-use serde::{Deserialize, Serialize};
+//! Each window row is read independently. Its corrected title drops kitty's
+//! spinner frame, while the stored row keeps the uncorrected title. The
+//! ActivityWatch window derivation joins adjacent readings after admission.
 use serde_json::{Map, Value};
 use sinex_model::event_types::desktop::{
-    ActivityWatchOther, BrowserTabActive, PresenceSpan, WindowSpan,
+    ActivityWatchOther, BrowserTabActive, PresenceSpan, WindowRow,
 };
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
 use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -38,9 +26,9 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "attention, presence and recall",
     class: Class::Guarded,
     parser: "activitywatch-events",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &[
-        "window.span",
+        "window.row",
         "presence.span",
         "browser.tab_active",
         "activitywatch.other",
@@ -49,61 +37,37 @@ pub const SPEC: SourceSpec = SourceSpec {
     ..SourceSpec::DEFAULT
 };
 
-/// The corrections applied while reading.
-pub struct Corrections {
-    /// Applications whose titles carry a spinner
-    /// ([`without_progress`](super::titles::without_progress)).
-    pub spinner_apps: &'static [&'static str],
-    /// Adjacent identical window events whose gap is at most this many
-    /// nanoseconds join one span (the watcher polls every 2-3 s).
-    pub merge_gap_ns: i64,
-}
-
-pub const CORRECTIONS: Corrections = Corrections {
-    spinner_apps: &["kitty"],
-    merge_gap_ns: 3_000_000_000,
-};
-
-/// The title without a leading spinner frame.
+/// Coding agents animate kitty's window title with a spinner frame.
 fn corrected_title<'a>(app: &str, title: &'a str) -> &'a str {
-    if !CORRECTIONS
-        .spinner_apps
-        .iter()
-        .any(|a| a.eq_ignore_ascii_case(app))
-    {
-        return title;
+    if app.eq_ignore_ascii_case("kitty") {
+        return super::titles::without_progress(title);
     }
-    super::titles::without_progress(title)
+    title
 }
 
 sinex_model::payload_enum! {
     #[derive(Clone, Debug, PartialEq)]
     pub enum Activity {
-        Window(WindowSpan),
+        Window(WindowRow),
         Presence(PresenceSpan),
         Tab(BrowserTabActive),
         Other(ActivityWatchOther),
     }
 }
 
-/// The window span still growing in each window bucket, carried between rows.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenSpans {
-    pub spans: BTreeMap<String, OpenSpan>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct OpenSpan {
-    pub span_id: i64,
-    pub last_row: i64,
-    pub started_ns: i128,
-    pub ended_ns: i128,
-    pub app: String,
-    pub title: String,
-    pub merged: u32,
-}
-
 pub struct ActivityWatchParser;
+
+/// Older bindings can still have a saved span carry. No reading depends on
+/// it, and the next committed part stores null.
+#[derive(Clone, Default, serde::Serialize)]
+pub struct NoCarry;
+
+impl<'de> serde::Deserialize<'de> for NoCarry {
+    fn deserialize<D: serde::Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        <serde::de::IgnoredAny as serde::Deserialize>::deserialize(input)?;
+        Ok(Self)
+    }
+}
 
 fn timestamp_ns(value: Option<&Value>) -> Option<i128> {
     match value? {
@@ -123,15 +87,15 @@ fn ts(ns: i128) -> Result<Timestamp, RecordError> {
 
 impl Parser for ActivityWatchParser {
     type Record<'a> = Map<String, Value>;
-    type Carry = OpenSpans;
+    type Carry = NoCarry;
     type Payload = Activity;
 
     fn parse(
         &self,
         row: &Map<String, Value>,
-        open: &OpenSpans,
-        _context: &sinex_source_core::RecordContext<'_>,
-    ) -> Result<(Vec<Activity>, OpenSpans), RecordError> {
+        _: &NoCarry,
+        context: &sinex_source_core::RecordContext<'_>,
+    ) -> Result<(Vec<Activity>, NoCarry), RecordError> {
         let id = row.i64("rowid").record("row has no rowid")?;
         let bucket = row.str("bucket").record("row has no bucket")?.to_owned();
         let bucket_type = row.str("bucket_type").unwrap_or("");
@@ -149,68 +113,35 @@ impl Parser for ActivityWatchParser {
         let is = |type_name: &str, prefix: &str| {
             bucket_type == type_name || (bucket_type.is_empty() && bucket.starts_with(prefix))
         };
-        let mut next = open.clone();
+        let host = context.manifest.detail("host").as_str();
+        let scope = || host.map(|host| serde_json::json!([host, null]).to_string());
         let event = if is("currentwindow", "aw-watcher-window") {
             let app = field("app");
             let title = corrected_title(&app, &field("title")).to_owned();
-            let span = match next.spans.get(&bucket) {
-                // The row the span ends with, extended in place.
-                Some(s) if s.last_row == id => OpenSpan {
-                    ended_ns: s.ended_ns.max(ended_ns),
-                    app,
-                    title,
-                    ..s.clone()
-                },
-                // The next event, same window, no real gap: one span.
-                Some(s)
-                    if id > s.last_row
-                        && s.app == app
-                        && s.title == title
-                        && started_ns - s.ended_ns <= i128::from(CORRECTIONS.merge_gap_ns) =>
-                {
-                    OpenSpan {
-                        last_row: id,
-                        ended_ns: s.ended_ns.max(ended_ns),
-                        merged: s.merged + 1,
-                        ..s.clone()
-                    }
-                }
-                // A new span; also where reading history again starts over.
-                _ => OpenSpan {
-                    span_id: id,
-                    last_row: id,
-                    started_ns,
-                    ended_ns,
-                    app,
-                    title,
-                    merged: 1,
-                },
-            };
-            let event = Activity::Window(WindowSpan {
-                host: _context.manifest.detail("host").as_str().map(str::to_owned),
-                scope: _context
-                    .manifest
-                    .detail("host")
-                    .as_str()
-                    .map(|host| serde_json::json!([host, null]).to_string()),
-                bucket: bucket.clone(),
-                span_id: span.span_id,
-                started_at: ts(span.started_ns)?,
-                ended_at: ts(span.ended_ns)?,
-                app: span.app.clone(),
-                title: span.title.clone(),
-                merged: span.merged,
-            });
-            next.spans.insert(bucket, span);
-            event
+            let database_generation = context
+                .manifest
+                .detail("database_generation")
+                .as_str()
+                .record("window row has no database generation")?
+                .to_owned();
+            let subject = serde_json::to_vec(&(&database_generation, &bucket, &app, &title))
+                .expect("strings serialize");
+            Activity::Window(WindowRow {
+                host: host.map(str::to_owned),
+                scope: scope(),
+                database_generation,
+                bucket,
+                row: id,
+                subject: blake3::hash(&subject).to_hex().to_string(),
+                started_at: ts(started_ns)?,
+                ended_at: ts(ended_ns)?,
+                title,
+                app,
+            })
         } else if is("afkstatus", "aw-watcher-afk") {
             Activity::Presence(PresenceSpan {
-                host: _context.manifest.detail("host").as_str().map(str::to_owned),
-                scope: _context
-                    .manifest
-                    .detail("host")
-                    .as_str()
-                    .map(|host| serde_json::json!([host, null]).to_string()),
+                host: host.map(str::to_owned),
+                scope: scope(),
                 bucket,
                 row: id,
                 started_at: ts(started_ns)?,
@@ -244,7 +175,7 @@ impl Parser for ActivityWatchParser {
                 data: Value::Object(data),
             })
         };
-        Ok((vec![event], next))
+        Ok((vec![event], NoCarry))
     }
 }
 

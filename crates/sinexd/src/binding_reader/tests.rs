@@ -768,6 +768,7 @@ async fn an_unchanged_append_only_file_is_not_polled_again(db: devkit::pg::TestD
 mod github;
 mod gmail;
 
+mod activitywatch;
 mod kestrel;
 
 mod turns;

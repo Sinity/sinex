@@ -18,6 +18,7 @@ use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
 
 pub mod activity;
+pub mod activitywatch;
 pub mod attribution;
 pub mod calendar;
 pub mod conversation;
@@ -165,6 +166,16 @@ pub enum InputRange {
         at: Timestamp,
         end_field: &'static str,
         gap_ns: i128,
+    },
+    /// Cover indexed intervals connected to a closed seed range by gaps up
+    /// to `gap_us`. With no subject, extend once to intervals touching the
+    /// seed, so a mutation can mark the previous span and its neighbors.
+    IntervalEnvelope {
+        kind: Kind,
+        subject: Option<String>,
+        start: Timestamp,
+        end: Timestamp,
+        gap_us: i64,
     },
     /// From the first through the last selected event, including both.
     Extent { kinds: Vec<Kind> },
@@ -666,9 +677,10 @@ fn builtin(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
         .iter()
         .map(|family| Box::new(fusion::Fusion(family)) as Box<dyn AnyKeyed>)
         .collect();
-    all.extend::<[Box<dyn AnyKeyed>; 23]>([
+    all.extend::<[Box<dyn AnyKeyed>; 24]>([
         Box::new(library::LibraryItems),
         Box::new(session::ShellSessions),
+        Box::new(activitywatch::Windows),
         Box::new(activity::InputCoverage),
         Box::new(portfolio::input::InputWorkloads),
         Box::new(portfolio::rhythm::RhythmDeviations(

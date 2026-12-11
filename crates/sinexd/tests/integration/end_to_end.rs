@@ -1686,17 +1686,16 @@ async fn every_lake_line_is_read_once() {
 /// An ActivityWatch database with a window bucket and its events of (start
 /// seconds, end seconds, app, title).
 fn activitywatch_db(path: &Path, events: &[(i64, i64, &str, &str)]) {
-    let _ = std::fs::remove_file(path);
     let c = rusqlite::Connection::open(path).unwrap();
     c.execute_batch(
-        "CREATE TABLE buckets (id INTEGER PRIMARY KEY, name TEXT, type TEXT);
-         CREATE TABLE events (id INTEGER PRIMARY KEY, bucketrow INTEGER, starttime INTEGER, endtime INTEGER, data TEXT);
-         INSERT INTO buckets VALUES (1, 'aw-watcher-window_end-to-end', 'currentwindow');",
+        "CREATE TABLE IF NOT EXISTS buckets (id INTEGER PRIMARY KEY, name TEXT, type TEXT);
+         CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, bucketrow INTEGER, starttime INTEGER, endtime INTEGER, data TEXT);
+         INSERT OR IGNORE INTO buckets VALUES (1, 'aw-watcher-window_end-to-end', 'currentwindow');",
     )
     .unwrap();
     for (i, (start, end, app, title)) in events.iter().enumerate() {
         c.execute(
-            "INSERT INTO events VALUES (?1, 1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO events VALUES (?1, 1, ?2, ?3, ?4)",
             rusqlite::params![
                 i as i64 + 1,
                 start * 1_000_000_000,
@@ -1759,7 +1758,7 @@ async fn a_growing_activitywatch_event_replaces_its_reading_downstream() {
         scalar(
             &mut c,
             "SELECT count(*) FROM audit.archived a JOIN core.events e ON e.id = a.event_id
-             WHERE e.event_type = 'window.span' AND a.reason = 'newer_reading'"
+             WHERE e.event_type = 'window.row' AND a.reason = 'newer_reading'"
         )
         .await,
         1

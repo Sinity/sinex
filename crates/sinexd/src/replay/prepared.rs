@@ -4,7 +4,7 @@
 //! not replay progress: only the admission commit records a completed sequence.
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
-use sinex_model::{Batch, BatchKind, RecordOutcome, RunId, SourceRef};
+use sinex_model::{ArchiveRequest, Batch, BatchKind, RecordOutcome, RunId, SourceRef};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Seek, Write};
 use std::path::Path;
@@ -32,6 +32,7 @@ struct ReadBatch {
     source: Option<SourceRef>,
     host: Option<String>,
     records: Vec<RecordOutcome>,
+    removals: Vec<sinex_model::RecordLocation>,
 }
 
 pub(crate) struct Builder {
@@ -65,10 +66,16 @@ impl Builder {
             return Err(Error::internal("daemon replay changed its operation"));
         }
         self.identity = Some(identity);
-        if !batch.archive.is_empty() {
-            return Err(Error::internal(
-                "daemon replay archives only its first batch",
-            ));
+        let mut removals = Vec::new();
+        for request in batch.archive {
+            match request {
+                ArchiveRequest::RemovedAtSource { locations } => removals.extend(locations),
+                _ => {
+                    return Err(Error::internal(
+                        "daemon replay archives only its first batch",
+                    ));
+                }
+            }
         }
         serde_json::to_writer(
             &mut self.file,
@@ -76,6 +83,7 @@ impl Builder {
                 source,
                 host,
                 records: batch.records,
+                removals,
             },
         )?;
         self.file.write_all(b"\n")?;
@@ -140,7 +148,13 @@ impl Prepared {
                     host: read.host,
                 },
                 records: read.records,
-                archive: Vec::new(),
+                archive: if read.removals.is_empty() {
+                    Vec::new()
+                } else {
+                    vec![ArchiveRequest::RemovedAtSource {
+                        locations: read.removals,
+                    }]
+                },
             }),
             Some(Err(error)) => Err(error.into()),
             None => Err(Error::internal(

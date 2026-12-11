@@ -31,31 +31,15 @@ fn win(id: i64, start: i64, end: i64, app: &str, title: &str) -> Map<String, Val
     )
 }
 
-fn run(rows: &[Map<String, Value>]) -> (Vec<Activity>, OpenSpans) {
-    let mut carry = OpenSpans::default();
-    let mut out = Vec::new();
-    for r in rows {
-        let (e, next) = ActivityWatchParser
-            .parse(r, &carry, &sinex_source_core::RecordContext::none())
-            .unwrap();
-        out.extend(e);
-        carry = next;
-    }
-    (out, carry)
-}
-
-fn spans(out: &[Activity]) -> Vec<(i64, String, i64, u32)> {
-    out.iter()
-        .filter_map(|a| match a {
-            Activity::Window(w) => Some((
-                w.span_id,
-                w.title.clone(),
-                (w.ended_at.unix_ns() / 1_000_000_000) as i64,
-                w.merged,
-            )),
-            _ => None,
-        })
-        .collect()
+fn parse(row: &Map<String, Value>, generation: &str) -> Activity {
+    let manifest = sinex_model::Manifest::from_json(json!({"database_generation": generation}));
+    let context = sinex_source_core::RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let (mut readings, _) = ActivityWatchParser.parse(row, &NoCarry, &context).unwrap();
+    assert_eq!(readings.len(), 1);
+    readings.remove(0)
 }
 
 #[devkit::test]
@@ -68,59 +52,50 @@ fn spinner_glyphs_are_stripped_only_from_the_declared_apps() {
 }
 
 #[devkit::test]
-fn spinner_ticks_become_one_span() {
-    let (out, _) = run(&[
-        win(1, 0, 2, "kitty", "⠋ claude"),
-        win(2, 2, 4, "kitty", "⠙ claude"),
-        win(3, 4, 7, "kitty", "⠹ claude"),
-        win(4, 20, 25, "kitty", "⠸ claude"), // 13 s gap: a new span
-        win(5, 25, 26, "firefox", "docs"),
-    ]);
-    let s = spans(&out);
-    // Every row emits its span as it stands; the last emission of each
-    // key is what stays live.
-    assert_eq!(s[2], (1, "claude".into(), 7, 3));
-    assert_eq!(s[3], (4, "claude".into(), 25, 1));
-    assert_eq!(s[4], (5, "docs".into(), 26, 1));
-}
-
-#[devkit::test]
-fn a_heartbeat_extending_the_last_row_extends_its_span() {
-    let (_, carry) = run(&[win(1, 0, 2, "kitty", "a"), win(2, 2, 4, "kitty", "a")]);
-    let (out, _) = ActivityWatchParser
-        .parse(
-            &win(2, 2, 9, "kitty", "a"),
-            &carry,
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap();
-    assert_eq!(spans(&out), vec![(1, "a".into(), 9, 2)]);
-}
-
-#[devkit::test]
-fn reading_history_again_reproduces_the_same_spans() {
-    let rows = [
-        win(1, 0, 2, "kitty", "⠋ x"),
-        win(2, 2, 4, "kitty", "⠙ x"),
-        win(3, 9, 10, "kitty", "y"),
-    ];
-    let (first, carry) = run(&rows);
-    // A full pass starts from the first row again with the carry from the end.
-    let mut c = carry;
-    let mut again = Vec::new();
-    for r in &rows {
-        let (e, next) = ActivityWatchParser
-            .parse(r, &c, &sinex_source_core::RecordContext::none())
-            .unwrap();
-        again.extend(e);
-        c = next;
-    }
-    assert_eq!(spans(&first), spans(&again));
+fn corrected_window_readings_keep_their_native_rows() {
+    let first = win(1, 0, 2, "kitty", "⠋ claude");
+    let second = win(2, 2, 4, "kitty", "⠙ claude");
+    let heartbeat = win(2, 2, 9, "kitty", "⠹ claude");
+    let windows: Vec<_> = [&first, &second, &heartbeat, &second]
+        .into_iter()
+        .zip(["first", "first", "first", "other"])
+        .map(|(row, generation)| match parse(row, generation) {
+            Activity::Window(window) => window,
+            _ => panic!("window row"),
+        })
+        .collect();
+    assert_eq!(
+        windows
+            .iter()
+            .map(|row| (row.row, row.started_at.unix_ns(), row.ended_at.unix_ns()))
+            .collect::<Vec<_>>(),
+        [
+            (1, 0, 2_000_000_000),
+            (2, 2_000_000_000, 4_000_000_000),
+            (2, 2_000_000_000, 9_000_000_000),
+            (2, 2_000_000_000, 4_000_000_000),
+        ],
+    );
+    assert!(windows.iter().all(|row| row.title == "claude"));
+    use sinex_model::EventPayload;
+    let keys: Vec<_> = windows
+        .iter()
+        .map(|window| {
+            window
+                .evaluate(Class::Guarded)
+                .unwrap()
+                .equivalence_key
+                .unwrap()
+        })
+        .collect();
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(keys[1], keys[2]);
+    assert_ne!(keys[1], keys[3]);
 }
 
 #[devkit::test]
 fn presence_tabs_and_unknown_watchers_are_kept() {
-    let (out, _) = run(&[
+    let out = [
         row(
             7,
             "aw-watcher-afk_h",
@@ -145,7 +120,8 @@ fn presence_tabs_and_unknown_watchers_are_kept() {
             1,
             json!({"label": "x"}),
         ),
-    ]);
+    ]
+    .map(|row| parse(&row, "synthetic"));
     assert!(matches!(&out[0], Activity::Presence(p) if p.status == "not-afk" && p.row == 7));
     assert!(matches!(&out[1], Activity::Tab(t) if t.browser == "chrome" && t.tab_count == Some(3)));
     assert!(matches!(&out[2], Activity::Other(o) if o.data["label"] == "x"));
@@ -156,23 +132,16 @@ fn rfc3339_times_from_the_python_server_are_read() {
     let mut r = win(1, 0, 1, "a", "b");
     r.insert("starttime".into(), json!("2026-01-01T00:00:00Z"));
     r.insert("endtime".into(), json!("2026-01-01T00:00:05.5Z"));
-    let (out, _) = ActivityWatchParser
-        .parse(
-            &r,
-            &OpenSpans::default(),
-            &sinex_source_core::RecordContext::none(),
-        )
-        .unwrap();
+    let out = parse(&r, "synthetic");
     assert!(
-        matches!(&out[0], Activity::Window(w) if w.ended_at.unix_ns() - w.started_at.unix_ns() == 5_500_000_000)
+        matches!(&out, Activity::Window(w) if w.ended_at.unix_ns() - w.started_at.unix_ns() == 5_500_000_000)
     );
 }
 
 #[devkit::test]
 fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
-    let dir = std::env::temp_dir().join(format!("sinex-aw-{}", uuid::Uuid::now_v7()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("sqlite.db");
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sqlite.db");
     let c = rusqlite::Connection::open(&path).unwrap();
     let now = sinex_model::Timestamp::now().unix_ns() as i64;
     c.execute_batch(&format!(

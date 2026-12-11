@@ -95,6 +95,10 @@ pub static INTERVAL_KINDS: &[IntervalKind] = &[
         bounded_by: Some("fenced_at"),
         ..IntervalKind::until("state.interval", "ended_at")
     },
+    IntervalKind {
+        narrowed_by: Some("subject"),
+        ..IntervalKind::until("window.row", "ended_at")
+    },
     IntervalKind::until("window.span", "ended_at"),
     IntervalKind {
         end: IntervalEnd::EndOrInstant("ended_at"),
