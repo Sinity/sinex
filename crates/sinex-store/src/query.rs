@@ -323,12 +323,6 @@ async fn run_inner(
     initialize_calendar(conn).await?;
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
-    sqlx::query(&format!(
-        "SET LOCAL TimeZone = '{}'",
-        ctx.zone_name().replace('\'', "''")
-    ))
-    .execute(&mut *tx)
-    .await?;
     let size = page.size.unwrap_or(DEFAULT_PAGE).max(1);
     if size > i64::MAX as u64 {
         return Err(Error::Invalid("page size is out of range".into()));
@@ -377,6 +371,13 @@ async fn run_inner(
     if let Some(pinned) = &pinned {
         ctx.now = pinned.ctx.now;
     }
+    ctx.clock()?;
+    sqlx::query(&format!(
+        "SET LOCAL TimeZone = '{}'",
+        ctx.zone_name().replace('\'', "''")
+    ))
+    .execute(&mut *tx)
+    .await?;
     let declarations = match &pinned {
         Some(cursor) => {
             let refs: Vec<_> = cursor.declarations.iter().map(|d| d.0.clone()).collect();
