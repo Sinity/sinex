@@ -116,6 +116,40 @@ pub struct Refusal {
     /// The event or material that cannot move.
     pub member: Uuid,
     pub reason: String,
+    /// A blocker named by the explanation, outside the selected population.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub related_event: Option<Uuid>,
+}
+
+impl Refusal {
+    fn related_event(&self) -> Result<Option<Uuid>> {
+        if self.related_event.is_some() {
+            return Ok(self.related_event);
+        }
+        let reference = self
+            .reason
+            .strip_prefix("another reading of the record, ")
+            .and_then(|rest| rest.strip_suffix(", is live; archive it first"))
+            .or_else(|| {
+                self.reason
+                    .strip_prefix("its parent ")
+                    .and_then(|rest| rest.strip_suffix(" would not be live"))
+            });
+        // Receipts that predate the typed ref kept these two IDs only
+        // in the explanation. Their disclosure still needs a grant.
+        reference
+            .map(Uuid::parse_str)
+            .transpose()
+            .map_err(|_| Error::LifecycleGrant)
+    }
+
+    fn extend_disclosed_events(refusals: &[Self], events: &mut Vec<Uuid>) -> Result<()> {
+        for refusal in refusals {
+            events.push(refusal.member);
+            events.extend(refusal.related_event()?);
+        }
+        Ok(())
+    }
 }
 
 /// What one batch did.
@@ -833,7 +867,7 @@ struct Plan {
 
 impl Plan {
     async fn check_grants(&self, conn: &mut PgConnection, roots: &[Uuid]) -> Result<()> {
-        let ids: Vec<_> = roots
+        let mut ids: Vec<_> = roots
             .iter()
             .copied()
             .chain(
@@ -843,8 +877,8 @@ impl Plan {
                     .map(|member| member.id),
             )
             .chain(self.derived_again.iter().copied())
-            .chain(self.refusals.iter().map(|refusal| refusal.member))
             .collect();
+        Refusal::extend_disclosed_events(&self.refusals, &mut ids)?;
         grants::events(conn, &ids).await
     }
 }
@@ -909,6 +943,7 @@ async fn plan(
                     } else if !leaving.contains(&row.id) {
                         planned.refusals.push(Refusal {
                             member: row.id,
+                            related_event: None,
                             reason: "live; archive it first".into(),
                         });
                     }
@@ -998,6 +1033,7 @@ async fn plan_restore(
     {
         refusals.push(Refusal {
             member: r.id,
+            related_event: Some(r.other),
             reason: format!(
                 "another reading of the record, {}, is live; archive it first",
                 r.other
@@ -1032,6 +1068,7 @@ async fn plan_restore(
     {
         refusals.push(Refusal {
             member: r.id,
+            related_event: Some(r.parent),
             reason: format!("its parent {} would not be live", r.parent),
         });
     }

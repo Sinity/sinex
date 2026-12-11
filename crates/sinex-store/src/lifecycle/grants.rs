@@ -138,7 +138,9 @@ pub async fn check_receipt_grants(
 ) -> Result<()> {
     check_scope_grants(conn, &op.scope, op.start_seq).await?;
     changes(conn, op.id.0).await?;
-    let ids: Vec<_> = refusals.iter().map(|refusal| refusal.member).collect();
-    events(conn, &ids).await?;
-    materials(conn, &ids).await
+    let mut event_ids = Vec::new();
+    super::Refusal::extend_disclosed_events(refusals, &mut event_ids)?;
+    events(conn, &event_ids).await?;
+    let members: Vec<_> = refusals.iter().map(|refusal| refusal.member).collect();
+    materials(conn, &members).await
 }

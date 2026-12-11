@@ -559,3 +559,90 @@ async fn typed_lifecycle_denies_a_protected_cascade_at_the_writer(db: devkit::pg
         1
     );
 }
+
+#[devkit::test]
+async fn restore_checks_grants_for_a_competing_reading_and_retained_refusal(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut revoked_api = None;
+    let mut w = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(4),
+        |api| {
+            revoked_api = Some(api.clone());
+            api.agent_grants = vec![Class::Guarded];
+        },
+    )
+    .await;
+    let original = command("synthetic open subject", 0);
+    let selection = format!("sinex:ev/{}", original.id);
+    admit_events(&w, vec![original]).await;
+    let (_, archived) = rows_as(
+        &w,
+        AGENT,
+        move_request("archive-open", &selection, "archive", false, false),
+    )
+    .await;
+    assert_eq!(archived["outcome"], "ok", "{archived}");
+
+    let mut competing = command("synthetic private replacement", 0);
+    competing.class = Class::Guarded;
+    let competing_id = competing.id.to_string();
+    admit_events(&w, vec![competing]).await;
+    let restore = move_request("restore-open", &selection, "restore", false, false);
+    let (_, accepted) = rows_as(&w, AGENT, restore.clone()).await;
+    assert!(accepted.to_string().contains(&competing_id), "{accepted}");
+    assert_eq!(live_count(&w).await, 1);
+    let (_, preview) = rows_as(
+        &w,
+        AGENT,
+        move_request("preview-open", &selection, "restore", true, false),
+    )
+    .await;
+    let mut recorded_refusals = receipt(&preview)["refusals"].clone();
+    assert_eq!(recorded_refusals[0]["related_event"], competing_id);
+    // Model an older stopped operation whose result reached storage before
+    // the request reply. Older receipts named the blocker only in the reason.
+    recorded_refusals[0]
+        .as_object_mut()
+        .unwrap()
+        .remove("related_event");
+    sqlx::query(
+        "INSERT INTO core.operations (id,kind,actor,scope,start_seq,progress,counts,result,refusals)
+         SELECT (p->>'id')::uuid,'restore',p->>'actor',p->'scope',(p->>'start_seq')::bigint,
+           '{\"phase\":0,\"batches\":1}'::jsonb,$1,'stopped_early',$2
+         FROM core.operation_requests r JOIN core.operations o ON r.operation_id=o.id
+         CROSS JOIN LATERAL (SELECT o.progress->'lifecycle'->'0' AS p) plan
+         WHERE r.request_id='restore-open'",
+    )
+    .bind(serde_json::to_value(sinex_store::lifecycle::Counts::default()).unwrap())
+    .bind(recorded_refusals)
+    .execute(&w.reads)
+    .await
+    .unwrap();
+    let (_, retained) = rows_as(&w, AGENT, restore.clone()).await;
+    assert!(retained.to_string().contains(&competing_id), "{retained}");
+
+    w.app = router(
+        revoked_api.unwrap(),
+        Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into())),
+        w.commits.subscribe(),
+        w.read_models.subscribe(),
+    );
+    for request in [
+        restore,
+        move_request("preview-without-grant", &selection, "restore", true, false),
+        move_request("restore-without-grant", &selection, "restore", false, false),
+    ] {
+        let (_, denied) = rows_as(&w, AGENT, request).await;
+        let denied = denied.to_string();
+        assert!(denied.contains("current grants"), "{denied}");
+        assert!(!denied.contains(&competing_id), "{denied}");
+        assert!(
+            !denied.contains("another reading of the record"),
+            "{denied}"
+        );
+    }
+    assert_eq!(live_count(&w).await, 1);
+}

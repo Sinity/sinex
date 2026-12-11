@@ -261,6 +261,7 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
                 if let Some(reason) = reason {
                     refusals.push(Refusal {
                         member: r.id,
+                        related_event: None,
                         reason,
                     });
                 }
@@ -280,10 +281,12 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
                 match r.status.as_deref() {
                     None => refusals.push(Refusal {
                         member: r.id,
+                        related_event: None,
                         reason: "no such material".into(),
                     }),
                     Some(status) if status != wanted => refusals.push(Refusal {
                         member: r.id,
+                        related_event: None,
                         reason: format!("material is {status}"),
                     }),
                     Some(_) => {}
@@ -300,16 +303,19 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
             match stored.as_ref().map(|row| row.kind.as_str()) {
                 None => refusals.push(Refusal {
                     member: operation.0,
+                    related_event: None,
                     reason: "no such operation".into(),
                 }),
                 Some("tombstone") if op.act == Act::Undo => refusals.push(Refusal {
                     member: operation.0,
+                    related_event: None,
                     reason: "a tombstone is irreversible".into(),
                 }),
                 Some("replay") if op.act == Act::Undo => {
                     if let Err(error) = replay_materials(&stored.expect("stored replay").scope) {
                         refusals.push(Refusal {
                             member: operation.0,
+                            related_event: None,
                             reason: error.to_string(),
                         });
                     }
@@ -332,6 +338,7 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
         for member in roots(conn, &live_phase, Phase::Archive, None, 20).await? {
             refusals.push(Refusal {
                 member,
+                related_event: None,
                 reason: "live; tombstone takes only archived readings".into(),
             });
         }

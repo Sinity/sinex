@@ -300,6 +300,7 @@ async fn drive(
             Err(WriteError::LifecycleBatchTimeout) if material_only && progress.batches > 0 => {
                 let refusals = vec![Refusal {
                     member: pending.front().copied().unwrap_or(op.id.0),
+                    related_event: None,
                     reason: "one root exceeded the database statement timeout".into(),
                 }];
                 writer.lifecycle_stopped(op.id, refusals.clone()).await?;
