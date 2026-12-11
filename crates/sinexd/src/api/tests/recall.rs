@@ -563,6 +563,13 @@ async fn assert_activity_context(
             .iter()
             .all(|row| row["event_type"] != "query.saved")
     );
+    assert!(
+        digest["no_data"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|source| { source != "query.request" && source != "synthetic.query-definitions" })
+    );
     first
 }
 
@@ -691,6 +698,121 @@ async fn a_stored_recall_cursor_keeps_the_callers_grants(db: devkit::pg::TestDat
     .await;
     assert_eq!(other["outcome"], "failed", "{other}");
     assert!(!other.to_string().contains("synthetic-private"));
+}
+
+#[devkit::test]
+async fn recall_census_keeps_the_cut_across_admission_and_archive(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let mut old = command("outside the window", -2 * 24 * 60);
+    old.source = "synthetic.older".into();
+    let old_id = old.id;
+    let untimed = Event::build(
+        &CommandImported {
+            command: "event of unknown time".into(),
+            hostname: "fixture".into(),
+            started_at: None,
+            header_elapsed: None,
+            paths: vec![],
+            n: 0,
+        },
+        "synthetic.untimed",
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(1),
+        [1; 32],
+        Class::Open,
+    )
+    .unwrap();
+    let first = command("inside the window", 0);
+    let second = command("also inside the window", 1);
+    let mut expected = vec![first.id.to_string(), second.id.to_string()];
+    expected.sort();
+    admit_events(&w, vec![old, untimed, first, second]).await;
+    let cut = sinex_store::query::current_seq(&mut w.reads.acquire().await.unwrap())
+        .await
+        .unwrap();
+    let moment = "2026-09-14T08:00:00Z";
+    let historical = format!("{moment} | as of seq {cut}");
+    let request = json!({"method":"recall", "around":historical, "page-size":1});
+    let (_, initial) = call_unbounded(&w, Some(READ), request.clone()).await;
+    assert_eq!(initial["outcome"], "ok", "{initial}");
+    let initial_account = &initial["result"]["recall"];
+    let unknown = json!(["synthetic.older", "synthetic.untimed"]);
+    assert_eq!(initial_account["no_data"], unknown);
+    assert_eq!(initial_account["by_source"][0]["source"], "terminal.atuin");
+    assert_eq!(initial_account["by_source"][0]["events"], 2);
+    assert!(
+        initial["result"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("coverage is unknown")
+    );
+
+    let mut late = command("first from a new source, backdated", 2);
+    late.source = "synthetic.late".into();
+    let late_id = late.id.to_string();
+    let mut newer_old = command("newer reading from the old source", 3 * 24 * 60);
+    newer_old.source = "synthetic.older".into();
+    let newer_old_id = newer_old.id;
+    admit_events(&w, vec![late, newer_old]).await;
+    for id in [old_id, newer_old_id] {
+        let (_, archive) = surface::rows_as(
+            &w,
+            OPERATOR,
+            surface::lifecycle_request(format!("sinex:ev/{id}"), "archive"),
+        )
+        .await;
+        assert_eq!(archive["outcome"], "ok", "{archive}");
+    }
+
+    let cursor = initial["result"]["page"]["cursor"].as_str().unwrap();
+    let mut next_request = request.clone();
+    next_request["cursor"] = json!(cursor);
+    let (_, next) = call_unbounded(&w, Some(READ), next_request).await;
+    assert_eq!(next["outcome"], "ok", "{next}");
+    assert_eq!(next["result"]["resolved"], initial["result"]["resolved"]);
+    assert_eq!(next["result"]["recall"], *initial_account);
+    let mut paged = ids(&initial);
+    paged.extend(ids(&next));
+    paged.sort();
+    assert_eq!(paged, expected);
+    let (_, repeated) = call_unbounded(&w, Some(READ), request).await;
+    assert_eq!(repeated["result"]["recall"], *initial_account);
+
+    let (_, current) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({
+            "method": "recall", "around": "2026-09-14"
+        }),
+    )
+    .await;
+    assert_eq!(current["outcome"], "ok", "{current}");
+    assert_eq!(
+        current["result"]["recall"]["no_data"],
+        json!(["synthetic.untimed"])
+    );
+    expected.push(late_id);
+    expected.sort();
+    let mut current_ids = ids(&current);
+    current_ids.sort();
+    assert_eq!(current_ids, expected);
+
+    let (_, restore) = surface::rows_as(
+        &w,
+        OPERATOR,
+        surface::lifecycle_request(format!("sinex:ev/{old_id}"), "restore"),
+    )
+    .await;
+    assert_eq!(restore["outcome"], "ok", "{restore}");
+    let (_, restored) =
+        call_unbounded(&w, Some(READ), json!({"method":"recall","around":moment})).await;
+    assert_eq!(restored["result"]["recall"]["no_data"], unknown);
 }
 
 #[devkit::test]

@@ -5,8 +5,8 @@
 //! resumes exactly where it stopped: nothing is skipped, and nothing is applied
 //! twice.
 //!
-//! One page is read for all consumers, from the lowest position among them;
-//! each consumer gets the part of the page after its own position.
+//! Eligible consumers share a page from their lowest position. A consumer
+//! waiting to retry keeps its position without choosing the other readers' page.
 //! Per-event derivations are run by the derivation runner (`derive.rs`).
 use crate::{Error, Result};
 use futures::future::BoxFuture;
@@ -14,6 +14,7 @@ use sinex_store::commit_log::{self, Committed};
 use sqlx::{Connection, PgConnection};
 use std::time::Duration;
 use tokio::sync::watch;
+use tokio::time::Instant;
 
 /// Immediately available commits per maintenance batch. The commit reader's
 /// payload byte budget also applies; an oversized first event travels alone.
@@ -45,55 +46,109 @@ pub(crate) trait Consumer: Send + Sync {
 /// Run the reader until `stop` is set. `commits` changes whenever the writer
 /// commits a batch. `completed` wakes readers after a consumer saves its progress.
 pub(crate) async fn run(
+    conn: PgConnection,
+    consumers: Vec<Box<dyn Consumer>>,
+    commits: watch::Receiver<u64>,
+    completed: watch::Sender<()>,
+    stop: watch::Receiver<bool>,
+) -> Result<()> {
+    run_pages(conn, consumers, commits, completed, stop, PAGE).await
+}
+
+struct Reader {
+    consumer: Box<dyn Consumer>,
+    position: i64,
+    retry_at: Option<Instant>,
+}
+
+impl Reader {
+    fn eligible(&self, now: Instant) -> bool {
+        self.retry_at.is_none_or(|retry| retry <= now)
+    }
+}
+
+async fn run_pages(
     mut conn: PgConnection,
-    mut consumers: Vec<Box<dyn Consumer>>,
+    consumers: Vec<Box<dyn Consumer>>,
     mut commits: watch::Receiver<u64>,
     completed: watch::Sender<()>,
     mut stop: watch::Receiver<bool>,
+    page_size: i64,
 ) -> Result<()> {
     if consumers.is_empty() {
         let _ = stop.wait_for(|s| *s).await;
         return Ok(());
     }
     let measure = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
-    let mut positions = Vec::with_capacity(consumers.len());
-    for consumer in &consumers {
-        positions.push(consumer.position(&mut conn).await?);
+    let mut readers = Vec::with_capacity(consumers.len());
+    for consumer in consumers {
+        let position = consumer.position(&mut conn).await?;
+        readers.push(Reader {
+            consumer,
+            position,
+            retry_at: None,
+        });
     }
     loop {
         if *stop.borrow() {
             return Ok(());
         }
         commits.borrow_and_update();
-        let from = positions.iter().copied().min().unwrap_or(0);
+        // Use the same eligibility for choosing the cursor, fetching payloads,
+        // and applying the page. Reconsider due retries on the next page.
+        let now = Instant::now();
+        let from = readers
+            .iter()
+            .filter(|reader| reader.eligible(now))
+            .map(|reader| reader.position)
+            .min();
         let read_started = std::time::Instant::now();
-        let page = commit_log::after_in_one_snapshot(
-            &mut conn,
-            from,
-            PAGE,
-            sinex_store::PAGE_BYTES,
-            |seq, kind| {
-                consumers
-                    .iter()
-                    .zip(&positions)
-                    .any(|(consumer, position)| seq > *position && consumer.wants(kind))
-            },
-        )
-        .await?;
+        let page = if let Some(from) = from {
+            commit_log::after_in_one_snapshot(
+                &mut conn,
+                from,
+                page_size,
+                sinex_store::PAGE_BYTES,
+                |seq, kind| {
+                    readers.iter().any(|reader| {
+                        reader.eligible(now) && seq > reader.position && reader.consumer.wants(kind)
+                    })
+                },
+            )
+            .await?
+        } else {
+            commit_log::Page::default()
+        };
         let Some(up_to) = page.up_to else {
+            let retry = readers
+                .iter()
+                .filter_map(|reader| reader.retry_at)
+                .filter(|retry| *retry > now)
+                .min();
             tokio::select! {
                 _ = commits.changed() => {}
                 _ = stop.changed() => {}
+                _ = async {
+                    if let Some(retry) = retry {
+                        tokio::time::sleep_until(retry).await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {}
             }
             continue;
         };
         let read_time = read_started.elapsed();
-        let mut failed = false;
         let mut progressed = false;
-        for (consumer, position) in consumers.iter_mut().zip(positions.iter_mut()) {
-            if *position >= up_to {
+        for reader in &mut readers {
+            if !reader.eligible(now) || reader.position >= up_to {
                 continue;
             }
+            let Reader {
+                consumer,
+                position,
+                retry_at,
+            } = reader;
             let mine: Vec<Committed> = page
                 .events
                 .iter()
@@ -117,6 +172,7 @@ pub(crate) async fn run(
                         );
                     }
                     *position = up_to;
+                    *retry_at = None;
                     progressed = true;
                 }
                 Err(error) => {
@@ -125,18 +181,12 @@ pub(crate) async fn run(
                         consumer.name(),
                         *position
                     );
-                    failed = true;
+                    *retry_at = Some(Instant::now() + RETRY);
                 }
             }
         }
         if progressed {
             completed.send_replace(());
-        }
-        if failed {
-            tokio::select! {
-                _ = tokio::time::sleep(RETRY) => {}
-                _ = stop.changed() => {}
-            }
         }
     }
 }

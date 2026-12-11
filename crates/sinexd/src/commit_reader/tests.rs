@@ -227,13 +227,20 @@ async fn tombstoned_events_never_reach_consumers(db: devkit::pg::TestDatabase) {
     assert!(event.location().is_some());
 }
 
-struct FailingSearch;
+struct FailingSearch {
+    fail: Arc<std::sync::atomic::AtomicBool>,
+    rejected: tokio::sync::mpsc::UnboundedSender<()>,
+}
+
 impl ReadModel for FailingSearch {
     fn name(&self) -> &'static str {
-        sinex_store::read_models::SEARCH_TEXT
+        SearchText.name()
     }
-    fn wants(&self, _: &str) -> bool {
-        true
+    fn wants(&self, event_type: &str) -> bool {
+        SearchText.wants(event_type)
+    }
+    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
+        SearchText.initialize(conn)
     }
     fn apply<'a>(
         &'a self,
@@ -241,65 +248,191 @@ impl ReadModel for FailingSearch {
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            sinex_store::read_models::apply_search_text(tx, events).await?;
-            Err(crate::Error::internal("stopped before saving position"))
+            SearchText.apply(events, tx).await?;
+            if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
+                self.rejected.send(()).unwrap();
+                return Err(crate::Error::internal("stopped before saving position"));
+            }
+            Ok(())
         })
-    }
-    fn position<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<i64>> {
-        SearchText.position(conn)
     }
 }
 
+fn embeddings(target: sinex_model::EventId) -> [Event; 2] {
+    use sinex_model::event_types::embedding::{EmbeddingSpace, SuppliedEmbedding, TextEmbedding};
+    let supplied = SuppliedEmbedding {
+        target,
+        input_record: format!("record:{target}"),
+        input_hash: blake3::hash(b"neutral input").to_hex().to_string(),
+        space: EmbeddingSpace {
+            provider: "supplied".into(),
+            model: "neutral".into(),
+            revision: "1".into(),
+            settings_hash: blake3::hash(b"settings").to_hex().to_string(),
+            dimensions: 2,
+        },
+        vector: vec![1.0, 0.0],
+        embedded_at: None,
+    };
+    let evidence = Event::build(
+        &supplied,
+        "fixture.supplied",
+        Origin::Derived {
+            parents: vec![target],
+        },
+        ReadingOrder(1),
+        [1; 32],
+        Class::Open,
+    )
+    .unwrap();
+    let embedding = Event::build(
+        &TextEmbedding {
+            target,
+            supplied: evidence.id,
+            input_record: supplied.input_record,
+            input_hash: supplied.input_hash,
+            space: supplied.space,
+            vector: supplied.vector,
+            embedded_at: None,
+        },
+        "text.embeddings",
+        Origin::Derived {
+            parents: vec![evidence.id],
+        },
+        ReadingOrder(1),
+        [2; 32],
+        Class::Open,
+    )
+    .unwrap();
+    [evidence, embedding]
+}
+
 #[devkit::test]
-async fn search_failure_rolls_back_text_and_restart_covers_same_position(
-    db: devkit::pg::TestDatabase,
-) {
-    let mut conn = sinex_store::AdmissionContext::connect(&db.url(None))
-        .await
-        .unwrap();
+async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::pg::TestDatabase) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let url = db.url(None);
+    let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    let target = imported("cargo test", 0);
+    let target_id = target.id.0;
+    let [supplied, embedding] = embeddings(target.id);
+    let embedding_id = embedding.id.0;
     let mut tx = conn.begin().await.unwrap();
     tx.admit(
-        &api_batch(vec![imported("cargo test", 0)]),
+        &api_batch(vec![target, supplied, embedding]),
         &sinex_store::NoDerivations,
     )
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    // Exercise an empty rebuildable index, not the rows admission writes as it commits.
+
+    // Force maintenance to read both pages from the log. Admission already
+    // writes search rows and first-time vector initialization rebuilds.
     sqlx::query("DELETE FROM core.search_text")
         .execute(&mut conn)
         .await
         .unwrap();
-    let page = commit_log::after(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES)
+    commit_log::set_consumer_position(&mut conn, EmbeddingVectors.name(), 0)
         .await
         .unwrap();
-    let mut failing = ReadModelRunner(Box::new(FailingSearch));
-    assert!(
-        failing
-            .handle(&page.events, page.up_to.unwrap(), &mut conn)
+    let first = commit_log::after(&mut conn, 0, 2, sinex_store::PAGE_BYTES)
+        .await
+        .unwrap();
+    assert_eq!(first.up_to, Some(2));
+    assert!(first.events.iter().all(|e| e.row.id != embedding_id));
+
+    let fail = Arc::new(AtomicBool::new(true));
+    let (rejected, mut attempts) = tokio::sync::mpsc::unbounded_channel();
+    let start = || {
+        let (stop_tx, stop) = watch::channel(false);
+        let (completed, progress) = watch::channel(());
+        let conn_url = url.clone();
+        let fail = fail.clone();
+        let rejected = rejected.clone();
+        let commits = watch::channel(0);
+        let task = tokio::spawn(async move {
+            let (_commits_tx, commits_rx) = commits;
+            run_pages(
+                PgConnection::connect(&conn_url).await.unwrap(),
+                vec![
+                    Box::new(ReadModelRunner(Box::new(FailingSearch { fail, rejected }))),
+                    Box::new(ReadModelRunner(Box::new(EmbeddingVectors))),
+                ],
+                commits_rx,
+                completed,
+                stop,
+                2,
+            )
             .await
-            .is_err()
-    );
-    assert_eq!(failing.position(&mut conn).await.unwrap(), 0);
+        });
+        (stop_tx, progress, task)
+    };
+    let (stop, mut progress, reader) = start();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        // The retry timer must wake the reader even though the writer is idle.
+        attempts.recv().await.unwrap();
+        attempts.recv().await.unwrap();
+        while EmbeddingVectors.position(&mut conn).await.unwrap() < 3 {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(SearchText.position(&mut conn).await.unwrap(), 0);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.search_text")
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.visible_search_text")
             .fetch_one(&mut conn)
             .await
             .unwrap(),
         0
     );
-    let mut restarted = ReadModelRunner(Box::new(SearchText));
-    restarted
-        .handle(&page.events, page.up_to.unwrap(), &mut conn)
+    assert_eq!(
+        sqlx::query_as::<_, (uuid::Uuid, uuid::Uuid)>(
+            "SELECT embedding_id, target_id FROM core.visible_embedding_vectors WHERE coverage='indexed'"
+        ).fetch_all(&mut conn).await.unwrap(),
+        vec![(embedding_id, target_id)]
+    );
+
+    fail.store(false, Ordering::Relaxed);
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while SearchText.position(&mut conn).await.unwrap() < 3 {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    reader.await.unwrap().unwrap();
+
+    let later = imported("cargo check", 1);
+    let later_id = later.id.0;
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit(&api_batch(vec![later]), &sinex_store::NoDerivations)
         .await
         .unwrap();
-    assert_eq!(restarted.position(&mut conn).await.unwrap(), 1);
+    tx.commit().await.unwrap();
+    let (stop, mut progress, reader) = start();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while SearchText.position(&mut conn).await.unwrap() < 4
+            || EmbeddingVectors.position(&mut conn).await.unwrap() < 4
+        {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    stop.send(true).unwrap();
+    reader.await.unwrap().unwrap();
+    let mut expected = vec![target_id, later_id];
+    expected.sort();
     assert_eq!(
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.search_text")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap(),
-        1
+        sqlx::query_scalar::<_, uuid::Uuid>(
+            "SELECT event_id FROM core.visible_search_text ORDER BY event_id"
+        )
+        .fetch_all(&mut conn)
+        .await
+        .unwrap(),
+        expected,
     );
 }
 

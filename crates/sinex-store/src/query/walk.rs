@@ -435,23 +435,54 @@ pub(crate) async fn recall_summary(
         .iter()
         .map(|kind| (*kind).into())
         .collect();
-    let known = sqlx::query_scalar!(
-        r#"SELECT c.source AS "name!" FROM core.source_counts c
-           WHERE EXISTS (SELECT 1 FROM core.visible_events e WHERE e.source=c.source
-             AND NOT e.event_type = ANY($1))
+    let present: Vec<String> = by_source
+        .iter()
+        .filter_map(|r| r["source"].as_str())
+        .map(str::to_owned)
+        .collect();
+    let at_head = super::current_seq(conn).await? == seq;
+    // Counter bounds let point probes find a witness without visiting the
+    // chunks between them. A source with no live readings now can only
+    // have a surviving witness if it was archived after the cut.
+    let no_data = sqlx::query_scalar!(
+        r#"WITH readings AS NOT MATERIALIZED (
+             SELECT e.id, e.source, e.ts_orig FROM core.visible_events e
+             WHERE e.commit_seq <= $1
+               AND NOT e.event_type = ANY($2)
+               AND CASE WHEN $3 THEN NOT coalesce(
+                 (SELECT true FROM audit.archived a WHERE a.event_id = e.id), false)
+               ELSE NOT audit.is_archived_at(e.id, $1) END
+           ),
+           missing AS MATERIALIZED (
+             SELECT source, events, first_event, last_event FROM core.source_counts
+             WHERE NOT source = ANY($4)
+           )
+           SELECT c.source AS "name!" FROM missing c
+           WHERE c.events > 0
+             AND coalesce(
+               (SELECT true FROM readings r WHERE r.source = c.source AND r.ts_orig = c.last_event LIMIT 1),
+               (SELECT true FROM readings r WHERE r.source = c.source AND r.ts_orig = c.first_event AND c.first_event < c.last_event LIMIT 1),
+               (SELECT true FROM readings r WHERE r.source = c.source AND r.ts_orig BETWEEN c.first_event AND c.last_event LIMIT 1),
+               (SELECT true FROM readings r WHERE r.source = c.source AND r.ts_orig IS NULL LIMIT 1),
+               false)
+           UNION ALL
+           SELECT DISTINCT e.source FROM (
+             SELECT DISTINCT a.event_id FROM audit.archive_changes a
+             WHERE NOT $3 AND a.commit_seq > $1 AND a.archived
+               AND EXISTS (SELECT 1 FROM missing c WHERE c.events = 0)
+           ) moved
+           JOIN LATERAL (
+             SELECT r.source FROM readings r WHERE r.id = moved.event_id LIMIT 1
+           ) e ON true
+           JOIN missing c ON c.source = e.source AND c.events = 0
            ORDER BY 1"#,
+        seq,
         &bookkeeping_types,
+        at_head,
+        &present,
     )
     .fetch_all(&mut *conn)
     .await?;
-    let present: std::collections::HashSet<&str> = by_source
-        .iter()
-        .filter_map(|r| r["source"].as_str())
-        .collect();
-    let no_data: Vec<&String> = known
-        .iter()
-        .filter(|s| !present.contains(s.as_str()))
-        .collect();
     Ok(json!({
         "from": from.to_string(),
         "to": to.to_string(),

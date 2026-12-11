@@ -7,8 +7,11 @@ Answers to "what was happening": selections, the one `recall` verb, recipes and 
 `sinexctl note TEXT`, retaining explicit time and client-context options. Its interactive recall
 returns a window's event rows and read position. Its per-source counts and
 latest readings use the same selected events, including the request's filters
-and limits. The latest reading uses event time and then
-event ID to break ties.
+and limits. The latest reading uses event time and then event ID to break ties.
+The account lists sources with live activity readings anywhere at the selected
+commit position that have no readings in the request's selection. This means
+coverage is unknown for those sources. Sources first recorded after that
+position and sources with only bookkeeping readings are outside this account.
 
 The selection-first surface below preserves the broader pack, recipe and recall-class
 design; the implementing batch must prove that content as well as routing.
