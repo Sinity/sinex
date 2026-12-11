@@ -75,7 +75,10 @@ pub fn bind_authenticated(
             },
             |saved| saved.clock.day.start() == ctx.day_start && saved.clock.now <= ctx.now,
         )
-        .map_err(|error| Error::Invalid(error.to_string()))
+        .map_err(|error| match error.kind {
+            query_language::ErrorKind::StaleCursor => Error::StaleCursor,
+            _ => Error::Invalid(error.to_string()),
+        })
 }
 pub fn encode(
     seal: &CursorSeal,

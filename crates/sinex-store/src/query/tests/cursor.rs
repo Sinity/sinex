@@ -102,10 +102,15 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
             jiff::civil::Time::constant(6, 0, 0, 0),
         ),
     ] {
+        let error = context_for_page(&mut conn, &changed, &page, text)
+            .await
+            .unwrap_err();
+        let failure = command_surface::Failure::from(error);
+        assert_eq!(failure.kind, command_surface::FailureKind::StaleCursor);
         assert!(
-            context_for_page(&mut conn, &changed, &page, text)
-                .await
-                .is_err()
+            failure.message.contains("start the query again"),
+            "{}",
+            failure.message,
         );
     }
     let changed = sinex_query::template::parse(&format!("{text} | limit 1"), &ctx).unwrap();
