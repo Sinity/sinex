@@ -44,6 +44,10 @@ pub const WRITER_LOCK: i64 = 0x7369_6e65_7857_5254;
 /// last forward step.
 pub const VERSION: i32 = upgrades::LANDED_VERSION + upgrades::STEPS.len() as i32;
 
+const APPLIED_TABLE: &str = "CREATE TABLE sinex_schema.applied (
+  version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now(), declaration_hash text
+)";
+
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error(transparent)]
@@ -57,6 +61,12 @@ pub enum Error {
         "database is at schema version {found}, this build declares version {VERSION}; stop sinexd and run `sinexd admin upgrade`"
     )]
     UpgradeNeeded { found: i32 },
+    #[error("database has no Sinex schema; run `sinexd admin schema` to create it")]
+    Uninitialized,
+    #[error(
+        "installed declaration identity differs at schema version {VERSION}; use the build that installed it or a build with a numbered upgrade"
+    )]
+    DeclarationMismatch,
     #[error("database has Sinex objects but no schema version; refusing to guess")]
     Unversioned,
     #[error("a writer holds the database; stop sinexd before upgrading its schema")]
@@ -136,7 +146,7 @@ pub fn declarations() -> Vec<String> {
     for schema in tables::SCHEMAS {
         statements.push(format!("CREATE SCHEMA {schema}"));
     }
-    statements.push("CREATE TABLE sinex_schema.applied (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())".into());
+    statements.push(APPLIED_TABLE.into());
     statements.extend(description::Description::current().statements());
     statements.extend(grants());
     statements
@@ -146,19 +156,24 @@ pub fn declarations() -> Vec<String> {
 /// tooling gives the database it provisions, so a schema change selects a new database and
 /// recompiles exactly the crates whose queries read it.
 pub fn declaration_hash() -> String {
-    let mut hasher = blake3::Hasher::new();
-    // A database records the version it was built at, and an upgrade that
-    // only transforms rows leaves the declarations unchanged.
-    hasher.update(&VERSION.to_le_bytes());
-    for statement in declarations() {
-        hasher.update(statement.as_bytes());
-        hasher.update(&[0]);
-    }
-    for kind in description::Description::current().kinds {
-        hasher.update(kind.definition_hash().as_bytes());
-        hasher.update(&[0]);
-    }
-    hasher.finalize().to_hex()[..16].to_string()
+    declaration_identity()[..16].to_owned()
+}
+
+fn declaration_identity() -> &'static str {
+    static IDENTITY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    IDENTITY.get_or_init(|| {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&VERSION.to_le_bytes());
+        for statement in declarations() {
+            hasher.update(statement.as_bytes());
+            hasher.update(&[0]);
+        }
+        for kind in event_types::declarations() {
+            hasher.update(kind.definition_hash().as_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.finalize().to_hex().to_string()
+    })
 }
 
 /// CHECK lists generated from the model's enums.
@@ -355,16 +370,62 @@ fn quote_ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// Refuse a database that is not at this build's schema version.
+/// Check that the installed static declaration belongs to this serving build.
 pub async fn require_current(connection: &mut PgConnection) -> Result<(), Error> {
-    let found: Option<i32> = sqlx::query_scalar("SELECT max(version) FROM sinex_schema.applied")
-        .fetch_one(&mut *connection)
+    let Some(installed) = installed_schema(connection).await? else {
+        return Err(Error::Uninitialized);
+    };
+    installed.require_current(connection).await
+}
+
+struct Installed {
+    version: i32,
+    identity: Option<String>,
+}
+
+impl Installed {
+    async fn require_current(self, connection: &mut PgConnection) -> Result<(), Error> {
+        match self.version {
+            VERSION => {
+                if self.identity.as_deref() != Some(declaration_identity()) {
+                    return Err(Error::DeclarationMismatch);
+                }
+                require_read_boundary(connection).await
+            }
+            found if upgradable(found) => Err(Error::UpgradeNeeded { found }),
+            found => Err(Error::Version { found }),
+        }
+    }
+}
+
+async fn installed_schema(connection: &mut PgConnection) -> Result<Option<Installed>, Error> {
+    let has_version_table: bool =
+        sqlx::query_scalar("SELECT to_regclass('sinex_schema.applied') IS NOT NULL")
+            .fetch_one(&mut *connection)
+            .await?;
+    if has_version_table {
+        // The predecessor ledger has no declaration hash. Its version can
+        // still be identified for an explicit upgrade.
+        let installed: Option<(i32, Option<String>)> = sqlx::query_as(
+            "SELECT version, to_jsonb(a)->>'declaration_hash' FROM sinex_schema.applied a
+             ORDER BY version DESC LIMIT 1",
+        )
+        .fetch_optional(&mut *connection)
         .await?;
-    match found {
-        Some(VERSION) => require_read_boundary(connection).await,
-        Some(found) if upgradable(found) => Err(Error::UpgradeNeeded { found }),
-        Some(found) => Err(Error::Version { found }),
-        None => Err(Error::Unversioned),
+        return installed
+            .map(|(version, identity)| Some(Installed { version, identity }))
+            .ok_or(Error::Unversioned);
+    }
+    let has_objects: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname::text = ANY($1))",
+    )
+    .bind(tables::SCHEMAS)
+    .fetch_one(connection)
+    .await?;
+    if has_objects {
+        Err(Error::Unversioned)
+    } else {
+        Ok(None)
     }
 }
 
@@ -373,130 +434,93 @@ fn upgradable(found: i32) -> bool {
     (upgrades::LANDED_VERSION..VERSION).contains(&found)
 }
 
-/// Create the schema in an empty database, upgrade one at an older version,
-/// or confirm that an existing one is at this version. Creation and an
-/// upgrade are each one transaction.
+/// Create or upgrade the static schema in one exclusive transaction.
 pub async fn apply(connection: &mut PgConnection) -> Result<Applied, Error> {
     apply_with_kind_prefixes(connection, &kinds::KindPrefixes::default()).await
 }
 
-/// Upgrade or create the schema with these kind prefixes: the explicit
-/// operation run while sinexd is stopped.
+/// Create or upgrade with explicitly configured kind prefixes.
 pub async fn apply_with_kind_prefixes(
     connection: &mut PgConnection,
     kind_prefixes: &kinds::KindPrefixes,
 ) -> Result<Applied, Error> {
-    apply_allowing(connection, kind_prefixes, true).await
+    install(connection, kind_prefixes, true).await
 }
 
-/// What daemon startup runs: create the schema in an empty database or keep
-/// the declarations current at this version. A database at an older version
-/// is refused with the upgrade command, never upgraded here, so a deploy's
-/// upgrade is its own visible step.
-pub async fn start(
+/// The startup entry point checks an existing schema without a writer claim.
+/// An empty database delegates creation to the installer, which rechecks
+/// under its claim and can never advance an older version from here.
+pub async fn initialize(
     connection: &mut PgConnection,
     kind_prefixes: &kinds::KindPrefixes,
 ) -> Result<Applied, Error> {
-    apply_allowing(connection, kind_prefixes, false).await
+    match installed_schema(connection).await? {
+        Some(installed) => check_installed(connection, installed, kind_prefixes).await,
+        None => install(connection, kind_prefixes, false).await,
+    }
 }
 
-async fn apply_allowing(
+async fn check_installed(
+    connection: &mut PgConnection,
+    installed: Installed,
+    kind_prefixes: &kinds::KindPrefixes,
+) -> Result<Applied, Error> {
+    installed.require_current(connection).await?;
+    kinds::require_configured_prefixes(connection, kind_prefixes).await?;
+    Ok(Applied::Current { version: VERSION })
+}
+
+async fn install(
     connection: &mut PgConnection,
     kind_prefixes: &kinds::KindPrefixes,
     upgrade_allowed: bool,
 ) -> Result<Applied, Error> {
-    let has_version_table: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pg_tables WHERE schemaname='sinex_schema' AND tablename='applied')",
-    )
-    .fetch_one(&mut *connection)
-    .await?;
-    if has_version_table {
-        read_boundary::require_context(connection).await?;
-        let found: Option<i32> =
-            sqlx::query_scalar("SELECT max(version) FROM sinex_schema.applied")
-                .fetch_one(&mut *connection)
-                .await?;
-        return match found {
-            Some(VERSION) => apply_current(connection, kind_prefixes).await,
-            Some(found) if upgradable(found) => {
-                if upgrade_allowed {
-                    upgrade(connection, found, kind_prefixes).await
-                } else {
-                    Err(Error::UpgradeNeeded { found })
-                }
-            }
-            Some(found) => Err(Error::Version { found }),
-            None => Err(Error::Unversioned),
-        };
-    }
-    let has_core: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname='core')")
-            .fetch_one(&mut *connection)
+    let mut tx = connection.begin().await?;
+    let applied = async {
+        // The version read must take its snapshot after the writer claim,
+        // even when the connecting role defaults to repeatable read.
+        tx.execute("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .await?;
-    if has_core {
-        return Err(Error::Unversioned);
-    }
-    let mut tx = connection.begin().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(WRITER_LOCK)
-        .fetch_one(&mut *tx)
-        .await?;
-    if !free {
-        tx.rollback().await?;
-        return Err(Error::WriterRunning);
-    }
-    match create_schema(&mut tx, kind_prefixes).await {
-        Ok(()) => {
-            tx.commit().await?;
-            Ok(Applied::Created { version: VERSION })
+        let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+            .bind(WRITER_LOCK)
+            .fetch_one(&mut *tx)
+            .await?;
+        if !free {
+            return Err(Error::WriterRunning);
         }
-        Err(error) => {
-            // Release the failed DDL's locks before returning the borrowed
-            // connection, even if its caller performs no more IO.
-            tx.rollback().await?;
-            Err(error)
+        match installed_schema(&mut tx).await? {
+            None => {
+                create_schema(&mut tx, kind_prefixes).await?;
+                Ok(Applied::Created { version: VERSION })
+            }
+            Some(installed) if upgrade_allowed && upgradable(installed.version) => {
+                let from = installed.version;
+                read_boundary::require_context(&mut tx).await?;
+                run_steps(&mut tx, from, upgrades::STEPS).await?;
+                description::Description::current()
+                    .install(&mut tx, kind_prefixes)
+                    .await?;
+                record_declaration_identity(&mut tx).await?;
+                Ok(Applied::Upgraded { from, to: VERSION })
+            }
+            Some(installed) => {
+                let current = check_installed(&mut tx, installed, kind_prefixes).await?;
+                kinds::require_bundled(&mut tx).await?;
+                Ok(current)
+            }
         }
     }
-}
-
-/// Run the forward steps from `from` to [`VERSION`] in one transaction, while no
-/// writer holds the database: a writer of an older build would not keep the
-/// new tables current.
-async fn upgrade(
-    connection: &mut PgConnection,
-    from: i32,
-    kind_prefixes: &kinds::KindPrefixes,
-) -> Result<Applied, Error> {
-    let mut tx = connection.begin().await?;
-    match run_upgrades(&mut tx, from, kind_prefixes).await {
-        Ok(()) => {
+    .await;
+    match applied {
+        Ok(result) => {
             tx.commit().await?;
-            Ok(Applied::Upgraded { from, to: VERSION })
+            Ok(result)
         }
         Err(error) => {
             tx.rollback().await?;
             Err(error)
         }
     }
-}
-
-async fn run_upgrades(
-    connection: &mut PgConnection,
-    from: i32,
-    kind_prefixes: &kinds::KindPrefixes,
-) -> Result<(), Error> {
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(WRITER_LOCK)
-        .fetch_one(&mut *connection)
-        .await?;
-    if !free {
-        return Err(Error::WriterRunning);
-    }
-    run_steps(connection, from, upgrades::STEPS).await?;
-    description::Description::current()
-        .apply(connection, kind_prefixes)
-        .await?;
-    Ok(())
 }
 
 /// Run `steps`, the steps after the landed version, from version `from`,
@@ -518,32 +542,13 @@ async fn run_steps(
     Ok(())
 }
 
-async fn apply_current(
-    connection: &mut PgConnection,
-    kind_prefixes: &kinds::KindPrefixes,
-) -> Result<Applied, Error> {
-    let mut tx = connection.begin().await?;
-    let free: bool = sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
-        .bind(WRITER_LOCK)
-        .fetch_one(&mut *tx)
+async fn record_declaration_identity(connection: &mut PgConnection) -> Result<(), Error> {
+    sqlx::query("UPDATE sinex_schema.applied SET declaration_hash = $1 WHERE version = $2")
+        .bind(declaration_identity())
+        .bind(VERSION)
+        .execute(connection)
         .await?;
-    if !free {
-        tx.rollback().await?;
-        return Err(Error::WriterRunning);
-    }
-    let result = description::Description::current()
-        .apply(&mut tx, kind_prefixes)
-        .await;
-    match result {
-        Ok(()) => {
-            tx.commit().await?;
-            Ok(Applied::Current { version: VERSION })
-        }
-        Err(error) => {
-            tx.rollback().await?;
-            Err(error)
-        }
-    }
+    Ok(())
 }
 
 async fn apply_views(
@@ -639,7 +644,7 @@ async fn create_schema(
             .iter()
             .map(|schema| format!("CREATE SCHEMA {schema}")),
     );
-    statements.push("CREATE TABLE sinex_schema.applied (version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())".into());
+    statements.push(APPLIED_TABLE.into());
     statements.extend(description.tables.clone());
     statements.extend(description.after_tables.clone());
     for statement in statements {
@@ -652,8 +657,8 @@ async fn create_schema(
         .bind(VERSION)
         .execute(&mut *connection)
         .await?;
-    description.apply(connection, kind_prefixes).await?;
-    Ok(())
+    description.install(connection, kind_prefixes).await?;
+    record_declaration_identity(connection).await
 }
 
 /// The PostgreSQL schemas Sinex owns, in creation order.

@@ -16,9 +16,8 @@ pub(crate) enum Admin {
         #[command(subcommand)]
         command: crate::diagnostics::Command,
     },
-    /// Startup's schema step: create the schema in an empty database or keep
-    /// its declarations current. Refuses an older version and names
-    /// `sinexd admin upgrade`; it never upgrades.
+    /// Check the installed schema, or create it in an empty database.
+    /// An older schema requires `sinexd admin upgrade`.
     Schema {
         #[arg(long)]
         database: String,
@@ -93,7 +92,7 @@ async fn schema(database: &str, mappings: Vec<String>, upgrade: bool) -> Result<
     let applied = if upgrade {
         sinex_schema::apply_with_kind_prefixes(&mut connection, &kind_prefixes).await
     } else {
-        sinex_schema::start(&mut connection, &kind_prefixes).await
+        sinex_schema::initialize(&mut connection, &kind_prefixes).await
     };
     applied
         .map(|applied| emit(&format!("{applied}\n")))

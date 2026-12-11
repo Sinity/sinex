@@ -71,7 +71,7 @@ async fn lifecycle_upgrade_preserves_installed_state_and_history(db: devkit::pg:
         .await
         .unwrap();
     assert!(matches!(
-        start(&mut conn, &crate::kinds::KindPrefixes::default()).await,
+        initialize(&mut conn, &crate::kinds::KindPrefixes::default()).await,
         Err(Error::UpgradeNeeded { found: 60 })
     ));
     assert_eq!(

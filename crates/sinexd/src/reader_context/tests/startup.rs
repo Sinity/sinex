@@ -210,7 +210,9 @@ async fn empty_database_needs_explicit_initialization_before_startup(db: devkit:
     .unwrap();
     assert!(!exists);
     assert_eq!(
-        sinex_schema::apply(&mut conn).await.unwrap(),
+        sinex_schema::initialize(&mut conn, &sinex_schema::kinds::KindPrefixes::default())
+            .await
+            .unwrap(),
         sinex_schema::Applied::Created {
             version: sinex_schema::VERSION
         }

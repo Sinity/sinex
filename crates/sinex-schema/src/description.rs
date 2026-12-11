@@ -1,6 +1,5 @@
 //! The schema description: the statements that create the current schema in
-//! an empty database, what keeping an existing one current reinstalls, and
-//! the structural part of an upgrade from an earlier description.
+//! an empty database and the structural part of a numbered upgrade.
 use crate::{Checks, event_types, tables};
 use sinex_model::KindDeclaration;
 use std::collections::BTreeMap;
@@ -30,9 +29,8 @@ impl Description {
         }
     }
 
-    /// Install the bundled kinds and recreate the views and grants: what
-    /// creation, an upgrade and every start run last.
-    pub(crate) async fn apply(
+    /// Install bundled kinds, views and grants on a schema transition.
+    pub(crate) async fn install(
         &self,
         connection: &mut sqlx::PgConnection,
         kind_prefixes: &crate::kinds::KindPrefixes,

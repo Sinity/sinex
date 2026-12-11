@@ -297,7 +297,7 @@ async fn concurrent_registration_returns_one_immutable_definition(db: devkit::pg
 }
 
 #[devkit::test]
-async fn current_apply_recreates_missing_views_and_preserves_outside_declarations(
+async fn current_apply_is_read_only_and_preserves_outside_declarations(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -309,7 +309,7 @@ async fn current_apply_recreates_missing_views_and_preserves_outside_declaration
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    conn.execute("DROP VIEW event_types.command_executed")
+    conn.execute("SET default_transaction_read_only = on")
         .await
         .unwrap();
     assert_eq!(
@@ -318,12 +318,6 @@ async fn current_apply_recreates_missing_views_and_preserves_outside_declaration
             version: sinex_schema::VERSION
         }
     );
-    let exists: bool =
-        sqlx::query_scalar("SELECT to_regclass('event_types.command_executed') IS NOT NULL")
-            .fetch_one(&mut *conn)
-            .await
-            .unwrap();
-    assert!(exists);
     assert_eq!(
         sinex_schema::kinds::load(&mut *conn, std::slice::from_ref(&d.kind))
             .await

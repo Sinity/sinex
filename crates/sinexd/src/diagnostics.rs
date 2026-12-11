@@ -136,7 +136,10 @@ async fn doctor(database: &str, store: &Path) -> Value {
                             "no Sinex schema; `sinexd admin schema` creates it".into(),
                         ),
                         Some(v) if v == sinex_schema::VERSION => {
-                            check("schema", true, format!("version {v}"))
+                            match sinex_schema::require_current(&mut conn).await {
+                                Ok(()) => check("schema", true, format!("version {v}")),
+                                Err(error) => check("schema", false, error.to_string()),
+                            }
                         }
                         Some(v) => check(
                             "schema",

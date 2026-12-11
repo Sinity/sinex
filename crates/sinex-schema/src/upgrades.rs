@@ -141,6 +141,15 @@ pub(crate) const STEPS: &[Step] = &[
         name: "fusion_counts_from_archive",
         statements: crate::status_readings::fusion_counts_from_archive,
     },
+    Step::Sql {
+        name: "installed_static_declaration",
+        statements: || {
+            vec![
+                "ALTER TABLE sinex_schema.applied ADD COLUMN IF NOT EXISTS declaration_hash text"
+                    .into(),
+            ]
+        },
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

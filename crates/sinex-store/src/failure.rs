@@ -195,6 +195,8 @@ pub fn schema_failure(error: sinex_schema::Error) -> Failure {
         Schema::Declaration(_) => Failure::new(FailureKind::Internal, error.to_string()),
         Schema::Version { .. }
         | Schema::UpgradeNeeded { .. }
+        | Schema::Uninitialized
+        | Schema::DeclarationMismatch
         | Schema::Unversioned
         | Schema::UnsafeReadBoundary => Failure::new(FailureKind::Refused, error.to_string()),
     }

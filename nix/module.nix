@@ -585,10 +585,9 @@ in
         '';
       };
 
-      # Extensions and roles need the superuser. The sinex user then creates
-      # the schema or keeps it current in sinexd's preStart (`sinexd admin
-      # schema`). Startup never upgrades: an older schema stops sinexd with the
-      # upgrade command, and the deploy runs `sinex-schema-upgrade` itself.
+      # Extensions and roles need the superuser. sinexd's preStart as the
+      # Sinex user checks the installed schema, or creates it on first boot.
+      # An older schema requires the explicit sinex-schema-upgrade unit.
       systemd.services.sinex-db-setup = {
         description = "Sinex database extensions and roles";
         after = [ "postgresql.service" "postgresql-setup.service" ];

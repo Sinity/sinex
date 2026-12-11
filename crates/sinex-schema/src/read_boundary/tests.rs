@@ -47,12 +47,25 @@ async fn preparation_is_scoped_and_unhardened_start_or_upgrade_is_refused(
 }
 
 #[devkit::test]
-async fn applying_current_revokes_private_table_and_column_grants(db: devkit::pg::TestDatabase) {
+async fn current_refuses_private_grants_and_numbered_upgrade_revokes_them(
+    db: devkit::pg::TestDatabase,
+) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     conn.execute("GRANT SELECT(hash_key) ON privacy.settings TO sinex_reader,PUBLIC")
         .await
         .unwrap();
     conn.execute("GRANT SELECT ON privacy.data_keys,core.admission_stage,raw.bindings,derivation.comparisons TO sinex_reader").await.unwrap();
+    assert!(matches!(
+        crate::require_current(&mut conn).await,
+        Err(Error::UnsafeReadBoundary)
+    ));
+    assert!(matches!(
+        crate::apply(&mut conn).await,
+        Err(Error::UnsafeReadBoundary)
+    ));
+    conn.execute("UPDATE sinex_schema.applied SET version=64")
+        .await
+        .unwrap();
     crate::apply(&mut conn).await.unwrap();
     for (table, column) in [
         ("privacy.settings", "hash_key"),

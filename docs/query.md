@@ -105,7 +105,7 @@ through its registered bindings.
 | `operations` | a user act: `id`, `kind`, `author`, `via`, `scope`, `started`, `outcome`, `affected` |
 | `sources` | one source and binding, with the [status fields](interfaces.md#the-sources-relation) and its [input state](sources.md#input-states) |
 | `inputs` | one input of a binding (a file, an export, an archive member): records read, events made, suppressed, matched to another input, record errors with the first unparsed form |
-| `gaps` | one gap interval of a binding: `binding`, `from`, `to`, `state` (`gap`, `unknown`, `estimated`), `reason`, `missing_count` (known or unknown) |
+| `gaps` | Recorded capture gaps visible at the query position. Fields are `source`, `stream`, `run` (the admitting run), `start`, `end`, and `reason`. Unknown bounds are null. |
 | `shapes` | one observed payload shape of a binding over an interval: fields added, removed and retyped against the declaration and the previous shape |
 | `failures` | one refused or failed record: material, record offset, binding, source, reason |
 | `duplicates` | one considered fusion pair and its decision state ([fusion](derivations.md#fusion)) |

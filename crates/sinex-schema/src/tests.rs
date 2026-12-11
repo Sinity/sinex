@@ -1,4 +1,5 @@
 use super::*;
+use crate::kinds::KindPrefixes;
 
 /// A payload field named like one of the view's event columns makes the
 /// kind's view, and so the whole schema, fail to apply.
@@ -63,7 +64,7 @@ async fn applied_version(conn: &mut PgConnection) -> Option<i32> {
 #[devkit::test]
 async fn a_version_without_steps_to_this_one_is_refused_unchanged(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    let kind_prefixes = crate::kinds::KindPrefixes::default();
+    let kind_prefixes = KindPrefixes::default();
     let fresh = catalog(&mut conn).await.unwrap();
     for found in [VERSION + 1, upgrades::LANDED_VERSION - 1] {
         sqlx::query("DELETE FROM sinex_schema.applied")
@@ -79,12 +80,121 @@ async fn a_version_without_steps_to_this_one_is_refused_unchanged(db: devkit::pg
             matches!(require_current(&mut conn).await, Err(Error::Version { found: f }) if f == found)
         );
         assert!(
-            matches!(start(&mut conn, &kind_prefixes).await, Err(Error::Version { found: f }) if f == found)
+            matches!(initialize(&mut conn, &kind_prefixes).await, Err(Error::Version { found: f }) if f == found)
         );
         assert!(matches!(apply(&mut conn).await, Err(Error::Version { found: f }) if f == found));
         assert_eq!(applied_version(&mut conn).await, Some(found));
         assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
     }
+}
+
+#[devkit::test]
+async fn current_startup_checks_without_writer_lock_or_static_ddl(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut owner = PgConnection::connect(&url).await.unwrap();
+    let mut startup = PgConnection::connect(&url).await.unwrap();
+
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(WRITER_LOCK)
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    startup
+        .execute("SET default_transaction_read_only = on")
+        .await
+        .unwrap();
+    require_current(&mut startup).await.unwrap();
+    assert_eq!(
+        initialize(&mut startup, &KindPrefixes::default())
+            .await
+            .unwrap(),
+        Applied::Current { version: VERSION }
+    );
+    assert!(matches!(
+        apply(&mut startup).await,
+        Err(Error::WriterRunning)
+    ));
+}
+
+#[devkit::test]
+async fn current_schema_rejects_a_different_declaration_without_reinstalling(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    conn.execute("UPDATE sinex_schema.applied SET declaration_hash='different declaration'")
+        .await
+        .unwrap();
+    assert!(matches!(
+        require_current(&mut conn).await,
+        Err(Error::DeclarationMismatch)
+    ));
+    assert!(matches!(
+        initialize(&mut conn, &KindPrefixes::default()).await,
+        Err(Error::DeclarationMismatch)
+    ));
+    assert!(matches!(
+        apply(&mut conn).await,
+        Err(Error::DeclarationMismatch)
+    ));
+    let stored: String = sqlx::query_scalar("SELECT declaration_hash FROM sinex_schema.applied")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(stored, "different declaration");
+}
+
+#[devkit::test]
+async fn predecessor_adoption_requires_exclusive_authority_preserves_prefix_owner(
+    db: devkit::pg::TestDatabase,
+) {
+    let url = db.url(None);
+    let mut first = PgConnection::connect(&url).await.unwrap();
+    let mut second = PgConnection::connect(&url).await.unwrap();
+    let fresh = catalog(&mut first).await.unwrap();
+
+    first.execute(
+        "ALTER TABLE registry.kind_prefixes DISABLE TRIGGER keep_declaring_producer;
+         UPDATE registry.kind_prefixes SET declaring_producer='custom-polylogue' WHERE prefix='polylogue';
+         ALTER TABLE registry.kind_prefixes ENABLE TRIGGER keep_declaring_producer",
+    ).await.unwrap();
+    ledger_before_declaration_identity(&mut first).await;
+    assert!(matches!(
+        initialize(&mut second, &KindPrefixes::default()).await,
+        Err(Error::UpgradeNeeded { found: 64 })
+    ));
+
+    // An installer that loses the claim has not selected a migration basis.
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(WRITER_LOCK)
+        .execute(&mut first)
+        .await
+        .unwrap();
+    assert!(matches!(
+        apply(&mut second).await,
+        Err(Error::WriterRunning)
+    ));
+    assert_eq!(applied_version(&mut second).await, Some(64));
+    assert_eq!(
+        apply(&mut first).await.unwrap(),
+        Applied::Upgraded {
+            from: 64,
+            to: VERSION
+        }
+    );
+    first.close().await.unwrap();
+
+    assert_eq!(
+        apply(&mut second).await.unwrap(),
+        Applied::Current { version: VERSION }
+    );
+    assert_eq!(catalog(&mut second).await.unwrap(), fresh);
+    let mut prefixes = KindPrefixes::default();
+    prefixes
+        .prefixes
+        .insert("polylogue".into(), "custom-polylogue".into());
+    initialize(&mut second, &prefixes).await.unwrap();
+    prefixes.prefixes.insert("polylogue".into(), "other".into());
+    assert!(initialize(&mut second, &prefixes).await.is_err());
 }
 
 /// A forward step runs from its own version and records the next one.
@@ -280,8 +390,21 @@ async fn equivalence_key_encoding_round_trips_and_keeps_keys_distinct(
     assert_eq!((changed, merged), (0, 0));
 }
 
+async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
+    conn.execute(
+        "DROP TABLE sinex_schema.applied;
+         CREATE TABLE sinex_schema.applied (
+           version integer PRIMARY KEY,
+           applied_at timestamptz NOT NULL DEFAULT now()
+         );
+         INSERT INTO sinex_schema.applied (version) VALUES (64)",
+    )
+    .await
+    .unwrap();
+}
+
 #[devkit::test]
-async fn query_kinds_keep_their_definitions_when_apply_recreates_a_view(
+async fn query_kinds_keep_their_definitions_when_upgrade_installs_views(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = <PgConnection as Connection>::connect(&db.url(None))
@@ -291,6 +414,7 @@ async fn query_kinds_keep_their_definitions_when_apply_recreates_a_view(
     conn.execute("DROP VIEW event_types.query_saved")
         .await
         .unwrap();
+    ledger_before_declaration_identity(&mut conn).await;
     apply(&mut conn).await.unwrap();
     assert_eq!(crate::kinds::all(&mut conn).await.unwrap(), before);
     conn.execute("SELECT * FROM event_types.query_saved LIMIT 0")

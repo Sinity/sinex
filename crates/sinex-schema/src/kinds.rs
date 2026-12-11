@@ -7,17 +7,9 @@ use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, OnceLock};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct KindPrefixes {
     pub prefixes: BTreeMap<String, String>,
-}
-
-impl Default for KindPrefixes {
-    fn default() -> Self {
-        Self {
-            prefixes: BTreeMap::from([("polylogue".into(), "polylogue".into())]),
-        }
-    }
 }
 
 fn invalid(reason: impl Into<String>) -> Error {
@@ -84,28 +76,47 @@ pub async fn all(conn: &mut PgConnection) -> Result<BTreeMap<KindRef, KindDeclar
     load(conn, &refs).await
 }
 
-async fn prefix(conn: &mut PgConnection, name: &str, producer: &str) -> Result<(), Error> {
-    let found: Option<String> =
+async fn installed_prefix(conn: &mut PgConnection, name: &str) -> Result<Option<String>, Error> {
+    Ok(
         sqlx::query_scalar("SELECT declaring_producer FROM registry.kind_prefixes WHERE prefix=$1")
             .bind(name)
-            .fetch_optional(&mut *conn)
-            .await?;
-    match found {
-        Some(found) if found != producer => {
-            return Err(invalid(format!(
-                "definition_conflict: prefix {name} belongs to {found}, requested {producer}"
-            )));
-        }
-        Some(_) => {}
-        None => {
-            sqlx::query(
-                "INSERT INTO registry.kind_prefixes (prefix, declaring_producer) VALUES ($1,$2)",
-            )
-            .bind(name)
-            .bind(producer)
-            .execute(conn)
-            .await?;
-        }
+            .fetch_optional(conn)
+            .await?,
+    )
+}
+
+fn verify_prefix(name: &str, producer: &str, found: &str) -> Result<(), Error> {
+    if found != producer {
+        return Err(invalid(format!(
+            "definition_conflict: prefix {name} belongs to {found}, requested {producer}"
+        )));
+    }
+    Ok(())
+}
+
+async fn prefix(conn: &mut PgConnection, name: &str, producer: &str) -> Result<(), Error> {
+    if let Some(found) = installed_prefix(conn, name).await? {
+        return verify_prefix(name, producer, &found);
+    }
+    sqlx::query("INSERT INTO registry.kind_prefixes (prefix, declaring_producer) VALUES ($1,$2)")
+        .bind(name)
+        .bind(producer)
+        .execute(conn)
+        .await?;
+    Ok(())
+}
+
+pub(crate) async fn require_configured_prefixes(
+    conn: &mut PgConnection,
+    configured: &KindPrefixes,
+) -> Result<(), Error> {
+    for (name, producer) in &configured.prefixes {
+        let found = installed_prefix(conn, name).await?.ok_or_else(|| {
+            invalid(format!(
+                "definition_conflict: configured prefix {name} is not installed"
+            ))
+        })?;
+        verify_prefix(name, producer, &found)?;
     }
     Ok(())
 }
@@ -269,6 +280,13 @@ pub(crate) async fn install(
     for (p, producer) in &kind_prefixes.prefixes {
         prefix(conn, p, producer).await?;
     }
+    // Default provisioning must preserve a previously configured owner.
+    sqlx::query(
+        "INSERT INTO registry.kind_prefixes (prefix, declaring_producer)
+         VALUES ('polylogue', 'polylogue') ON CONFLICT (prefix) DO NOTHING",
+    )
+    .execute(&mut *conn)
+    .await?;
     register_checked(conn, "sinex", declarations).await?;
     Ok(())
 }
