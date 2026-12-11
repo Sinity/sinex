@@ -12,6 +12,7 @@ use crate::Result;
 use serde_json::Value;
 use sinex_model::OperationId;
 use sqlx::PgConnection;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// Record the replay operation (idempotent: every sequence's transaction calls
@@ -265,16 +266,111 @@ pub async fn inputs_of(conn: &mut PgConnection, materials: &[Uuid]) -> Result<Ve
 #[cfg(test)]
 mod tests;
 
-/// Part links and digests of materials this producer registered.
-pub async fn producer_materials(
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ProducerLineageError {
+    #[error("material {0} is not registered by this producer")]
+    Unregistered(Uuid),
+    #[error("part sequence includes a predecessor without this producer's registration")]
+    UnownedPredecessor,
+    #[error("material part sequence contains a cycle")]
+    Cycle,
+}
+
+pub struct ProducerPartGroup {
+    pub root: Uuid,
+    pub parts: Vec<Uuid>,
+    pub issue: Option<ProducerLineageError>,
+}
+
+/// Select complete groups from the producer's retained registration links.
+/// No byte or live-reading qualification belongs to this population scan.
+pub async fn producer_part_groups(
     conn: &mut PgConnection,
     producer: &str,
-) -> Result<Vec<(Uuid, Option<Uuid>, String)>> {
-    let rows = sqlx::query!("SELECT DISTINCT m.id,m.previous_part_id,m.blob FROM raw.materials m JOIN core.ingress_frames f ON f.material_id=m.id WHERE f.producer=$1 ORDER BY m.id",producer).fetch_all(conn).await?;
-    Ok(rows
+    selected: &[Uuid],
+    after: Option<Uuid>,
+    limit: usize,
+) -> Result<std::result::Result<Vec<ProducerPartGroup>, ProducerLineageError>> {
+    let rows = sqlx::query!(
+        "SELECT m.id, m.previous_part_id FROM raw.materials m
+         WHERE EXISTS (SELECT FROM core.ingress_frames f
+             WHERE f.material_id=m.id AND f.producer=$1 AND f.refusal IS NULL)
+         ORDER BY m.id",
+        producer
+    )
+    .fetch_all(conn)
+    .await?;
+    let links: HashMap<_, _> = rows
+        .iter()
+        .map(|row| (row.id, row.previous_part_id))
+        .collect();
+    for id in selected {
+        if !links.contains_key(id) {
+            return Ok(Err(ProducerLineageError::Unregistered(*id)));
+        }
+    }
+
+    let mut roots = HashMap::with_capacity(links.len());
+    for row in &rows {
+        part_root(row.id, &links, &mut roots);
+    }
+    let candidates = if selected.is_empty() {
+        roots.values().copied().collect::<BTreeMap<_, _>>()
+    } else {
+        selected.iter().map(|id| roots[id]).collect()
+    };
+    let mut groups = candidates
         .into_iter()
-        .map(|row| (row.id, row.previous_part_id, row.blob))
-        .collect())
+        .filter(|(root, _)| after.is_none_or(|after| *root > after))
+        .take(limit)
+        .map(|(root, issue)| {
+            (
+                root,
+                ProducerPartGroup {
+                    root,
+                    parts: Vec::new(),
+                    issue,
+                },
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    for row in rows {
+        if let Some(group) = groups.get_mut(&roots[&row.id].0) {
+            group.parts.push(row.id);
+        }
+    }
+    Ok(Ok(groups.into_values().collect()))
+}
+
+type PartRoot = (Uuid, Option<ProducerLineageError>);
+
+fn part_root(
+    id: Uuid,
+    links: &HashMap<Uuid, Option<Uuid>>,
+    roots: &mut HashMap<Uuid, PartRoot>,
+) -> PartRoot {
+    let mut path = Vec::new();
+    let mut positions = HashMap::new();
+    let mut current = id;
+    let root = loop {
+        if let Some(root) = roots.get(&current) {
+            break *root;
+        }
+        if let Some(start) = positions.insert(current, path.len()) {
+            let first = *path[start..].iter().min().expect("nonempty cycle");
+            break (first, Some(ProducerLineageError::Cycle));
+        }
+        path.push(current);
+        match links[&current] {
+            None => break (current, None),
+            Some(previous) if !links.contains_key(&previous) => {
+                break (current, Some(ProducerLineageError::UnownedPredecessor));
+            }
+            Some(previous) => current = previous,
+        }
+    };
+    roots.extend(path.into_iter().map(|id| (id, root)));
+    root
 }
 
 /// The live readings in the producer's replay scope, sorted by ID.

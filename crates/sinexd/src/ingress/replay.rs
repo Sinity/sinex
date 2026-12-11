@@ -2,7 +2,11 @@
 use super::*;
 use crate::{Error, Result};
 use sinex_model::{ArchiveRequest, KindDeclaration, KindRef, MaterialId, ReplayScope};
-use sinex_protocol::{ProducerReplay, ReplayMaterial, ReplayScopeQuery, ReplaySelection};
+use sinex_protocol::{
+    ProducerReplay, ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplaySelection,
+};
+use sinex_store::replay::ProducerPartGroup;
+use sqlx::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
@@ -16,16 +20,43 @@ pub(crate) struct CheckedReplay {
     pub sequence: ProducerReplay,
 }
 
-pub(super) async fn select(
+async fn part_groups(
+    conn: &mut PgConnection,
+    producer: &str,
+    query: &ReplayScopeQuery,
+    limit: usize,
+) -> Result<Vec<ProducerPartGroup>, Check> {
+    let selected = query.materials.iter().map(|id| id.0).collect::<Vec<_>>();
+    let groups = sinex_store::replay::producer_part_groups(
+        conn,
+        producer,
+        &selected,
+        query.after.map(|id| id.0),
+        limit,
+    )
+    .await
+    .map_err(|error| Check::Unavailable(error.to_string()))?
+    .map_err(|issue| Check::Refused(issue.to_string()))?;
+    if let Some(issue) = groups.iter().find_map(|group| group.issue) {
+        return Err(Check::Refused(issue.to_string()));
+    }
+    Ok(groups)
+}
+
+async fn qualify(
     conn: &mut PgConnection,
     producer: &str,
     family: &str,
     query: &ReplayScopeQuery,
+    groups: Vec<ProducerPartGroup>,
 ) -> Result<Vec<ReplaySelection>, Check> {
-    let rows = sinex_store::replay::producer_materials(conn, producer)
-        .await
-        .map_err(|e| Check::Unavailable(e.to_string()))?;
-    let ids: Vec<_> = rows.iter().map(|row| row.0).collect();
+    if groups.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids = groups
+        .iter()
+        .flat_map(|group| group.parts.iter().copied())
+        .collect::<Vec<_>>();
     let unknown = sinex_store::producer_reads::family_unknown(conn, producer, &ids, family)
         .await
         .map_err(|error| Check::Unavailable(error.to_string()))?;
@@ -34,63 +65,32 @@ pub(super) async fn select(
             "historical material from an unknown family requires an explicit mapping".into(),
         ));
     }
-    let descriptors = sinex_store::producer_reads::material_extents(conn, &ids)
+    let mut extents: BTreeMap<_, _> = sinex_store::producer_reads::replay_extents(conn, &ids)
         .await
-        .map_err(|error| Check::Unavailable(error.to_string()))?;
-    let descriptors: BTreeMap<_, _> = descriptors
+        .map_err(|error| Check::Unavailable(error.to_string()))?
         .into_iter()
-        .map(|(id, length, descriptor)| (id, (length, descriptor)))
+        .map(|extent| (extent.id, extent))
         .collect();
-    let by_id: BTreeMap<_, _> = rows.iter().map(|r| (r.0, r)).collect();
-    for id in &query.materials {
-        if !by_id.contains_key(&id.0) {
-            return Err(Check::Refused(format!(
-                "material {id} is not registered by {producer}"
-            )));
-        }
-    }
-    let mut grouped: BTreeMap<Uuid, Vec<ReplayMaterial>> = BTreeMap::new();
-    for (id, _, blob) in &rows {
-        let mut root = *id;
-        let mut seen = BTreeSet::new();
-        while let Some(previous) = by_id[&root].1 {
-            if !seen.insert(root) {
-                return Err(Check::Refused(
-                    "material part sequence contains a cycle".into(),
-                ));
+    let mut selections = Vec::with_capacity(groups.len());
+    for group in groups {
+        let mut materials = Vec::with_capacity(group.parts.len());
+        for &id in &group.parts {
+            let missing = || Check::Unavailable(format!("material {id} has no committed extent"));
+            let extent = extents.remove(&id).ok_or_else(missing)?;
+            if extent.status == "tombstoned" {
+                return Err(Check::Refused(format!("material {id} is tombstoned")));
             }
-            if !by_id.contains_key(&previous) {
-                return Err(Check::Refused(
-                    "part sequence includes another producer's material".into(),
-                ));
-            }
-            root = previous;
+            materials.push(ReplayMaterial {
+                id: MaterialId(id),
+                blob: extent.blob,
+                length: u64::try_from(extent.length)
+                    .map_err(|error| Check::Unavailable(error.to_string()))?,
+                extents: extent.descriptors.ok_or_else(missing)?,
+            });
         }
-        grouped.entry(root).or_default().push(ReplayMaterial {
-            id: MaterialId(*id),
-            blob: blob.clone(),
-            length: u64::try_from(
-                descriptors
-                    .get(id)
-                    .ok_or_else(|| {
-                        Check::Unavailable(format!("material {id} has no committed extent"))
-                    })?
-                    .0,
-            )
-            .map_err(|error| Check::Unavailable(error.to_string()))?,
-            extents: descriptors[id].1.clone(),
-        });
-    }
-    let mut selections = Vec::new();
-    for (root, materials) in grouped {
-        if !query.materials.is_empty() && !materials.iter().any(|m| query.materials.contains(&m.id))
-        {
-            continue;
-        }
-        let ids: Vec<_> = materials.iter().map(|m| m.id.0).collect();
-        let (rows, expected_live_hash) = live_hash(conn, family, &ids, query).await?;
+        let (rows, expected_live_hash) = live_hash(conn, family, &group.parts, query).await?;
         selections.push(ReplaySelection {
-            root: MaterialId(root),
+            root: MaterialId(group.root),
             materials,
             rows,
             expected_live_hash,
@@ -104,26 +104,30 @@ pub(super) async fn select_page(
     producer: &str,
     family: &str,
     query: &ReplayScopeQuery,
-) -> Result<sinex_protocol::ReplayScopePage, Check> {
-    let selections = select(conn, producer, family, query).await?;
-    let sequences = selections
-        .into_iter()
-        .filter(|selection| query.after.is_none_or(|after| selection.root > after))
-        .take(64)
-        .collect::<Vec<_>>();
-    let next = (sequences.len() == 64).then(|| sequences.last().expect("full page").root);
-    Ok(sinex_protocol::ReplayScopePage { sequences, next })
+) -> Result<ReplayScopePage, Check> {
+    const PAGE_SIZE: usize = 64;
+    let unavailable = |error: sqlx::Error| Check::Unavailable(error.to_string());
+    let mut tx = conn.begin().await.map_err(unavailable)?;
+    sinex_store::query::read_one_snapshot(&mut tx)
+        .await
+        .map_err(|error| Check::Unavailable(error.to_string()))?;
+    let groups = part_groups(&mut tx, producer, query, PAGE_SIZE).await?;
+    let next =
+        (groups.len() == PAGE_SIZE).then(|| MaterialId(groups.last().expect("full page").root));
+    let sequences = qualify(&mut tx, producer, family, query, groups).await?;
+    tx.commit().await.map_err(unavailable)?;
+    Ok(ReplayScopePage { sequences, next })
 }
 
 async fn live_hash(
     conn: &mut PgConnection,
-    producer: &str,
+    family: &str,
     ids: &[Uuid],
     query: &ReplayScopeQuery,
 ) -> Result<(u64, String), Check> {
     sinex_store::replay::producer_live_hash(
         conn,
-        producer,
+        family,
         &ReplayScope {
             materials: ids.iter().copied().map(MaterialId).collect(),
             event_types: query.event_types.clone(),
@@ -176,6 +180,39 @@ pub(crate) async fn check_scope(
             "replay source belongs to another family".into(),
         ));
     }
+    if sequence.parser_build.trim().is_empty() || sequence.parser_version.trim().is_empty() {
+        return Err(Check::Refused(
+            "replay needs the producer parser build and version".into(),
+        ));
+    }
+    let query = ReplayScopeQuery {
+        after: None,
+        materials: sequence.materials.iter().map(|m| m.id).collect(),
+        event_types: sequence.event_types.clone(),
+        from: sequence.from,
+        until: sequence.until,
+    };
+    let incomplete = || {
+        Check::Refused(
+            "replacement must name the complete registered part sequence and its digests".into(),
+        )
+    };
+    if query.materials.is_empty() {
+        return Err(incomplete());
+    }
+    let groups = part_groups(conn, &request.producer, &query, 2).await?;
+    let [group] = groups.as_slice() else {
+        return Err(incomplete());
+    };
+    if group.root != sequence.root.0
+        || !group
+            .parts
+            .iter()
+            .copied()
+            .eq(query.materials.iter().map(|id| id.0))
+    {
+        return Err(incomplete());
+    }
     let material_ids = sequence
         .materials
         .iter()
@@ -193,28 +230,14 @@ pub(crate) async fn check_scope(
             "replay cannot relabel a material source or invent a historical material source".into(),
         ));
     }
-    if sequence.parser_build.trim().is_empty() || sequence.parser_version.trim().is_empty() {
-        return Err(Check::Refused(
-            "replay needs the producer parser build and version".into(),
-        ));
+    let selected = qualify(conn, &request.producer, &request.family, &query, groups)
+        .await?
+        .pop()
+        .expect("one complete part group");
+    if selected.materials != sequence.materials {
+        return Err(incomplete());
     }
-    let query = ReplayScopeQuery {
-        after: None,
-        materials: sequence.materials.iter().map(|m| m.id).collect(),
-        event_types: sequence.event_types.clone(),
-        from: sequence.from,
-        until: sequence.until,
-    };
-    let selected = select(conn, &request.producer, &request.family, &query).await?;
-    if selected.len() != 1
-        || selected[0].root != sequence.root
-        || selected[0].materials != sequence.materials
-    {
-        return Err(
-            "replacement must name the complete registered part sequence and its digests".into(),
-        );
-    }
-    if selected[0].expected_live_hash != sequence.expected_live_hash {
+    if selected.expected_live_hash != sequence.expected_live_hash {
         return Err(Check::Refused(
             "replay_live_changed: readings changed while parsing".into(),
         ));

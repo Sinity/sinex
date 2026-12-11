@@ -68,6 +68,15 @@ Each producer identity has its own credential and its own frame namespace. A pro
 
 A producer that re-parsed its own materials (a parser upgrade, a corrected kind) declares the replay scope and sends the new readings. Sinex archives the old readings of that scope and admits the new ones under the [replay](lifecycle.md#replay) rules, in the same transactions, and the replay can be undone like any other. A parse that fails or yields nothing leaves the old readings live.
 
+The replay scope request selects whole part groups registered by that producer.
+Naming any part selects its root and every registered part in that group.
+Pages are ordered by root ID and resume after the last root returned. Sinex
+checks family, retained bytes and the current readings only for groups on the
+requested page. An unavailable part, a tombstone, or an unowned predecessor in
+one of those groups refuses the request. A replacement must submit the
+complete group, its digests and extents, and the live-reading hash Sinex
+returned. The writer checks these again before replacing readings.
+
 ## The producer client
 
 The producer client is the Rust implementation of this contract, in the `sinex-transport` crate. Sinex's own capture programs and Polylogue use it; a producer in another language implements the same behaviour against the frames above.

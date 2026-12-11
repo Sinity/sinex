@@ -18,12 +18,26 @@ pub async fn family_unknown(
 ) -> Result<bool> {
     Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.ingress_frames WHERE producer=$1 AND material_id=ANY($2) AND family IS DISTINCT FROM $3) AS "unknown!""#,producer,ids,family).fetch_one(conn).await?)
 }
-/// Each held material's length and descriptors, one per extent in order.
-pub async fn material_extents(
-    conn: &mut PgConnection,
-    ids: &[Uuid],
-) -> Result<Vec<(Uuid, i64, Vec<Vec<u8>>)>> {
-    Ok(sqlx::query!(r#"SELECT m.id,m.length,core.blob_descriptors(m.blob) AS "descriptors!" FROM raw.materials m WHERE m.id=ANY($1) AND core.blob_descriptors(m.blob) IS NOT NULL"#,ids).fetch_all(conn).await?.into_iter().map(|row|(row.id,row.length,row.descriptors)).collect())
+pub struct ReplayExtent {
+    pub id: Uuid,
+    pub blob: String,
+    pub length: i64,
+    pub status: String,
+    pub descriptors: Option<Vec<Vec<u8>>>,
+}
+
+/// Read custody for the exact materials to be replayed. A missing descriptor
+/// leaves the material and its lifecycle disposition visible to the caller.
+pub async fn replay_extents(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<ReplayExtent>> {
+    Ok(sqlx::query_as!(
+        ReplayExtent,
+        r#"SELECT m.id AS "id!", m.blob AS "blob!", m.length AS "length!",
+                  m.status AS "status!", core.blob_descriptors(m.blob) AS "descriptors?"
+           FROM raw.material_state m WHERE m.id=ANY($1)"#,
+        ids
+    )
+    .fetch_all(conn)
+    .await?)
 }
 pub async fn material_family(
     conn: &mut PgConnection,

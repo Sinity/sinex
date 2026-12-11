@@ -1,7 +1,8 @@
 use super::*;
 use sinex_model::{KindDeclaration, KindRef};
 use sinex_protocol::{
-    DeclarationHash, ProducerReplay, ReplayBatch, ReplayScopeQuery, ReplaySelection,
+    DeclarationHash, ProducerReplay, ReplayBatch, ReplayScopePage, ReplayScopeQuery,
+    ReplaySelection,
 };
 
 pub(super) fn declaration(name: &str) -> KindDeclaration {
@@ -45,25 +46,269 @@ async fn scope_for(
     material: MaterialId,
     event_types: Option<Vec<String>>,
 ) -> ReplaySelection {
-    let body = serde_json::to_vec(&sinex_protocol::ReplayQuery::Materials {
-        query: ReplayScopeQuery {
+    replay_scope_reply(
+        h,
+        ReplayScopeQuery {
             after: None,
             materials: vec![material],
             event_types,
             from: None,
             until: None,
         },
-    })
-    .unwrap();
-    let answer = rpc(&h.client, h.subjects.replay_scope("example"), body.into())
+    )
+    .await
+    .unwrap()
+    .sequences
+    .into_iter()
+    .next()
+    .unwrap()
+}
+
+async fn replay_scope_reply(
+    h: &Harness,
+    query: ReplayScopeQuery,
+) -> Result<ReplayScopePage, String> {
+    let body = serde_json::to_vec(&sinex_protocol::ReplayQuery::Materials { query }).unwrap();
+    let answer = rpc(&h.client, h.subjects.replay_scope("example"), body)
         .await
         .unwrap();
-    let sinex_protocol::ReplayReply::Materials { page } =
-        serde_json::from_slice::<sinex_protocol::ReplayReply>(&answer.payload).unwrap()
+    let reply: Value = serde_json::from_slice(&answer.payload).unwrap();
+    if let Some(refusal) = reply["refusal"].as_str() {
+        return Err(refusal.into());
+    }
+    let sinex_protocol::ReplayReply::Materials { page } = serde_json::from_value(reply).unwrap()
     else {
         panic!("raw materials replay")
     };
-    page.sequences.into_iter().next().unwrap()
+    Ok(page)
+}
+
+#[devkit::test]
+async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
+    db: devkit::pg::TestDatabase,
+) {
+    let d = declaration("example.reading");
+    let h = Harness::start_with_source(db, "example", vec![d.clone()]).await;
+    let ack = h
+        .send(
+            "example",
+            &Ingress::RegisterKinds {
+                frame: "declare-replay-kind".into(),
+                declarations: vec![d.clone()],
+            },
+        )
+        .await;
+    assert_eq!(ack.refusal(), None, "{ack:?}");
+
+    let mut roots = Vec::new();
+    for index in 0..66 {
+        let text = format!("root {index}\n");
+        let (id, frame) = h.material_for("example", &format!("root-{index}"), text.as_bytes());
+        let ack = h.send("example", &frame).await;
+        assert_eq!(material(&ack), Some(id));
+        roots.push((id, text, frame, ack));
+    }
+    roots.sort_by_key(|entry| entry.0);
+    let (erased, _, erased_frame, _) = &roots[65];
+    let (root, _, _, _) = &roots[64];
+    let (child, mut child_frame) = h.material_for("example", "tail", b"tail\n");
+    let Ingress::Material { material: part, .. } = &mut child_frame else {
+        unreachable!()
+    };
+    part.part_index = 1;
+    part.previous_part = Some(*root);
+    let child_blob = part.blob.clone();
+    let child_ack = h.send("example", &child_frame).await;
+    assert_eq!(material(&child_ack), Some(child));
+
+    for (id, text) in [(*erased, "erased"), (child, "retained")] {
+        let ack = h
+            .send(
+                "example",
+                &Ingress::Events {
+                    source: Some(test_source("example")),
+                    frame: text.into(),
+                    events: vec![event(&d, id, text, 1)],
+                    failures: vec![],
+                },
+            )
+            .await;
+        assert_eq!(ack.admitted().len(), 1, "{ack:?}");
+    }
+    h.tombstone_materials(&[*erased]).await;
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let (status, absent): (String, bool) = sqlx::query_as(
+        "SELECT status, core.blob_descriptors(blob) IS NULL FROM raw.material_state WHERE id=$1",
+    )
+    .bind(erased.0)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!((status.as_str(), absent), ("tombstoned", true));
+    let registered: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT FROM core.ingress_frames WHERE producer='example' AND frame=$1 AND material_id=$2 AND refusal IS NULL)",
+    )
+    .bind(erased_frame.frame())
+    .bind(erased.0)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(registered);
+
+    let query = |materials, after| ReplayScopeQuery {
+        after,
+        materials,
+        event_types: None,
+        from: None,
+        until: None,
+    };
+    let explicit = scope(&h, child).await;
+    assert_eq!(explicit.root, *root);
+    assert_eq!(explicit.rows, 1);
+    let (_, root_text, _, root_ack) = &roots[64];
+    let mut expected_parts = vec![
+        sinex_protocol::ReplayMaterial {
+            id: *root,
+            blob: format!("blake3:{}", blake3::hash(root_text.as_bytes()).to_hex()),
+            length: root_text.len() as u64,
+            extents: extents(root_ack).to_vec(),
+        },
+        sinex_protocol::ReplayMaterial {
+            id: child,
+            blob: child_blob,
+            length: 5,
+            extents: extents(&child_ack).to_vec(),
+        },
+    ];
+    expected_parts.sort_by_key(|part| part.id);
+    assert_eq!(explicit.materials, expected_parts);
+
+    let refused = replay_scope_reply(&h, query(vec![*erased], None))
+        .await
+        .unwrap_err();
+    assert_eq!(refused, format!("material {erased} is tombstoned"));
+
+    let selected = roots[..64]
+        .iter()
+        .map(|entry| entry.0)
+        .chain([child])
+        .collect::<Vec<_>>();
+    let first = replay_scope_reply(&h, query(selected.clone(), None))
+        .await
+        .unwrap();
+    assert_eq!(
+        first
+            .sequences
+            .iter()
+            .map(|group| group.root)
+            .collect::<Vec<_>>(),
+        selected[..64]
+    );
+    assert_eq!(first.next, Some(roots[63].0));
+    assert_eq!(
+        replay_scope_reply(&h, query(vec![], None)).await.unwrap(),
+        first
+    );
+    assert_eq!(
+        replay_scope_reply(&h, query(vec![], first.next))
+            .await
+            .unwrap_err(),
+        refused
+    );
+    h.tombstone_materials(&[roots[0].0]).await;
+    let next = replay_scope_reply(&h, query(selected, first.next))
+        .await
+        .unwrap();
+    assert_eq!(next.next, None);
+    assert_eq!(next.sequences, vec![explicit.clone()]);
+
+    let replacement = ProducerReplay {
+        source: test_source("example"),
+        operation: sinex_model::OperationId::new(),
+        root: explicit.root,
+        materials: explicit.materials,
+        event_types: None,
+        from: None,
+        until: None,
+        declarations: vec![DeclarationHash {
+            kind: d.kind.clone(),
+            hash: d.definition_hash(),
+        }],
+        parser_build: "producer-build".into(),
+        parser_version: "1".into(),
+        expected_live_hash: explicit.expected_live_hash,
+        batches: vec![ReplayBatch {
+            events: vec![event(&d, child, "replacement tail", 0)],
+            failures: vec![],
+        }],
+    };
+    let mut partial = replacement.clone();
+    partial.operation = sinex_model::OperationId::new();
+    partial.materials.retain(|part| part.id == child);
+    let ack = h
+        .send(
+            "example",
+            &Ingress::ReplaySequence {
+                frame: "partial-replacement".into(),
+                sequence: Box::new(partial),
+            },
+        )
+        .await;
+    assert_eq!(
+        ack.refusal().unwrap().1,
+        "replacement must name the complete registered part sequence and its digests"
+    );
+    let frame = Ingress::ReplaySequence {
+        frame: "full-replacement".into(),
+        sequence: Box::new(replacement),
+    };
+    let ack = h.send("example", &frame).await;
+    assert_eq!(ack.refusal(), None, "{ack:?}");
+    assert_eq!(ack.admitted().len(), 1);
+    assert_eq!(h.send("example", &frame).await, ack);
+
+    h.tombstone_materials(&[*root]).await;
+    assert_eq!(
+        replay_scope_reply(&h, query(vec![child], None))
+            .await
+            .unwrap_err(),
+        format!("material {root} is tombstoned")
+    );
+}
+
+#[devkit::test]
+async fn producer_replay_refuses_a_selected_foreign_predecessor(db: devkit::pg::TestDatabase) {
+    let h = Harness::start(db).await;
+    let (foreign, frame) = h.material_for("phone", "foreign-root", b"foreign\n");
+    assert_eq!(material(&h.send("phone", &frame).await), Some(foreign));
+
+    let (child, mut frame) = h.material_for("example", "child", b"child\n");
+    let Ingress::Material { material: part, .. } = &mut frame else {
+        unreachable!()
+    };
+    part.part_index = 1;
+    part.previous_part = Some(foreign);
+    assert_eq!(material(&h.send("example", &frame).await), Some(child));
+
+    let (healthy, frame) = h.material_for("example", "healthy", b"healthy\n");
+    assert_eq!(material(&h.send("example", &frame).await), Some(healthy));
+    assert_eq!(scope(&h, healthy).await.root, healthy);
+
+    let refusal = |id| ReplayScopeQuery {
+        after: None,
+        materials: vec![id],
+        event_types: None,
+        from: None,
+        until: None,
+    };
+    assert_eq!(
+        replay_scope_reply(&h, refusal(child)).await.unwrap_err(),
+        "part sequence includes a predecessor without this producer's registration"
+    );
+    assert_eq!(
+        replay_scope_reply(&h, refusal(foreign)).await.unwrap_err(),
+        format!("material {foreign} is not registered by this producer")
+    );
 }
 
 #[devkit::test]
