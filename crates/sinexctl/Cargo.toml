@@ -7,6 +7,9 @@ publish.workspace = true
 license.workspace = true
 
 [dependencies]
+async-nats.workspace = true
+futures.workspace = true
+sinex-transport.workspace = true
 sinex-commands.workspace = true
 sinex-model.workspace = true
 sinex-process.workspace = true

@@ -41,6 +41,23 @@ path. A caller without guarded read access cannot match the execution UUID
 inside the guarded payload. An unobserved result is not evidence of an
 empty output. The shell can present it as pending for its own last execution.
 
+### Confirmed updates
+
+`sinexctl execution-feed --nats ADDRESS --subject-root ROOT --password-file FILE`
+uses the dedicated `sinnix-shell` identity. The daemon grants it guarded
+`command.reported` and `terminal.reported` kinds only, an indexed catalog
+for those kinds, and no write access. The credential is read from the file
+and stays out of command-line arguments.
+
+Without `--cursor FILE`, the command returns a snapshot page. Apply its
+snapshot only on a complete snapshot and pass each page's `next` to read
+the continuation. After the snapshot, a complete reply contains references
+and lifecycle changes through its broker-confirmed commit and a `next`
+cursor. Store that cursor with the applied result. `idle` leaves the cursor
+unchanged. `gap` and `snapshot_required` require a new snapshot. The feed
+discloses only references and lifecycle state. Payload reads use the
+ordinary granted read interfaces.
+
 ## General integrations
 
 - `neovim/`: `require("sinex").setup()` reports buffer, write, directory,

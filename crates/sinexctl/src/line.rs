@@ -39,6 +39,7 @@ impl SelectionRules for Rules {
                 word,
                 "status"
                     | "execution"
+                    | "execution-feed"
                     | "mcp"
                     | "doctor"
                     | "store"
