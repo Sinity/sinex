@@ -114,6 +114,26 @@ async fn input_provenance_keeps_parser_versions_and_missing_manifests(
     assert!(unknown["version"].is_null());
     assert!(unknown["build"].is_null());
     assert_eq!(unknown["events"], 2);
+
+    // A single seed's ancestor has a different ID, so seed bounds would lose it.
+    // Repeating the seed must leave both counts at one.
+    let seed = selected[0];
+    let versions = producer_versions(&mut conn, &[seed, seed]).await.unwrap();
+    assert_eq!(
+        versions,
+        serde_json::json!([
+            {"producer":"derive.shell-fusion", "manifest":null, "version":null,
+             "build":null, "parser":null, "parser_version":null, "events":1},
+            {"producer":"terminal.atuin", "manifest":"source runner", "version":"1",
+             "build":"synthetic-build", "parser":"atuin-history", "parser_version":1, "events":1},
+        ])
+    );
+    for inputs in [vec![], vec![sinex_model::EventId::new()]] {
+        assert_eq!(
+            producer_versions(&mut conn, &inputs).await.unwrap(),
+            serde_json::json!([])
+        );
+    }
 }
 
 mod children_outputs;

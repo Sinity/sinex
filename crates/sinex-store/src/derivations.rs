@@ -1139,10 +1139,13 @@ pub async fn producer_versions(
            SELECT e.source AS producer,m.name AS "manifest?",m.version AS "version?",
                   m.build AS "build?",material.parser AS "parser?",
                   material.parser_version AS "parser_version?",count(*)::bigint AS "events!"
-           FROM selected s JOIN core.events e ON e.id=s.id
+           FROM core.events e
            LEFT JOIN core.runs r ON r.id=e.run_id
            LEFT JOIN core.manifests m ON m.id=r.manifest_id
            LEFT JOIN raw.materials material ON material.id=e.material_id
+           WHERE e.id >= (SELECT id FROM selected ORDER BY id LIMIT 1)
+             AND e.id <= (SELECT id FROM selected ORDER BY id DESC LIMIT 1)
+             AND e.id = ANY(ARRAY(SELECT id FROM selected))
            GROUP BY e.source,m.name,m.version,m.build,material.parser,material.parser_version
            ORDER BY e.source,m.name,m.version,m.build,material.parser,material.parser_version"#,
         &ids
