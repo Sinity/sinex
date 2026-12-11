@@ -1,56 +1,16 @@
 //! Local capture health is refreshed independently of bus requests.
 use super::*;
-use sinex_model::json::JsonExt;
-use sinex_source_core::drivers::spool_health::{self, Backlog, Counter};
+use sinex_source_core::drivers::spool_health::{self, Counter, Spool};
 
-/// Count bytes after the acknowledged cursor using only file metadata.
-fn backlog(binding: &Binding, cursor: &Value) -> Result<Backlog, String> {
-    let mut backlog = Backlog::default();
-    let media = sources::source_for(binding)?.spec().origin
-        == sinex_source_core::Origin::Input(sinex_source_core::Shape::Media);
-    let scan = || -> std::io::Result<Backlog> {
-        if media {
-            let last = cursor.str("last");
-            for (stem, path) in sinex_source_core::drivers::media::complete(&binding.input)? {
-                if last.is_some_and(|last| stem.as_str() <= last) {
-                    continue;
-                }
-                let length = match std::fs::metadata(path) {
-                    Ok(metadata) => metadata.len(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                let sidecar = std::fs::metadata(binding.input.join(format!("{stem}.json")))?;
-                backlog.captured_media(stem, length + sidecar.len());
-            }
-        } else {
-            let segment = cursor.u64("segment").unwrap_or(0);
-            for index in sinex_source_core::drivers::live_stream::segments(&binding.input)? {
-                if index < segment {
-                    continue;
-                }
-                let path = binding.input.join(format!("{index:012}.ndjson"));
-                let length = match std::fs::metadata(path) {
-                    Ok(metadata) => metadata.len(),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(error) => return Err(error),
-                };
-                let start = if index == segment {
-                    spool_health::line_offset(cursor)
-                } else {
-                    0
-                };
-                backlog.captured_line(index, length.saturating_sub(start));
-            }
-        }
-        Ok(backlog)
-    };
-    scan().map_err(|error| format!("{}: {error}", binding.input.display()))
-}
-
-pub(super) fn initialize(positions: &Path, binding: &Binding) -> Result<Counter, String> {
+pub(super) fn initialize(
+    positions: &Path,
+    binding: &Binding,
+    spool: Spool,
+) -> Result<Counter, String> {
     let position = Position::load(positions, &binding.name).map_err(|e| e.to_string())?;
-    let mut initial = backlog(binding, &position.cursor)?;
+    let mut initial = spool
+        .backlog(&binding.input, &position.cursor)
+        .map_err(|error| format!("{}: {error}", binding.input.display()))?;
     initial.cursor = position.cursor;
     initial.capture_failures = position.capture_failures.len();
     initial.last_capture_failure = position

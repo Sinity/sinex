@@ -142,7 +142,10 @@ fn start(
         .ok_or_else(|| format!("{}: no spool reader", k.name))?)(&binding)?
     .into_polled()?;
     let source = sources::source_for(&binding)?;
-    let health = health::initialize(positions, &binding)?;
+    let spool = reader
+        .spool()
+        .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
+    let health = health::initialize(positions, &binding, spool)?;
     let stop = Arc::new(CaptureStop::new(None));
     let b = binding.clone();
     let thread_stop = stop.clone();
@@ -652,7 +655,10 @@ pub async fn drain(
                 .reader
                 .ok_or_else(|| format!("{}: no spool reader", format.name))?)(&binding)?
             .into_polled()?;
-        let counter = health::initialize(positions, &binding)?;
+        let spool = reader
+            .spool()
+            .ok_or_else(|| format!("{}: no spool reader", binding.name))?;
+        let counter = health::initialize(positions, &binding, spool)?;
         producer.monitor(&binding.name, counter.clone());
         loop {
             let position = producer

@@ -78,6 +78,10 @@ impl BindingReader {
         }
     }
 
+    pub(crate) fn reads_spool(&self) -> bool {
+        matches!(&self.reading, Reading::Polled(reader) if reader.spool().is_some())
+    }
+
     /// Where this binding starts while it has no committed position.
     pub(crate) fn start(&self) -> Option<&Value> {
         match &self.reading {
@@ -359,10 +363,7 @@ pub(crate) async fn read(
             }
         } else if let Reading::Polled(reader) = &mut b.reading {
             // Taken before the poll, so bytes appended during it change them.
-            let facts = (b.source.spec().origin
-                == sinex_source_core::Origin::Input(sinex_source_core::Shape::AppendFile))
-            .then(|| drivers::file_facts(&b.binding.input).ok())
-            .flatten();
+            let facts = reader.append_file_facts();
             if let (Some(now), Some(then)) = (&facts, &b.facts_at_end)
                 && drivers::same_file(now, then)
             {

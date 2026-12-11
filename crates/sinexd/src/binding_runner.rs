@@ -165,34 +165,55 @@ pub(crate) async fn backup_bindings(
     host: &str,
     spool: &std::path::Path,
 ) -> Result<Vec<Binding>> {
-    use sinex_source_core::registry::{Origin, Shape};
-    let specs = sources::specs();
-    let writes_spool = |spec: &sinex_source_core::registry::SourceSpec| {
-        matches!(spec.origin, Origin::Input(Shape::LiveStream | Shape::Media))
-    };
-    bindings.retain(|binding| {
-        specs
-            .iter()
-            .filter(|spec| writes_spool(spec))
-            .any(|spec| spec.name == binding.source && spec.parser == binding.parser)
-    });
+    use sinex_source_core::drivers::spool_health::Spool;
+
+    fn spool_reader(binding: &Binding) -> Result<Option<Spool>> {
+        let format =
+            sources::format_of_source(&binding.source, &binding.parser).ok_or_else(|| {
+                Error::internal(format!(
+                    "saved binding {} has unknown parser {}",
+                    binding.name, binding.parser
+                ))
+            })?;
+        if format.capture.is_none() {
+            return Ok(None);
+        }
+        let reader = format
+            .reader
+            .ok_or_else(|| Error::internal(format!("{}: no spool reader", format.name)))?;
+        let reader = reader(binding)
+            .and_then(sinex_source_core::Reading::into_polled)
+            .map_err(Error::internal)?;
+        reader
+            .spool()
+            .map(Some)
+            .ok_or_else(|| Error::internal(format!("{}: no spool reader", format.name)))
+    }
+
+    let mut configured_spools = BTreeMap::new();
+    for binding in &bindings {
+        if let Some(layout) = spool_reader(binding)? {
+            configured_spools.insert(binding.name.clone(), layout);
+        }
+    }
+    bindings.retain(|binding| configured_spools.contains_key(&binding.name));
     for row in sinex_store::bindings::all(conn).await? {
         let settings: Settings = serde_json::from_value(row.settings)
             .map_err(|e| Error::internal(format!("saved binding {}: {e}", row.binding)))?;
         if settings.host != host {
             continue;
         }
-        let candidates = specs
-            .iter()
-            .filter(|spec| spec.name == row.source)
-            .collect::<Vec<_>>();
-        if candidates.is_empty() {
+        let formats = sources::formats();
+        if !formats.iter().any(|format| format.reads(&row.source)) {
             return Err(Error::internal(format!(
                 "saved binding {} has unknown source {}",
                 row.binding, row.source
             )));
         }
-        if !candidates.iter().any(|spec| writes_spool(spec)) {
+        if !formats
+            .iter()
+            .any(|format| format.capture.is_some() && format.reads(&row.source))
+        {
             continue;
         }
         let configured = bindings.iter().find(|binding| binding.name == row.binding);
@@ -226,51 +247,10 @@ pub(crate) async fn backup_bindings(
             // An unchanged first poll still commits a position, even though
             // no material exists yet. Only the driver's empty forms qualify;
             // a malformed saved cursor cannot borrow the current parser.
-            let empty = cursor.as_ref().is_none_or(serde_json::Value::is_null)
-                || candidates.iter().any(|spec| {
-                    if spec.parser != configured.parser {
-                        return false;
-                    }
-                    match spec.origin {
-                        Origin::Input(Shape::LiveStream) => cursor
-                            .as_ref()
-                            .and_then(|cursor| {
-                                serde_json::from_value::<
-                                    sinex_source_core::drivers::live_stream::Cursor,
-                                >(cursor.clone())
-                                .ok()
-                            })
-                            .is_some_and(|cursor| {
-                                cursor.last_material.is_none()
-                                    && cursor.part_base == 0
-                                    && (cursor.inner.is_null()
-                                        || serde_json::from_value::<
-                                            sinex_source_core::drivers::append_file::Cursor,
-                                        >(cursor.inner)
-                                        .ok()
-                                        .is_some_and(|inner| {
-                                            inner.material.is_none()
-                                                && inner.offset == 0
-                                                && inner.size == 0
-                                                && inner.part_index == 0
-                                        }))
-                            }),
-                        Origin::Input(Shape::Media) => cursor
-                            .as_ref()
-                            .and_then(|cursor| {
-                                serde_json::from_value::<sinex_source_core::drivers::media::Cursor>(
-                                    cursor.clone(),
-                                )
-                                .ok()
-                            })
-                            .is_some_and(|cursor| {
-                                cursor.material.is_none()
-                                    && cursor.last.is_none()
-                                    && cursor.part_index == 0
-                            }),
-                        _ => false,
-                    }
-                });
+            let layout = configured_spools[&configured.name];
+            let empty = cursor
+                .as_ref()
+                .is_none_or(|cursor| layout.empty_cursor(cursor));
             if !empty {
                 return Err(Error::internal(format!(
                     "saved binding {} has no material that identifies its input format",
@@ -284,29 +264,21 @@ pub(crate) async fn backup_bindings(
                 row.binding
             )));
         };
-        let spec = candidates
-            .iter()
-            .find(|spec| spec.parser == parser)
-            .ok_or_else(|| {
-                Error::internal(format!(
-                    "saved binding {} has unknown parser {parser}",
-                    row.binding
-                ))
-            })?;
         if configured.is_some_and(|binding| binding.parser != parser) {
             return Err(Error::internal(format!(
                 "saved binding {} disagrees with its configured parser",
                 row.binding
             )));
         }
-        if writes_spool(spec) {
-            bindings.push(Binding {
-                name: row.binding.clone(),
-                source: row.source.clone(),
-                input: row.input.clone().into(),
-                parser: spec.parser.into(),
-                settings: settings.clone(),
-            });
+        let saved = Binding {
+            name: row.binding,
+            source: row.source,
+            input: row.input.into(),
+            parser,
+            settings,
+        };
+        if spool_reader(&saved)?.is_some() {
+            bindings.push(saved);
         }
     }
     bindings.sort_by(|a, b| a.name.cmp(&b.name));
@@ -563,18 +535,7 @@ impl Bindings {
                         continue;
                     }
                 };
-            // A spool holds what Sinex itself captured and has not admitted.
-            let spool = matches!(
-                (format.specs)()
-                    .into_iter()
-                    .find(|spec| spec.name == binding.source)
-                    .map(|spec| spec.origin),
-                Some(sinex_source_core::Origin::Input(
-                    sinex_source_core::Shape::LiveStream | sinex_source_core::Shape::Media
-                ))
-            );
-            let new_activity = spool
-                || existing_bytes == 0
+            let new_input = existing_bytes == 0
                 || created
                     .zip(first.followed_since.get(&binding.source))
                     .is_some_and(|(created, since)| created >= *since);
@@ -597,7 +558,7 @@ impl Bindings {
             let Some(mut reader) = self.reader(format, binding) else {
                 continue;
             };
-            if new_activity {
+            if reader.reads_spool() || new_input {
                 self.readers.push(reader);
                 continue;
             }
@@ -606,10 +567,12 @@ impl Bindings {
                 Ok(None) => Err(format!(
                     "its {} input has no reliable boundary between existing and new records, \
                      so nothing is read until its history is accepted",
-                    match reader.source.spec().origin {
-                        sinex_source_core::Origin::Input(shape) => shape.name(),
-                        _ => "source's",
-                    }
+                    reader
+                        .source
+                        .spec()
+                        .origin
+                        .shape()
+                        .map_or("source's", |shape| shape.name())
                 )),
                 Err(error) => {
                     note(&self.status, &name, Some(&error.to_string()));

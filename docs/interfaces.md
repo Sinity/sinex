@@ -652,7 +652,10 @@ samples from that same stream instance.
   gap, continuity, drift or readiness commands.
 - An explicit historical `sources` query returns retained, visible readings and
   coverage at its accepted cut. Current health and declarations are unknown at
-  that cut. For historical gaps use recorded `capture.gap` events.
+  that cut. The `gaps` table and the `sources.gaps` count use visible
+  `capture.gap` records at the accepted cut. A zero count establishes
+  only that no gap record is visible for the selection. Admission run
+  timestamps remain available through `runs`.
 - Fields: `source`, `binding`, `shapes`, `version`, `event_types`, `purpose`,
   `exclusion`, `state`, `reason`, `last_error`, `last_run`, `expectation`, `silent_after`, `every`,
   `expires_after` and the remaining margin, `coverage`, `behind`, `rate`,

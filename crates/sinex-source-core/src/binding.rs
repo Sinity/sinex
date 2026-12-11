@@ -165,6 +165,16 @@ impl StoredMaterial {
 /// material only partly admitted when the process stopped is not resumed: the
 /// reader reads on from the committed cursor.
 pub trait Reader: Send {
+    /// Metadata used to skip an unchanged, fully consumed append input.
+    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+        None
+    }
+
+    /// How this reader consumes a spool owned by the capture process.
+    fn spool(&self) -> Option<crate::drivers::spool_health::Spool> {
+        None
+    }
+
     /// The newest material of the stored history this reader rebuilds its
     /// memory from, given the committed cursor; `None` when it remembers
     /// nothing.
@@ -378,6 +388,10 @@ pub fn appended(driver: AppendFile) -> Reading {
 }
 
 impl Reader for Appended {
+    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+        crate::drivers::file_facts(&self.driver.path).ok()
+    }
+
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         crate::drivers::cursor_material(cursor).map(|(material, _)| material)
     }

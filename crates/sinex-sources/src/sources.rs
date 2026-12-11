@@ -369,7 +369,7 @@ pub fn format(name: &str) -> Option<&'static InputFormat> {
 /// alone: a name is shared by one source read two ways (the live clipboard
 /// and its lake lane), a parser by sources of one format (mbox, Maildir and
 /// Outlook mail).
-fn format_of_source(name: &str, parser: &str) -> Option<&'static InputFormat> {
+pub fn format_of_source(name: &str, parser: &str) -> Option<&'static InputFormat> {
     formats().iter().copied().find(|k| {
         (k.specs)()
             .iter()

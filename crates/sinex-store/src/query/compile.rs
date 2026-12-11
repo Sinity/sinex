@@ -534,11 +534,6 @@ impl<'c> Compiler<'c> {
 
     fn compile_relation(&mut self, q: &Plan, order_candidates: bool) -> Result<Compiled> {
         let (table, alias, similar) = self.check_source(q)?;
-        if table == Table::Gaps && !self.current_source_health() {
-            return Err(invalid(
-                "gaps describe current run lifetimes; query recorded capture.gap events for an earlier position",
-            ));
-        }
         let t = self.alias("t");
         let a = self.alias("a");
         let base = Cols::Base { table, alias, t, a };
@@ -762,9 +757,6 @@ impl<'c> Compiler<'c> {
         rel.append(SqlFragment::join(select, ", "))
             .push(" FROM ")
             .append(from);
-        if table == Table::Gaps {
-            rel.push(Self::template(base, " {t}"));
-        }
         if !conds.is_empty() {
             rel.push(" WHERE ")
                 .append(SqlFragment::join(conds, " AND "));

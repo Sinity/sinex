@@ -142,7 +142,7 @@ and tombstone policy still applies. There is no separate `archived` table name
 or global include-archived switch.
 
 ```sh
-sinex 'gaps where binding = desktop.clipboard | sort by from'
+sinex 'gaps where source = desktop.hyprland | sort by start'
 sinex 'shapes where source = health.samsung'
 sinex 'failures where source = health.samsung'
 ```

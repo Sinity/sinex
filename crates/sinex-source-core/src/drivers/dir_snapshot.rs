@@ -69,8 +69,6 @@ pub struct DirSnapshot {
 pub struct Cursor {
     pub material: Option<MaterialId>,
     pub part_index: u32,
-    /// When the last walk that saw every file finished.
-    pub last_complete_scan_ns: Option<i128>,
     /// Admitted byte end within the current bundle; none before the first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub through: Option<usize>,
@@ -423,14 +421,6 @@ impl DirSnapshot {
                 seen.contains(path) || failed.iter().any(|prefix| path.starts_with(prefix))
             });
         }
-        let mut scanned = Cursor {
-            last_complete_scan_ns: if complete && failed.is_empty() {
-                Some(now.unix_ns())
-            } else {
-                previous.last_complete_scan_ns
-            },
-            ..previous.clone()
-        };
         if records.is_empty() {
             state.files = next_files;
             state.locations = next_locations;
@@ -445,8 +435,6 @@ impl DirSnapshot {
                                 "directory checkpoint has no admitted prefix".into(),
                             )
                         })?;
-                        scanned.memory_part = Some(previous.part_index);
-                        scanned.changed_since_memory = 0;
                         Some(sinex_model::ReaderMemory {
                             material,
                             bytes: restore::memory_of(
@@ -461,10 +449,18 @@ impl DirSnapshot {
             } else {
                 None
             };
-            let next_cursor = serde_json::to_value(scanned).expect("cursor serializes");
-            if memory.is_some() {
-                state.checkpoint_cursor = Some(next_cursor.clone());
-            }
+            let next_cursor = if memory.is_some() {
+                let checkpoint = serde_json::to_value(Cursor {
+                    memory_part: Some(previous.part_index),
+                    changed_since_memory: 0,
+                    ..previous
+                })
+                .expect("cursor serializes");
+                state.checkpoint_cursor = Some(checkpoint.clone());
+                checkpoint
+            } else {
+                cursor.clone()
+            };
             return Ok(Acquired {
                 memory,
                 input: self.input(),
@@ -503,12 +499,6 @@ impl DirSnapshot {
                 changed,
                 next_files.len() as u64,
             );
-        scanned.memory_part = if due {
-            Some(part_index)
-        } else {
-            previous.memory_part
-        };
-        scanned.changed_since_memory = if due { 0 } else { changed };
         let record_end = records.last().expect("records present").1;
         let memory =
             due.then(|| restore::memory_of(&next_files, &next_locations, record_end as u64));
@@ -520,18 +510,13 @@ impl DirSnapshot {
                 material: Some(id),
                 part_index,
                 through: Some(end),
-                last_complete_scan_ns: if last {
-                    scanned.last_complete_scan_ns
-                } else {
-                    previous.last_complete_scan_ns
-                },
-                memory_part: if last {
-                    scanned.memory_part
+                memory_part: if last && due {
+                    Some(part_index)
                 } else {
                     previous.memory_part
                 },
                 changed_since_memory: if last {
-                    scanned.changed_since_memory
+                    if due { 0 } else { changed }
                 } else {
                     previous.changed_since_memory
                 },

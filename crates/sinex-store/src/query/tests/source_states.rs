@@ -385,7 +385,7 @@ async fn historical_sources_use_admitted_evidence_and_current_grants(db: devkit:
         before.rows,
         [
             json!({"source":"test.old","state":null,"reason":null,"last_error":"old refusal",
-            "expectation":null,"events":1,"gaps":null,"record_failures":null,"failed_24h":null})
+            "expectation":null,"events":1,"gaps":0,"record_failures":null,"failed_24h":null})
         ],
         "an explicit historical read at the head also excludes current policy"
     );
@@ -429,15 +429,8 @@ async fn historical_sources_use_admitted_evidence_and_current_grants(db: devkit:
     assert_eq!(granted.rows[1]["events"], 1);
     set_grants(&mut reader, "").await.unwrap();
     assert_eq!(ask(&mut reader, &text).await.rows, before.rows);
-    let gap = run(
-        &mut reader,
-        &format!("gaps | as of seq {position}"),
-        None,
-        &ctx(),
-        &Page::default(),
-    )
-    .await;
-    assert!(matches!(gap, Err(Error::Invalid(message)) if message.contains("capture.gap")));
+    let gap = ask(&mut reader, &format!("gaps | as of seq {position}")).await;
+    assert_eq!(gap.total, 0);
 }
 
 #[devkit::test]

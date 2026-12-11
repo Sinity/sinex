@@ -1015,7 +1015,7 @@ impl Compiler<'_> {
         };
         let mut out = Vec::new();
         match table {
-            Table::Events | Table::Drift => {
+            Table::Events | Table::Drift | Table::Gaps => {
                 let mut f = SqlFragment::text(Self::template(cols, "{t}.commit_seq <= "));
                 f.param(self.seq)
                     .push(" AND ")
@@ -1035,6 +1035,9 @@ impl Compiler<'_> {
         }
         if *table == Table::Drift {
             out.push(self.positioned(cols, super::super::source_views::DRIFT));
+        }
+        if *table == Table::Gaps {
+            out.push(self.positioned(cols, super::super::source_views::RECORDED_GAP));
         }
         if let Some(a) = alias {
             let mut f = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));

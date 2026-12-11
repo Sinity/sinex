@@ -60,6 +60,17 @@ impl PolledReader {
 }
 
 impl Reader for PolledReader {
+    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+        self.reader
+            .lock()
+            .expect("reader state")
+            .append_file_facts()
+    }
+
+    fn spool(&self) -> Option<drivers::spool_health::Spool> {
+        self.reader.lock().expect("reader state").spool()
+    }
+
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         self.reader
             .lock()

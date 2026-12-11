@@ -168,8 +168,7 @@ table!(SOURCES, SourceField, Source, [] {
     Reason = ("reason", FieldType::Text, "reason for the input state"),
     LastError = ("last_error", FieldType::Text, "the current missing input's error"),
     Exclusion = ("exclusion", FieldType::Text, "configured exclusion reason"),
-    Continuity = ("continuity", FieldType::Enum(&["run_lifetimes", "unknown"]), "how run continuity is known"),
-    Gaps = ("gaps", FieldType::Integer, "gaps between recorded live runs"),
+    Gaps = ("gaps", FieldType::Integer, "recorded capture gaps"),
     Drift = ("drift", FieldType::Json, "recorded payload schema changes"),
     RecordFailures = ("record_failures", FieldType::Integer, "records that failed to parse"),
     Binding = ("binding", FieldType::Text, "binding"),
@@ -190,9 +189,10 @@ table!(SOURCES, SourceField, Source, [] {
 });
 table!(GAPS, GapField, Gap, [] {
     Source = ("source", FieldType::Text, "source"),
-    Run = ("run", FieldType::Id, "run after the gap"),
-    Start = ("start", FieldType::Time, "previous recorded run end"),
-    End = ("end", FieldType::Time, "next recorded run start"),
+    Stream = ("stream", FieldType::Text, "affected stream reported by the capture"),
+    Run = ("run", FieldType::Id, "run that admitted the gap"),
+    Start = ("start", FieldType::Time, "recorded gap start, if known"),
+    End = ("end", FieldType::Time, "recorded gap end, if known"),
     Reason = ("reason", FieldType::Text, "reason"),
 });
 table!(OPERATIONS, OperationField, Operation, [] {
@@ -265,7 +265,7 @@ impl Table {
             Table::Sources => "sources",
             Table::Operations => "operations",
             Table::Failures => "records that failed",
-            Table::Gaps => "gaps between recorded live runs",
+            Table::Gaps => "recorded capture gaps",
             Table::Drift => "events with parser-recorded unknown fields",
         }
     }
@@ -302,7 +302,7 @@ impl Table {
     /// Fields shown when the query names none.
     pub fn default_fields(self) -> &'static [&'static str] {
         match self {
-            Table::Gaps => &["source", "run", "start", "end", "reason"],
+            Table::Gaps => &["source", "stream", "run", "start", "end", "reason"],
             Table::Events | Table::Drift => &[
                 "id",
                 "event_type",

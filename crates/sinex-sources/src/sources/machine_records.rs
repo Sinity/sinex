@@ -483,7 +483,7 @@ fn plan(input: &Path, settings: &sinex_source_core::Settings) -> Vec<sinex_sourc
         .iter()
         .map(|(spec, name)| (spec, input.join(name)))
         .filter(|(spec, path)| {
-            if spec.origin == Origin::Input(Shape::DirSnapshot) {
+            if spec.parser == EXPERIMENTS.parser {
                 path.is_dir()
             } else {
                 path.is_file()
@@ -525,7 +525,7 @@ super::input_format! {
     plan: |input, settings| Ok(plan(input, settings)),
     reader: |b| {
         let spec = spec_of(&b.parser)?;
-        Ok(if spec.origin == Origin::Input(Shape::DirSnapshot) {
+        Ok(if spec.parser == EXPERIMENTS.parser {
             sinex_source_core::binding::walked(experiment_driver(
                 b.input.clone(),
                 b.settings.host.clone(),

@@ -346,6 +346,10 @@ pub struct Cursor {
 }
 
 impl Reader for LiveStream {
+    fn spool(&self) -> Option<super::spool_health::Spool> {
+        Some(super::spool_health::Spool::Lines)
+    }
+
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         self.more = false;
         let mut state: Cursor = if cursor.is_null() {

@@ -2,6 +2,12 @@ use super::*;
 use serde_json::json;
 use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
 
+fn initialize_binding(positions: &Path, binding: &Binding) -> Result<Counter, String> {
+    let format = sources::format_of_source(&binding.source, &binding.parser).unwrap();
+    let reader = format.reader.unwrap()(binding)?.into_polled()?;
+    initialize(positions, binding, reader.spool().unwrap())
+}
+
 #[devkit::test]
 fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
     let dir = tempfile::tempdir().unwrap();
@@ -9,7 +15,7 @@ fn counters_follow_capture_and_acknowledgments_without_reading_the_spool() {
     let positions = dir.path().join("positions");
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
     std::fs::create_dir_all(&spool).unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
 
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
     writer
@@ -46,7 +52,7 @@ fn media_counters_include_empty_files_and_sidecars_and_exclude_acknowledged_segm
     std::fs::create_dir(&spool).unwrap();
     let (_, binding) =
         super::super::binding("media", &spool, "synthetic", json!({"kind":"screen"})).unwrap();
-    let counter = initialize(&dir.path().join("positions"), &binding).unwrap();
+    let counter = initialize_binding(&dir.path().join("positions"), &binding).unwrap();
     for stem in ["1-2.screen", "3-4.screen"] {
         let partial = spool.join("capture.partial");
         let bytes: &[u8] = if stem == "1-2.screen" {
@@ -85,7 +91,7 @@ fn startup_counts_existing_bytes_without_opening_the_spool_and_rejects_corrupt_p
         .set_len(bytes)
         .unwrap();
     std::fs::set_permissions(&segment, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
     assert_eq!(counter.lock().unwrap().bytes, bytes);
     Position::default().save(&positions, &binding.name).unwrap();
     let file = std::fs::read_dir(&positions)
@@ -96,7 +102,7 @@ fn startup_counts_existing_bytes_without_opening_the_spool_and_rejects_corrupt_p
         .path();
     std::fs::write(file, b"not JSON").unwrap();
     assert!(
-        initialize(&positions, &binding)
+        initialize_binding(&positions, &binding)
             .err()
             .unwrap()
             .contains("state file")
@@ -156,7 +162,7 @@ fn startup_counts_an_unacknowledged_batch_once_and_then_counts_new_capture() {
             3,
         )
         .unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
     let mut counter = counter.lock().unwrap();
     assert_eq!(counter.bytes, 11);
     counter.acknowledged(&after);
@@ -177,7 +183,7 @@ fn non_utf8_spool_name_keeps_health_reporting() {
     let positions = dir.path().join("positions");
     std::fs::create_dir(&spool).unwrap();
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
     snapshot(&positions, &[(binding, counter)]).unwrap();
     let report: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap()).unwrap();
@@ -194,7 +200,7 @@ fn binding_errors_are_reported_with_the_reason_and_capture_failure_count() {
     std::fs::create_dir(&spool).unwrap();
     let positions = dir.path().join("positions");
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
     counter.lock().unwrap().error = Some("large-frame bytes are not a frame".into());
     counter.lock().unwrap().capture_failures = 1;
     counter.lock().unwrap().last_capture_failure = Some("three identical byte refusals".into());
@@ -224,7 +230,7 @@ fn streams_that_cannot_run_are_reported_with_their_reason() {
     std::fs::create_dir(&spool).unwrap();
     let positions = dir.path().join("positions");
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
-    let counter = initialize(&positions, &binding).unwrap();
+    let counter = initialize_binding(&positions, &binding).unwrap();
     let since = sinex_model::Timestamp::from_unix_secs(1_800_000_000).unwrap();
     live_stream::mark_unable(&spool, since, "no Hyprland instance answers");
     live_stream::mark_unable(&unplanned, since, "capture requires wayland, grim");

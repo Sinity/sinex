@@ -58,6 +58,10 @@ pub fn complete(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
 }
 
 impl Reader for Media {
+    fn spool(&self) -> Option<super::spool_health::Spool> {
+        Some(super::spool_health::Spool::Segments)
+    }
+
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()

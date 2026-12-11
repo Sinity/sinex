@@ -833,10 +833,9 @@ impl ReadMode {
         }
     }
 
-    fn priority(self, source: &dyn Source) -> writer::Priority {
+    fn priority(self, reader: &dyn sinex_source_core::Reader) -> writer::Priority {
         if matches!(self, Self::Turn { .. })
-            && source.spec().origin
-                == sinex_source_core::Origin::Input(sinex_source_core::Shape::LiveStream)
+            && reader.spool() == Some(sinex_source_core::drivers::spool_health::Spool::Lines)
         {
             writer::Priority::Live
         } else {
@@ -863,7 +862,7 @@ pub(crate) async fn drive(
     mode: ReadMode,
 ) -> Result<(Totals, bool)> {
     let mut totals = Totals::committed(committed);
-    let priority = mode.priority(source.as_ref());
+    let priority = mode.priority(reader);
     let started = Instant::now();
     // The source's class: its declaration, raised by the operator's minimum class.
     // A sealed source seals each material and its events as they are read.

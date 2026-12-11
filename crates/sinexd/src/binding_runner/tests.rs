@@ -69,15 +69,17 @@ async fn save_binding_with_material(
 async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    for (spec, empty, malformed) in [
+    for (spec, options, empty, malformed) in [
         (
             &sources::clipboard::SPEC,
+            Value::Null,
             serde_json::to_value(sinex_source_core::drivers::live_stream::Cursor::default())
                 .unwrap(),
             json!({"segment":0,"inner":{"offset":1},"part_base":0,"last_material":null}),
         ),
         (
             &sources::media_capture::SPEC,
+            json!({"kind":"screen"}),
             serde_json::to_value(sinex_source_core::drivers::media::Cursor::default()).unwrap(),
             json!({"last":null,"material":null,"part_index":1}),
         ),
@@ -85,7 +87,10 @@ async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDat
         let binding = Binding::of(
             spec,
             &root.path().join(spec.parser),
-            Settings::new("synthetic-host"),
+            Settings {
+                options,
+                ..Settings::new("synthetic-host")
+            },
         );
         sinex_store::bindings::save(
             &mut conn,

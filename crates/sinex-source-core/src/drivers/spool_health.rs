@@ -5,6 +5,81 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
+/// The cursor and file layout of a capture-owned spool, reported by its reader.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spool {
+    Lines,
+    Segments,
+}
+
+impl Spool {
+    /// Does this cursor describe an initial poll before any material?
+    pub fn empty_cursor(self, cursor: &Value) -> bool {
+        if cursor.is_null() {
+            return true;
+        }
+        match self {
+            Self::Lines => serde_json::from_value::<super::live_stream::Cursor>(cursor.clone())
+                .is_ok_and(|cursor| {
+                    cursor.last_material.is_none()
+                        && cursor.part_base == 0
+                        && (cursor.inner.is_null()
+                            || serde_json::from_value::<super::append_file::Cursor>(cursor.inner)
+                                .is_ok_and(|inner| {
+                                    inner.material.is_none()
+                                        && inner.offset == 0
+                                        && inner.size == 0
+                                        && inner.part_index == 0
+                                }))
+                }),
+            Self::Segments => serde_json::from_value::<super::media::Cursor>(cursor.clone())
+                .is_ok_and(|cursor| {
+                    cursor.material.is_none() && cursor.last.is_none() && cursor.part_index == 0
+                }),
+        }
+    }
+
+    /// Count bytes after the acknowledged cursor using only file metadata.
+    pub fn backlog(self, spool: &Path, cursor: &Value) -> std::io::Result<Backlog> {
+        let mut backlog = Backlog::default();
+        if self == Self::Segments {
+            let last = cursor.str("last");
+            for (stem, path) in super::media::complete(spool)? {
+                if last.is_some_and(|last| stem.as_str() <= last) {
+                    continue;
+                }
+                let length = match std::fs::metadata(path) {
+                    Ok(metadata) => metadata.len(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                let sidecar = std::fs::metadata(spool.join(format!("{stem}.json")))?;
+                backlog.captured_media(stem, length + sidecar.len());
+            }
+        } else {
+            let segment = cursor.u64("segment").unwrap_or(0);
+            for index in super::live_stream::segments(spool)? {
+                if index < segment {
+                    continue;
+                }
+                let path = spool.join(format!("{index:012}.ndjson"));
+                let length = match std::fs::metadata(path) {
+                    Ok(metadata) => metadata.len(),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                    Err(error) => return Err(error),
+                };
+                let start = if index == segment {
+                    line_offset(cursor)
+                } else {
+                    0
+                };
+                backlog.captured_line(index, length.saturating_sub(start));
+            }
+        }
+        Ok(backlog)
+    }
+}
+
 #[derive(Default)]
 pub struct Backlog {
     pub bytes: u64,

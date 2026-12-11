@@ -225,7 +225,6 @@ fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updat
         panic!()
     };
     assert_eq!(progress.cursor["through"], original_records[0].1);
-    assert!(progress.cursor["last_complete_scan_ns"].is_null());
     drop(prepared);
     let acquired = d.poll(&progress.cursor, &mut state).unwrap();
     let m = acquired.material.as_ref().unwrap();
@@ -277,7 +276,7 @@ fn missing_directory_is_unavailable_and_accessible_empty_is_not() {
     let empty = d.poll(&Value::Null, &mut DirState::default()).unwrap();
     assert!(empty.observation.unavailable.is_none());
     assert!(empty.material.is_none());
-    assert!(empty.cursor_without_material["last_complete_scan_ns"].is_number());
+    assert!(empty.cursor_without_material.is_null());
 }
 
 #[devkit::test]
@@ -834,6 +833,15 @@ fn failed_subtrees_preserve_only_their_own_files() {
     assert_eq!(
         paths(&first),
         vec!["blocked", "blocked-extra/removed.md", "outside.md"]
+    );
+    assert_eq!(
+        first
+            .material
+            .as_ref()
+            .unwrap()
+            .manifest
+            .detail("scan_complete"),
+        &json!(false)
     );
     let cursor = final_cursor(&first);
     assert!(

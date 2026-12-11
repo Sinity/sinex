@@ -300,6 +300,10 @@ struct Parts {
     polls: Arc<AtomicUsize>,
 }
 impl Reader for Parts {
+    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+        drivers::file_facts(&self.driver.path).ok()
+    }
+
     fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, DriverError> {
         self.polls.fetch_add(1, Ordering::SeqCst);
         self.driver

@@ -12,8 +12,7 @@ use sinex_query::{
 /// The `FROM` clause of a table, with `{t}` (and `{a}`) for its aliases.
 pub(crate) fn from(table: Table, current_health: bool) -> &'static str {
     match table {
-        Table::Events | Table::Drift => "core.visible_events {t}",
-        Table::Gaps => super::source_views::GAPS,
+        Table::Events | Table::Drift | Table::Gaps => "core.visible_events {t}",
         Table::Archive => {
             "core.visible_events {t} JOIN audit.archive_changes {a} ON {a}.event_id = {t}.id"
         }
@@ -37,9 +36,18 @@ pub(crate) fn from(table: Table, current_health: bool) -> &'static str {
 pub(crate) fn tiebreak(table: Table) -> &'static str {
     match table {
         Table::Sources => "{t}.name",
-        Table::Gaps => "{t}.source || '/' || {t}.run::text",
         _ => "{t}.id",
     }
+}
+
+// A stored bound must carry its own zone. Relative times and invalid old
+// payloads cannot turn the reader's wall clock into capture evidence.
+fn gap_bound(key: &str) -> String {
+    let bound = format!("{{t}}.payload->>'{key}'");
+    format!(
+        "(CASE WHEN ({bound}) ~ '^[0-9]{{4}}-[0-9]{{2}}-[0-9]{{2}}T[0-9:]{{8}}([.][0-9]+)?(Z|[+-][0-9]{{2}}:[0-9]{{2}})$'
+          AND pg_input_is_valid({bound}, 'timestamptz') THEN ({bound})::timestamptz END)"
+    )
 }
 
 /// The SQL of a declared field. The match is exhaustive, so a field the model
@@ -96,10 +104,11 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
         },
         FieldId::Gap(field) => match field {
             GapField::Source => "{t}.source",
-            GapField::Run => "{t}.run",
-            GapField::Start => "{t}.start",
-            GapField::End => "{t}.end",
-            GapField::Reason => "{t}.reason",
+            GapField::Stream => "{t}.payload->>'stream'",
+            GapField::Run => "{t}.run_id",
+            GapField::Start => return Some(gap_bound("start")),
+            GapField::End => return Some(gap_bound("end")),
+            GapField::Reason => "{t}.payload->>'reason'",
         },
         FieldId::Material(field) => match field {
             MaterialField::Id => "{t}.id",
@@ -162,7 +171,6 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
                 SourceField::Reason => "{t}.reason".to_string(),
                 SourceField::LastError => "{t}.last_error".to_string(),
                 SourceField::Exclusion => "{t}.exclusion".to_string(),
-                SourceField::Continuity => super::source_views::continuity(),
                 SourceField::Gaps => super::source_views::gaps(),
                 SourceField::Drift => super::source_views::drift(),
                 SourceField::RecordFailures => super::source_views::record_failures(),

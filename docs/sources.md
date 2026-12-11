@@ -374,7 +374,12 @@ at a historical position.
 
 Run lifetimes and the catalog shape used to interpret them are current
 metadata. The inferred `gaps` relation requires a current read. Query recorded
-`capture.gap` and `source.coverage` events for evidence at an earlier position.
+`gaps` and `source.coverage` events for evidence at an earlier position.
+A capture gap's bounds come from its stream, and each unknown bound stays
+unknown. A completed directory walk establishes which selected files were
+found at that check. Read-attempt timestamps record when Sinex looked and
+do not establish temporal coverage. A failed subtree cannot establish that
+its members disappeared.
 
 The full state vocabulary also includes decided targets that the current build
 does not yet produce: `backlogged`, `held`, `finished`, and unavailable causes
