@@ -460,7 +460,7 @@ async fn restore(
     stop: &watch::Receiver<bool>,
 ) -> Result<()> {
     if b.binding.source == sinex_sources::sources::activitywatch::SPEC.name
-        && sinex_store::bindings::has_legacy_activitywatch_windows(conn, &b.binding.name).await?
+        && crate::replay::activitywatch::has_legacy_windows(conn, &b.binding.name).await?
     {
         return Err(Error::refused(format!(
             "{}: replay the full ActivityWatch binding before reading new rows",

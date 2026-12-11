@@ -4,9 +4,11 @@
 use super::{Scope, Stored};
 use crate::{Error, Result};
 use serde::Deserialize;
-use sinex_model::{Event, RecordLocation};
+use sinex_model::event_types::desktop::WindowSpan;
+use sinex_model::{Event, EventPayload, RecordLocation};
 use sinex_source_core::drain::{RecordBytes, RecordRead};
 use sinex_sources::sources::activitywatch::SPEC;
+use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
@@ -14,15 +16,39 @@ pub(super) fn material(stored: &Stored) -> bool {
     stored.parser.as_deref() == Some(SPEC.parser)
 }
 
-pub(super) fn prepare(
+pub(crate) async fn has_legacy_windows(conn: &mut PgConnection, binding: &str) -> Result<bool> {
+    Ok(sinex_store::bindings::has_live_reading_before_kind(
+        conn,
+        binding,
+        SPEC.name,
+        &WindowSpan::declaration().kind,
+    )
+    .await?)
+}
+
+pub(super) async fn prepare(
+    conn: &mut PgConnection,
     sequence: &[&Stored],
     selected: &BTreeSet<Uuid>,
     scope: &Scope,
-    legacy: bool,
 ) -> Result<bool> {
     if !sequence.iter().any(|stored| material(stored)) {
         return Ok(false);
     }
+    let first = sequence[0];
+    let legacy = if material(first)
+        && sequence.iter().any(|stored| {
+            stored.parser_version.is_some_and(|version| {
+                u32::try_from(version).is_ok_and(|version| version < SPEC.parser_version)
+            })
+        }) {
+        match &first.binding {
+            Some(binding) => has_legacy_windows(conn, binding).await?,
+            None => true,
+        }
+    } else {
+        false
+    };
     if legacy
         && (scope.binding.is_none()
             || scope.event_types.is_some()
@@ -34,7 +60,6 @@ pub(super) fn prepare(
             "legacy ActivityWatch windows require a complete binding replay",
         ));
     }
-    let first = sequence[0];
     let generation = first.manifest.detail("database_generation").as_str();
     if first.previous.is_some()
         || first.part_index != 0

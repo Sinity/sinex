@@ -32,7 +32,7 @@ use sinex_store::replay::{self, Change, Diff, Stored};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
-mod activitywatch;
+pub(crate) mod activitywatch;
 pub(crate) mod prepared;
 
 pub(crate) fn build_identity() -> Result<Value> {
@@ -292,21 +292,7 @@ pub(crate) async fn run(
                 "replay_build_changed: running build or declarations differ",
             ));
         }
-        let legacy_activitywatch = if activitywatch::material(sequence[0])
-            && sequence
-                .iter()
-                .any(|m| m.parser_version.is_some_and(|version| version < 4))
-        {
-            match &sequence[0].binding {
-                Some(binding) => {
-                    bindings::has_legacy_activitywatch_windows(read_conn, binding).await?
-                }
-                None => true,
-            }
-        } else {
-            false
-        };
-        if activitywatch::prepare(&sequence, &in_scope, &scope, legacy_activitywatch)? {
+        if activitywatch::prepare(read_conn, &sequence, &in_scope, &scope).await? {
             // Later parts can establish removal of an earlier offered row.
             // They are context only unless already in the accepted scope.
             last = sequence.len() - 1;

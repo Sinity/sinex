@@ -50,22 +50,28 @@ pub async fn observations(conn: &mut PgConnection, kind: &KindRef) -> Result<Vec
     .await?)
 }
 
-/// Whether a binding still exposes captured ActivityWatch spans from before
-/// source readings owned exactly one row.
-pub async fn has_legacy_activitywatch_windows(
+/// Whether a binding still has a live reading from this source of an earlier
+/// kind version. Source transitions use this before changing interpretation.
+pub async fn has_live_reading_before_kind(
     conn: &mut PgConnection,
     binding: &str,
+    source: &str,
+    kind: &KindRef,
 ) -> Result<bool> {
+    let version = kind.database_version().map_err(crate::Error::Invalid)?;
     Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS (
              SELECT 1 FROM core.events e
              JOIN raw.materials m ON m.id = e.material_id
              JOIN raw.inputs i ON i.id = m.input_id
-             WHERE i.binding = $1 AND e.source = 'desktop.activitywatch'
-               AND e.event_type = 'window.span' AND e.kind_version < 3
+             WHERE i.binding = $1 AND e.source = $2
+               AND e.event_type = $3 AND e.kind_version < $4
                AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id = e.id)
            ) AS "pending!""#,
         binding,
+        source,
+        kind.name,
+        version,
     )
     .fetch_one(conn)
     .await?)
