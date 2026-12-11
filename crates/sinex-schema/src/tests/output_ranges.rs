@@ -69,6 +69,65 @@ async fn store(conn: &mut PgConnection, stored: Stored<'_>, payload: Value) -> U
 
 type Row = (String, String, Uuid, i64, Option<i64>);
 
+#[devkit::test]
+async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    conn.execute(
+        "ALTER TABLE derivation.outputs DROP COLUMN selected;
+         UPDATE sinex_schema.applied SET version = 62",
+    )
+    .await
+    .unwrap();
+    let planned = Stored {
+        derivation: "synthetic.derived",
+        event_type: "synthetic.output",
+        keys: &["a", "b"],
+        live: true,
+    };
+    let live = store(&mut conn, planned, json!({})).await;
+    let old = store(
+        &mut conn,
+        Stored {
+            live: false,
+            ..planned
+        },
+        json!({}),
+    )
+    .await;
+    conn.execute(
+        "INSERT INTO audit.archive_changes (event_id, commit_seq, archived, reason)
+         SELECT id, 3, true, 'recomputed' FROM core.events WHERE commit_seq = 2",
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 62,
+            to: VERSION
+        }
+    );
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT event_id FROM derivation.outputs
+         WHERE selected IS NOT FALSE
+           AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = outputs.event_id)",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(ids, [live, live]);
+    let preserved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM derivation.outputs WHERE event_id = $1 AND selected IS NULL",
+    )
+    .bind(old)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(preserved, 2);
+}
+
 /// The stored live outputs of every derivation that declares what its
 /// outputs cover get their rows, one per key: with the end, the fence when
 /// there is no end, or no end for an open output. An archived output, an

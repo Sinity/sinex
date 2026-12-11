@@ -133,6 +133,10 @@ pub(crate) const STEPS: &[Step] = &[
         name: "coverage_on_output_membership",
         statements: crate::output_ranges::fold_into_outputs,
     },
+    Step::Sql {
+        name: "selected_output_memberships",
+        statements: crate::output_ranges::select_output_memberships,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

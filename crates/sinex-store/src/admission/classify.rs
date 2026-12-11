@@ -31,6 +31,7 @@ pub(super) async fn stage_and_classify(
     conn: &mut PgConnection,
     events: &[Event],
     new_materials: &[Uuid],
+    select_outputs: bool,
     outcome: &mut Outcome,
 ) -> Result<Classified> {
     let started = std::time::Instant::now();
@@ -52,14 +53,19 @@ pub(super) async fn stage_and_classify(
     outcome.timings.insert("copy", started.elapsed());
     let started = std::time::Instant::now();
 
-    let rows = sqlx::query_file!("src/admission/classification.sql", new_materials)
-        .fetch_all(&mut *conn)
-        .await?;
+    let rows = sqlx::query_file!(
+        "src/admission/classification.sql",
+        new_materials,
+        select_outputs
+    )
+    .fetch_all(&mut *conn)
+    .await?;
 
     outcome.timings.insert("classification", started.elapsed());
     let mut resolved = vec![None; events.len()];
     let mut admit_ords: Vec<i64> = Vec::new();
     let mut replaced: Vec<(i64, Uuid)> = Vec::new();
+    let mut same_readings = Vec::new();
     for row in rows {
         let state = match row.state.as_str() {
             "new" => Classification::New,
@@ -88,8 +94,18 @@ pub(super) async fn stage_and_classify(
                 outcome.older += 1;
                 resolved[at] = row.live_id;
             }
-            Classification::Superseded => outcome.superseded += 1,
+            Classification::Superseded => {
+                outcome.superseded += 1;
+                if let Some(first) = row.same_reading_as {
+                    same_readings.push((at, usize::try_from(first).expect("ord is an index")));
+                }
+            }
         }
+    }
+    // Equal contributions from multiple keys can select one reading. Counts
+    // continue to describe physical admission. The hash includes provenance.
+    for (at, first) in same_readings {
+        resolved[at] = resolved[first];
     }
     Ok(Classified {
         admit: admit_ords,

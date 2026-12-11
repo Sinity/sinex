@@ -365,8 +365,21 @@ pub(crate) async fn admit(
             .flat_map(|event| event.owned_blobs.iter().map(|blob| blob.blob.clone())),
     );
     if !events.is_empty() {
-        let classified =
-            classify::stage_and_classify(conn, &events, &new_materials, &mut outcome).await?;
+        let select_outputs = matches!(
+            (&batch.kind, &derived),
+            (
+                BatchKind::Derived { .. },
+                Some((_, DerivedScope::Keys { .. }))
+            )
+        );
+        let classified = classify::stage_and_classify(
+            conn,
+            &events,
+            &new_materials,
+            select_outputs,
+            &mut outcome,
+        )
+        .await?;
         let known_materials = classified
             .admit
             .iter()

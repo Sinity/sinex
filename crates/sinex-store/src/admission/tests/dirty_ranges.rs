@@ -355,6 +355,132 @@ async fn ranges_follow_membership_and_liveness(db: devkit::pg::TestDatabase) {
     .unwrap();
     assert_eq!((members, covered), (2, 0));
     assert!(dirtied(&mut probe, None).await.is_empty());
+    // Archival made both selections unavailable. A subsequent empty
+    // computation must still withdraw its own accepted selection.
+    admit_computed(
+        &mut conn,
+        &computed(NAME, vec![(json!({"label":"first"}), vec![])]),
+    )
+    .await;
+    let selections: Vec<bool> = sqlx::query_scalar(
+        "SELECT selected FROM derivation.outputs WHERE event_id = $1 ORDER BY key",
+    )
+    .bind(output.id.0)
+    .fetch_all(&mut probe)
+    .await
+    .unwrap();
+    assert_eq!(selections, [false, true]);
+}
+
+#[devkit::test]
+async fn a_shared_output_retires_only_after_its_last_key_leaves(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    declare_kinds(&mut conn).await;
+    let mut probe = PgConnection::connect(&db.url(None)).await.unwrap();
+    let a = json!({"label":"a"});
+    let b = json!({"label":"b"});
+    // Both plans compute the same original reading. Their offered event IDs
+    // are independent, as they are when a runner computes each key.
+    let selected = |key: &Value, original: &Event| {
+        let mut result = original.clone();
+        result.id = sinex_model::EventId::new();
+        (key.clone(), vec![result])
+    };
+    let gone = |key: &Value| (key.clone(), Vec::new());
+    for separate in [false, true] {
+        let mut output = event(KIND, json!({"case":separate,"start":at(10),"end":at(20)}));
+        output.source = NAME.into();
+        let offered = if separate {
+            vec![selected(&a, &output)]
+        } else {
+            vec![selected(&a, &output), selected(&b, &output)]
+        };
+        let first = admit_computed(&mut conn, &computed(NAME, offered)).await;
+        let &[reading] = first.admitted_ids.as_slice() else {
+            panic!("the plans admit one physical reading");
+        };
+        if separate {
+            let repeated =
+                admit_computed(&mut conn, &computed(NAME, vec![selected(&b, &output)])).await;
+            assert_eq!((repeated.admitted, repeated.repeats), (0, 1));
+        }
+        for key in [&a, &b] {
+            let rows = crate::derivations::outputs(&mut probe, NAME, key)
+                .await
+                .unwrap();
+            assert_eq!(
+                rows.iter().map(|event| event.id).collect::<Vec<_>>(),
+                [reading]
+            );
+        }
+        assert_eq!(dirtied(&mut probe, None).await, labels(&["a", "b"]));
+
+        admit_computed(&mut conn, &computed(NAME, vec![gone(&a)])).await;
+        assert!(
+            crate::derivations::outputs(&mut probe, NAME, &a)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            crate::derivations::outputs(&mut probe, NAME, &b)
+                .await
+                .unwrap()[0]
+                .id,
+            reading
+        );
+        assert_eq!(dirtied(&mut probe, None).await, labels(&["b"]));
+
+        // Re-selecting the historical link recovers coverage from B without
+        // creating a second physical reading.
+        admit_computed(&mut conn, &computed(NAME, vec![selected(&a, &output)])).await;
+        assert_eq!(dirtied(&mut probe, None).await, labels(&["a", "b"]));
+        if separate {
+            admit_computed(&mut conn, &computed(NAME, vec![gone(&a)])).await;
+            let mut empty_b = computed(NAME, vec![gone(&b)]);
+            let BatchKind::Derived { scope, .. } = &mut empty_b.kind else {
+                unreachable!();
+            };
+            scope["keys"]["replaces_at_most"] = json!(0);
+            let mut tx = conn.begin().await.unwrap();
+            let refused = tx.admit(&empty_b, &Ranges).await.unwrap_err();
+            assert!(matches!(refused, crate::Error::ArchiveFirst(ids) if ids == [reading.0]));
+            tx.rollback().await.unwrap();
+
+            // Another key selects the reading before the bounded archive
+            // transaction can apply the original candidate list.
+            admit_computed(&mut conn, &computed(NAME, vec![selected(&a, &output)])).await;
+            let bounded = Batch {
+                run: empty_b.run,
+                kind: BatchKind::Derived {
+                    derivation: NAME.into(),
+                    scope: DerivedScope::Archive {
+                        outputs: vec![reading.0],
+                        replacing: vec![(b.clone(), 0)],
+                        switch: None,
+                    }
+                    .to_value(),
+                },
+                records: vec![],
+                archive: vec![],
+            };
+            admit_computed(&mut conn, &bounded).await;
+            assert_eq!(dirtied(&mut probe, None).await, labels(&["a"]));
+        }
+        admit_computed(&mut conn, &computed(NAME, vec![gone(&a), gone(&b)])).await;
+        let (retained_memberships, archived): (i64, bool) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM derivation.outputs WHERE event_id = $1),
+                    EXISTS (SELECT 1 FROM audit.archived WHERE event_id = $1)",
+        )
+        .bind(reading.0)
+        .fetch_one(&mut probe)
+        .await
+        .unwrap();
+        assert_eq!((retained_memberships, archived), (2, true));
+        assert!(dirtied(&mut probe, None).await.is_empty());
+    }
 }
 
 /// Rows the two lookup statements read from the range table, from their plans.

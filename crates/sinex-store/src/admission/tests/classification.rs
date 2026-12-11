@@ -129,7 +129,7 @@ async fn classification_probes_preserve_rank_removal_and_location_semantics(
         ["superseded", "superseded", "newer", "superseded", "newer"]
     );
     let mut outcome = Outcome::default();
-    let classified = classify::stage_and_classify(&mut conn, &events, &[], &mut outcome)
+    let classified = classify::stage_and_classify(&mut conn, &events, &[], false, &mut outcome)
         .await
         .unwrap();
     assert_eq!(classified.admit, [2, 4]);

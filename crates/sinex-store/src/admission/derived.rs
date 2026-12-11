@@ -286,22 +286,36 @@ pub(super) async fn apply_derived(
             if let Some(operation) = switch {
                 crate::derivations::selection::unfinished(conn, derivation, operation).await?;
             }
-            // Only the derivation's own outputs leave through its batch:
-            // outputs of its keys, or events it made. The chain read passes
-            // over those no longer live.
-            let live = sqlx::query_scalar!(
-                r#"SELECT p.id AS "id!" FROM unnest($1::uuid[]) AS p(id)
-                   WHERE EXISTS (SELECT 1 FROM derivation.outputs o
-                                 WHERE o.event_id = p.id AND o.derivation = $2)
-                      OR EXISTS (SELECT 1 FROM core.live_equivalence l
-                                 WHERE l.event_id = p.id AND l.source = $2)"#,
-                &outputs,
-                derivation,
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            let seq = super::archive::position(conn).await?;
             let (replaced_keys, seen): (Vec<Value>, Vec<i64>) = replacing.into_iter().unzip();
+            let live = if switch.is_some() {
+                // A version switch retires readings made by this producer;
+                // the caller already selected them at the switch position.
+                sqlx::query_scalar!(
+                    r#"SELECT p.id AS "id!" FROM unnest($1::uuid[]) AS p(id)
+                       WHERE EXISTS (SELECT 1 FROM core.live_equivalence l
+                                     WHERE l.event_id = p.id AND l.source = $2)
+                          OR EXISTS (SELECT 1 FROM derivation.outputs o
+                                     WHERE o.event_id = p.id AND o.derivation = $2
+                                       AND o.selected IS NOT FALSE)"#,
+                    &outputs,
+                    derivation,
+                )
+                .fetch_all(&mut *conn)
+                .await?
+            } else {
+                // A live sibling key may have selected one of these
+                // readings since the budget refusal. Only retire orphaned
+                // readings, and leave the replaced keys dirty until commit.
+                crate::output_ranges::leave_outputs(
+                    conn,
+                    derivation,
+                    &replaced_keys,
+                    (&[], &[]),
+                    Some(&outputs),
+                )
+                .await?
+            };
+            let seq = super::archive::position(conn).await?;
             sqlx::query!(
                 r#"INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
                    SELECT $1, k, s, s FROM unnest($2::jsonb[], $3::bigint[]) AS r(k, s)
@@ -458,19 +472,17 @@ pub(super) async fn apply_derived(
             }
             let all_keys: Vec<Value> = scoped.iter().map(|s| s.key.clone()).collect();
             refusals::clear_keys(conn, derivation, &all_keys).await?;
-            // Previous outputs not produced again and still live go to the
-            // archive. Live as the chain read finds it, so a batch told to
-            // archive them first finds none of them left when it returns.
-            let gone = sqlx::query_scalar!(
-                r#"SELECT o.event_id AS "event_id!" FROM derivation.outputs o
-                   WHERE o.derivation = $1 AND o.key = ANY($2) AND NOT (o.event_id = ANY($3))
-                   AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = o.event_id)
-                     OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = o.event_id))"#,
+            // Transfer coverage from an existing member before its key
+            // leaves. The whole output-set replacement rolls back if
+            // archiving the unowned readings would exceed the batch budget.
+            crate::output_ranges::join_outputs(conn, derivation, keys, &out_keys, &out_ids).await?;
+            let gone = crate::output_ranges::leave_outputs(
+                conn,
                 derivation,
                 &all_keys,
-                &out_ids,
+                (&out_keys, &out_ids),
+                None,
             )
-            .fetch_all(&mut *conn)
             .await?;
             if replaces_at_most.is_some_and(|most| gone.len() > most) {
                 return Err(Error::ArchiveFirst(gone));
@@ -491,9 +503,6 @@ pub(super) async fn apply_derived(
                 )
                 .await?;
             }
-            // Keep the key that produced each archived reading, so restoring
-            // an aggregate requests a new computation rather than reviving it.
-            crate::output_ranges::join_outputs(conn, derivation, keys, &out_keys, &out_ids).await?;
             let seqs: Vec<i64> = scoped.iter().map(|s| s.dirty_seq).collect();
             sqlx::query!(
                 r#"DELETE FROM derivation.dirty d USING unnest($2::jsonb[], $3::bigint[]) AS s(k, seq)
@@ -897,7 +906,8 @@ pub(crate) async fn mark_selected_dirty(
     // output's fields. Being the key of an existing output also makes it dirty.
     let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();
     let output_keys = sqlx::query!(
-        "SELECT DISTINCT derivation, key FROM derivation.outputs WHERE event_id = ANY($1)",
+        "SELECT DISTINCT derivation, key FROM derivation.outputs
+         WHERE event_id = ANY($1) AND selected IS NOT FALSE",
         &ids,
     )
     .fetch_all(&mut *conn)

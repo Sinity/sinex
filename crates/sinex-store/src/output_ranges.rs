@@ -1,7 +1,6 @@
-//! Key membership also stores the time a live output covers. A derivation
-//! declares the payload fields for each output type. Admission records them
-//! when it adds the membership and clears them on archive. Two indexes find
-//! overlapping outputs and keys with an open output without reading payloads.
+//! A key selects exact output readings. A membership also stores the time
+//! a visible output covers, from the derivation's declared payload fields.
+//! Two indexes find overlapping and open outputs without reading payloads.
 use crate::Result;
 use crate::admission::{AffectedRange, DirtyKeys};
 use serde_json::Value;
@@ -42,9 +41,9 @@ pub(crate) async fn join_outputs(
             .collect()
     };
     sqlx::query!(
-        r#"INSERT INTO derivation.outputs
-              (derivation, key, event_id, coverage_type, coverage_start, coverage_end)
-           SELECT $1, f.key, f.event_id,
+        r#"INSERT INTO derivation.outputs AS membership
+              (derivation, key, event_id, selected, coverage_type, coverage_start, coverage_end)
+           SELECT DISTINCT $1, f.key, f.event_id, true,
                   coalesce(staged.event_type, previous.coverage_type),
                   coalesce(staged.started_at, previous.coverage_start),
                   CASE WHEN staged.started_at IS NOT NULL THEN staged.ended_at
@@ -66,10 +65,16 @@ pub(crate) async fn join_outputs(
            ) staged ON true
            LEFT JOIN LATERAL (
              SELECT o.coverage_type, o.coverage_start, o.coverage_end FROM derivation.outputs o
-             WHERE o.event_id = f.event_id AND o.derivation = $1 AND o.coverage_start IS NOT NULL
+             WHERE o.event_id = f.event_id AND o.derivation = $1
+               AND o.selected IS NOT FALSE AND o.coverage_start IS NOT NULL
              ORDER BY o.key LIMIT 1
            ) previous ON staged.started_at IS NULL AND cardinality($4::text[]) > 0
-           ON CONFLICT DO NOTHING"#,
+           ON CONFLICT (derivation, key, event_id) DO UPDATE
+             SET selected = true,
+                 coverage_type = EXCLUDED.coverage_type,
+                 coverage_start = EXCLUDED.coverage_start,
+                 coverage_end = EXCLUDED.coverage_end
+             WHERE membership.selected IS DISTINCT FROM true"#,
         derivation,
         keys,
         outputs,
@@ -82,6 +87,52 @@ pub(crate) async fn join_outputs(
     .execute(conn)
     .await?;
     Ok(())
+}
+
+/// Withdraw the previous selections the new membership set does not keep.
+/// Returns live readings that would have no owner after the offered joins.
+/// An existing bounded replacement may narrow the withdrawal to one group.
+pub(crate) async fn leave_outputs(
+    conn: &mut PgConnection,
+    derivation: &str,
+    replacing: &[Value],
+    offered: (&[Value], &[Uuid]),
+    only: Option<&[Uuid]>,
+) -> Result<Vec<Uuid>> {
+    if replacing.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (out_keys, out_ids) = offered;
+    Ok(sqlx::query_scalar!(
+        r#"WITH withdrawn AS (
+             UPDATE derivation.outputs o
+             SET selected = false, coverage_type = NULL, coverage_start = NULL, coverage_end = NULL
+             WHERE o.derivation = $1 AND o.key = ANY($2) AND o.selected IS NOT FALSE
+               AND ($5::uuid[] IS NULL OR o.event_id = ANY($5))
+               AND NOT EXISTS (
+                 SELECT 1 FROM unnest($3::jsonb[], $4::uuid[]) pair(key, event_id)
+                 WHERE pair.key = o.key AND pair.event_id = o.event_id)
+               AND (o.selected OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = o.event_id)
+                 OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = o.event_id))
+             RETURNING o.event_id
+           )
+           SELECT DISTINCT w.event_id AS "event_id!" FROM withdrawn w
+           WHERE NOT (w.event_id = ANY($4))
+             AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = w.event_id)
+               OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = w.event_id))
+             AND NOT EXISTS (
+               SELECT 1 FROM derivation.outputs other WHERE other.event_id = w.event_id
+                 AND other.selected IS NOT FALSE
+                 AND NOT (other.derivation = $1 AND other.key = ANY($2)))
+           ORDER BY 1"#,
+        derivation,
+        replacing,
+        out_keys,
+        out_ids,
+        only,
+    )
+    .fetch_all(conn)
+    .await?)
 }
 
 /// Forget the ranges of outputs that just left the live set.
