@@ -47,10 +47,10 @@ fn test_selection_defaults_to_the_full_workspace() {
 }
 
 #[devkit::test]
-fn a_single_name_filter_may_match_no_test() {
+fn a_name_filter_requires_an_actual_match() {
     let got = options(&["session_socket"]);
     assert_eq!(got.args, ["--locked", "session_socket"]);
-    assert!(got.allow_no_tests);
+    assert!(!got.allow_no_tests);
     for args in [
         vec!["session_socket", "other"],
         vec!["--test-threads", "2"],

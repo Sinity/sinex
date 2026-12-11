@@ -243,9 +243,7 @@ fn test_options(selection: &TestRun) -> Nextest {
     Nextest {
         args: selection.nextest_arguments(),
         env: Vec::new(),
-        // A single name that matches no test stays a pass; every other
-        // selector keeps devkit's refusal when no tests match.
-        allow_no_tests: selection.names_one_test(),
+        allow_no_tests: false,
         tmpfs: true,
         junit: selection.junit.clone(),
     }

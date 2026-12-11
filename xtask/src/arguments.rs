@@ -199,13 +199,6 @@ impl TestRun {
         arguments
     }
 
-    /// A single test name and nothing else: a name that matches no test is
-    /// then not an error, as it never was for this invocation.
-    pub(crate) fn names_one_test(&self) -> bool {
-        self.test_threads.is_none()
-            && matches!(self.rest.as_slice(), [name] if !name.starts_with('-'))
-    }
-
     /// The arguments a run records: the command line, led by the thread
     /// count the environment set when the command line left it out, so that
     /// history keeps different concurrency apart.
