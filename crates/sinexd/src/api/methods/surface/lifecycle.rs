@@ -1,41 +1,27 @@
 //! One accepted selection supplies every lifecycle step in the line.
 use super::*;
 use sinex_model::{
-    EventId, OperationId,
+    OperationId,
     lifecycle::{Act, Scope},
 };
 use sinex_protocol::rows::{Rows, Step, StepOutcome, StepReply};
 use sinex_store::{
-    lifecycle::Operation,
-    query::Question,
-    requests::{Accepted, CommittedStep, LifecyclePopulation},
+    lifecycle::{Operation, Population},
+    query::{LifecycleUnits, Question},
+    requests::{Accepted, CommittedStep},
 };
 use sqlx::{Connection, PgConnection};
-
-pub(super) async fn resolve_events(
-    conn: &mut PgConnection,
-    named: &[String],
-) -> Result<(Vec<EventId>, i64)> {
-    let position = sinex_store::query::current_seq(conn).await?;
-    let mut events = Vec::with_capacity(named.len());
-    for text in named {
-        let reference = query::parse_reference(text).map_err(|error| error.failure(text))?;
-        events.push(EventId(
-            sinex_store::query::resolve(conn, &reference).await?,
-        ));
-    }
-    Ok((events, position))
-}
 
 impl Api {
     pub(super) async fn lifecycle_population(
         &self,
         conn: &mut PgConnection,
         request: &Rows,
-        named: Option<&[String]>,
+        named: Option<&[query::Reference]>,
         question: Option<&Question>,
+        preview: Option<Population>,
         accepted: Option<&Accepted>,
-    ) -> Result<LifecyclePopulation> {
+    ) -> Result<Population> {
         if let Some(accepted) = accepted
             && let Some(population) = accepted.lifecycle_population()?
         {
@@ -47,20 +33,23 @@ impl Api {
             .await?;
             return Ok(population);
         }
-        let (scope, count, position) = if let Some(named) = named {
+        let population = if let Some(preview) = preview {
+            preview
+        } else if let Some(named) = named {
             let mut snapshot = conn.begin().await?;
             sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-            let (events, position) = resolve_events(&mut snapshot, named).await?;
+            let (events, position) =
+                sinex_store::query::resolve_events(&mut snapshot, named).await?;
             snapshot.commit().await?;
             let count = events.len() as u64;
-            (
-                Scope::Events {
+            Population {
+                scope: Scope::Events {
                     events,
                     query: None,
                 },
                 count,
                 position,
-            )
+            }
         } else if let Some(text) = request
             .selection
             .as_deref()
@@ -69,26 +58,22 @@ impl Api {
             let operation = text
                 .parse::<uuid::Uuid>()
                 .map_err(|_| Error::bad_request("op: needs an operation ID"))?;
-            (
-                Scope::Operation {
+            Population {
+                scope: Scope::Operation {
                     operation: OperationId(operation),
                 },
-                1,
-                sinex_store::query::current_seq(conn).await?,
-            )
+                count: 1,
+                position: sinex_store::query::current_seq(conn).await?,
+            }
         } else {
             let question = question.ok_or_else(|| {
                 Error::bad_request(
                     "lifecycle steps need event, material, run, source or operation subjects",
                 )
             })?;
-            let (scope, count) = question.lifecycle_scope(conn).await?;
-            (scope, count, question.position)
-        };
-        let population = LifecyclePopulation {
-            scope,
-            count,
-            position,
+            question
+                .lifecycle_scope(conn, LifecycleUnits::Movable)
+                .await?
         };
         sinex_store::lifecycle::check_scope_grants(conn, &population.scope, population.position)
             .await?;
@@ -108,7 +93,7 @@ impl Api {
         request: &Rows,
         caller: &Caller,
         conn: &mut PgConnection,
-        population: &LifecyclePopulation,
+        population: &Population,
         accepted: Option<&Accepted>,
         index: usize,
     ) -> Result<StepOutcome> {
@@ -129,10 +114,12 @@ impl Api {
                     "this query selects several rows; --all authorizes the complete selection",
                 ));
             }
-            let mut operation =
-                sinex_store::lifecycle::begin(conn, act, caller.actor, population.scope.clone())
-                    .await?;
-            operation.start_seq = population.position;
+            let operation = sinex_store::lifecycle::begin_at(
+                act,
+                caller.actor,
+                population.scope.clone(),
+                population.position,
+            )?;
             if let Some(accepted) = accepted.filter(|_| !options.dry_run) {
                 sinex_store::requests::accept_lifecycle(conn, accepted.operation, index, operation)
                     .await?

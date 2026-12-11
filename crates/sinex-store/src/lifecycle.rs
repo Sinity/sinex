@@ -64,6 +64,14 @@ pub struct Operation {
     pub start_seq: i64,
 }
 
+/// Subjects and their accepted cut, independent of the operation that uses them.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Population {
+    pub scope: Scope,
+    pub count: u64,
+    pub position: i64,
+}
+
 /// The saved position: the phase (an undo has two: archive, then restore),
 /// the last root moved in it, and how many batches committed.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,6 +248,11 @@ pub async fn begin(
     actor: &str,
     scope: Scope,
 ) -> Result<Operation> {
+    begin_at(act, actor, scope, crate::query::current_seq(conn).await?)
+}
+
+/// Start an operation with the cut already accepted by its subject resolver.
+pub fn begin_at(act: Act, actor: &str, scope: Scope, start_seq: i64) -> Result<Operation> {
     match (act, &scope) {
         (
             Act::Tombstone,
@@ -271,7 +284,7 @@ pub async fn begin(
         act,
         actor: actor.to_owned(),
         scope,
-        start_seq: crate::query::current_seq(conn).await?,
+        start_seq,
     })
 }
 

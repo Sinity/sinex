@@ -40,7 +40,10 @@ material queries, run queries and source queries. A material query moves the
 materials themselves as well as their readings; a run query moves its readings;
 a source query moves the selected sources' readings. Compiler-owned identities
 define the scope even when a projection renames or removes the public `id` field.
-Display paging never narrows a move. `op:ID restore` restores the chains archived
+The operator's event-query tombstone uses those same reading identities and
+their original cut. The operation runner receives that bound population before
+the writer checks current state and moves each batch. Display paging never
+narrows a move. `op:ID restore` restores the chains archived
 by that operation. Each completed move includes its supported undo command.
 For the bare archive table, `sinexctl -- archive read` makes the first word a
 selection rather than the archive verb.

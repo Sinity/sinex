@@ -10,7 +10,7 @@ mod fields;
 mod follow;
 mod products;
 mod question;
-pub use question::Question;
+pub use question::{LifecycleUnits, Question};
 mod recall;
 mod saved;
 mod selected;
@@ -38,7 +38,7 @@ use sqlx::{Connection, PgConnection};
 pub use cursor::context_for_page;
 use follow::FollowRange;
 pub use follow::{follow_position, read_follow};
-pub use walk::{read_events, resolve, show};
+pub use walk::{read_events, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

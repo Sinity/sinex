@@ -2,10 +2,25 @@
 //! are fixed queries, checked at compile time.
 use crate::{Error, Result};
 use serde_json::{Value as Json, json};
+use sinex_model::EventId;
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, btree_map::Entry};
 use uuid::Uuid;
+
+/// Ordered citation subjects and their cut. The caller supplies the snapshot
+/// so the same resolved identities may also be read before it is released.
+pub async fn resolve_events(
+    conn: &mut PgConnection,
+    references: &[Reference],
+) -> Result<(Vec<EventId>, i64)> {
+    let position = super::current_seq(conn).await?;
+    let mut events = Vec::with_capacity(references.len());
+    for reference in references {
+        events.push(EventId(resolve(conn, reference).await?));
+    }
+    Ok((events, position))
+}
 
 /// Event citations keep live, archived and tombstoned identities. Record and
 /// key citations resolve the live reading.

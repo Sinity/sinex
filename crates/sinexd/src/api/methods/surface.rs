@@ -224,6 +224,7 @@ impl Api {
             .selection
             .as_deref()
             .and_then(|text| query::parse_reference(text).ok());
+        let mut preview_population = None;
         let question = if let Some(operation) = request.accepted {
             let question =
                 sinex_store::requests::question(&mut conn, operation, metadata.caller().scope())
@@ -247,17 +248,24 @@ impl Api {
             {
                 question.clone()
             } else {
-                let question =
-                    sinex_store::query::Question::accept(&mut conn, text, &context).await?;
                 if let Some(accepted) = &accepted {
                     sinex_store::requests::accept_question(
                         &mut conn,
                         accepted.operation,
-                        question,
+                        text,
+                        &context,
                         lifecycle,
                     )
                     .await?
                 } else {
+                    let (question, population) = sinex_store::query::Question::select_lifecycle(
+                        &mut conn,
+                        text,
+                        &context,
+                        sinex_store::query::LifecycleUnits::Movable,
+                    )
+                    .await?;
+                    preview_population = Some(population);
                     question
                 }
             };
@@ -268,19 +276,18 @@ impl Api {
         if let Some(question) = &question {
             context = question.context()?;
         }
-        let named = request.references.clone().or_else(|| {
-            selected_reference
+        let named = match &request.references {
+            Some(references) => Some(
+                references
+                    .iter()
+                    .map(|text| query::parse_reference(text).map_err(|error| error.failure(text)))
+                    .collect::<std::result::Result<Vec<_>, _>>()?,
+            ),
+            None => selected_reference
                 .as_ref()
                 .filter(|reference| !matches!(reference, query::Reference::Window { .. }))
-                .map(|_| {
-                    vec![
-                        request
-                            .selection
-                            .clone()
-                            .expect("parsed selection reference"),
-                    ]
-                })
-        });
+                .map(|reference| vec![reference.clone()]),
+        };
         let lifecycle_population = if lifecycle {
             let population = self
                 .lifecycle_population(
@@ -288,6 +295,7 @@ impl Api {
                     &request,
                     named.as_deref(),
                     question.as_ref(),
+                    preview_population,
                     accepted.as_ref(),
                 )
                 .await?;
@@ -319,7 +327,7 @@ impl Api {
                         };
                         (events.clone(), population.position)
                     }
-                    None => lifecycle::resolve_events(&mut snapshot, &named).await?,
+                    None => sinex_store::query::resolve_events(&mut snapshot, &named).await?,
                 };
                 let ids: Vec<_> = events.iter().map(|event| event.0).collect();
                 let records =

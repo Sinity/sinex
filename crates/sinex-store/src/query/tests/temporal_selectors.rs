@@ -112,13 +112,15 @@ async fn fractional_bounds_select_exact_rows_and_lifecycle_subjects(db: devkit::
     assert_eq!(column(&set, "id"), [json!(ids[1])]);
     for (instant, expected) in [(aligned, vec![EventId(ids[1])]), (off_grid, vec![])] {
         let text = format!("{selected} | fields when as t | where t = {instant} | fields t");
-        let question = Question::accept(&mut conn, &text, &ctx()).await.unwrap();
-        let (scope, count) = question.lifecycle_scope(&mut conn).await.unwrap();
-        let sinex_model::lifecycle::Scope::Events { events, .. } = scope else {
-            panic!("expected event scope, got {scope:?}");
+        let (_, subjects) =
+            Question::select_lifecycle(&mut conn, &text, &ctx(), LifecycleUnits::Events)
+                .await
+                .unwrap();
+        let sinex_model::lifecycle::Scope::Events { events, .. } = &subjects.scope else {
+            panic!("expected event scope, got {:?}", subjects.scope);
         };
-        assert_eq!(count, expected.len() as u64);
-        assert_eq!(events, expected);
+        assert_eq!(subjects.count, expected.len() as u64);
+        assert_eq!(*events, expected);
     }
     assert_eq!(ask(&mut conn, selected).await.total, 5);
 }

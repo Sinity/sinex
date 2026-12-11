@@ -4,7 +4,7 @@
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
 use serde_json::{Value, json};
-use sinex_model::{EventId, EventPayload, OperationId, RunId};
+use sinex_model::{EventPayload, OperationId, RunId};
 use sinex_protocol::{Access, DATA_NOTICE, Reply, Request};
 use sinex_query::{self as query, Context};
 use sinex_store::query::Page;
@@ -238,7 +238,7 @@ impl Api {
             | Request::Context { .. }) => self.query_request(caller, request).await,
             request @ Request::Recall { .. } => self.recall_request(caller, request).await,
             request @ Request::Show { .. } => self.show(caller, request).await,
-            request @ Request::Tombstone { .. } => self.lifecycle_request(caller, request).await,
+            request @ Request::Tombstone { .. } => self.tombstone_request(caller, request).await,
             Request::Resume { operation } => self.resume(caller, &operation).await,
             request @ Request::Replay { .. } => self.replay_request(caller, request).await,
             request @ Request::Recompute { .. } => self.recompute_request(caller, request).await,

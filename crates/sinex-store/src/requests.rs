@@ -1,5 +1,6 @@
 //! Accepted requests and committed step outcomes in the operations log.
 //! The writer saves an outcome in the transaction that applies its effects.
+use crate::lifecycle::Population;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -28,14 +29,6 @@ impl Accepted {
     }
 }
 
-/// The entire selection of a lifecycle line, shared by its ordered steps.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct LifecyclePopulation {
-    pub scope: Scope,
-    pub count: u64,
-    pub position: i64,
-}
-
 impl Accepted {
     pub fn lifecycle(&self, index: usize) -> Result<Option<crate::lifecycle::Operation>> {
         self.progress
@@ -46,7 +39,7 @@ impl Accepted {
             .transpose()
     }
 
-    pub fn lifecycle_population(&self) -> Result<Option<LifecyclePopulation>> {
+    pub fn lifecycle_population(&self) -> Result<Option<Population>> {
         if let Some(population) = self.progress.get("lifecycle_population") {
             return decode(population.clone()).map(Some);
         }
@@ -65,7 +58,7 @@ impl Accepted {
             Scope::Materials { materials } => materials.len() as u64,
             _ => 1,
         };
-        Ok(Some(LifecyclePopulation {
+        Ok(Some(Population {
             scope: operation.scope,
             count,
             position: operation.start_seq,
@@ -81,7 +74,7 @@ fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
 pub async fn accept_lifecycle_population(
     conn: &mut PgConnection,
     operation: OperationId,
-    population: &LifecyclePopulation,
+    population: &Population,
 ) -> Result<()> {
     let value =
         serde_json::to_value(population).map_err(|error| Error::Invalid(error.to_string()))?;
@@ -162,9 +155,11 @@ pub async fn lookup(conn: &mut PgConnection, request: &Request<'_>) -> Result<Op
 pub async fn accept_question(
     conn: &mut PgConnection,
     operation: OperationId,
-    mut question: crate::query::Question,
+    text: &str,
+    context: &sinex_query::Context,
     lifecycle: bool,
 ) -> Result<crate::query::Question> {
+    crate::query::initialize_calendar(conn).await?;
     let mut tx = conn.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
@@ -181,12 +176,9 @@ pub async fn accept_question(
         return serde_json::from_value(stored)
             .map_err(|error| Error::Invalid(format!("accepted question: {error}")));
     }
-    let zone = question.context()?.zone_name();
-    sqlx::query_scalar!("SELECT set_config('TimeZone',$1,true)", zone)
-        .fetch_one(&mut *tx)
-        .await?;
-    question
-        .accept_population(&mut tx, operation, lifecycle)
+    let question = crate::query::Question::in_snapshot(&mut tx, text, context)
+        .await?
+        .retain_subjects(&mut tx, operation, lifecycle)
         .await?;
     let stored =
         serde_json::to_value(&question).map_err(|error| Error::Invalid(error.to_string()))?;

@@ -55,18 +55,28 @@ pub(crate) async fn run(
     scope: Scope,
     compare: bool,
 ) -> Result<Answer> {
-    if matches!(scope, Scope::MaterialOnly { .. }) && actor != "operator" {
+    let op = lifecycle::begin(read, act, actor, scope).await?;
+    run_operation(read, writer, &op, compare).await
+}
+
+/// Use an operation whose subjects and cut have already been accepted.
+pub(crate) async fn run_operation(
+    read: &mut PgConnection,
+    writer: &WriterHandle,
+    op: &Operation,
+    compare: bool,
+) -> Result<Answer> {
+    if matches!(op.scope, Scope::MaterialOnly { .. }) && op.actor != "operator" {
         return Err(crate::Error::refused(
             "only the operator can select material-only readings",
         ));
     }
-    let op = lifecycle::begin(read, act, actor, scope).await?;
     if compare {
-        return preview(read, &op).await;
+        return preview(read, op).await;
     }
     crate::request_deadline::handoff_read(read).await?;
-    let source = source_roots(read, &op, None)?;
-    drive(writer, &op, Progress::default(), source, None).await
+    let source = source_roots(read, op, None)?;
+    drive(writer, op, Progress::default(), source, None).await
 }
 
 fn source_roots<'a>(

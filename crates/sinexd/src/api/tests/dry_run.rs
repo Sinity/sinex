@@ -79,6 +79,58 @@ async fn tombstone_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
 }
 
 #[devkit::test]
+async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
+    db: devkit::pg::TestDatabase,
+) {
+    let world = world(db).await;
+    let other = command("leave this reading archived", 1);
+    let selected = command(&other.id.0.to_string(), 0);
+    let ids = (selected.id.0, other.id.0);
+    admit_events(&world, vec![selected, other]).await;
+    let (_, archived) = surface::rows_as(
+        &world,
+        OPERATOR,
+        surface::lifecycle_request("sources where source = terminal.atuin", "archive"),
+    )
+    .await;
+    assert_eq!(archived["outcome"], "ok", "{archived}");
+    let target = format!("archive where id = {} | fields text as id", ids.0);
+    let request = json!({"method":"tombstone","target":target});
+    let mut preview_request = request.clone();
+    preview_request["dry-run"] = json!(true);
+    let (_, compared) = call_unbounded(&world, Some(OPERATOR), preview_request).await;
+    assert_eq!(compared["outcome"], "ok", "{compared}");
+    assert_eq!(compared["result"]["scope"]["events"], json!([ids.0]));
+    assert_eq!(
+        compared["result"]["cascade"]["tombstoned"]["command.executed"],
+        1
+    );
+    assert!(
+        sqlx::query_scalar::<_, uuid::Uuid>("SELECT event_id FROM core.event_tombstones")
+            .fetch_all(&world.reads)
+            .await
+            .unwrap()
+            .is_empty(),
+    );
+
+    let (_, moved) = call_unbounded(&world, Some(OPERATOR), request).await;
+    assert_eq!(moved["outcome"], "ok", "{moved}");
+    let tombstoned =
+        sqlx::query_scalar::<_, uuid::Uuid>("SELECT event_id FROM core.event_tombstones")
+            .fetch_all(&world.reads)
+            .await
+            .unwrap();
+    assert_eq!(tombstoned, vec![ids.0]);
+    let untouched: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM audit.archived WHERE event_id = $1)")
+            .bind(ids.1)
+            .fetch_one(&world.reads)
+            .await
+            .unwrap();
+    assert!(untouched);
+}
+
+#[devkit::test]
 async fn undo_dry_run_changes_nothing(db: devkit::pg::TestDatabase) {
     let world = world(db).await;
     let operation = archived(&world).await;

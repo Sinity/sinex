@@ -4,9 +4,11 @@ use super::*;
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
 use sinex_model::lifecycle::{Act, Scope};
+use sinex_store::query::{LifecycleUnits, Question};
+use sqlx::Connection;
 
 /// A lifecycle request's scope options, as the command table names them.
-pub(super) struct ScopeArgs {
+struct ScopeArgs {
     pub target: Option<String>,
     pub material: Vec<String>,
     pub run: Option<String>,
@@ -17,46 +19,171 @@ pub(super) struct ScopeArgs {
     pub material_only: bool,
 }
 
+enum TombstoneTarget {
+    Scope(Scope),
+    Selection(String),
+}
+
+impl ScopeArgs {
+    fn target(self) -> Result<TombstoneTarget> {
+        let provided = [
+            self.target.is_some(),
+            !self.material.is_empty(),
+            self.run.is_some(),
+            self.source.is_some(),
+            self.operation.is_some(),
+        ];
+        if provided.into_iter().filter(|given| *given).count() != 1 {
+            return Err(Error::bad_request(
+                "name exactly one scope: a reference or query, --material, --run, --source or --operation",
+            ));
+        }
+        if self.source.is_none()
+            && (self.since.is_some() || self.until.is_some() || self.material_only)
+        {
+            return Err(Error::bad_request(
+                "--since, --until and --material-only narrow --source",
+            ));
+        }
+        let scope = if !self.material.is_empty() {
+            Scope::Materials {
+                materials: self
+                    .material
+                    .iter()
+                    .map(|material| uuid("material", material).map(sinex_model::MaterialId))
+                    .collect::<Result<_>>()?,
+            }
+        } else if let Some(run) = &self.run {
+            Scope::Run {
+                run: RunId(uuid("run", run)?),
+            }
+        } else if let Some(operation) = &self.operation {
+            Scope::Operation {
+                operation: OperationId(uuid("operation", operation)?),
+            }
+        } else if let Some(source) = self.source {
+            let after = self.since.as_deref().map(timestamp).transpose()?;
+            let before = self.until.as_deref().map(timestamp).transpose()?;
+            if self.material_only {
+                let declaration = sinex_sources::sources::sinnix_lake::lake_source(&source)
+                    .filter(|source| source.material_only.is_some())
+                    .ok_or_else(|| {
+                        Error::bad_request("the source declares no material-only rule")
+                    })?;
+                Scope::MaterialOnly {
+                    source,
+                    parser_version: declaration.spec.parser_version,
+                    after,
+                    before,
+                }
+            } else {
+                Scope::Source {
+                    source,
+                    after,
+                    before,
+                }
+            }
+        } else {
+            return Ok(TombstoneTarget::Selection(
+                self.target.expect("one scope was given"),
+            ));
+        };
+        Ok(TombstoneTarget::Scope(scope))
+    }
+}
+
 fn uuid(what: &str, text: &str) -> Result<uuid::Uuid> {
     uuid::Uuid::parse_str(text).map_err(|e| Error::bad_value(format!("{what} {text}: {e}")))
 }
 
 impl Api {
-    pub(super) async fn lifecycle_request(
+    pub(super) async fn tombstone_request(
         &self,
         caller: &Caller,
         request: Request,
     ) -> Result<Reply> {
-        let (act, args, dry_run) = match request {
-            Request::Tombstone {
-                material_only,
-                target,
-                material,
-                run,
-                source,
-                since,
-                until,
-                operation,
-                dry_run,
-            } => (
-                Act::Tombstone,
-                ScopeArgs {
-                    target,
-                    material,
-                    run,
-                    source,
-                    since,
-                    until,
-                    operation,
-                    material_only,
-                },
-                dry_run,
-            ),
-            _ => unreachable!("lifecycle request"),
+        let Request::Tombstone {
+            material_only,
+            target,
+            material,
+            run,
+            source,
+            since,
+            until,
+            operation,
+            dry_run,
+        } = request
+        else {
+            unreachable!("tombstone request")
         };
-        let scope = self.lifecycle_scope(caller, args).await?;
-        self.lifecycle(caller, act, scope, dry_run.unwrap_or(false))
-            .await
+        let target = ScopeArgs {
+            target,
+            material,
+            run,
+            source,
+            since,
+            until,
+            operation,
+            material_only,
+        }
+        .target()?;
+        let writer = self.writer()?;
+        let mut conn = self.acquire(caller).await?;
+        let operation = match target {
+            TombstoneTarget::Scope(scope) => {
+                sinex_store::lifecycle::begin(&mut conn, Act::Tombstone, caller.actor, scope)
+                    .await?
+            }
+            TombstoneTarget::Selection(text) => {
+                let (scope, position) = if let Ok(reference) = query::parse_reference(&text) {
+                    let mut snapshot = conn.begin().await?;
+                    sinex_store::query::read_one_snapshot(&mut snapshot).await?;
+                    let (events, position) =
+                        sinex_store::query::resolve_events(&mut snapshot, &[reference]).await?;
+                    snapshot.commit().await?;
+                    (
+                        Scope::Events {
+                            events,
+                            query: None,
+                        },
+                        position,
+                    )
+                } else {
+                    let (_, population) = Question::select_lifecycle(
+                        &mut conn,
+                        &text,
+                        &self.context(),
+                        LifecycleUnits::Events,
+                    )
+                    .await
+                    .map_err(|error| match error {
+                        sinex_store::Error::Query(error) => Error::from(error).in_query(&text),
+                        other => other.into(),
+                    })?;
+                    let Scope::Events { events, .. } = population.scope else {
+                        return Err(Error::internal("tombstone query needs event subjects"));
+                    };
+                    (
+                        Scope::Events {
+                            events,
+                            query: Some(text),
+                        },
+                        population.position,
+                    )
+                };
+                sinex_store::lifecycle::begin_at(Act::Tombstone, caller.actor, scope, position)?
+            }
+        };
+        Ok(
+            crate::lifecycle::run_operation(
+                &mut conn,
+                writer,
+                &operation,
+                dry_run.unwrap_or(false),
+            )
+            .await?
+            .reply(),
+        )
     }
 
     pub(super) async fn replay_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
@@ -217,23 +344,6 @@ impl Api {
         })
     }
 
-    /// Archive, restore, tombstone or undo, through the writer in batches.
-    pub(super) async fn lifecycle(
-        &self,
-        caller: &Caller,
-        act: Act,
-        scope: Scope,
-        compare: bool,
-    ) -> Result<Reply> {
-        let writer = self.writer()?;
-        let mut conn = self.acquire(caller).await?;
-        Ok(
-            crate::lifecycle::run(&mut conn, writer, act, caller.actor, scope, compare)
-                .await?
-                .reply(),
-        )
-    }
-
     /// The writer, which only `sinexd run` holds.
     pub(in crate::api) fn writer(&self) -> Result<&WriterHandle> {
         self.writer.as_ref().ok_or_else(Error::no_writer)
@@ -281,118 +391,6 @@ impl Api {
                 )
             }
         }
-    }
-
-    /// The one scope a lifecycle request names: an event reference, the
-    /// event rows of a query, materials, a run, a source and time range, or
-    /// an earlier operation. None or several is an error, never everything.
-    pub(super) async fn lifecycle_scope(&self, caller: &Caller, args: ScopeArgs) -> Result<Scope> {
-        let given = [
-            args.target.is_some(),
-            !args.material.is_empty(),
-            args.run.is_some(),
-            args.source.is_some(),
-            args.operation.is_some(),
-        ]
-        .into_iter()
-        .filter(|g| *g)
-        .count();
-        if given != 1 {
-            return Err(Error::bad_request(
-                "name exactly one scope: a reference or query, --material, --run, --source or --operation",
-            ));
-        }
-        if args.source.is_none()
-            && (args.since.is_some() || args.until.is_some() || args.material_only)
-        {
-            return Err(Error::bad_request(
-                "--since, --until and --material-only narrow --source",
-            ));
-        }
-        if !args.material.is_empty() {
-            return args
-                .material
-                .iter()
-                .map(|m| uuid("material", m).map(sinex_model::MaterialId))
-                .collect::<Result<_>>()
-                .map(|materials| Scope::Materials { materials });
-        }
-        if let Some(run) = &args.run {
-            return Ok(Scope::Run {
-                run: RunId(uuid("run", run)?),
-            });
-        }
-        if let Some(operation) = &args.operation {
-            return Ok(Scope::Operation {
-                operation: OperationId(uuid("operation", operation)?),
-            });
-        }
-        if let Some(source) = args.source {
-            let after = args.since.as_deref().map(timestamp).transpose()?;
-            let before = args.until.as_deref().map(timestamp).transpose()?;
-            if args.material_only {
-                let declaration = sinex_sources::sources::sinnix_lake::lake_source(&source)
-                    .filter(|source| source.material_only.is_some())
-                    .ok_or_else(|| {
-                        Error::bad_request("the source declares no material-only rule")
-                    })?;
-                return Ok(Scope::MaterialOnly {
-                    source,
-                    parser_version: declaration.spec.parser_version,
-                    after,
-                    before,
-                });
-            }
-            return Ok(Scope::Source {
-                source,
-                after,
-                before,
-            });
-        }
-        let target = args.target.expect("one scope was given");
-        let mut conn = self.acquire(caller).await?;
-        if let Ok(reference) = query::parse_reference(&target) {
-            let id = sinex_store::query::resolve(&mut conn, &reference).await?;
-            return Ok(Scope::Events {
-                events: vec![EventId(id)],
-                query: None,
-            });
-        }
-        // A query: every event row of its answer, page by page.
-        let ctx = self.context();
-        let mut page = Page::default();
-        let mut events = Vec::new();
-        loop {
-            let answer = match sinex_store::query::run(&mut conn, &target, None, &ctx, &page).await
-            {
-                Ok(answer) => answer,
-                Err(sinex_store::Error::Query(error)) => return Err(error.failure(&target).into()),
-                Err(e) => return Err(e.into()),
-            };
-            if !matches!(answer.table.as_str(), "events" | "archive") {
-                return Err(Error::bad_request(format!(
-                    "the query selects {} rows; a lifecycle scope takes event rows",
-                    answer.table
-                )));
-            }
-            for row in &answer.rows {
-                let id = row
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .ok_or_else(|| Error::bad_request("the query's rows carry no event id"))?;
-                events.push(EventId(uuid("event", id)?));
-            }
-            match answer.page.cursor {
-                Some(cursor) => page.cursor = Some(cursor),
-                None => break,
-            }
-        }
-        events.sort_by_key(|e| e.0);
-        events.dedup();
-        Ok(Scope::Events {
-            events,
-            query: Some(target),
-        })
     }
 
     pub(super) async fn replay(

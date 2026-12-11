@@ -94,16 +94,15 @@ async fn accepted_timestamp_group_identity_uses_its_named_zone(db: devkit::pg::T
     let accepted=begin(&mut conn,&Request {caller:"operator",id:"zone",actor:"operator",arguments:&json!({"operation":"rows","arguments":{"selection":"operations | group by started | count"}})}).await.unwrap();
     let mut context = sinex_query::Context::utc(jiff::Timestamp::now());
     context.zone = jiff::tz::TimeZone::get("Europe/Warsaw").unwrap();
-    let question = crate::query::Question::accept(
+    let question = accept_question(
         &mut conn,
+        accepted.operation,
         "operations | group by started | count",
         &context,
+        false,
     )
     .await
     .unwrap();
-    let question = accept_question(&mut conn, accepted.operation, question, false)
-        .await
-        .unwrap();
     let answer = question
         .read(&mut conn, &crate::query::Page::default())
         .await
