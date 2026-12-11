@@ -160,9 +160,11 @@ impl Api {
                         sinex_store::Error::Query(error) => Error::from(error).in_query(&text),
                         other => other.into(),
                     })?;
-                    let Scope::Events { events, .. } = population.scope else {
+                    let Scope::Events { mut events, .. } = population.scope else {
                         return Err(Error::internal("tombstone query needs event subjects"));
                     };
+                    events.sort_unstable_by_key(|event| event.0);
+                    events.dedup();
                     (
                         Scope::Events {
                             events,

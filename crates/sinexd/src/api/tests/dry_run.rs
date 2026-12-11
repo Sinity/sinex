@@ -94,7 +94,14 @@ async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
     )
     .await;
     assert_eq!(archived["outcome"], "ok", "{archived}");
-    let target = format!("archive where id = {} | fields text as id", ids.0);
+    let cut = sinex_store::query::current_seq(&mut world.reads.acquire().await.unwrap())
+        .await
+        .unwrap();
+    admit(&world, &["later independent reading"], 2).await;
+    let target = format!(
+        "archive where id = {} | as of seq {cut} | fields text as id",
+        ids.0
+    );
     let request = json!({"method":"tombstone","target":target});
     let mut preview_request = request.clone();
     preview_request["dry-run"] = json!(true);
@@ -115,6 +122,13 @@ async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
 
     let (_, moved) = call_unbounded(&world, Some(OPERATOR), request).await;
     assert_eq!(moved["outcome"], "ok", "{moved}");
+    let operation = moved["result"]["operation"].as_str().unwrap();
+    let started_at: i64 = sqlx::query_scalar("SELECT start_seq FROM core.operations WHERE id = $1")
+        .bind(operation.parse::<uuid::Uuid>().unwrap())
+        .fetch_one(&world.reads)
+        .await
+        .unwrap();
+    assert_eq!(started_at, cut);
     let tombstoned =
         sqlx::query_scalar::<_, uuid::Uuid>("SELECT event_id FROM core.event_tombstones")
             .fetch_all(&world.reads)
