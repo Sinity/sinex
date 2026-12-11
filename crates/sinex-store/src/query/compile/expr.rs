@@ -458,11 +458,11 @@ impl Compiler<'_> {
                     .push(", '/') || '/')");
             }
             Op::Prefix => {
-                out.push("starts_with(lower(")
+                out.push("starts_with(")
                     .append(left)
-                    .push("), lower(")
+                    .push(", ")
                     .append(right)
-                    .push("))");
+                    .push(")");
             }
             _ => {
                 out.append(left)
@@ -649,11 +649,15 @@ impl Compiler<'_> {
                 }
             }
             (Op::Prefix, Value::Text(s), _) => {
-                out.push("lower(")
-                    .append(l)
-                    .push(") LIKE lower(")
-                    .param(format!("{}%", like_escape(s)))
-                    .push(") ESCAPE '\\'");
+                let mut prefix = SqlFragment::new();
+                prefix.param(s.clone());
+                return self.compare_operands(
+                    l,
+                    Kind::Typed(FieldType::Text),
+                    op,
+                    prefix,
+                    Kind::Typed(FieldType::Text),
+                );
             }
             (Op::Contains | Op::Prefix, _, _) => {
                 return Err(invalid("`~` and `^` compare with text"));

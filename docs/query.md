@@ -196,7 +196,8 @@ sinex 'events where event_type = command.executed | agg sum(payload.duration_ns)
   An empty list has no matching member.
 - Equality on `source`, `event_type` and payload values treats `*` literally, with
   either quoted or unquoted spelling. Use `glob(value, pattern)` for wildcard matching;
-  `~` and `^` take literal operands.
+  `~` finds a case-insensitive substring. `^` finds a case-sensitive literal prefix,
+  using whole subtree components for typed paths.
   A dynamic JSON field keeps the original scalar until execution knows the current
   projected value's type; incompatible and absent values stay unknown.
 - An unknown value stays unknown (null), and an unknown list stays unknown.

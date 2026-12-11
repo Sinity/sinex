@@ -25,10 +25,12 @@ fn can_run(case: &Case) -> bool {
                 if matches!(&condition.kind, ConditionKind::Not { condition }
                     if matches!(&condition.kind, ConditionKind::Exists { .. }))
         ),
-        "ql.filter.composition" | "ql.match.natural" | "ql.expr.unknown" | "ql.page-not-answer" => {
-            true
-        }
-        _ => false,
+        "ql.filter.composition"
+        | "ql.match.natural"
+        | "ql.match.contains"
+        | "ql.expr.unknown"
+        | "ql.page-not-answer" => true,
+        name => name.starts_with("ql.prefix."),
     }
 }
 
@@ -58,7 +60,11 @@ async fn admit_fixture(
                 &CommandExecuted {
                     native_id: row.id.clone(),
                     command: text(&v.text),
-                    cwd: "/fixture".into(),
+                    cwd: match row.value("cwd") {
+                        Scalar::Text(path) => path,
+                        Scalar::Unknown => "/fixture".into(),
+                        other => panic!("unexpected path fixture {other:?}"),
+                    },
                     session: text(&v.category),
                     hostname: "fixture".into(),
                     started_at,
@@ -152,6 +158,24 @@ async fn answer_matches(
         })
 }
 
+async fn check_cases<'a>(
+    conn: &mut PgConnection,
+    cases: impl IntoIterator<Item = &'a Case>,
+    catalog: &query_language::catalog::Catalog,
+    identities: &HashMap<String, String>,
+) {
+    for case in cases {
+        let text = query_language::format::format_query(&case.query, catalog).unwrap();
+        for size in [1, 2, 20] {
+            assert!(
+                answer_matches(conn, &text, &case.expected, identities, size).await,
+                "{} disagreed with the shared expected rows: {text}",
+                case.name
+            );
+        }
+    }
+}
+
 #[devkit::test]
 async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
     let v = vocabulary();
@@ -173,21 +197,7 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
         let mut rows = cases[0].fixture[&v.outer].clone();
         rows.reverse();
         let identities = admit_fixture(&mut conn, &rows, &v).await;
-        for case in cases {
-            let mut text = query_language::format::format_query(&case.query, &catalog).unwrap();
-            if !normal {
-                // Both numeric sort keys are null in the text fixture. The
-                // shared expectations use the fixture identity to break ties.
-                text.push_str(", command");
-            }
-            for size in [1, 2, 20] {
-                assert!(
-                    answer_matches(&mut conn, &text, &case.expected, &identities, size).await,
-                    "{} disagreed with the shared expected rows: {text}",
-                    case.name
-                );
-            }
-        }
+        check_cases(&mut conn, cases, &catalog, &identities).await;
         if normal {
             let case = &compiler_cases::cases(&v)[0];
             let text = query_language::format::format_query(&case.query, &catalog).unwrap();
@@ -196,6 +206,20 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
             assert!(!answer_matches(&mut conn, &text, &changed, &identities, 1).await);
         }
     }
+}
+
+#[devkit::test]
+async fn shared_path_prefix_compiler_cases(db: devkit::pg::TestDatabase) {
+    let v = vocabulary();
+    let cases = compiler_cases::path_prefix_cases(&v, "cwd");
+    let mut rows = cases[0].fixture[&v.outer].clone();
+    rows.reverse();
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let identities = admit_fixture(&mut conn, &rows, &v).await;
+    let catalog = sinex_query::syntax::catalog(&ctx());
+    check_cases(&mut conn, &cases, &catalog, &identities).await;
 }
 
 #[devkit::test]
