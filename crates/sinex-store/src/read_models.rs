@@ -17,8 +17,8 @@ const SEARCH_UPDATE_LOCK: i64 = 0x7369_6e65_7853_5243;
 /// one second so a blocked model returns control to the shared reader.
 pub async fn begin_page(conn: &mut PgConnection) -> Result<Transaction<'_, Postgres>> {
     let mut tx = conn.begin().await?;
-    sqlx::query!("SELECT set_config('lock_timeout', '1s', true)")
-        .execute(&mut *tx)
+    sqlx::query_scalar!("SELECT set_config('lock_timeout', '1s', true)")
+        .fetch_one(&mut *tx)
         .await?;
     Ok(tx)
 }
