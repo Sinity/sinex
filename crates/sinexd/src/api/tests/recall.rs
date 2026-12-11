@@ -736,7 +736,7 @@ async fn recall_census_keeps_the_cut_across_admission_and_archive(db: devkit::pg
     let cut = sinex_store::query::current_seq(&mut w.reads.acquire().await.unwrap())
         .await
         .unwrap();
-    let moment = "2026-09-14T08:00:00Z";
+    let moment = "2026-09-14T08:00:00Z ±15m";
     let historical = format!("{moment} | as of seq {cut}");
     let request = json!({"method":"recall", "around":historical, "page-size":1});
     let (_, initial) = call_unbounded(&w, Some(READ), request.clone()).await;

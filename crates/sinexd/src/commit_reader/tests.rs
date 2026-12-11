@@ -317,14 +317,13 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
     let target_id = target.id.0;
     let [supplied, embedding] = embeddings(target.id);
     let embedding_id = embedding.id.0;
-    let mut tx = conn.begin().await.unwrap();
-    tx.admit(
-        &api_batch(vec![target, supplied, embedding]),
-        &sinex_store::NoDerivations,
-    )
-    .await
-    .unwrap();
-    tx.commit().await.unwrap();
+    for event in [target, supplied, embedding] {
+        let mut tx = conn.begin().await.unwrap();
+        tx.admit(&api_batch(vec![event]), &sinex_store::NoDerivations)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
 
     // Force maintenance to read both pages from the log. Admission already
     // writes search rows and first-time vector initialization rebuilds.
