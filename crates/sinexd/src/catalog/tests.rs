@@ -15,11 +15,11 @@ fn every_source_has_discovery_and_shared_formats_keep_their_descriptions() {
     let sources = catalog["sources"].as_array().unwrap();
     for source in sources {
         let descriptions = source["discovery"].as_array().unwrap();
-        assert_eq!(
-            descriptions.len(),
-            source["formats"].as_array().unwrap().len()
-        );
+        assert!(!descriptions.is_empty(), "{}", source["name"]);
+        let mut names = std::collections::BTreeSet::new();
         for discovery in descriptions {
+            let name = discovery["format"].as_str().unwrap();
+            assert!(!name.is_empty() && names.insert(name), "{}", source["name"]);
             let description = &discovery["description"];
             assert!(
                 source["expect"]["kind"] == "on_demand"
@@ -37,20 +37,18 @@ fn every_source_has_discovery_and_shared_formats_keep_their_descriptions() {
         .iter()
         .find(|source| source["name"] == "desktop.clipboard")
         .unwrap();
-    assert!(
-        clipboard["discovery"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|description| description["format"] == "clipboard")
-    );
-    assert!(
-        clipboard["discovery"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|description| description["format"] == "sinnix-lake")
-    );
+    let formats = clipboard["discovery"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| {
+            (
+                entry["format"].as_str().unwrap(),
+                entry["capture"].as_bool().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(formats, [("sinnix-lake", false), ("clipboard", true)]);
 }
 
 /// A deployed database keeps every registered kind version's definition and

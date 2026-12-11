@@ -79,7 +79,6 @@ pub(crate) fn catalog() -> Value {
 /// table it reads, or one per format that can read it), as one option.
 struct CatalogSource {
     name: &'static str,
-    formats: Vec<&'static str>,
     shapes: Vec<&'static str>,
     purpose: &'static str,
     expect: sinex_model::Expectation,
@@ -95,7 +94,6 @@ impl CatalogSource {
     fn to_json(&self) -> Value {
         json!({
             "name": self.name,
-            "formats": self.formats,
             "shapes": self.shapes,
             "purpose": self.purpose,
             "expect": {
@@ -120,7 +118,6 @@ fn sources() -> Vec<CatalogSource> {
                 None => {
                     out.push(CatalogSource {
                         name: spec.name,
-                        formats: Vec::new(),
                         shapes: Vec::new(),
                         purpose: spec.purpose,
                         expect: spec.expect,
@@ -149,9 +146,6 @@ fn sources() -> Vec<CatalogSource> {
             // A source read several ways is as private as its most private
             // declaration.
             entry.class = entry.class.max(spec.class);
-            if !entry.formats.contains(&format.name) {
-                entry.formats.push(format.name);
-            }
             if let Some(shape) = spec.origin.shape()
                 && !entry.shapes.contains(&shape.name())
             {

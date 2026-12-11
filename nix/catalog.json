@@ -676,9 +676,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "hledger"
-      ],
       "name": "finance.hledger",
       "purpose": "journal transactions and their postings",
       "shapes": [
@@ -714,9 +711,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "text-history"
-      ],
       "name": "terminal.text-history",
       "purpose": "explicit untimed command history",
       "shapes": [
@@ -756,9 +750,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "documents"
-      ],
       "name": "knowledge.documents",
       "purpose": "configured document bytes for recall and text extraction",
       "shapes": [
@@ -858,13 +849,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "transcript-json",
-        "whisper-json",
-        "transcript-text",
-        "webvtt",
-        "srt"
-      ],
       "name": "media.transcripts",
       "purpose": "imported timed speech text",
       "shapes": [
@@ -932,11 +916,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "ocr-json",
-        "ocr-tsv",
-        "ocr-text"
-      ],
       "name": "media.ocr-imports",
       "purpose": "imported OCR text and geometry",
       "shapes": [
@@ -980,9 +959,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "udev"
-      ],
       "name": "machine.udev",
       "purpose": "which devices were attached when, peripheral and storage history",
       "shapes": [
@@ -1018,9 +994,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "taskwarrior"
-      ],
       "name": "tasks.taskwarrior",
       "purpose": "tasks and their completion",
       "shapes": [
@@ -1063,9 +1036,6 @@
         "silentAfterSeconds": 21600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "router"
-      ],
       "name": "network.router",
       "purpose": "which devices were on the home network, their traffic and the router's log",
       "shapes": [
@@ -1101,9 +1071,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "reddit-archive"
-      ],
       "name": "social.reddit-archive",
       "purpose": "what the operator wrote at Reddit, including what the GDPR export lacks",
       "shapes": [
@@ -1139,9 +1106,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "messenger-sqlite"
-      ],
       "name": "communication.messenger-sqlite",
       "purpose": "conversations with people",
       "shapes": [
@@ -1183,9 +1147,6 @@
         "silentAfterSeconds": 3600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-telemetry"
-      ],
       "name": "machine.telemetry",
       "purpose": "resource figures and what the machine was doing: power, temperatures, memory, IO and pressure per service and process, and OOM kills",
       "shapes": [
@@ -1225,9 +1186,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.generations",
       "purpose": "which system configuration ran when, for attributing changes in behavior",
       "shapes": [
@@ -1267,9 +1225,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.backup-checks",
       "purpose": "backup health over time",
       "shapes": [
@@ -1309,9 +1264,6 @@
         "silentAfterSeconds": 1209600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.restore-drills",
       "purpose": "evidence that the backups restore",
       "shapes": [
@@ -1351,9 +1303,6 @@
         "silentAfterSeconds": 1209600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.task-store-drills",
       "purpose": "evidence that the task store restores from the backups",
       "shapes": [
@@ -1393,9 +1342,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.sandbox-audit",
       "purpose": "unit and capture-lane health over time",
       "shapes": [
@@ -1436,9 +1382,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.usage-census",
       "purpose": "deciding what in the machine configuration is used and what to remove",
       "shapes": [
@@ -1478,9 +1421,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.config-drift",
       "purpose": "whether the live machine matches its configuration",
       "shapes": [
@@ -1521,9 +1461,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "machine-records"
-      ],
       "name": "machine.experiments",
       "purpose": "machine experiment results with the conditions they ran under",
       "shapes": [
@@ -1565,9 +1502,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "github"
-      ],
       "name": "code.github",
       "purpose": "the outcome of work: pull requests, reviews, checks and CI runs beside the commits",
       "shapes": [
@@ -1603,9 +1537,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "freedom"
-      ],
       "name": "desktop.freedom",
       "purpose": "domain usage reported by Freedom, for attention analysis",
       "shapes": [
@@ -1641,9 +1572,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "beads"
-      ],
       "name": "work.beads",
       "purpose": "the issues work was planned and tracked in, beside the commits and jobs that did it",
       "shapes": [
@@ -1679,9 +1607,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "agentctl"
-      ],
       "name": "work.agentctl",
       "purpose": "the builds, tests and agent jobs run on this host, and how they ended",
       "shapes": [
@@ -1717,9 +1642,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "atuin"
-      ],
       "name": "terminal.atuin-history",
       "purpose": "command fusion and shell recall",
       "shapes": [
@@ -1755,9 +1677,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "zsh"
-      ],
       "name": "terminal.zsh-history",
       "purpose": "command fusion and shell recall",
       "shapes": [
@@ -1793,9 +1712,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "bash"
-      ],
       "name": "terminal.bash-history",
       "purpose": "command fusion and shell recall",
       "shapes": [
@@ -1831,9 +1747,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "fish"
-      ],
       "name": "terminal.fish-history",
       "purpose": "command fusion and shell recall",
       "shapes": [
@@ -1880,9 +1793,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "hyprland"
-      ],
       "name": "desktop.hyprland",
       "purpose": "focus intervals, attention and recall",
       "shapes": [
@@ -1938,9 +1848,6 @@
         "silentAfterSeconds": 3600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "journald"
-      ],
       "name": "machine.journald",
       "purpose": "machine timeline, service health, unit and boot intervals, and recall",
       "shapes": [
@@ -1980,9 +1887,6 @@
         "silentAfterSeconds": 86400
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "file-watch"
-      ],
       "name": "machine.file-watch",
       "purpose": "work episodes, project attribution and recall",
       "shapes": [
@@ -2021,9 +1925,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "activitywatch"
-      ],
       "name": "desktop.activitywatch",
       "purpose": "attention, presence and recall",
       "shapes": [
@@ -2066,9 +1967,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "journal-json"
-      ],
       "name": "machine.journald-export",
       "purpose": "machine timeline, service health, unit and boot intervals, and recall",
       "shapes": [
@@ -2105,9 +2003,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "repository"
-      ],
       "name": "code.git",
       "purpose": "work episodes, project attribution and recall",
       "shapes": [
@@ -2159,9 +2054,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": 7776000,
-      "formats": [
-        "chromium"
-      ],
       "name": "browser.chromium-visits",
       "purpose": "browsing recall and the attention stream",
       "shapes": [
@@ -2213,9 +2105,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": 7776000,
-      "formats": [
-        "chromium"
-      ],
       "name": "browser.chromium-urls",
       "purpose": "browsing recall and page titles",
       "shapes": [
@@ -2251,9 +2140,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout-chrome"
-      ],
       "name": "browser.takeout-chrome-history",
       "purpose": "browsing recall before live capture",
       "shapes": [
@@ -2289,9 +2175,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "spotify"
-      ],
       "name": "media.spotify-history",
       "purpose": "listening history and the attention stream",
       "shapes": [
@@ -2327,9 +2210,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "raindrop"
-      ],
       "name": "reading.raindrop",
       "purpose": "saved reading and URL recall",
       "shapes": [
@@ -2365,9 +2245,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "notes"
-      ],
       "name": "knowledge.notes-vault",
       "purpose": "note recall and the library",
       "shapes": [
@@ -2403,9 +2280,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "mbox"
-      ],
       "name": "communication.mbox",
       "purpose": "mail recall and correspondence history",
       "shapes": [
@@ -2441,9 +2315,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "maildir"
-      ],
       "name": "communication.maildir",
       "purpose": "mail recall and correspondence history",
       "shapes": [
@@ -2482,9 +2353,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "imap"
-      ],
       "name": "communication.imap",
       "purpose": "mail recall and correspondence history",
       "shapes": [
@@ -2528,9 +2396,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "gmail"
-      ],
       "name": "communication.gmail",
       "purpose": "mail and provider history",
       "shapes": [
@@ -2566,9 +2431,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "outlook"
-      ],
       "name": "communication.outlook",
       "purpose": "mail recall and correspondence history",
       "shapes": [
@@ -2604,9 +2466,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "outlook-csv"
-      ],
       "name": "communication.outlook-csv",
       "purpose": "mail recall and correspondence history",
       "shapes": [
@@ -2642,9 +2501,6 @@
         "silentAfterSeconds": 604800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "weechat"
-      ],
       "name": "communication.weechat-log",
       "purpose": "chat recall and correspondence history",
       "shapes": [
@@ -2684,9 +2540,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "calendar"
-      ],
       "name": "calendar.export",
       "purpose": "planned events beside what happened",
       "shapes": [
@@ -2722,9 +2575,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.my-activity",
       "purpose": "searches, visits and app use recorded by the Google account",
       "shapes": [
@@ -2761,9 +2611,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.youtube-history",
       "purpose": "videos watched and searched for",
       "shapes": [
@@ -2799,9 +2646,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.keep",
       "purpose": "notes and checklists kept in Keep",
       "shapes": [
@@ -2837,9 +2681,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.assistant",
       "purpose": "notes and lists kept through Google Assistant",
       "shapes": [
@@ -2875,9 +2716,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.tasks",
       "purpose": "tasks and their completion",
       "shapes": [
@@ -2913,9 +2751,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.play-store",
       "purpose": "apps installed, bought and reviewed",
       "shapes": [
@@ -2951,9 +2786,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.purchases",
       "purpose": "orders and reservations",
       "shapes": [
@@ -2989,9 +2821,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.location-history",
       "purpose": "where the operator was",
       "shapes": [
@@ -3027,9 +2856,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "takeout"
-      ],
       "name": "google.fit",
       "purpose": "steps, activity, heart and location samples Fit recorded",
       "shapes": [
@@ -3065,9 +2891,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "goodreads"
-      ],
       "name": "reading.goodreads",
       "purpose": "books shelved and read, for long-horizon interest",
       "shapes": [
@@ -3103,9 +2926,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "messenger"
-      ],
       "name": "communication.messenger",
       "purpose": "conversations with people",
       "shapes": [
@@ -3141,9 +2961,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sleep-as-android"
-      ],
       "name": "health.sleep-as-android",
       "purpose": "sleep sessions and their phases",
       "shapes": [
@@ -3183,9 +3000,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "wykop"
-      ],
       "name": "social.wykop",
       "purpose": "what the operator wrote and voted on at Wykop",
       "shapes": [
@@ -3224,9 +3038,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "reddit"
-      ],
       "name": "social.reddit",
       "purpose": "what the operator wrote, voted on, saved and sent at Reddit",
       "shapes": [
@@ -3262,9 +3073,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "samsung-health"
-      ],
       "name": "health.samsung-export",
       "purpose": "sleep, heart, activity and body measurements",
       "shapes": [
@@ -3300,9 +3108,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "samsung-sms"
-      ],
       "name": "phone.samsung-sms",
       "purpose": "text messages sent and received",
       "shapes": [
@@ -3341,9 +3146,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "samsung-account"
-      ],
       "name": "account.samsung",
       "purpose": "what the operator's Samsung account kept: health sync, settings, backups",
       "shapes": [
@@ -3379,9 +3181,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "arbtt"
-      ],
       "name": "desktop.arbtt",
       "purpose": "which window was in use, sampled every interval",
       "shapes": [
@@ -3418,9 +3217,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "asciinema"
-      ],
       "name": "terminal.asciinema",
       "purpose": "what terminals showed and what was typed, replayable",
       "shapes": [
@@ -3456,9 +3252,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "asciinema"
-      ],
       "name": "terminal.capture-events",
       "purpose": "shell commands around a terminal recording",
       "shapes": [
@@ -3495,9 +3288,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "kitty-scrollback"
-      ],
       "name": "terminal.kitty-scrollback",
       "purpose": "terminal recall: what kitty windows showed",
       "shapes": [
@@ -3538,9 +3328,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "input-log"
-      ],
       "name": "desktop.input-log",
       "purpose": "keystroke timing, typing and pointer activity",
       "shapes": [
@@ -3576,9 +3363,6 @@
         "silentAfterSeconds": 604800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "raw-log"
-      ],
       "name": "operator.raw-log",
       "purpose": "the operator's quick notes, as primary data",
       "shapes": [
@@ -3614,9 +3398,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "steering"
-      ],
       "name": "operator.steering",
       "purpose": "commitments, forecasts and reviews the operator keeps",
       "shapes": [
@@ -3689,10 +3470,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake",
-        "clipboard"
-      ],
       "name": "desktop.clipboard",
       "purpose": "recall, prompt provenance",
       "shapes": [
@@ -3753,10 +3530,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake",
-        "notifications"
-      ],
       "name": "desktop.notifications",
       "purpose": "recall, interruption analysis",
       "shapes": [
@@ -3794,9 +3567,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "desktop.media",
       "purpose": "listening and attention timeline",
       "shapes": [
@@ -3833,9 +3603,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "desktop.a11y",
       "purpose": "what was on screen, recall",
       "shapes": [
@@ -3872,9 +3639,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "desktop.idle-inhibitor",
       "purpose": "presence and AFK state",
       "shapes": [
@@ -3911,9 +3675,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "media.screen",
       "purpose": "screen recall and OCR",
       "shapes": [
@@ -3950,9 +3711,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "media.audio",
       "purpose": "audio recall, speech index, device state",
       "shapes": [
@@ -3989,9 +3747,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "browser.navigation",
       "purpose": "browsing trails, recall",
       "shapes": [
@@ -4028,9 +3783,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "browser.chromium-history-api",
       "purpose": "visits reported by the Chromium history API",
       "shapes": [
@@ -4067,9 +3819,6 @@
         "silentAfterSeconds": 2592000
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "reading.stack",
       "purpose": "reading queue",
       "shapes": [
@@ -4106,9 +3855,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "desktop.display",
       "purpose": "machine state timeline",
       "shapes": [
@@ -4145,9 +3891,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "network.netflow",
       "purpose": "network flows by connection",
       "shapes": [
@@ -4185,9 +3928,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "machine.peripheral",
       "purpose": "battery and audio device state",
       "shapes": [
@@ -4224,9 +3964,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinnix-lake"
-      ],
       "name": "environment.awair",
       "purpose": "room air, sleep and focus analysis",
       "shapes": [
@@ -4266,9 +4003,6 @@
         "silentAfterSeconds": 604800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "players"
-      ],
       "name": "media.mpris",
       "purpose": "listening and watching history, attention",
       "shapes": [
@@ -4311,9 +4045,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "integration-socket"
-      ],
       "name": "session.integrations",
       "purpose": "recall: files edited, commands run in the terminal and what they printed",
       "shapes": [
@@ -4372,9 +4103,6 @@
         "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "media"
-      ],
       "name": "session.media",
       "purpose": "recall: what was on screen and said; screen text and transcripts",
       "shapes": [
@@ -4411,9 +4139,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "library"
-      ],
       "name": "library.scan",
       "purpose": "the media library",
       "shapes": [
@@ -4451,9 +4176,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "library"
-      ],
       "name": "library.request",
       "purpose": "the media library",
       "shapes": []
@@ -4482,9 +4204,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "source-observation"
-      ],
       "name": "source.observation",
       "purpose": "source read outcomes and coverage observations",
       "shapes": []
@@ -4514,9 +4233,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "forecast"
-      ],
       "name": "forecast.request",
       "purpose": "submitted probability forecasts",
       "shapes": []
@@ -4545,9 +4261,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "duplicate"
-      ],
       "name": "duplicate.request",
       "purpose": "decisions on whether two records are one occurrence",
       "shapes": []
@@ -4577,9 +4290,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "query"
-      ],
       "name": "query.request",
       "purpose": "moment marks and saved queries",
       "shapes": []
@@ -4608,9 +4318,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "analysis"
-      ],
       "name": "analysis.request",
       "purpose": "authored analysis questions",
       "shapes": []
@@ -4641,9 +4348,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "signals"
-      ],
       "name": "sinex.signals",
       "purpose": "authored signal rules, delivery outcomes and forwarded evaluator reports",
       "shapes": []
@@ -4672,9 +4376,6 @@
         "silentAfterSeconds": null
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "page-crawl"
-      ],
       "name": "browser.page-crawl",
       "purpose": "page content for recall and search over what was read",
       "shapes": [
@@ -4711,9 +4412,6 @@
         "silentAfterSeconds": 3600
       },
       "expiresAfterSeconds": null,
-      "formats": [
-        "sinex-telemetry"
-      ],
       "name": "sinex.telemetry",
       "purpose": "Sinex's sampled state",
       "shapes": [

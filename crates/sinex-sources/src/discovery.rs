@@ -36,11 +36,11 @@ fn known_format(name: &str) -> bool {
         return true;
     }
     #[cfg(not(feature = "full"))]
-    return catalog_sources().iter().any(|entry| {
-        entry["formats"]
-            .as_array()
-            .is_some_and(|formats| formats.iter().any(|format| format == name))
-    });
+    return catalog_sources()
+        .iter()
+        .filter_map(|source| source["discovery"].as_array())
+        .flatten()
+        .any(|entry| entry["format"] == name);
     #[cfg(feature = "full")]
     false
 }

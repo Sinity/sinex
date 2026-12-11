@@ -37,6 +37,31 @@ fn every_format_declares_discovery_or_is_written_on_request() {
     }
 }
 
+#[cfg(not(feature = "full"))]
+#[devkit::test]
+fn thin_discovery_validates_full_only_formats_without_opening_them() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    assert!(sources::format("atuin").is_none());
+    context.inputs.insert("atuin".into(), Vec::new());
+    context.exclude.insert("terminal.atuin".into(), None);
+    assert!(
+        discover(&context)
+            .unwrap()
+            .iter()
+            .all(|input| input.format != "atuin")
+    );
+
+    context
+        .inputs
+        .insert("not-a-real-format".into(), Vec::new());
+    assert!(
+        validate(&context)
+            .unwrap_err()
+            .contains("not-a-real-format")
+    );
+}
+
 #[devkit::test]
 fn discovers_late_inputs_and_distinguishes_empty_missing_and_unreadable() {
     let root = tempfile::tempdir().unwrap();
