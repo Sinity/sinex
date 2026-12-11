@@ -73,12 +73,27 @@ type Row = (String, String, Uuid, i64, Option<i64>);
 async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
+    // Dropping only the column would leave a reserved physical column
+    // number. Build the predecessor's table before seeding its rows.
     conn.execute(
-        "ALTER TABLE derivation.outputs DROP COLUMN selected;
+        "DROP TABLE derivation.outputs;
          UPDATE sinex_schema.applied SET version = 62",
     )
     .await
     .unwrap();
+    conn.execute(
+        crate::output_ranges::OUTPUTS
+            .replace("  selected boolean,\n", "")
+            .as_str(),
+    )
+    .await
+    .unwrap();
+    conn.execute("CREATE INDEX outputs_event ON derivation.outputs (event_id)")
+        .await
+        .unwrap();
+    for index in crate::output_ranges::COVERAGE_INDEXES {
+        conn.execute(*index).await.unwrap();
+    }
     let planned = Stored {
         derivation: "synthetic.derived",
         event_type: "synthetic.output",

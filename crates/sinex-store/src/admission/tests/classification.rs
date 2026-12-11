@@ -9,6 +9,7 @@ type Row = (i64, String, Option<Uuid>);
 async fn rows(conn: &mut PgConnection, sql: &str) -> Vec<Row> {
     sqlx::query_as(sql)
         .bind(Vec::<Uuid>::new())
+        .bind(false)
         .persistent(false)
         .fetch_all(conn)
         .await
