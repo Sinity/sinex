@@ -2328,6 +2328,18 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
         stored + new as i64
     );
     let id = material(&ack).unwrap();
+    let reading = h
+        .send(
+            "kitty",
+            &Ingress::Events {
+                source: Some(test_source("kitty")),
+                frame: "chunked-reading".into(),
+                events: vec![imported(id, 0, "classified chunked material")],
+                failures: vec![],
+            },
+        )
+        .await;
+    assert_eq!(reading.admitted().len(), 1, "{reading:?}");
     let fetched = h
         .requests
         .fetch_material("replica", &sinex_protocol::FetchMaterial::new(id))
