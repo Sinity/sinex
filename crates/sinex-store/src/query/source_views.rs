@@ -1,6 +1,9 @@
 //! Current source health and historical source evidence.
 
-use sinex_model::{EventPayload, event_types::coverage::SourceCoverage};
+use sinex_model::{
+    EventPayload,
+    event_types::{capture::Gap, coverage::SourceCoverage},
+};
 use std::sync::LazyLock;
 
 pub(super) static CURRENT: LazyLock<String> =
@@ -100,8 +103,12 @@ pub(super) const HISTORICAL: &str = r#"(
     GROUP BY source
 ) {t}"#;
 
-pub(super) const RECORDED_GAP: &str =
-    "{t}.event_type = 'capture.gap' AND core.class_visible({t}.class)";
+pub(super) static RECORDED_GAP: LazyLock<String> = LazyLock::new(|| {
+    format!(
+        "{{t}}.event_type = '{}' AND core.class_visible({{t}}.class)",
+        Gap::EVENT_TYPE
+    )
+});
 
 pub(super) const DRIFT: &str = "jsonb_typeof({t}.payload->'unknown_fields')='array'
     AND {t}.payload->'unknown_fields' <> '[]'::jsonb";

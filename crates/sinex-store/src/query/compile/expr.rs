@@ -1037,7 +1037,7 @@ impl Compiler<'_> {
             out.push(self.positioned(cols, super::super::source_views::DRIFT));
         }
         if *table == Table::Gaps {
-            out.push(self.positioned(cols, super::super::source_views::RECORDED_GAP));
+            out.push(self.positioned(cols, &super::super::source_views::RECORDED_GAP));
         }
         if let Some(a) = alias {
             let mut f = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));
