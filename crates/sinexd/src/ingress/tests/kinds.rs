@@ -122,13 +122,17 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     assert_eq!(material(&child_ack), Some(child));
 
     for (id, text) in [(*erased, "erased"), (child, "retained")] {
+        let mut reading = event(&d, id, text, 1);
+        if id == *erased {
+            reading.payload["id"] = json!("erased");
+        }
         let ack = h
             .send(
                 "example",
                 &Ingress::Events {
                     source: Some(test_source("example")),
                     frame: text.into(),
-                    events: vec![event(&d, id, text, 1)],
+                    events: vec![reading],
                     failures: vec![],
                 },
             )
