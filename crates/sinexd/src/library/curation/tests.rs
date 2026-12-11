@@ -2,7 +2,7 @@
 //! are planned, stored as request material and admitted like every write.
 use super::super::tests::{World, world};
 use super::super::{Library, Stored};
-use super::plan_request;
+use super::{STALE_PLAN, match_sidecars, plan_request};
 use authored::{History, RootState};
 use command_surface::FailureKind;
 use proptest::strategy::{Strategy, ValueTree};
@@ -10,10 +10,10 @@ use serde_json::{Value, json};
 use sinex_library::curation::{Snapshot, header};
 use sinex_library::plan::{self, Caller, Outcome, Planned};
 use sinex_library::shown;
-use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
     Curation, CurationKind, LibraryRecord, Target, ValueOrigin,
 };
+use sinex_model::{Class, Timestamp};
 use sinex_protocol::Request;
 use sqlx::Connection;
 
@@ -402,10 +402,7 @@ async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
         .unwrap_err()
         .failure();
     assert_eq!(refusal.kind, FailureKind::Conflict);
-    assert!(
-        refusal.message.contains("changed after commit"),
-        "{refusal:?}"
-    );
+    assert_eq!(refusal.message, format!("{STALE_PLAN}; evaluate again"));
     assert_eq!(count(&mut w.conn).await, before);
 
     let admitted = library
@@ -522,12 +519,7 @@ async fn a_plan_is_not_admitted_after_curation_changed_since_read_it(db: devkit:
         .store_planned(&mut w.conn, stale, "operator", at, "curate")
         .await
         .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("this write was planned on changed after commit"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
     let applied = view(&mut w, &a).await["tags"][0]["applied_by"]
         .as_array()
         .unwrap()
@@ -580,12 +572,7 @@ async fn requests_planned_against_the_same_records_commit_once(db: devkit::pg::T
         (Ok(_), Err(refused)) | (Err(refused), Ok(_)) => refused,
         (first, second) => panic!("exactly one commits: {first:?} {second:?}"),
     };
-    assert!(
-        refused
-            .to_string()
-            .contains("this write was planned on changed after commit"),
-        "{refused}"
-    );
+    assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
     let shown = view(&mut w, &a).await;
     assert_eq!(shown["history"].as_array().unwrap().len(), 1, "{shown}");
     assert_eq!(shown["properties"]["medium"]["state"], "value");
@@ -639,12 +626,7 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
             .store_planned(&mut w.conn, stale, "operator", at, "curate")
             .await
             .unwrap_err();
-        assert!(
-            refused
-                .to_string()
-                .contains("this write was planned on changed after commit"),
-            "{refused}"
-        );
+        assert!(refused.to_string().contains(STALE_PLAN), "{refused}");
     }
     assert_eq!(
         view(&mut w, &a).await["properties"]["medium"]["value"],
@@ -722,7 +704,7 @@ async fn a_plan_over_a_record_archived_and_tombstoned_since_is_refused(
             .await
             .unwrap_err();
         assert!(
-            refused.to_string().contains("tombstoned"),
+            refused.to_string().contains(STALE_PLAN),
             "withdrawal {withdrawal}: {refused}"
         );
     }
@@ -1098,6 +1080,111 @@ async fn a_view_longer_than_representable_time_is_refused(db: devkit::pg::TestDa
         })
         .await;
     assert!(refused.is_err(), "{refused:?}");
+}
+
+#[devkit::test]
+async fn sidecar_import_conflicts_opaquely_when_a_guarded_item_joins_its_digest(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.png", "shared bytes").await;
+    let export = tempfile::tempdir().unwrap();
+    let file = export.path().join("export.png");
+    let tags = export.path().join("export.png.txt");
+    std::fs::write(&file, "shared bytes").unwrap();
+    std::fs::write(&tags, "synthetic-tag\n").unwrap();
+    let sidecar = sinex_library::import::read(&tags, sinex_library::import::Format::TagLines)
+        .unwrap()
+        .unwrap();
+    let content = format!("blake3:{}", blake3::hash(b"shared bytes"));
+    let mut agent = w.connect().await;
+    sinex_store::query::set_grants(&mut agent, "")
+        .await
+        .unwrap();
+    let matched = match_sidecars(&mut agent, vec![(file, content, vec![sidecar])])
+        .await
+        .unwrap();
+    assert_eq!(matched.drafts.len(), 1);
+    assert_eq!(matched.drafts[0].target.as_ref().unwrap().item, a);
+
+    sinex_store::privacy::set_source_class(
+        &mut w.conn,
+        "library.items",
+        Class::Guarded,
+        "operator",
+    )
+    .await
+    .unwrap();
+    sinex_store::query::set_grants(&mut w.conn, "guarded")
+        .await
+        .unwrap();
+    let b = item(&mut w, "b.png", "shared bytes").await;
+    assert_ne!(a, b);
+    assert_eq!(view(&mut w, &b).await["item"], b);
+    let class: String = sqlx::query_scalar(
+        "SELECT class FROM core.events WHERE event_type = 'library.item' AND payload->>'item' = $1",
+    )
+    .bind(&b)
+    .fetch_one(&mut w.conn)
+    .await
+    .unwrap();
+    assert_eq!(class, "guarded");
+    let library = Library {
+        writer: &w.writer,
+        blobs: &w.blobs,
+        host: "h",
+        roots: &[],
+        cache: w.root.as_path(),
+        time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .unwrap(),
+    };
+    let refused = library
+        .import_found(&mut agent, "agent", matched)
+        .await
+        .unwrap_err()
+        .failure();
+    assert_eq!(refused.kind, FailureKind::Conflict);
+    assert_eq!(refused.code.as_deref(), Some("stale"));
+    assert_eq!(refused.message, format!("{STALE_PLAN}; evaluate again"));
+    assert_eq!(count(&mut w.conn).await, 0);
+
+    sinex_store::query::set_grants(&mut w.conn, "")
+        .await
+        .unwrap();
+    let tag = json!([{"act": "tag", "target": t(&b), "tag": "guarded-tag"}]);
+    assert_eq!(
+        w.curate_as("agent", tag.clone())
+            .await
+            .unwrap_err()
+            .failure()
+            .kind,
+        FailureKind::BadValue
+    );
+    let request = || Request::LibraryImport {
+        path: export.path().display().to_string(),
+    };
+    let imported = w.run_as("agent", request()).await.unwrap();
+    assert_eq!(imported["files_with_sidecars_matched"], 1);
+    assert_eq!(imported["values_imported"], 1);
+    let repeated = w.run_as("agent", request()).await.unwrap();
+    assert_eq!(repeated["values_imported"], 0);
+    assert_eq!(repeated["values_already_imported"], 1);
+    assert_eq!(count(&mut w.conn).await, 1);
+    assert_eq!(
+        tag_state(&view(&mut w, &a).await, "synthetic-tag").as_deref(),
+        Some("applies")
+    );
+
+    sinex_store::query::set_grants(&mut w.conn, "guarded")
+        .await
+        .unwrap();
+    assert_eq!(tag_state(&view(&mut w, &b).await, "synthetic-tag"), None);
+    let granted = w.curate_as("agent", tag).await.unwrap();
+    assert_eq!(granted["written"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        tag_state(&view(&mut w, &b).await, "guarded-tag").as_deref(),
+        Some("applies")
+    );
 }
 
 /// A media file with a sidecar that cannot be read for its digest is named

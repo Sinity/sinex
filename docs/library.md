@@ -77,7 +77,8 @@ current daemon plans and admits these requests internally.
   and the curation records, withdrawals and slot holders it reads. The
   admitting transaction checks those scopes against the snapshot's commit
   position and refuses a stale plan as a conflict. The application can read
-  again and plan a new request.
+  again and plan a new request. The conflict does not identify changed readings,
+  since the writer also checks changes outside the caller's grants.
 - The caller may name the request ID and reuse it on retry: the same ID with the same content answers the original records without writing; the same ID with other content is refused.
 - The **author** of each record (the operator, an agent) and the channel are computed by the daemon from the caller and stored in the material's manifest, which the request parser reads; no request field names an author ([callers](interfaces.md#callers)).
 - A curation record cites its subject (an item, revision, rendition or part; a collection by its root) as a **typed reference in its payload**. It is never a derived event of the reading it describes or corrects, so replaying the subject does not break it; the reference resolves to the subject's new reading by its key.
@@ -324,6 +325,10 @@ Imports bring in both content and curation from declared original formats. galle
 - A verified digest establishes byte correspondence, not item identity. Metadata is routed to its intended item by the acquired copy and the catalog identity; several separately curated items with equal bytes need an explicit mapping.
 - Each independent source's support for an equal value is kept.
 - Reimporting the same source record is idempotent. A changed sidecar produces a new reading, and withdrawal or update follows that source's semantics.
+- The current sidecar importer matches visible items by digest in one
+  snapshot. Each writing batch checks those matches at admission. Imported
+  values still fork on stale authored bases. A stale match stops admission
+  of the current batch, with earlier committed batches available on retry.
 - Failed traversal, malformed JSON or UTF-8, absent sidecar, unmatched media, digest disagreement and an ambiguous sidecar stem are distinct results. An import returns per-record outcomes and resumable progress.
 - Undoing an import is archiving its material ([the lifecycle](lifecycle.md#archive)).
 

@@ -246,18 +246,16 @@ pub async fn plan(
     }))
 }
 
-/// Plan imported or proposed drafts. A stale base forks instead of refusing,
-/// so the order in which imports arrive cannot change the result.
-pub async fn plan_drafts(
+/// Plan imported drafts against the current authored history. An authored
+/// base can fork, but changed digest-to-item matches invalidate the import.
+pub async fn plan_import(
     conn: &mut Conn,
     drafts: Vec<Draft>,
     caller: &Caller,
     at: Timestamp,
+    targets: &PlannedRead,
 ) -> Result<Planned, PlanError> {
     let id = new_request();
-    let position = sinex_store::query::current_seq(conn)
-        .await
-        .map_err(curation::Error::from)?;
     let mut snapshot = Snapshot::new();
     let slots: Vec<_> = drafts
         .iter()
@@ -321,7 +319,7 @@ pub async fn plan_drafts(
         .collect::<Option<Vec<_>>>()
         .expect("one placement per draft");
     Ok(Planned {
-        planned_read: planned_read_of(&records, &snapshot, position),
+        planned_read: Some(targets.clone()),
         request: id,
         records,
         placed,

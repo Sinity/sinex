@@ -96,7 +96,8 @@ pub async fn item(conn: &mut Conn, item: &str) -> Result<Option<Item>> {
     let rows = if privacy::is_transformed_text(item) {
         // A rule may rewrite the item ID itself. The returned value then
         // cannot identify the original derivation key.
-        payloads::live_where(conn, ITEM, &["item"], &[item.to_owned()], RecordStates::Any).await?
+        payloads::live_where_visible(conn, ITEM, &["item"], &[item.to_owned()], RecordStates::Any)
+            .await?
     } else {
         let mut rows =
             payloads::live_derived(conn, Item::DERIVATION, &serde_json::Value::from(item), ITEM)
@@ -111,7 +112,7 @@ pub async fn item(conn: &mut Conn, item: &str) -> Result<Option<Item>> {
 
 /// Live, present items holding these bytes.
 pub async fn items_with(conn: &mut Conn, content: &str) -> Result<Vec<Item>> {
-    let rows = payloads::live_where(
+    let rows = payloads::live_where_visible(
         conn,
         ITEM,
         &["content"],
@@ -160,7 +161,8 @@ async fn about<T: DeserializeOwned>(
     item: &str,
 ) -> Result<Vec<T>> {
     let rows =
-        payloads::live_where(conn, kind, field, &[item.to_owned()], RecordStates::Any).await?;
+        payloads::live_where_visible(conn, kind, field, &[item.to_owned()], RecordStates::Any)
+            .await?;
     decode(kind, rows)
 }
 

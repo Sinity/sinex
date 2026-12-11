@@ -77,16 +77,40 @@ pub async fn live_where(
     values: &[String],
     state: RecordStates,
 ) -> Result<Vec<Value>> {
+    live_where_matching(conn, event_type, field, values, state, false).await
+}
+
+/// Live matching payloads visible under the connection's grants.
+pub async fn live_where_visible(
+    conn: &mut PgConnection,
+    event_type: &str,
+    field: &[&str],
+    values: &[String],
+    state: RecordStates,
+) -> Result<Vec<Value>> {
+    live_where_matching(conn, event_type, field, values, state, true).await
+}
+
+async fn live_where_matching(
+    conn: &mut PgConnection,
+    event_type: &str,
+    field: &[&str],
+    values: &[String],
+    state: RecordStates,
+    require_grant: bool,
+) -> Result<Vec<Value>> {
     Ok(sqlx::query_scalar!(
         r#"SELECT e.payload AS "payload!"
            FROM core.events e JOIN core.live_equivalence le ON le.event_id = e.id
            WHERE e.event_type = $1 AND e.payload #>> $2::text[] = ANY($3::text[])
              AND (NOT $4 OR e.record_state = 'present')
+             AND (NOT $5 OR core.class_visible(e.class))
            ORDER BY e.commit_seq"#,
         event_type,
         &path(field),
         values,
-        state.present_only()
+        state.present_only(),
+        require_grant
     )
     .fetch_all(&mut *conn)
     .await?)

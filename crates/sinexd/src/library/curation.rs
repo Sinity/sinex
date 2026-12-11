@@ -7,17 +7,45 @@ use crate::Error;
 use serde_json::{Value, json};
 use sinex_library::plan::{self, Caller, Draft, Key, Outcome, Planned};
 use sinex_library::{import, items, reads};
-use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
-    Act, CurationKind, LibraryRecord, Target, ValueOrigin, View,
+    Act, CurationKind, Item, LibraryRecord, Target, ValueOrigin, View,
 };
+use sinex_model::planned_read::{PlannedRead, Test};
+use sinex_model::{EventPayload, Timestamp};
 use sinex_sources::sources::library as library_source;
 use sqlx::{Connection, PgConnection};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// Imported values planned and admitted per request; an import continues
 /// over as many requests as it needs.
 const IMPORT_REQUEST_RECORDS: usize = 2000;
+const STALE_PLAN: &str = "the state this curation request was planned on changed";
+
+pub(super) fn unchanged_since(read: PlannedRead) -> crate::writer::Precondition {
+    let check = crate::writer::unchanged_since(read, None);
+    Arc::new(move |conn, batch| {
+        let result = check(conn, batch);
+        Box::pin(async move {
+            result.await.map_err(|error| match error {
+                // The writer checks all changes, including evidence outside the caller's grants.
+                crate::writer::WriteError::Stale(_) => {
+                    crate::writer::WriteError::Stale(STALE_PLAN.into())
+                }
+                other => other,
+            })
+        })
+    })
+}
+
+type SidecarFile = (PathBuf, String, Vec<import::Sidecar>);
+
+struct MatchedImport {
+    matched: usize,
+    unmatched: usize,
+    drafts: Vec<Draft>,
+    targets: PlannedRead,
+}
 
 async fn plan_request(
     conn: &mut PgConnection,
@@ -182,77 +210,49 @@ impl Library<'_> {
         let root = std::fs::canonicalize(path).map_err(|err| Error::file(path, err))?;
         // A directory, sidecar or media file that cannot be read is named in
         // a refusal: skipping it would drop its values from every count.
-        let found = tokio::task::spawn_blocking(
-            move || -> R<Vec<(PathBuf, String, Vec<import::Sidecar>)>> {
-                let mut out = Vec::new();
-                let mut files = Vec::new();
-                media_files(&root, &mut files)?;
-                for f in files {
-                    let mut sidecars = Vec::new();
-                    for (p, fmt) in import::sidecars_of(&f) {
-                        if let Some(sidecar) =
-                            import::read(&p, fmt).map_err(|err| Error::file(&p, err))?
-                        {
-                            sidecars.push(sidecar);
-                        }
-                    }
-                    if sidecars.is_empty() {
-                        continue;
-                    }
-                    let d = library_source::digest(&f).map_err(|err| Error::file(&f, err))?;
-                    // A site's MD5 that disagrees with the file says the
-                    // sidecar is about other bytes.
-                    sidecars.retain(|s| s.md5.as_deref().is_none_or(|m| m == d.md5));
-                    if !sidecars.is_empty() {
-                        out.push((f, format!("blake3:{}", d.blake3), sidecars));
+        let found = tokio::task::spawn_blocking(move || -> R<Vec<SidecarFile>> {
+            let mut out = Vec::new();
+            let mut files = Vec::new();
+            media_files(&root, &mut files)?;
+            for f in files {
+                let mut sidecars = Vec::new();
+                for (p, fmt) in import::sidecars_of(&f) {
+                    if let Some(sidecar) =
+                        import::read(&p, fmt).map_err(|err| Error::file(&p, err))?
+                    {
+                        sidecars.push(sidecar);
                     }
                 }
-                Ok(out)
-            },
-        )
+                if sidecars.is_empty() {
+                    continue;
+                }
+                let d = library_source::digest(&f).map_err(|err| Error::file(&f, err))?;
+                // A site's MD5 that disagrees with the file says the
+                // sidecar is about other bytes.
+                sidecars.retain(|s| s.md5.as_deref().is_none_or(|m| m == d.md5));
+                if !sidecars.is_empty() {
+                    out.push((f, format!("blake3:{}", d.blake3), sidecars));
+                }
+            }
+            Ok(out)
+        })
         .await??;
-        let (mut matched, mut unmatched) = (0, 0);
-        let mut drafts = Vec::new();
-        for (file, content, sidecars) in found {
-            let items = reads::items_with(conn, &content).await?;
-            if items.is_empty() {
-                unmatched += 1;
-                continue;
-            }
-            matched += 1;
-            for it in items {
-                for sc in &sidecars {
-                    let source = sc
-                        .source_ref
-                        .clone()
-                        .unwrap_or_else(|| file.display().to_string());
-                    for v in &sc.values {
-                        let tag = v.field == "tag";
-                        drafts.push(Draft {
-                            kind: if tag {
-                                CurationKind::Tag
-                            } else {
-                                CurationKind::Property
-                            },
-                            target: Some(Target {
-                                item: it.item.clone(),
-                                ..Target::default()
-                            }),
-                            key: Key::Text(if tag {
-                                v.value.clone()
-                            } else {
-                                v.field.clone()
-                            }),
-                            value: (!tag).then(|| Value::String(v.value.clone())),
-                            origin: ValueOrigin::Imported,
-                            cites: Some(source.clone()),
-                            revises: Vec::new(),
-                            withdraws: Vec::new(),
-                        });
-                    }
-                }
-            }
-        }
+        let matched = match_sidecars(conn, found).await?;
+        self.import_found(conn, actor, matched).await
+    }
+
+    async fn import_found(
+        &self,
+        conn: &mut PgConnection,
+        actor: &str,
+        matched_import: MatchedImport,
+    ) -> R<Value> {
+        let MatchedImport {
+            matched,
+            unmatched,
+            drafts,
+            targets,
+        } = matched_import;
         let caller = Caller {
             author: actor.to_owned(),
             via: "import".to_owned(),
@@ -262,7 +262,10 @@ impl Library<'_> {
         while !remaining.is_empty() {
             let rest = remaining.split_off(remaining.len().min(IMPORT_REQUEST_RECORDS));
             let at = Timestamp::now();
-            let planned = plan::plan_drafts(conn, remaining, &caller, at).await?;
+            let mut cut = conn.begin().await?;
+            sinex_store::query::read_one_snapshot(&mut cut).await?;
+            let planned = plan::plan_import(&mut cut, remaining, &caller, at, &targets).await?;
+            cut.commit().await?;
             written += planned.records.len();
             already += planned
                 .placed
@@ -285,6 +288,67 @@ impl Library<'_> {
             "requests": requests,
         }))
     }
+}
+
+async fn match_sidecars(conn: &mut PgConnection, found: Vec<SidecarFile>) -> R<MatchedImport> {
+    let mut cut = conn.begin().await?;
+    sinex_store::query::read_one_snapshot(&mut cut).await?;
+    let position = sinex_store::query::current_seq(&mut cut).await?;
+    let mut targets = PlannedRead::new(position);
+    let contents: Vec<_> = found
+        .iter()
+        .map(|(_, content, _)| content.clone())
+        .collect();
+    targets.read(Item::EVENT_TYPE, &["content"], &contents, Test::Equals);
+    let (mut matched, mut unmatched) = (0, 0);
+    let mut drafts = Vec::new();
+    for (file, content, sidecars) in found {
+        let items = reads::items_with(&mut cut, &content).await?;
+        if items.is_empty() {
+            unmatched += 1;
+            continue;
+        }
+        matched += 1;
+        for it in items {
+            for sc in &sidecars {
+                let source = sc
+                    .source_ref
+                    .clone()
+                    .unwrap_or_else(|| file.display().to_string());
+                for v in &sc.values {
+                    let tag = v.field == "tag";
+                    drafts.push(Draft {
+                        kind: if tag {
+                            CurationKind::Tag
+                        } else {
+                            CurationKind::Property
+                        },
+                        target: Some(Target {
+                            item: it.item.clone(),
+                            ..Target::default()
+                        }),
+                        key: Key::Text(if tag {
+                            v.value.clone()
+                        } else {
+                            v.field.clone()
+                        }),
+                        value: (!tag).then(|| Value::String(v.value.clone())),
+                        origin: ValueOrigin::Imported,
+                        cites: Some(source.clone()),
+                        revises: Vec::new(),
+                        withdraws: Vec::new(),
+                    });
+                }
+            }
+        }
+    }
+    cut.commit().await?;
+    Ok(MatchedImport {
+        matched,
+        unmatched,
+        drafts,
+        targets,
+    })
 }
 
 fn media_files(dir: &Path, out: &mut Vec<PathBuf>) -> R<()> {
