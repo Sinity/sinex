@@ -1776,8 +1776,48 @@ async fn a_growing_activitywatch_event_replaces_its_reading_downstream() {
     consistent(&mut c).await;
 }
 
+fn schema_admin(verb: &str, database: &str) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_sinexd"));
+    command.args(["admin", verb, "--database", database]);
+    command
+}
+
 #[devkit::test]
-async fn applying_recreates_source_views_and_preserves_kind_declarations() {
+async fn warm_schema_command_is_read_only_while_a_writer_holds_the_claim() {
+    let dir = Dir::new();
+    let target = Target::new(&dir);
+    let mut writer = target.connect().await;
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(sinex_schema::WRITER_LOCK)
+        .execute(&mut writer)
+        .await
+        .unwrap();
+
+    let separator = if target.url.contains('?') { '&' } else { '?' };
+    let url = format!(
+        "{}{separator}options=-cdefault_transaction_read_only%3Don",
+        target.url
+    );
+    let mut reader = PgConnection::connect(&url).await.unwrap();
+    let read_only: String = sqlx::query_scalar("SHOW transaction_read_only")
+        .fetch_one(&mut reader)
+        .await
+        .unwrap();
+    assert_eq!(read_only, "on");
+    let before = sinex_schema::catalog(&mut reader).await.unwrap();
+    let said = finish(&mut schema_admin("schema", &url));
+    assert!(
+        said.contains(&format!(
+            "schema version {} is current",
+            sinex_schema::VERSION
+        )),
+        "{said}"
+    );
+    assert_eq!(sinex_schema::catalog(&mut reader).await.unwrap(), before);
+}
+
+#[devkit::test]
+async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declarations() {
     let dir = Dir::new();
     let target = Target::new(&dir);
     let mut connection = target.connect().await;
@@ -1791,56 +1831,90 @@ async fn applying_recreates_source_views_and_preserves_kind_declarations() {
     sinex_schema::kinds::register(&mut connection, "fixture", &[declaration])
         .await
         .unwrap();
-    let before = sinex_schema::kinds::all(&mut connection).await.unwrap();
-    sqlx::query("DROP VIEW event_types.clipboard_copied")
-        .execute(&mut connection)
-        .await
-        .unwrap();
-    assert_eq!(
-        sinex_schema::apply(&mut connection).await.unwrap(),
-        sinex_schema::Applied::Current {
-            version: sinex_schema::VERSION
-        }
-    );
-    assert_eq!(
-        sinex_schema::kinds::all(&mut connection).await.unwrap(),
-        before
-    );
-    assert_eq!(scalar(&mut connection,
-        "SELECT count(*) FROM pg_views WHERE schemaname='event_types' AND viewname='clipboard_copied'").await, 1);
-}
+    let kinds = sinex_schema::kinds::all(&mut connection).await.unwrap();
+    let current_catalog = sinex_schema::catalog(&mut connection).await.unwrap();
+    sqlx::raw_sql(
+        "DROP VIEW event_types.clipboard_copied;
+         DROP TABLE sinex_schema.applied;
+         CREATE TABLE sinex_schema.applied (
+           version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
+         );
+         INSERT INTO sinex_schema.applied (version) VALUES (64)",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
 
-#[devkit::test]
-async fn source_view_refresh_refuses_a_running_writer() {
-    let dir = Dir::new();
-    let target = Target::new(&dir);
+    let output = schema_admin("schema", &target.url).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("sinexd admin upgrade"), "{stderr}");
+
     let mut writer = target.connect().await;
     sqlx::query("SELECT pg_advisory_lock($1)")
         .bind(sinex_schema::WRITER_LOCK)
         .execute(&mut writer)
         .await
         .unwrap();
-    let mut schema = target.connect().await;
-    sqlx::query("DROP VIEW event_types.clipboard_copied")
-        .execute(&mut schema)
+    let output = schema_admin("upgrade", &target.url).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("a writer holds the database"), "{stderr}");
+    assert_eq!(
+        scalar(
+            &mut connection,
+            "SELECT max(version)::bigint FROM sinex_schema.applied"
+        )
+        .await,
+        64
+    );
+    let view = "SELECT count(*) FROM pg_views WHERE schemaname='event_types' AND viewname='clipboard_copied'";
+    assert_eq!(scalar(&mut connection, view).await, 0);
+    assert_eq!(
+        sinex_schema::kinds::all(&mut connection).await.unwrap(),
+        kinds
+    );
+    writer.close().await.unwrap();
+
+    let said = finish(&mut schema_admin("upgrade", &target.url));
+    assert!(
+        said.contains(&format!(
+            "upgraded schema version 64 to {}",
+            sinex_schema::VERSION
+        )),
+        "{said}"
+    );
+    assert_eq!(scalar(&mut connection, view).await, 1);
+    assert_eq!(
+        sinex_schema::catalog(&mut connection).await.unwrap(),
+        current_catalog
+    );
+    assert_eq!(
+        sinex_schema::kinds::all(&mut connection).await.unwrap(),
+        kinds
+    );
+    let mut reader = connection.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE sinex_reader")
+        .execute(&mut *reader)
         .await
         .unwrap();
-    let before = sinex_schema::kinds::all(&mut schema).await.unwrap();
-    assert!(matches!(
-        sinex_schema::apply(&mut schema).await,
-        Err(sinex_schema::Error::WriterRunning)
-    ));
-    assert_eq!(sinex_schema::kinds::all(&mut schema).await.unwrap(), before);
-    assert_eq!(scalar(&mut schema,
-        "SELECT count(*) FROM pg_views WHERE schemaname='event_types' AND viewname='clipboard_copied'").await, 0);
-    sqlx::query("SELECT pg_advisory_unlock($1)")
-        .bind(sinex_schema::WRITER_LOCK)
-        .execute(&mut writer)
+    assert_eq!(
+        scalar(
+            &mut reader,
+            "SELECT count(*) FROM event_types.clipboard_copied"
+        )
+        .await,
+        0
+    );
+    let private = sqlx::query("SELECT payload FROM core.events LIMIT 0")
+        .execute(&mut *reader)
         .await
-        .unwrap();
-    sinex_schema::apply(&mut schema).await.unwrap();
-    assert_eq!(scalar(&mut schema,
-        "SELECT count(*) FROM pg_views WHERE schemaname='event_types' AND viewname='clipboard_copied'").await, 1);
+        .unwrap_err();
+    assert_eq!(
+        private.as_database_error().unwrap().code().as_deref(),
+        Some("42501")
+    );
+    reader.rollback().await.unwrap();
 }
 
 #[devkit::test]
