@@ -49,6 +49,11 @@ _sinex_preexec() {
   SINEX_EXECUTION=$REPLY
   _sinex_command=$1
   _sinex_origin=${SINEX_EXECUTION_ORIGIN:-}
+  if [[ $_sinex_origin != automation && -n ${SINNIX_SHELL_AI_INSERTED:-} &&
+        "$1" == "$SINNIX_SHELL_AI_INSERTED" ]]; then
+    _sinex_origin=assisted
+  fi
+  unset SINNIX_SHELL_AI_INSERTED
   _sinex_cwd=$PWD
   _sinex_atuin_id=${ATUIN_HISTORY_ID:-}
   if [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 && -n ${KITTY_WINDOW_ID:-} ]]; then

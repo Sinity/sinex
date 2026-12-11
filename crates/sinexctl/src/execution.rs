@@ -62,7 +62,7 @@ pub(crate) async fn read(client: &Client, args: &ArgMatches) -> Result<Value, Fa
     let mut selection = format!(
         "events where source = session.integrations AND
          (event_type = command.reported OR event_type = terminal.reported) AND payload.execution = \"{id}\"
-         | fields id,event_type,commit_seq,payload"
+         | fields id,event_type,commit_seq,payload | sort by commit_seq"
     );
     if let Some(seq) = cut {
         selection.push_str(&format!(" | as of seq {seq}"));
