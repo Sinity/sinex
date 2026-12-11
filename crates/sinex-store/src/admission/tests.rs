@@ -811,7 +811,6 @@ async fn assigned_order_retry_and_rollback_share_the_admission_transaction(
         let mut batch = batch(vec![event.clone()]);
         batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
             content_hash: None,
-            ack_number: None,
             built_in_source: None,
             source_fingerprint: None,
             host: None,
@@ -875,7 +874,6 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
         });
         batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
             content_hash: Some(format!("blake3:{name}")),
-            ack_number: None,
             built_in_source: None,
             source_fingerprint: None,
             host: None,
@@ -1002,7 +1000,6 @@ async fn built_in_sources_keep_labels_and_transport_provenance_on_first_insert(
         };
         b.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
             content_hash: None,
-            ack_number: None,
             built_in_source: Some(declaration.source.clone()),
             source_fingerprint: Some(declaration.fingerprint()),
             host: Some("attested-host".into()),

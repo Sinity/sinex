@@ -277,7 +277,6 @@ impl Ingest {
                 run,
                 kind: BatchKind::Ingress(Box::new(IngressFrame {
                     content_hash: Some(content_hash.clone()),
-                    ack_number: None,
                     built_in_source: built_in_source(details).cloned(),
                     source_fingerprint: built_in_source(details).and_then(|source| {
                         self.grants
@@ -1255,7 +1254,6 @@ fn refusal(run: RunId, producer: &str, frame: &str, kind: FrameRefusal, reason: 
         run,
         kind: BatchKind::Ingress(Box::new(IngressFrame {
             content_hash: None,
-            ack_number: None,
             built_in_source: None,
             source_fingerprint: None,
             host: None,
@@ -1283,7 +1281,6 @@ fn acknowledgment(s: StoredFrame) -> Result<Acknowledgment> {
     let result = match outcome.result {
         StoredResult::Admitted { counts, .. } => FrameResult::Admitted {
             material: s.material_id.map(sinex_model::MaterialId),
-            material_extents: s.material_extents.unwrap_or_default(),
             admitted,
             counts,
             commit_seq: s.commit_seq,
@@ -1499,7 +1496,6 @@ impl Requests {
                     )?,
                 };
                 Ok(ProducerMaterial {
-                    extents: row.extents,
                     number: row.number,
                     frame: row.frame,
                     material: MaterialFrame {

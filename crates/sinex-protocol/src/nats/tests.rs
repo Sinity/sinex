@@ -272,7 +272,6 @@ fn ack_shapes_round_trip() {
     let results = [
         FrameResult::Admitted {
             material: Some(MaterialId::new()),
-            material_extents: vec![vec![1, 2]],
             admitted: vec![EventId::new()],
             counts,
             commit_seq: Some(9),

@@ -57,7 +57,10 @@ pub(super) async fn prepare(
             ));
         }
         let d = &declarations[&event.kind_ref()];
-        let producer_frame = matches!(batch.kind, BatchKind::Ingress(_));
+        let producer_frame = matches!(
+            batch.kind,
+            BatchKind::Ingress(_) | BatchKind::ProducerReplay(_)
+        );
         match d.normalization {
             Normalization::Rust => {
                 let k = rust_validators[&d.kind];

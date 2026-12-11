@@ -16,13 +16,15 @@ pub(super) async fn assign(
     batch: &Batch,
     events: &mut [Event],
 ) -> Result<()> {
-    let BatchKind::Ingress(frame) = &batch.kind else {
-        return Ok(());
+    let orders = match &batch.kind {
+        BatchKind::Ingress(frame) => &frame.assign_orders,
+        BatchKind::ProducerReplay(replay) => &replay.assign_orders,
+        _ => return Ok(()),
     };
     if events.is_empty() {
         return Ok(());
     }
-    let assigned: HashSet<_> = frame.assign_orders.iter().copied().collect();
+    let assigned: HashSet<_> = orders.iter().copied().collect();
     let mut seeds = BTreeMap::<Key, Seed>::new();
     let mut offered = Vec::with_capacity(events.len());
     for event in events.iter() {

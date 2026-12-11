@@ -7,7 +7,6 @@ fn ack(frame: &Ingress) -> Acknowledgment {
         content_hash: Some(content_hash(frame).unwrap()),
         result: sinex_protocol::FrameResult::Admitted {
             material: None,
-            material_extents: vec![],
             admitted: vec![],
             counts: Default::default(),
             commit_seq: Some(1),

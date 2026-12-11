@@ -524,9 +524,12 @@ impl SequenceReader {
                 actor,
                 scope,
                 root,
-                compare,
+                mode: if compare {
+                    crate::writer::ReplayMode::Compare
+                } else {
+                    crate::writer::ReplayMode::Apply
+                },
                 batches,
-                ingress: None,
                 check: std::sync::Arc::new(move || {
                     if let Some(unlock) = &unlock {
                         unlock.check()?;

@@ -93,16 +93,6 @@ fn material(ack: &Acknowledgment) -> Option<sinex_model::MaterialId> {
     }
 }
 
-/// The committed extents of an admitted material frame.
-fn extents(ack: &Acknowledgment) -> &[Vec<u8>] {
-    match &ack.result {
-        sinex_protocol::FrameResult::Admitted {
-            material_extents, ..
-        } => material_extents,
-        other => panic!("not an admitted frame: {other:?}"),
-    }
-}
-
 /// The kinds a kind registration frame registered.
 fn kinds(ack: &Acknowledgment) -> serde_json::Value {
     match &ack.result {
@@ -146,6 +136,21 @@ impl Harness {
         )
         .await
     }
+    async fn start_with_material_reader(db: devkit::pg::TestDatabase) -> Self {
+        Self::start_with_grants(
+            db,
+            std::collections::BTreeMap::from([(
+                "replica".into(),
+                crate::ingress::fetch::Grants {
+                    kind_prefixes: vec!["command".into()],
+                    classes: vec![sinex_model::Class::Open, sinex_model::Class::Guarded],
+                    ..Default::default()
+                },
+            )]),
+        )
+        .await
+    }
+
     async fn start_with_grants(
         db: devkit::pg::TestDatabase,
         grants: crate::ingress::fetch::ProducerGrants,
@@ -2255,11 +2260,11 @@ mod acl_diagnostics;
 
 /// A file rewritten whole and captured again after a change in one place:
 /// the producer offers its bytes as content-defined chunks, sending only the
-/// chunks Sinex does not hold. Sinex stores just those, acknowledges the
-/// chunks' extents in order, and the extents read back as exactly the bytes.
+/// chunks Sinex does not hold. Sinex stores just those and serves the
+/// complete logical bytes through the ordinary material read.
 #[devkit::test]
 async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg::TestDatabase) {
-    let h = Harness::start(db).await;
+    let h = Harness::start_with_material_reader(db).await;
     let mut x = 5u64;
     let first: Vec<u8> = (0..(1 << 20))
         .map(|_| {
@@ -2314,7 +2319,7 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
     assert_eq!(ack.refusal(), None, "{ack:?}");
     let stored = h.count("SELECT count(*) FROM core.blob_extents").await;
 
-    let (frame, total, new) = frame_for("rewrite-2", &second);
+    let (frame, _, new) = frame_for("rewrite-2", &second);
     assert!(matches!(new, 1 | 2), "{new} of {total} chunks changed");
     let ack = h.send("kitty", &frame).await;
     assert_eq!(ack.refusal(), None, "{ack:?}");
@@ -2322,15 +2327,23 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
         h.count("SELECT count(*) FROM core.blob_extents").await,
         stored + new as i64
     );
-    let extents: Vec<hashed_blobs::Extent> = extents(&ack)
-        .iter()
-        .map(|descriptor| hashed_blobs::Extent::decode(descriptor).unwrap())
-        .collect();
-    assert_eq!(extents.len(), total);
-    let read = hashed_blobs::Reader::new(&h.store_dir)
-        .read(&extents, None)
-        .unwrap();
-    assert_eq!(read, second);
+    let id = material(&ack).unwrap();
+    let fetched = h
+        .requests
+        .fetch_material("replica", &sinex_protocol::FetchMaterial::new(id))
+        .await;
+    let sinex_protocol::FetchMaterialReply::Material {
+        material,
+        bytes,
+        next_offset,
+        ..
+    } = fetched
+    else {
+        panic!("chunked material must be readable: {fetched:?}");
+    };
+    assert_eq!(material.id, id);
+    assert_eq!(next_offset, None);
+    assert_eq!(bytes, second);
     assert_eq!(
         h.blobs
             .read(

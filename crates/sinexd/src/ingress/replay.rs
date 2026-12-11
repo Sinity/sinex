@@ -65,27 +65,30 @@ async fn qualify(
             "historical material from an unknown family requires an explicit mapping".into(),
         ));
     }
-    let mut extents: BTreeMap<_, _> = sinex_store::producer_reads::replay_extents(conn, &ids)
+    let mut custody: BTreeMap<_, _> = sinex_store::producer_reads::replay_custody(conn, &ids)
         .await
         .map_err(|error| Check::Unavailable(error.to_string()))?
         .into_iter()
-        .map(|extent| (extent.id, extent))
+        .map(|material| (material.id, material))
         .collect();
     let mut selections = Vec::with_capacity(groups.len());
     for group in groups {
         let mut materials = Vec::with_capacity(group.parts.len());
         for &id in &group.parts {
-            let missing = || Check::Unavailable(format!("material {id} has no committed extent"));
-            let extent = extents.remove(&id).ok_or_else(missing)?;
-            if extent.status == "tombstoned" {
+            let unavailable =
+                || Check::Unavailable(format!("material {id} has no committed extent"));
+            let material = custody.remove(&id).ok_or_else(unavailable)?;
+            if material.status == "tombstoned" {
                 return Err(Check::Refused(format!("material {id} is tombstoned")));
+            }
+            if !material.available {
+                return Err(unavailable());
             }
             materials.push(ReplayMaterial {
                 id: MaterialId(id),
-                blob: extent.blob,
-                length: u64::try_from(extent.length)
+                blob: material.blob,
+                length: u64::try_from(material.length)
                     .map_err(|error| Check::Unavailable(error.to_string()))?,
-                extents: extent.descriptors.ok_or_else(missing)?,
             });
         }
         let (rows, expected_live_hash) = live_hash(conn, family, &group.parts, query).await?;
@@ -533,27 +536,12 @@ impl Ingest {
                 .collect();
             batches.push(Batch {
                 run,
-                kind: BatchKind::Ingress(Box::new(IngressFrame {
-                    content_hash: None,
-                    ack_number: None,
-                    built_in_source: Some(request.sequence.source.clone()),
-                    source_fingerprint: None,
-                    host: self
-                        .grants
-                        .get(&request.producer)
-                        .and_then(|grant| grant.write.as_ref())
-                        .and_then(|write| write.host.clone()),
-                    family: Some(request.family.clone()),
-                    write_kind_prefixes: request.write_kind_prefixes.clone(),
+                kind: BatchKind::ProducerReplay(Box::new(sinex_model::ProducerReplayReadings {
+                    source: request.sequence.source.clone(),
+                    host: request.host.clone(),
+                    family: request.family.clone(),
                     assign_orders,
                     producer: request.producer.clone(),
-                    frame: String::new(),
-                    material: None,
-                    refusal: None,
-                    declarations: vec![],
-                    source: None,
-                    event_types: vec![],
-                    replace: None,
                 })),
                 records,
                 archive: vec![],
@@ -593,9 +581,8 @@ impl Ingest {
             actor: request.producer.clone(),
             scope,
             root: s.root.0,
-            compare: false,
+            mode: crate::writer::ReplayMode::Producer(Box::new(request.clone())),
             batches: crate::replay::prepared::Batches::ready(batches),
-            ingress: Some(request.clone()),
             check: std::sync::Arc::new(|| Ok(())),
         })
     }

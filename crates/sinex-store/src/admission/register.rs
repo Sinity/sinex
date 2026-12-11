@@ -315,6 +315,16 @@ pub(super) async fn provenance(
                 source_fingerprint: frame.source_fingerprint.clone(),
             },
         ),
+        BatchKind::ProducerReplay(replay) => (
+            Some(&replay.source),
+            Provenance {
+                family: Some(replay.family.clone()),
+                identity: Some(replay.producer.clone()),
+                host: replay.host.clone(),
+                frame: number,
+                ..Default::default()
+            },
+        ),
         BatchKind::Source(progress) => (
             progress.source.as_ref(),
             Provenance {
@@ -428,6 +438,7 @@ pub(crate) async fn built_in_inputs(
     let built_in = match &batch.kind {
         BatchKind::Source(progress) => progress.source.as_ref(),
         BatchKind::Ingress(frame) => frame.built_in_source.as_ref(),
+        BatchKind::ProducerReplay(replay) => Some(&replay.source),
         BatchKind::Replay { source, .. } => source.as_ref(),
         _ => None,
     };

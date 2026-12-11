@@ -146,12 +146,33 @@ pub struct AdmissionTransaction<'a> {
 
 impl AdmissionTransaction<'_> {
     pub async fn admit(&mut self, batch: &Batch, keys: &dyn DirtyKeys) -> Result<Outcome> {
+        self.admit_with_receipt(batch, keys, None).await
+    }
+
+    /// Admit a chunk under the final receipt reserved by this replay transaction.
+    pub async fn admit_producer_replay(
+        &mut self,
+        batch: &Batch,
+        keys: &dyn DirtyKeys,
+        receipt_number: i64,
+    ) -> Result<Outcome> {
+        self.admit_with_receipt(batch, keys, Some(receipt_number))
+            .await
+    }
+
+    async fn admit_with_receipt(
+        &mut self,
+        batch: &Batch,
+        keys: &dyn DirtyKeys,
+        replay_receipt: Option<i64>,
+    ) -> Result<Outcome> {
         let (outcome, required_blobs, hold_change) = crate::admission::admit(
             self.transaction.as_mut().expect("open transaction"),
             self.privacy,
             batch,
             keys,
             self.releasable_blob_kind,
+            replay_receipt,
         )
         .await?;
         self.required_blobs.extend(required_blobs);

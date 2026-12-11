@@ -228,6 +228,7 @@ pub(crate) async fn admit(
     batch: &Batch,
     keys: &dyn DirtyKeys,
     releasable_blob_kind: Option<&str>,
+    replay_receipt: Option<i64>,
 ) -> Result<(
     Outcome,
     std::collections::BTreeSet<String>,
@@ -235,11 +236,18 @@ pub(crate) async fn admit(
 )> {
     let mut required_blobs = std::collections::BTreeSet::new();
     let mut hold_change = None;
-    if let BatchKind::Ingress(frame) = &batch.kind
-        && !frame.frame.is_empty()
-        && let Some(outcome) = register::recorded(conn, frame).await?
-    {
-        return Ok((outcome, required_blobs, None));
+    if matches!(batch.kind, BatchKind::ProducerReplay(_)) != replay_receipt.is_some() {
+        return Err(crate::Error::Invalid(
+            "producer replay readings require their enclosing receipt".into(),
+        ));
+    }
+    if let BatchKind::Ingress(frame) = &batch.kind {
+        if frame.frame.is_empty() {
+            return Err(crate::Error::Invalid("ingress frame needs a name".into()));
+        }
+        if let Some(outcome) = register::recorded(conn, frame).await? {
+            return Ok((outcome, required_blobs, None));
+        }
     }
     sqlx::query("SELECT value FROM core.counters WHERE name='commit_seq' FOR UPDATE")
         .execute(&mut *conn)
@@ -247,17 +255,8 @@ pub(crate) async fn admit(
     // The frame number is reserved only after the identical-retry lookup.
     // Its deferred FK lets immutable event rows cite the final frame row on first insert.
     let frame_number = match &batch.kind {
-        BatchKind::Ingress(frame) if frame.ack_number.is_some() => {
-            if !frame.frame.is_empty() {
-                return Err(crate::Error::Invalid(
-                    "a named frame cannot choose a reserved frame number".into(),
-                ));
-            }
-            frame.ack_number
-        }
-        BatchKind::Ingress(frame) if !frame.frame.is_empty() => {
-            Some(crate::commit_log::reserve_frame_number(conn).await?)
-        }
+        BatchKind::Ingress(_) => Some(crate::commit_log::reserve_frame_number(conn).await?),
+        BatchKind::ProducerReplay(_) => replay_receipt,
         _ => None,
     };
     let provenance = register::provenance(conn, batch, frame_number).await?;
@@ -300,7 +299,10 @@ pub(crate) async fn admit(
     let registered: Option<&sinex_model::SourceProgress> = match &batch.kind {
         BatchKind::Source(progress) => Some(progress),
         BatchKind::Ingress(frame) => frame.material.as_ref(),
-        BatchKind::Derived { .. } | BatchKind::Api { .. } | BatchKind::Replay { .. } => None,
+        BatchKind::Derived { .. }
+        | BatchKind::Api { .. }
+        | BatchKind::Replay { .. }
+        | BatchKind::ProducerReplay(_) => None,
     };
     let derived = derived::batch_scope(batch)?;
     let mut new_materials = Vec::new();
@@ -392,9 +394,15 @@ pub(crate) async fn admit(
         let known_materials = known_materials.into_iter().collect::<Vec<_>>();
         archive::require_live_materials(conn, &known_materials, "admitting readings from it")
             .await?;
-        if let BatchKind::Ingress(frame) = &batch.kind {
-            replacement::check_classified(conn, frame.replace.as_ref(), &events, &classified)
-                .await?;
+        match &batch.kind {
+            BatchKind::Ingress(frame) => {
+                replacement::check_classified(conn, frame.replace.as_ref(), &events, &classified)
+                    .await?;
+            }
+            BatchKind::ProducerReplay(_) => {
+                replacement::check_classified(conn, None, &events, &classified).await?;
+            }
+            _ => {}
         }
         let started = std::time::Instant::now();
         sqlx::query!(
@@ -477,9 +485,7 @@ pub(crate) async fn admit(
     if let BatchKind::Source(progress) = &batch.kind {
         write::save_position(conn, progress).await?;
     }
-    if let BatchKind::Ingress(frame) = &batch.kind
-        && !frame.frame.is_empty()
-    {
+    if let BatchKind::Ingress(frame) = &batch.kind {
         register::frame(
             conn,
             frame,

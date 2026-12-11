@@ -208,7 +208,6 @@ pub(crate) async fn refusing(
                     },
                     None => FrameResult::Admitted {
                         material,
-                        material_extents: vec![],
                         counts: sinex_model::AdmissionCounts {
                             admitted: admitted.len(),
                             ..Default::default()

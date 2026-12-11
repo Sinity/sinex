@@ -435,7 +435,6 @@ pub struct ReplayMaterial {
     pub id: MaterialId,
     pub blob: String,
     pub length: u64,
-    pub extents: Vec<Vec<u8>>,
 }
 
 /// One completely parsed replacement. Acquisition can spool while publication
@@ -550,9 +549,6 @@ pub enum FrameResult {
     Admitted {
         /// The material a material frame registered.
         material: Option<MaterialId>,
-        /// Committed encoded segment descriptors for that material.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        material_extents: Vec<Vec<u8>>,
         /// Events admitted as new or newer readings.
         admitted: Vec<EventId>,
         counts: sinex_model::AdmissionCounts,
@@ -702,7 +698,7 @@ pub struct AckHint {
     pub frame_hash: String,
 }
 
-pub const PRODUCER_VERSION: u32 = 7;
+pub const PRODUCER_VERSION: u32 = 8;
 
 /// Checked before any material or events are sent. Event declarations can
 /// be registered here before checking the names the producer will emit.
@@ -786,8 +782,6 @@ pub struct ProducerMaterial {
     pub number: i64,
     pub frame: String,
     pub material: MaterialFrame,
-    /// Committed encoded segment descriptors; these authorize reads from the shared store.
-    pub extents: Vec<Vec<u8>>,
 }
 
 /// A request on `<root>.lifecycle.<producer>`: the same archive, restore,

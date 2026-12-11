@@ -256,15 +256,23 @@ async fn oversized_event_and_material_metadata_use_the_shared_framed_reply(
     assert_eq!(bytes, b"stored source\n");
 }
 #[devkit::test]
-async fn accessible_empty_material_acknowledges_a_real_extent(db: devkit::pg::TestDatabase) {
-    let h = Harness::start(db).await;
-    let (_material, frame) = h.material_frame("empty-material", b"");
+async fn accessible_empty_material_has_a_logical_receipt_and_empty_page(
+    db: devkit::pg::TestDatabase,
+) {
+    let h = Harness::start_with_material_reader(db).await;
+    let (id, frame) = h.material_frame("empty-material", b"");
     let ack = h.send("kitty", &frame).await;
     assert_eq!(ack.refusal(), None);
-    assert_eq!(extents(&ack).len(), 1);
-    let extent = hashed_blobs::Extent::decode(&extents(&ack)[0]).unwrap();
-    assert_eq!(extent.decoded_len, 0);
-    assert!(extent.len > 0);
+    assert_eq!(material(&ack), Some(id));
+    let reply = h
+        .requests
+        .fetch_material("replica", &FetchMaterial::new(id))
+        .await;
+    let (stored, bytes) = fetched_material(reply);
+    assert_eq!(stored.id, id);
+    assert_eq!(stored.length, 0);
+    assert!(bytes.is_empty());
+    assert_eq!(h.recorded("kitty", &[frame.frame()]).await, vec![ack]);
 }
 
 #[devkit::test]

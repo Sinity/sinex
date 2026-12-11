@@ -67,6 +67,9 @@ pub enum BatchKind {
     /// records the frame and its outcome in the same transaction as its events,
     /// which is the producer's persisted acknowledgment.
     Ingress(Box<IngressFrame>),
+    /// One prepared chunk of an accepted producer replay. The enclosing
+    /// transaction owns its receipt, rather than this batch owning a frame.
+    ProducerReplay(Box<ProducerReplayReadings>),
     /// New readings of stored materials, from a replay; the material is
     /// already registered, so there is no source progress.
     Replay {
@@ -77,11 +80,18 @@ pub enum BatchKind {
 }
 
 #[derive(Clone, Debug)]
+pub struct ProducerReplayReadings {
+    pub producer: String,
+    pub family: String,
+    pub source: SourceRef,
+    pub host: Option<String>,
+    pub assign_orders: Vec<crate::EventId>,
+}
+
+#[derive(Clone, Debug)]
 pub struct IngressFrame {
     /// Digest of the frame's JSON bytes as the producer sent them.
     pub content_hash: Option<String>,
-    /// Reserved by the atomic replay writer, not by a producer.
-    pub ack_number: Option<i64>,
     pub built_in_source: Option<SourceRef>,
     pub source_fingerprint: Option<String>,
     pub host: Option<String>,

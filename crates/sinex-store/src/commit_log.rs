@@ -387,8 +387,6 @@ pub async fn rewind_consumer_position(
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredFrame {
     pub number: i64,
-    /// Where the material's bytes are read from, one descriptor per extent in order.
-    pub material_extents: Option<Vec<Vec<u8>>>,
     pub producer: String,
     pub frame: String,
     pub material_id: Option<Uuid>,
@@ -458,8 +456,8 @@ pub async fn frames(
 ) -> Result<Vec<StoredFrame>> {
     Ok(sqlx::query_as!(
         StoredFrame,
-        r#"SELECT f.number, f.producer, f.frame, f.material_id, f.admitted, f.outcome AS "outcome: Json<FrameOutcome>", f.refusal, f.commit_seq, core.blob_descriptors(m.blob) AS "material_extents?"
-           FROM core.ingress_frames f LEFT JOIN raw.materials m ON m.id=f.material_id
+        r#"SELECT f.number, f.producer, f.frame, f.material_id, f.admitted, f.outcome AS "outcome: Json<FrameOutcome>", f.refusal, f.commit_seq
+           FROM core.ingress_frames f
            WHERE f.producer = $1 AND f.frame = ANY($2)
            ORDER BY f.received_at, f.frame"#,
         producer,
@@ -478,8 +476,8 @@ pub async fn frames_page(
     after: i64,
 ) -> Result<(Vec<StoredFrame>, Option<i64>)> {
     const PAGE: i64 = 64;
-    let rows=sqlx::query_as!(StoredFrame,r#"SELECT f.number,f.producer,f.frame,f.material_id,f.admitted,f.outcome AS "outcome: Json<FrameOutcome>",f.refusal,f.commit_seq,core.blob_descriptors(m.blob) AS "material_extents?"
-      FROM core.ingress_frames f LEFT JOIN raw.materials m ON m.id=f.material_id
+    let rows=sqlx::query_as!(StoredFrame,r#"SELECT f.number,f.producer,f.frame,f.material_id,f.admitted,f.outcome AS "outcome: Json<FrameOutcome>",f.refusal,f.commit_seq
+      FROM core.ingress_frames f
       WHERE f.producer=$1 AND (f.frame=ANY($2) OR f.number=ANY($3)) AND f.number>$4 ORDER BY f.number LIMIT $5"#,producer,frames,numbers,after,PAGE).fetch_all(conn).await?;
     let next = (rows.len() == PAGE as usize).then(|| rows.last().expect("full page").number);
     Ok((rows, next))
@@ -505,8 +503,6 @@ pub async fn producer_material_registered(
 /// One material a producer registered, as its frame described it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProducerMaterial {
-    /// One descriptor per extent, in reading order.
-    pub extents: Vec<Vec<u8>>,
     pub number: i64,
     pub frame: String,
     pub material_id: Uuid,
@@ -535,7 +531,7 @@ pub async fn producer_materials(
         ProducerMaterial,
         r#"SELECT f.number AS "number!", f.frame, m.id AS "material_id!", i.kind, i.locator, i.host,
                   m.blob AS "blob!", m.length AS "length!", m.part_index AS "part_index!", m.previous_part_id AS previous_part,
-                  m.parser AS "parser!", m.parser_version AS "parser_version!", m.manifest AS "manifest!", core.blob_descriptors(m.blob) AS "extents!"
+                  m.parser AS "parser!", m.parser_version AS "parser_version!", m.manifest AS "manifest!"
            FROM core.ingress_frames f
            JOIN raw.material_state m ON m.id = f.material_id
            JOIN raw.inputs i ON i.id = m.input_id
@@ -610,7 +606,7 @@ pub async fn recorded_material(
     frame: &str,
 ) -> Result<Option<RecordedMaterial>> {
     let row = sqlx::query!(r#"SELECT f.number,f.producer,f.frame,f.material_id,f.admitted,f.outcome AS "outcome: Json<FrameOutcome>",f.refusal,f.commit_seq,
-        core.blob_descriptors(m.blob) AS "material_extents?",m.blob AS "blob?",m.length AS "length?",
+        m.blob AS "blob?",m.length AS "length?",
         f.source_name,f.source_version,f.source_fingerprint,f.family,f.write_kind_prefixes,f.producer_host,
         (m.id IS NOT NULL AND core.blob_descriptors(m.blob) IS NOT NULL AND m.status <> 'tombstoned') AS "available!"
         FROM core.ingress_frames f LEFT JOIN raw.material_state m ON m.id=f.material_id
@@ -619,7 +615,6 @@ pub async fn recorded_material(
     Ok(row.map(|row| RecordedMaterial {
         stored_frame: StoredFrame {
             number: row.number,
-            material_extents: row.material_extents,
             producer: row.producer,
             frame: row.frame,
             material_id: row.material_id,

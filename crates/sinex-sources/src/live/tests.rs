@@ -347,7 +347,6 @@ async fn fake_ingress_controlled(
                                 ),
                                 result: sinex_protocol::FrameResult::Admitted {
                                     material,
-                                    material_extents: vec![],
                                     counts: sinex_model::AdmissionCounts {
                                         admitted: admitted.len(),
                                         ..Default::default()

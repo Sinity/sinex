@@ -138,11 +138,15 @@ pub(crate) struct ReplaySequence {
     pub scope: Value,
     /// The sequence's first material, journaled when the sequence commits.
     pub root: uuid::Uuid,
-    /// Roll back after reading the difference: a comparison.
-    pub compare: bool,
+    pub mode: ReplayMode,
     pub batches: crate::replay::prepared::Batches,
-    pub ingress: Option<crate::ingress::replay::CheckedReplay>,
     pub check: AdmissionCheck,
+}
+
+pub(crate) enum ReplayMode {
+    Compare,
+    Apply,
+    Producer(Box<crate::ingress::replay::CheckedReplay>),
 }
 
 type Reply<T> = oneshot::Sender<Result<T, WriteError>>;
@@ -1428,9 +1432,7 @@ async fn replay_sequence(
 ) -> Result<(Vec<Outcome>, Diff), WriteError> {
     let refuse = |e: &dyn std::fmt::Display| WriteError::Refused(e.to_string());
     (sequence.check)().map_err(|e| refuse(&e))?;
-    if !sequence.compare
-        && let Some(ingress) = &sequence.ingress
-    {
+    if let ReplayMode::Producer(ingress) = &sequence.mode {
         let mut scope_tx = connection.begin().await?;
         if let Some(recorded) = crate::ingress::replay::recorded(&mut scope_tx, ingress)
             .await
@@ -1454,7 +1456,7 @@ async fn replay_sequence(
         scope_tx.commit().await?;
     }
     let mut tx = connection.begin().await?;
-    if let Some(ingress) = &sequence.ingress {
+    if let ReplayMode::Producer(ingress) = &sequence.mode {
         if let Some(recorded) = crate::ingress::replay::recorded(&mut tx, ingress)
             .await
             .map_err(crate::ingress::Check::write_error)?
@@ -1466,7 +1468,7 @@ async fn replay_sequence(
             .await
             .map_err(crate::ingress::Check::write_error)?;
     }
-    let ack_number = if sequence.ingress.is_some() {
+    let ack_number = if matches!(sequence.mode, ReplayMode::Producer(_)) {
         Some(sinex_store::commit_log::reserve_frame_number(&mut tx).await?)
     } else {
         None
@@ -1481,20 +1483,27 @@ async fn replay_sequence(
     let mut outcomes = Vec::new();
     while let Some(batch) = sequence.batches.next() {
         (sequence.check)().map_err(|e| refuse(&e))?;
-        let mut batch = batch.map_err(|e| refuse(&e))?;
-        if let sinex_model::BatchKind::Ingress(frame) = &mut batch.kind
-            && frame.frame.is_empty()
-        {
-            frame.ack_number = ack_number;
-        }
-        outcomes.push(tx.admit(&batch, keys).await?);
+        let batch = batch.map_err(|e| refuse(&e))?;
+        let outcome = if matches!(batch.kind, sinex_model::BatchKind::ProducerReplay(_)) {
+            let receipt = ack_number.ok_or_else(|| {
+                WriteError::Refused("producer replay readings have no accepted frame".into())
+            })?;
+            tx.admit_producer_replay(&batch, keys, receipt).await?
+        } else {
+            tx.admit(&batch, keys).await?
+        };
+        outcomes.push(outcome);
     }
-    let admitted: Vec<uuid::Uuid> = outcomes
-        .iter()
-        .flat_map(|o| o.admitted_ids.iter().map(|id| id.0))
-        .collect();
-    let diff = replay::diff(&mut tx, sequence.operation, &admitted).await?;
-    if let Some(ingress) = &sequence.ingress {
+    let diff = if matches!(sequence.mode, ReplayMode::Producer(_)) {
+        Diff::default()
+    } else {
+        let admitted: Vec<uuid::Uuid> = outcomes
+            .iter()
+            .flat_map(|o| o.admitted_ids.iter().map(|id| id.0))
+            .collect();
+        replay::diff(&mut tx, sequence.operation, &admitted).await?
+    };
+    if let ReplayMode::Producer(ingress) = &sequence.mode {
         crate::ingress::replay::finish(
             &mut tx,
             ingress,
@@ -1504,7 +1513,7 @@ async fn replay_sequence(
         .await
         .map_err(crate::ingress::Check::write_error)?;
     }
-    if sequence.compare {
+    if matches!(sequence.mode, ReplayMode::Compare) {
         tx.rollback().await?;
     } else {
         (sequence.check)().map_err(|e| refuse(&e))?;

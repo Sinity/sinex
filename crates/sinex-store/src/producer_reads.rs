@@ -18,21 +18,21 @@ pub async fn family_unknown(
 ) -> Result<bool> {
     Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.ingress_frames WHERE producer=$1 AND material_id=ANY($2) AND family IS DISTINCT FROM $3) AS "unknown!""#,producer,ids,family).fetch_one(conn).await?)
 }
-pub struct ReplayExtent {
+pub struct ReplayCustody {
     pub id: Uuid,
     pub blob: String,
     pub length: i64,
     pub status: String,
-    pub descriptors: Option<Vec<Vec<u8>>>,
+    pub available: bool,
 }
 
-/// Read custody for the exact materials to be replayed. A missing descriptor
-/// leaves the material and its lifecycle disposition visible to the caller.
-pub async fn replay_extents(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<ReplayExtent>> {
+/// Check custody of every extent for the exact replay materials, independent
+/// of the segment layout. Retain the material and its lifecycle disposition.
+pub async fn replay_custody(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<ReplayCustody>> {
     Ok(sqlx::query_as!(
-        ReplayExtent,
+        ReplayCustody,
         r#"SELECT m.id AS "id!", m.blob AS "blob!", m.length AS "length!",
-                  m.status AS "status!", core.blob_descriptors(m.blob) AS "descriptors?"
+                  m.status AS "status!", (core.blob_descriptors(m.blob) IS NOT NULL) AS "available!"
            FROM raw.material_state m WHERE m.id=ANY($1)"#,
         ids
     )
