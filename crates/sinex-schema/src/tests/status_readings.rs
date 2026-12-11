@@ -9,13 +9,20 @@ pub(super) async fn before_status_readings(conn: &mut PgConnection) {
         .unwrap();
 }
 
+/// The fusion projection stored liveness from schema 54 through 63.
+pub(super) async fn restore_fusion_liveness_column(conn: &mut PgConnection) {
+    conn.execute("ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL")
+        .await
+        .unwrap();
+}
+
 #[devkit::test]
 async fn fusion_status_upgrade_preserves_figures_and_class_counts(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
+    restore_fusion_liveness_column(&mut conn).await;
     conn.execute(
-        "ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL;
-         UPDATE sinex_schema.applied SET version = 63;
+        "UPDATE sinex_schema.applied SET version = 63;
          INSERT INTO core.fusion_readings (event_id, name, figure, class, live) VALUES
            ('01700000-0000-7000-8000-000000000001','command','undecided','open',true),
            ('01700000-0000-7000-8000-000000000002','command','undecided','guarded',true),

@@ -3,6 +3,7 @@ use serde_json::Value;
 use sqlx::{Executor, types::Uuid};
 
 pub(super) async fn before_lifecycle_state(conn: &mut PgConnection) {
+    super::status_readings::restore_fusion_liveness_column(conn).await;
     conn.execute(include_str!("../../tests/fixtures/lifecycle-v60.sql"))
         .await
         .unwrap();

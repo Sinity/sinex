@@ -73,6 +73,7 @@ type Row = (String, String, Uuid, i64, Option<i64>);
 async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
+    super::status_readings::restore_fusion_liveness_column(&mut conn).await;
     // Dropping only the column would leave a reserved physical column
     // number. Build the predecessor's table before seeding its rows.
     conn.execute(
