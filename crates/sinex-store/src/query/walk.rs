@@ -368,16 +368,15 @@ pub(crate) async fn recall_summary(
     let source = compiled.output_column("source")?;
     let when = compiled.output_column("when")?;
     let id = compiled.output_column("id")?;
-    // The account carries only each source's latest ID through the
-    // aggregate. The boolean makes a known event time sort ahead of an
-    // unknown one in the latest-row order.
+    // The record maximum uses the same (known time, time, ID) order as
+    // latest-row selection, and only converts the winning record to JSON.
     let mut account = super::SqlFragment::text(format!(
         "SELECT jsonb_build_object(
            'summary', jsonb_build_object('source', q.source, 'events', q.events, 'first', q.first, 'last', q.last),
            'latest', q.latest
          ) FROM (
            SELECT q.{source} AS source, count(*) AS events, min(q.{when}) AS first,
-                  max(q.{when}) AS last, last(q.{id}, ROW(q.{when} IS NOT NULL, q.{when}, q.{id})) AS latest
+                  max(q.{when}) AS last, (to_jsonb(max(ROW(q.{when} IS NOT NULL, q.{when}, q.{id}))) ->> 'f3') AS latest
            FROM ("
     ));
     account
@@ -396,23 +395,56 @@ pub(crate) async fn recall_summary(
             )
         })
         .unzip();
-    // The latest rows come from the same selection, narrowed to their IDs,
-    // so the selection's visibility and output rules apply to them.
-    let mut latest = super::SqlFragment::text(format!(
-        "SELECT jsonb_build_object('id', q.{id}, 'row', {}) FROM (",
-        compiled.json_object()
-    ));
-    latest
-        .append(compiled.answer)
-        .push(format!(") q WHERE q.{id} = ANY("))
-        .param(super::compile::text_array(
-            &latest_ids
-                .iter()
-                .flatten()
-                .map(Uuid::to_string)
-                .collect::<Vec<_>>(),
-        ))
-        .push("::text[]::uuid[])");
+    let ids = super::compile::text_array(
+        &latest_ids
+            .iter()
+            .flatten()
+            .map(Uuid::to_string)
+            .collect::<Vec<_>>(),
+    );
+    let mut latest;
+    if !selector.ranked
+        && selector
+            .stages
+            .iter()
+            .all(|stage| matches!(stage, Stage::AsOf(_)))
+    {
+        // The chosen IDs already passed every selection predicate. Use the
+        // normal event projection at this cut to render just those readings.
+        let lookup = sinex_query::Plan {
+            filter: None,
+            ..selector
+        };
+        let events =
+            super::compile::calendar::compile_native(conn, ctx, seq, &lookup, false).await?;
+        let id = events.output_column("id")?;
+        let row = events.json_object();
+        latest = super::SqlFragment::text(format!(
+            "SELECT jsonb_build_object('id', q.{id}, 'row', {row})
+             FROM unnest("
+        ));
+        latest
+            .param(ids)
+            .push(
+                "::text[]::uuid[]) AS wanted(id)
+             CROSS JOIN LATERAL (SELECT candidate.* FROM (",
+            )
+            .append(events.answer)
+            .push(format!(
+                ") candidate WHERE candidate.{id} = wanted.id LIMIT 1) q"
+            ));
+    } else {
+        // Staged or ranked selections may provide additional output values.
+        let row = compiled.json_object();
+        latest = super::SqlFragment::text(format!(
+            "SELECT jsonb_build_object('id', q.{id}, 'row', {row}) FROM ("
+        ));
+        latest
+            .append(compiled.answer)
+            .push(format!(") q WHERE q.{id} = ANY("))
+            .param(ids)
+            .push("::text[]::uuid[])");
+    }
     let (sql, values) = latest.render();
     let mut latest_rows: std::collections::HashMap<Uuid, Json> =
         super::sql::bind_scalar(sqlx::query_scalar::<_, Json>(&sql), values)

@@ -307,6 +307,19 @@ fn embeddings(target: sinex_model::EventId) -> [Event; 2] {
     [evidence, embedding]
 }
 
+async fn admit_one_at_a_time(
+    conn: &mut sinex_store::AdmissionContext,
+    events: impl IntoIterator<Item = Event>,
+) {
+    for event in events {
+        let mut tx = conn.begin().await.unwrap();
+        tx.admit(&api_batch(vec![event]), &sinex_store::NoDerivations)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    }
+}
+
 #[devkit::test]
 async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::pg::TestDatabase) {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -317,13 +330,7 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
     let target_id = target.id.0;
     let [supplied, embedding] = embeddings(target.id);
     let embedding_id = embedding.id.0;
-    for event in [target, supplied, embedding] {
-        let mut tx = conn.begin().await.unwrap();
-        tx.admit(&api_batch(vec![event]), &sinex_store::NoDerivations)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    }
+    admit_one_at_a_time(&mut conn, [target, supplied, embedding]).await;
 
     // Force maintenance to read both pages from the log. Admission already
     // writes search rows and first-time vector initialization rebuilds.
@@ -433,6 +440,80 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
         .unwrap(),
         expected,
     );
+}
+
+#[devkit::test]
+async fn a_held_vector_lock_leaves_search_free_to_read_the_next_page(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    let target = imported("cargo test", 0);
+    let [supplied, embedding] = embeddings(target.id);
+    let embedding_id = embedding.id.0;
+    let later = imported("cargo check", 1);
+    let later_id = later.id.0;
+    admit_one_at_a_time(&mut conn, [target, supplied, embedding, later]).await;
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    commit_log::set_consumer_position(&mut conn, EmbeddingVectors.name(), 0)
+        .await
+        .unwrap();
+
+    let mut locker = PgConnection::connect(&url).await.unwrap();
+    let mut held = locker.begin().await.unwrap();
+    sqlx::query("LOCK TABLE core.embedding_vectors IN SHARE ROW EXCLUSIVE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let (_commits, commits) = watch::channel(0);
+    let (stop_tx, stop) = watch::channel(false);
+    let (completed, mut progress) = watch::channel(());
+    let reader = tokio::spawn(run_pages(
+        PgConnection::connect(&url).await.unwrap(),
+        read_models()
+            .into_iter()
+            .map(|model| Box::new(ReadModelRunner(model)) as Box<dyn Consumer>)
+            .collect(),
+        commits,
+        completed,
+        stop,
+        3,
+    ));
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while SearchText.position(&mut conn).await.unwrap() < 4 {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(EmbeddingVectors.position(&mut conn).await.unwrap(), 0);
+    let search: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM core.visible_search_text WHERE event_id=$1)",
+    )
+    .bind(later_id)
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(search);
+
+    held.rollback().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        while EmbeddingVectors.position(&mut conn).await.unwrap() < 4 {
+            progress.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let indexed: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT embedding_id FROM core.visible_embedding_vectors WHERE coverage='indexed'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(indexed, [embedding_id]);
+    stop_tx.send(true).unwrap();
+    reader.await.unwrap().unwrap();
 }
 
 struct BatchSizes(tokio::sync::mpsc::UnboundedSender<usize>);

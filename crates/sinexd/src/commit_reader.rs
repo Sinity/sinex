@@ -325,6 +325,11 @@ impl Consumer for ReadModelRunner {
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
             let mut tx = conn.begin().await?;
+            // Roll back a page blocked on a model's lock so the reader can
+            // offer the remaining models their next page.
+            sqlx::query("SET LOCAL lock_timeout = '1s'")
+                .execute(&mut *tx)
+                .await?;
             self.0.apply(events, &mut tx).await?;
             self.0.save_position(&mut tx, up_to).await?;
             tx.commit().await.map_err(Error::from)

@@ -701,6 +701,61 @@ async fn a_stored_recall_cursor_keeps_the_callers_grants(db: devkit::pg::TestDat
 }
 
 #[devkit::test]
+async fn period_recall_reads_the_exact_latest_event_for_each_source(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let older = command("earlier timestamp", 0);
+    let a = command("first tied timestamp", 1);
+    let b = command("second tied timestamp", 1);
+    let mut b = b.payload_as::<CommandExecuted>().unwrap();
+    b.native_id = "independent-tied-reading".into();
+    let b = Event::build(
+        &b,
+        &a.source,
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(1),
+        [1; 32],
+        Class::Guarded,
+    )
+    .unwrap();
+    let latest = a.id.max(b.id).to_string();
+    let earlier = older.id.to_string();
+    admit_events(&w, vec![older, a, b]).await;
+
+    let (_, whole) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({"method":"recall","around":"2026-09-14","page-size":1}),
+    )
+    .await;
+    assert_eq!(whole["outcome"], "ok", "{whole}");
+    assert_eq!(whole["result"]["total"], 3);
+    assert_eq!(whole["result"]["recall"]["by_source"][0]["events"], 3);
+    let row = &whole["result"]["recall"]["latest_by_source"][0];
+    assert_eq!(row["id"], latest);
+    assert_eq!(row["payload"]["withheld"], "guarded");
+    assert_eq!(row["payload"].as_object().unwrap().len(), 1);
+
+    let (_, limited) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({"method":"recall","around":"2026-09-14 | sort by when | limit 1 | fields id"}),
+    )
+    .await;
+    assert_eq!(limited["outcome"], "ok", "{limited}");
+    assert_eq!(limited["result"]["total"], 1);
+    assert_eq!(limited["result"]["recall"]["by_source"][0]["events"], 1);
+    let row = &limited["result"]["recall"]["latest_by_source"][0];
+    assert_eq!(row["id"], earlier);
+    assert_eq!(row["payload"]["command"], "earlier timestamp");
+}
+
+#[devkit::test]
 async fn recall_census_keeps_the_cut_across_admission_and_archive(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     let mut old = command("outside the window", -2 * 24 * 60);
