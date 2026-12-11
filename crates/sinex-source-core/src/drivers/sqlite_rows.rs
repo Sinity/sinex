@@ -38,6 +38,7 @@
 //! rows ([`Changes::InPlaceWithExpiry`]) a missing row is expiry: nothing is
 //! recorded and its reading stays.
 use super::{Acquired, DriverError, NewMaterial, StoredBytes, file_facts};
+use crate::drain::{RecordBytes, RecordRead};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -45,6 +46,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange, Timestamp,
 };
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::io::Write;
 use std::path::PathBuf;
@@ -252,13 +254,10 @@ impl RowState {
             let Ok(row) = serde_json::from_slice::<Map<String, Value>>(line) else {
                 continue;
             };
-            if let Some(pass) = row.get(FULL_PASS) {
-                gone_here.extend(
-                    pass.array("missing_rowids")
-                        .into_iter()
-                        .flatten()
-                        .filter_map(Value::as_i64),
-                );
+            if row.contains_key(FULL_PASS) {
+                if let Ok(pass) = FullPass::deserialize(Value::Object(row)) {
+                    gone_here.extend(pass.result.missing_rowids.into_owned());
+                }
             } else if let Some(rowid) = row.i64("_rowid")
                 && !self.gone.contains(&rowid)
             {
@@ -398,6 +397,44 @@ const LOCATED_ENTRY: usize = 8 + 32 + 16 + 8;
 /// The key of the line a full pass that found rows gone ends its material
 /// with.
 const FULL_PASS: &str = "_full_pass";
+
+#[derive(Deserialize, Serialize)]
+struct FullPass<'a> {
+    #[serde(rename = "_full_pass")]
+    result: PassResult<'a>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PassResult<'a> {
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    rows: Option<u64>,
+    missing_rowids: Cow<'a, [i64]>,
+}
+
+/// The withdrawals in the part's closing full-pass record. A partial part
+/// has no accepted close. As with ordinary records, replay refuses a
+/// malformed claimed close instead of inferring absence from unreadable bytes.
+pub fn recorded_removals(
+    manifest: &sinex_model::Manifest,
+    body: &dyn RecordRead,
+    admitted: Option<u64>,
+) -> Result<Vec<i64>, DriverError> {
+    let Some(records) = manifest.records.as_deref() else {
+        return Ok(Vec::new());
+    };
+    let start = records.last().map_or(0, |&(_, end)| end);
+    let end = body.length();
+    if start as u64 == end || admitted.is_some_and(|through| through < end) {
+        return Ok(Vec::new());
+    }
+    let end = usize::try_from(end)
+        .map_err(|_| DriverError::Read("SQLite rows part exceeds addressable size".into()))?;
+    let bytes = RecordBytes::Reader(body);
+    let reader = bytes.reader(start, end)?;
+    let pass: FullPass<'_> = serde_json::from_reader(std::io::BufReader::new(reader))
+        .map_err(|error| DriverError::Read(format!("invalid SQLite full-pass record: {error}")))?;
+    Ok(pass.result.missing_rowids.into_owned())
+}
 
 impl SqliteRows {
     fn input(&self) -> InputRef {
@@ -634,7 +671,14 @@ impl SqliteRows {
             .filter_map(|rowid| state.location(&state.hashes[rowid]))
             .collect();
         if !gone.is_empty() {
-            let line = json!({FULL_PASS: {"rows": returned, "missing_rowids": gone}}).to_string();
+            let line = serde_json::to_value(FullPass {
+                result: PassResult {
+                    rows: Some(returned),
+                    missing_rowids: Cow::Borrowed(&gone),
+                },
+            })
+            .expect("full pass serializes")
+            .to_string();
             staged
                 .write_all(line.as_bytes())
                 .and_then(|_| staged.write_all(b"\n"))

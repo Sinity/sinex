@@ -572,7 +572,7 @@ fn read_sequence_into(
     let mut failed_records = Vec::new();
     let mut read_materials = Vec::new();
     let mut carry = Value::Null;
-    let mut activitywatch_rows = activitywatch::Rows::default();
+    let mut activitywatch_rows = sources::activitywatch::ReplayRows::default();
     for (position, (m, parser)) in sequence.iter().zip(parsers).enumerate() {
         let source = &parser.source;
         // A later part read again what the reader had not admitted of this one.
@@ -612,11 +612,6 @@ fn read_sequence_into(
         .body;
         let mut records = stored.records(&m.manifest, source.spec().framer)?;
         let activitywatch = activitywatch::material(m);
-        let removals = if activitywatch {
-            activitywatch::removals(m, &*stored, admitted)?
-        } else {
-            Vec::new()
-        };
         if let Some(admitted) = admitted {
             records.retain(|&(_, end)| end as u64 <= admitted);
         }
@@ -695,7 +690,11 @@ fn read_sequence_into(
                 archive: Vec::new(),
             })?;
         }
-        let locations = activitywatch_rows.remove(removals);
+        let locations = if activitywatch {
+            activitywatch_rows.withdraw(&m.manifest, &*stored, admitted)?
+        } else {
+            Vec::new()
+        };
         if !locations.is_empty() {
             send(Batch {
                 run: RunId(operation.0),

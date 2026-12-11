@@ -43,6 +43,18 @@ fn material_bytes(m: &NewMaterial) -> Vec<u8> {
     }
 }
 
+struct SavedBytes<'a>(&'a [u8]);
+
+impl RecordRead for SavedBytes<'_> {
+    fn length(&self) -> u64 {
+        self.0.len() as u64
+    }
+
+    fn read_exact_at(&self, at: u64, bytes: &mut [u8]) -> std::io::Result<()> {
+        std::io::Read::read_exact(&mut &self.0[at as usize..], bytes)
+    }
+}
+
 #[devkit::test]
 fn reads_rows_then_only_new_and_changed_ones() {
     let path = db();
@@ -628,10 +640,22 @@ fn a_deleted_row_is_removed_by_a_full_pass_and_only_once() {
     );
     let pass_bytes = material_bytes(m);
     assert_eq!(
-        serde_json::from_slice::<Value>(&pass_bytes).unwrap(),
-        json!({"_full_pass": {"rows": 1, "missing_rowids": [2]}}),
+        pass_bytes, b"{\"_full_pass\":{\"rows\":1,\"missing_rowids\":[2]}}\n",
         "the pass's own line names what it found missing"
     );
+    let saved = SavedBytes(&pass_bytes);
+    assert!(
+        recorded_removals(&m.manifest, &saved, Some(saved.length() - 1))
+            .unwrap()
+            .is_empty(),
+        "an incomplete committed prefix cannot establish withdrawal"
+    );
+    assert_eq!(
+        recorded_removals(&m.manifest, &saved, Some(saved.length())).unwrap(),
+        vec![2]
+    );
+    let unreadable = SavedBytes(b"{\"_full_pass\":{\"missing_rowids\":[2,null]}}\n");
+    assert!(recorded_removals(&m.manifest, &unreadable, None).is_err());
     let after = admitted(&pass);
     assert_eq!(
         after["open"],

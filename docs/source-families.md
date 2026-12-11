@@ -37,6 +37,11 @@ Family F02: window managers, desktop activity trackers, clipboard and notificati
 
 **Activity trackers.** ActivityWatch is read from its own rows: every mutable row, bucket metadata and heartbeat revision; archive, API and built-in exports keep their source identity. It is a stopgap whose data is still captured whole. (ruling 2026-03-17, cc:6c1674bb-e912-438c-9de4-62658fb48cf4:41d66e2e-0047-4e0f-b937-56044c511122). Archive databases are opened read-only and never written. Coding agents animate kitty window titles with a spinner glyph, which defeats ActivityWatch's heartbeat merging; the parser strips the glyph from each window reading and the stored row stays as written. The reading is keyed by database generation, bucket and row ID. The window derivation joins adjacent matching current readings into a span with those readings as parents. A committed full-pass deletion supersedes the missing row and invalidates the spans that used it. Arbtt is read from its binary log or the tool's lossless dump.
 
+The SQLite rows driver owns the stored full-pass record read during restart
+and replay. ActivityWatch applies its withdrawals to readings offered by the
+accepted replay scope, in their retained database generation. Capture locates
+withdrawals using its remembered native rows.
+
 Before reading new rows on a legacy binding, replay the complete ActivityWatch
 binding. Replay uses the retained SQLite parts in order and applies their
 full-pass removal markers. Older drivers did not record removals. When the

@@ -10,11 +10,14 @@ use serde_json::{Map, Value};
 use sinex_model::event_types::desktop::{
     ActivityWatchOther, BrowserTabActive, PresenceSpan, WindowRow,
 };
-use sinex_model::{Class, Timestamp, json::JsonExt};
+use sinex_model::{Class, Event, Manifest, RecordLocation, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::drain::RecordRead;
+use sinex_source_core::drivers::DriverError;
+use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows, recorded_removals};
 use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
+use std::collections::HashMap;
 use std::path::PathBuf;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -56,6 +59,33 @@ sinex_model::payload_enum! {
 }
 
 pub struct ActivityWatchParser;
+
+/// The readings this replay actually offers from one database generation.
+/// A captured row that failed interpretation, or a reading outside the
+/// accepted scope, cannot stand in for an offered reading.
+#[derive(Default)]
+pub struct ReplayRows(HashMap<i64, RecordLocation>);
+
+impl ReplayRows {
+    pub fn remember(&mut self, location: RecordLocation, events: &[Event]) {
+        if let Some(row) = events.iter().find_map(|event| event.payload.i64("row")) {
+            self.0.insert(row, location);
+        }
+    }
+
+    /// Apply observed withdrawals after the offered readings in this part.
+    pub fn withdraw(
+        &mut self,
+        manifest: &Manifest,
+        body: &dyn RecordRead,
+        admitted: Option<u64>,
+    ) -> Result<Vec<RecordLocation>, DriverError> {
+        Ok(recorded_removals(manifest, body, admitted)?
+            .into_iter()
+            .filter_map(|row| self.0.remove(&row))
+            .collect())
+    }
+}
 
 /// Older bindings can still have a saved span carry. No reading depends on
 /// it, and the next committed part stores null.
