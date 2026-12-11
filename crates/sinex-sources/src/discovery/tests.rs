@@ -44,7 +44,9 @@ fn thin_discovery_validates_full_only_formats_without_opening_them() {
     let mut context = context(root.path());
     assert!(sources::format("atuin").is_none());
     context.inputs.insert("atuin".into(), Vec::new());
-    context.exclude.insert("terminal.atuin".into(), None);
+    context
+        .exclude
+        .insert("terminal.atuin-history".into(), None);
     assert!(
         discover(&context)
             .unwrap()
