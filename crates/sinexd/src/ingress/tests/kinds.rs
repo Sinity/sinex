@@ -84,6 +84,74 @@ async fn replay_scope_reply(
 }
 
 #[devkit::test]
+async fn a_material_archive_refuses_an_events_frame_arriving_after_it(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::lifecycle::{Act, Scope};
+
+    let d = declaration("example.reading");
+    let h = Harness::start_with_source(db, "example", vec![d.clone()]).await;
+    let declared = h
+        .send(
+            "example",
+            &Ingress::RegisterKinds {
+                frame: "declare-late-kind".into(),
+                declarations: vec![d.clone()],
+            },
+        )
+        .await;
+    assert!(declared.refusal().is_none(), "{declared:?}");
+
+    let (archived, original) = h.material_for("example", "original", b"same input\n");
+    let (live, restaged) = h.material_for("example", "restaged", b"same input\n");
+    assert_eq!(
+        material(&h.send("example", &original).await),
+        Some(archived)
+    );
+    assert_eq!(material(&h.send("example", &restaged).await), Some(live));
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let answer = crate::lifecycle::run(
+        &mut conn,
+        &h.writer,
+        Act::Archive,
+        "operator",
+        Scope::Materials {
+            materials: vec![archived],
+        },
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(answer, crate::lifecycle::Answer::Done(_)),
+        "{answer:?}"
+    );
+
+    let frame = |id, name: &str| Ingress::Events {
+        source: Some(test_source("example")),
+        frame: name.into(),
+        events: vec![event(&d, id, name, 1)],
+        failures: vec![],
+    };
+    let late = frame(archived, "late");
+    let refused = h.send("example", &late).await;
+    assert!(
+        refused
+            .refusal()
+            .is_some_and(|(_, reason)| reason.contains("restore it before admitting readings")),
+        "{refused:?}"
+    );
+    assert_eq!(h.send("example", &late).await.refusal(), refused.refusal());
+    let accepted = h.send("example", &frame(live, "retained")).await;
+    assert_eq!(accepted.admitted().len(), 1, "{accepted:?}");
+    let admitted_materials: Vec<Uuid> = sqlx::query_scalar("SELECT material_id FROM core.events")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(admitted_materials, vec![live.0]);
+}
+
+#[devkit::test]
 async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     db: devkit::pg::TestDatabase,
 ) {

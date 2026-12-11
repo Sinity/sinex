@@ -583,11 +583,6 @@ pub(crate) async fn step_at(
                 progress.after = Some(*last);
             }
             if *complete {
-                let moved = materials::finish_phase(conn, op, phase, seq, check_grants).await?;
-                counts.materials += moved.materials;
-                counts.bytes_removed += moved.remove.len() as u64;
-                counts.bytes_kept.extend(moved.kept);
-                remove.extend(moved.remove);
                 progress.phase += 1;
                 progress.after = None;
                 done = true;
@@ -599,7 +594,18 @@ pub(crate) async fn step_at(
         };
         let found = select::roots(conn, op, phase, progress.after, *limit).await?;
         if found.is_empty() {
-            let moved = materials::finish_phase(conn, op, phase, seq, check_grants).await?;
+            let moved = match materials::finish_phase(conn, op, phase, seq, check_grants).await? {
+                materials::Finish::Moved(moved) => moved,
+                materials::Finish::Refused(refusal) => {
+                    return Ok((
+                        Step::Refused {
+                            progress: committed,
+                            refusals: vec![refusal],
+                        },
+                        None,
+                    ));
+                }
+            };
             counts.materials += moved.materials;
             counts.bytes_removed += moved.remove.len() as u64;
             counts.bytes_kept.extend(moved.kept);
@@ -833,10 +839,17 @@ pub async fn compare_with_grants(
             }
             comparison.counts.derived_again += planned.derived_again.len() as u64;
         }
-        let materials = materials::compare_phase(conn, op, phase, check_grants).await?;
-        comparison.counts.materials += materials.materials;
-        comparison.counts.bytes_removed += materials.remove.len() as u64;
-        comparison.counts.bytes_kept.extend(materials.kept);
+        let moving = seen
+            .iter()
+            .filter_map(|&(live, id)| (live == phase.takes_live()).then_some(id));
+        match materials::compare_phase(conn, op, phase, moving, check_grants).await? {
+            materials::Finish::Moved(moved) => {
+                comparison.counts.materials += moved.materials;
+                comparison.counts.bytes_removed += moved.remove.len() as u64;
+                comparison.counts.bytes_kept.extend(moved.kept);
+            }
+            materials::Finish::Refused(refusal) => comparison.refusals.push(refusal),
+        }
     }
     Ok(comparison)
 }

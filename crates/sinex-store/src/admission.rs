@@ -367,6 +367,18 @@ pub(crate) async fn admit(
     if !events.is_empty() {
         let classified =
             classify::stage_and_classify(conn, &events, &new_materials, &mut outcome).await?;
+        let known_materials = classified
+            .admit
+            .iter()
+            .filter_map(|&ord| {
+                events[usize::try_from(ord).expect("ord is an event index")].location()
+            })
+            .map(|(location, _)| location.material.0)
+            .filter(|id| !new_materials.contains(id))
+            .collect::<std::collections::BTreeSet<_>>();
+        let known_materials = known_materials.into_iter().collect::<Vec<_>>();
+        archive::require_live_materials(conn, &known_materials, "admitting readings from it")
+            .await?;
         if let BatchKind::Ingress(frame) = &batch.kind {
             replacement::check_classified(conn, frame.replace.as_ref(), &events, &classified)
                 .await?;

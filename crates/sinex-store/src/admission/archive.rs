@@ -6,6 +6,37 @@ use sinex_model::{ArchiveReason, OperationId, ReplayScope};
 mod history;
 pub(crate) use history::{archive_at, position, restore_at};
 
+/// Preparation and material registration can precede the writer job that
+/// will admit readings. Check current material state in that writer job.
+pub(super) async fn require_live_materials(
+    conn: &mut PgConnection,
+    materials: &[Uuid],
+    action: &str,
+) -> Result<()> {
+    if materials.is_empty() {
+        return Ok(());
+    }
+    if let Some(material) = sqlx::query!(
+        r#"SELECT id AS "id!",status AS "status!" FROM raw.material_state WHERE id=ANY($1) AND status <> 'live' LIMIT 1"#,
+        materials,
+    )
+    .fetch_optional(conn)
+    .await?
+    {
+        return Err(crate::Error::Invalid(format!(
+            "material {} is {}; {}",
+            material.id,
+            material.status,
+            if material.status == "archived" {
+                format!("restore it before {action}")
+            } else {
+                "it is never read again".into()
+            }
+        )));
+    }
+    Ok(())
+}
+
 /// Archive the live readings a replay re-reads: those read from the scope's
 /// materials (narrowed by type and time), and the live derived events that
 /// descend from them. Their keys become dirty, so derivations recompute. The
@@ -19,26 +50,7 @@ pub(super) async fn replay_scope(
     keys: &dyn DirtyKeys,
 ) -> Result<(usize, usize)> {
     let materials: Vec<Uuid> = scope.materials.iter().map(|m| m.0).collect();
-    // Preparation runs outside the writer. A lifecycle operation may have
-    // archived or tombstoned a selected material since it was read.
-    if let Some(material) = sqlx::query!(
-        r#"SELECT id AS "id!",status AS "status!" FROM raw.material_state WHERE id=ANY($1) AND status <> 'live' LIMIT 1"#,
-        &materials,
-    )
-    .fetch_optional(&mut *conn)
-    .await?
-    {
-        return Err(crate::Error::Invalid(format!(
-            "material {} is {}; {}",
-            material.id,
-            material.status,
-            if material.status == "archived" {
-                "restore it before replaying it"
-            } else {
-                "it is never read again"
-            }
-        )));
-    }
+    require_live_materials(conn, &materials, "replaying it").await?;
     let failed_materials: Vec<Uuid> = failed_records
         .iter()
         .map(|record| record.material.0)

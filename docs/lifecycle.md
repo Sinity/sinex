@@ -172,7 +172,8 @@ An archive, restore or tombstone that spans many batches is one operation. Its s
 
 A material is `live`, `archived` or `tombstoned`, and its status cascades to every event read from it.
 
-- **An archived material is not replayed**; restore it first. A new stage of identical bytes is a new, live material.
+- The writer checks the material before committing its status change. An archive refuses if a reading remains live after its last batch. A tombstone refuses if any reading would retain more than its skeleton. A replay after acceptance or a restore behind the archive cursor can cause this conflict. The operation retains its accepted population and any committed batches. Clear the blocking reading or accept a fresh selection to include it.
+- **An archived material accepts no new readings.** Restore it before replaying it or sending a new producer reading. A new stage of identical bytes is a new, live material.
 - **Tombstoning a material** (it must be archived) removes its bytes, as a hole punch over its extents in the segment log, **only when nothing else is read from those bytes**: no other material of any status shares them. Otherwise the bytes stay, and the answer says which materials keep them. (ruling 2026-10-25, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:bb22ed76-059e-4bdf-9e7b-a61d5b9bb206).
 - **A tombstoned material is never replayed.** A punch that was marked but not yet done is completed at the writer's next group, or when the segment opens after a crash, and never while an open backup hold covers the extent ([backup and restore](operations.md#backup-and-restore)).
 

@@ -342,7 +342,6 @@ async fn drive(
                 if progress.batches == 0 {
                     return Ok(Answer::Refused(refusal_line(op, &refusals)));
                 }
-                writer.lifecycle_stopped(op.id, refusals.clone()).await?;
                 return Ok(Answer::StoppedEarly(
                     format!(
                         "{}; operation {} stopped early after {} batches; `resume {}` continues it once the cause is cleared",

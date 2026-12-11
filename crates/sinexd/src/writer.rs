@@ -1754,7 +1754,15 @@ async fn lifecycle_step(
         }
     };
     match &step {
-        Step::ReadModelsBusy | Step::Refused { .. } => tx.rollback().await?,
+        Step::ReadModelsBusy => tx.rollback().await?,
+        Step::Refused { progress, refusals } => {
+            tx.rollback().await?;
+            if progress.batches > 0 {
+                // Record the stopped prefix before another job can resume
+                // this operation. The refused batch and its position rolled back.
+                lifecycle_end(connection, operation.id, refusals).await?;
+            }
+        }
         Step::Moved { remove, .. } => {
             tx.commit().await?;
             // Bytes left marked (no store here, or a failed punch) are

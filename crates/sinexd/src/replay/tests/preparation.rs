@@ -1,5 +1,10 @@
 use super::*;
+use crate::lifecycle::{self, Answer};
+use crate::writer::WriteError;
+use sinex_model::Class;
+use sinex_model::lifecycle::{Act, Scope as LifecycleScope};
 use sinex_source_core::{DrainOutput, RecordError, SourceSpec};
+use sinex_store::{lifecycle as store_lifecycle, query};
 use std::sync::Mutex;
 use tokio::sync::oneshot;
 
@@ -300,6 +305,335 @@ async fn archiving_a_material_during_preparation_refuses_the_late_replacement(
         .await
         .unwrap();
     assert_eq!(status, "archived");
+    context.close().await.unwrap();
+}
+
+async fn material_scope(context: &mut ReaderContext) -> (Uuid, LifecycleScope) {
+    let material = sqlx::query_scalar("SELECT id FROM raw.materials")
+        .fetch_one(&mut context.read_conn)
+        .await
+        .unwrap();
+    (
+        material,
+        LifecycleScope::Materials {
+            materials: vec![MaterialId(material)],
+        },
+    )
+}
+
+async fn material_and_bytes(context: &mut ReaderContext, material: Uuid) -> (String, bool) {
+    sqlx::query_as(
+        "SELECT status, core.blob_descriptors(blob) IS NOT NULL
+         FROM raw.material_state WHERE id=$1",
+    )
+    .bind(material)
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap()
+}
+
+async fn current_readings(context: &mut ReaderContext) -> Vec<Uuid> {
+    query::run(
+        &mut context.read_conn,
+        r#"events where event_type = "command.imported" | fields id | sort by id"#,
+        None,
+        &sinex_query::Context::utc(jiff::Timestamp::UNIX_EPOCH),
+        &query::Page::default(),
+    )
+    .await
+    .unwrap()
+    .rows
+    .into_iter()
+    .map(|row| row["id"].as_str().unwrap().parse().unwrap())
+    .collect()
+}
+
+#[devkit::test]
+async fn accepted_material_archive_refuses_a_replay_that_won_the_writer(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (material, scope) = material_scope(&mut context).await;
+    let originals = current_readings(&mut context).await;
+    let operation = store_lifecycle::begin(&mut context.read_conn, Act::Archive, "test", scope)
+        .await
+        .unwrap();
+    let replay = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replay.admitted, 10);
+    let replacements = current_readings(&mut context).await;
+    assert_eq!(replacements.len(), 10);
+    assert!(originals.iter().all(|id| !replacements.contains(id)));
+    let after_replay = query::current_seq(&mut context.read_conn).await.unwrap();
+    assert!(after_replay > operation.start_seq);
+
+    let Answer::Done(preview) = lifecycle::preview(&mut context.read_conn, &operation)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a comparison");
+    };
+    assert_eq!(preview["would_refuse"], true);
+    assert_eq!(preview["cascade"]["materials"], 0);
+    let answer = lifecycle::retry(&mut context.read_conn, &context.writer, &operation, "")
+        .await
+        .unwrap();
+    assert!(
+        matches!(answer, Answer::Refused(ref reason) if reason.contains("still live")),
+        "{answer:?}"
+    );
+    assert!(
+        store_lifecycle::recorded(&mut context.read_conn, operation.id)
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(
+        query::current_seq(&mut context.read_conn).await.unwrap(),
+        after_replay
+    );
+    assert_eq!(current_readings(&mut context).await, replacements);
+    assert_eq!(
+        material_and_bytes(&mut context, material).await,
+        ("live".into(), true)
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn replay_during_material_archive_preserves_its_committed_prefix_and_grants(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (material, scope) = material_scope(&mut context).await;
+    let operation = store_lifecycle::begin(&mut context.read_conn, Act::Archive, "test", scope)
+        .await
+        .unwrap();
+    let first = context
+        .writer
+        .lifecycle_step(&operation, store_lifecycle::Roots::Query(1))
+        .await
+        .unwrap();
+    let store_lifecycle::Step::Moved {
+        progress,
+        done: false,
+        ..
+    } = first.step
+    else {
+        panic!("expected a committed first batch");
+    };
+    let archived = progress.after.unwrap();
+    let mut expected_live = current_readings(&mut context).await;
+    assert_eq!(expected_live.len(), 9);
+    assert!(!expected_live.contains(&archived));
+
+    // Replay just the archived record, under the parser's new disclosure class.
+    let second: i64 = sqlx::query_scalar(
+        "SELECT extract(epoch FROM ts_orig)::bigint FROM core.events WHERE id=$1",
+    )
+    .bind(archived)
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap();
+    let (mut reader, mut saved_scope) = reader(&mut context).await;
+    reader.scope.from = Some(Timestamp::from_unix_secs(second).unwrap());
+    reader.scope.until = Some(Timestamp::from_unix_secs(second + 1).unwrap());
+    saved_scope["from"] = json!(reader.scope.from);
+    saved_scope["until"] = json!(reader.scope.until);
+    let mut source = zsh::source("h".into());
+    source.spec.class = Class::Guarded;
+    reader.parsers[0].source = Box::new(source);
+    let replay_operation = reader.operation;
+    let (_, outcomes, _) = reader
+        .replace(&context.writer, "test".into(), saved_scope, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcomes
+            .iter()
+            .map(|outcome| outcome.admitted)
+            .sum::<usize>(),
+        1
+    );
+    let replacement: Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events WHERE run_id=$1 AND class='guarded'")
+            .bind(replay_operation.0)
+            .fetch_one(&mut context.read_conn)
+            .await
+            .unwrap();
+    expected_live.push(replacement);
+    expected_live.sort_unstable();
+    let after_replay = query::current_seq(&mut context.read_conn).await.unwrap();
+    let Err(denied) = context
+        .writer
+        .lifecycle_batch(&operation, store_lifecycle::Roots::Query(20), Some(""))
+        .await
+    else {
+        panic!("the late reading's grant must be checked before disclosure");
+    };
+    assert!(
+        matches!(denied, WriteError::Unauthorized(ref reason) if !reason.contains(&replacement.to_string()))
+    );
+
+    let stopped = context
+        .writer
+        .lifecycle_batch(
+            &operation,
+            store_lifecycle::Roots::Query(20),
+            Some("guarded"),
+        )
+        .await
+        .unwrap();
+    let store_lifecycle::Step::Refused {
+        progress: saved,
+        refusals,
+    } = stopped.step
+    else {
+        panic!("expected the writer to refuse the material transition");
+    };
+    assert_eq!(saved, progress);
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].member, material);
+    assert_eq!(refusals[0].related_event, Some(replacement));
+    assert_eq!(
+        query::current_seq(&mut context.read_conn).await.unwrap(),
+        after_replay
+    );
+    assert_eq!(current_readings(&mut context).await, expected_live);
+    assert_eq!(
+        material_and_bytes(&mut context, material).await,
+        ("live".into(), true)
+    );
+
+    let error = lifecycle::retry(&mut context.read_conn, &context.writer, &operation, "")
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        Error::Store(sinex_store::Error::LifecycleGrant)
+    ));
+    query::set_grants(&mut context.read_conn, "guarded")
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let answer = lifecycle::retry(
+            &mut context.read_conn,
+            &context.writer,
+            &operation,
+            "guarded",
+        )
+        .await
+        .unwrap();
+        let Answer::StoppedEarly(_, receipt) = answer else {
+            panic!("expected the committed prefix");
+        };
+        assert_eq!(receipt["operation"], json!(operation.id));
+        assert_eq!(receipt["batches"], 1);
+        assert_eq!(receipt["cascade"]["archived"]["command.imported"], 1);
+        assert_eq!(receipt["cascade"]["materials"], 0);
+        assert_eq!(receipt["refusals"][0]["related_event"], json!(replacement));
+    }
+    assert_eq!(current_readings(&mut context).await, expected_live);
+    assert_eq!(
+        query::current_seq(&mut context.read_conn).await.unwrap(),
+        after_replay
+    );
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
+async fn accepted_material_tombstone_keeps_bytes_when_later_readings_survive(
+    db: devkit::pg::TestDatabase,
+) {
+    let (_directory, mut context) = context(&db).await;
+    let (material, scope) = material_scope(&mut context).await;
+    let archive = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Archive,
+        "operator",
+        scope.clone(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(archive, Answer::Done(_)), "{archive:?}");
+    let tombstone = store_lifecycle::begin(
+        &mut context.read_conn,
+        Act::Tombstone,
+        "operator",
+        scope.clone(),
+    )
+    .await
+    .unwrap();
+
+    let restored = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Restore,
+        "operator",
+        scope.clone(),
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(restored, Answer::Done(_)), "{restored:?}");
+    let replayed = run(
+        &mut context.read_conn,
+        &context.blobs,
+        &context.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(replayed.admitted, 10);
+    let new_readings = current_readings(&mut context).await;
+    let archive = lifecycle::run(
+        &mut context.read_conn,
+        &context.writer,
+        Act::Archive,
+        "operator",
+        scope,
+        false,
+    )
+    .await
+    .unwrap();
+    assert!(matches!(archive, Answer::Done(_)), "{archive:?}");
+    let cut = query::current_seq(&mut context.read_conn).await.unwrap();
+
+    let answer = lifecycle::retry(&mut context.read_conn, &context.writer, &tombstone, "")
+        .await
+        .unwrap();
+    assert!(
+        matches!(answer, Answer::Refused(ref reason) if reason.contains("would survive")),
+        "{answer:?}"
+    );
+    assert_eq!(
+        query::current_seq(&mut context.read_conn).await.unwrap(),
+        cut
+    );
+    assert_eq!(
+        material_and_bytes(&mut context, material).await,
+        ("archived".into(), true)
+    );
+    let archived_readings: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM audit.archived WHERE event_id=ANY($1)")
+            .bind(new_readings)
+            .fetch_one(&mut context.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(archived_readings, 10);
+    let removed: i64 = sqlx::query_scalar("SELECT count(*) FROM core.event_tombstones")
+        .fetch_one(&mut context.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(removed, 0);
     context.close().await.unwrap();
 }
 

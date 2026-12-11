@@ -1,7 +1,7 @@
 //! Material status. A phase's materials move after its last batch of
 //! readings, so a material is archived only once every reading read from it
 //! is, and tombstoned only once every one is a skeleton.
-use super::{Operation, Phase};
+use super::{Operation, Phase, Refusal};
 use crate::Result;
 use sinex_model::DbCheck;
 use sinex_model::lifecycle::{MaterialStatus, Scope};
@@ -15,6 +15,59 @@ pub(super) struct Moved {
     pub remove: Vec<String>,
     /// Tombstoned materials whose bytes another material still holds.
     pub kept: Vec<Uuid>,
+}
+
+pub(super) enum Finish {
+    Moved(Moved),
+    Refused(Refusal),
+}
+
+/// At the writer boundary, no reading may remain live when archiving a
+/// material, or survive as more than a skeleton when tombstoning it. A replay
+/// above the accepted cut or a restore behind the cursor can leave such a
+/// reading. The finite operation cannot add it to its population.
+async fn remaining(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    to: MaterialStatus,
+    excluded: &[Uuid],
+    check_grants: bool,
+) -> Result<Option<Refusal>> {
+    if ids.is_empty() || to == MaterialStatus::Live {
+        return Ok(None);
+    }
+    let blocker = sqlx::query!(
+        r#"SELECT e.material_id AS "material!", e.id
+           FROM core.events e
+           WHERE e.material_id = ANY($1)
+             AND ($2 OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
+                     OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id))
+             AND NOT EXISTS (SELECT 1 FROM unnest($3::uuid[]) moved(id) WHERE moved.id = e.id)
+           LIMIT 1"#,
+        ids,
+        to == MaterialStatus::Tombstoned,
+        excluded,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let Some(blocker) = blocker else {
+        return Ok(None);
+    };
+    if check_grants {
+        super::grants::events(conn, &[blocker.id]).await?;
+    }
+    let reason = match to {
+        MaterialStatus::Archived => {
+            "a reading is still live outside this archive's remaining selection"
+        }
+        MaterialStatus::Tombstoned => "a reading would survive this tombstone",
+        MaterialStatus::Live => unreachable!(),
+    };
+    Ok(Some(Refusal {
+        member: blocker.material,
+        related_event: Some(blocker.id),
+        reason: format!("{reason}: {}", blocker.id),
+    }))
 }
 
 /// The materials a phase moves, and the status they move to.
@@ -68,17 +121,20 @@ pub(super) async fn finish_phase(
     phase: Phase,
     seq: i64,
     check_grants: bool,
-) -> Result<Moved> {
+) -> Result<Finish> {
     let (ids, to) = selected(conn, op, phase).await?;
     if check_grants {
         super::grants::materials(conn, &ids).await?;
+    }
+    if let Some(refusal) = remaining(conn, &ids, to, &[], check_grants).await? {
+        return Ok(Finish::Refused(refusal));
     }
     let mut moved = Moved {
         materials: ids.len() as u64,
         ..Moved::default()
     };
     if ids.is_empty() {
-        return Ok(moved);
+        return Ok(Finish::Moved(moved));
     }
     sqlx::query!(
         r#"INSERT INTO raw.material_changes (material_id, commit_seq, status, operation_id)
@@ -109,7 +165,7 @@ pub(super) async fn finish_phase(
         moved.remove = remove;
         moved.kept = kept;
     }
-    Ok(moved)
+    Ok(Finish::Moved(moved))
 }
 
 /// What [`finish_phase`] would move, read-only.
@@ -117,11 +173,18 @@ pub(super) async fn compare_phase(
     conn: &mut PgConnection,
     op: &Operation,
     phase: Phase,
+    moving: impl Iterator<Item = Uuid>,
     check_grants: bool,
-) -> Result<Moved> {
+) -> Result<Finish> {
     let (ids, to) = selected(conn, op, phase).await?;
     if check_grants {
         super::grants::materials(conn, &ids).await?;
+    }
+    if !ids.is_empty() && to != MaterialStatus::Live {
+        let excluded: Vec<_> = moving.collect();
+        if let Some(refusal) = remaining(conn, &ids, to, &excluded, check_grants).await? {
+            return Ok(Finish::Refused(refusal));
+        }
     }
     let mut moved = Moved {
         materials: ids.len() as u64,
@@ -130,7 +193,7 @@ pub(super) async fn compare_phase(
     if to == MaterialStatus::Tombstoned {
         (moved.remove, moved.kept) = unshared(conn, &ids).await?;
     }
-    Ok(moved)
+    Ok(Finish::Moved(moved))
 }
 
 /// Of `materials`' bytes, those no other material and no event still holds,
