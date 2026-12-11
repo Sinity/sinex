@@ -25,12 +25,10 @@ fn can_run(case: &Case) -> bool {
                 if matches!(&condition.kind, ConditionKind::Not { condition }
                     if matches!(&condition.kind, ConditionKind::Exists { .. }))
         ),
-        "ql.filter.composition"
-        | "ql.match.natural"
-        | "ql.match.contains"
-        | "ql.expr.unknown"
-        | "ql.page-not-answer" => true,
-        name => name.starts_with("ql.prefix."),
+        "ql.filter.composition" | "ql.match.natural" | "ql.expr.unknown" | "ql.page-not-answer" => {
+            true
+        }
+        _ => false,
     }
 }
 
@@ -163,9 +161,14 @@ async fn check_cases<'a>(
     cases: impl IntoIterator<Item = &'a Case>,
     catalog: &query_language::catalog::Catalog,
     identities: &HashMap<String, String>,
+    sort_tie: Option<&str>,
 ) {
     for case in cases {
-        let text = query_language::format::format_query(&case.query, catalog).unwrap();
+        let mut text = query_language::format::format_query(&case.query, catalog).unwrap();
+        if let Some(field) = sort_tie {
+            text.push_str(", ");
+            text.push_str(field);
+        }
         for size in [1, 2, 20] {
             assert!(
                 answer_matches(conn, &text, &case.expected, identities, size).await,
@@ -197,7 +200,15 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
         let mut rows = cases[0].fixture[&v.outer].clone();
         rows.reverse();
         let identities = admit_fixture(&mut conn, &rows, &v).await;
-        check_cases(&mut conn, cases, &catalog, &identities).await;
+        // The legacy title fixture has no numeric sort key.
+        check_cases(
+            &mut conn,
+            cases,
+            &catalog,
+            &identities,
+            (!normal).then_some("command"),
+        )
+        .await;
         if normal {
             let case = &compiler_cases::cases(&v)[0];
             let text = query_language::format::format_query(&case.query, &catalog).unwrap();
@@ -209,9 +220,19 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
 }
 
 #[devkit::test]
+async fn shared_text_prefix_compiler_cases(db: devkit::pg::TestDatabase) {
+    let cases = compiler_cases::prefix_cases(&vocabulary());
+    check_prefix_fixture(db, &cases).await;
+}
+
+#[devkit::test]
 async fn shared_path_prefix_compiler_cases(db: devkit::pg::TestDatabase) {
+    let cases = compiler_cases::path_prefix_cases(&vocabulary(), "cwd");
+    check_prefix_fixture(db, &cases).await;
+}
+
+async fn check_prefix_fixture(db: devkit::pg::TestDatabase, cases: &[Case]) {
     let v = vocabulary();
-    let cases = compiler_cases::path_prefix_cases(&v, "cwd");
     let mut rows = cases[0].fixture[&v.outer].clone();
     rows.reverse();
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -219,7 +240,7 @@ async fn shared_path_prefix_compiler_cases(db: devkit::pg::TestDatabase) {
         .unwrap();
     let identities = admit_fixture(&mut conn, &rows, &v).await;
     let catalog = sinex_query::syntax::catalog(&ctx());
-    check_cases(&mut conn, &cases, &catalog, &identities).await;
+    check_cases(&mut conn, cases, &catalog, &identities, None).await;
 }
 
 #[devkit::test]
