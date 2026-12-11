@@ -630,6 +630,9 @@ impl Api {
             next.push(read_continuation(metadata, call, Some(cursor.clone()))?);
         }
         let read_as = population.as_ref().map(|page| page.read_as.clone());
+        let source_rows = population
+            .as_ref()
+            .is_some_and(|page| page.table == sinex_query::Table::Sources.name());
         let mut reply = RowsReply {
             population,
             references,
@@ -666,9 +669,14 @@ impl Api {
             .push(sinex_protocol::DATA_NOTICE.into());
         if question
             .as_ref()
-            .is_some_and(sinex_store::query::Question::reads_current_metadata)
+            .is_some_and(sinex_store::query::Question::retains_unit_subjects)
         {
-            answer.envelope.notes.push("Selected subjects and their order are retained; mutable unit values are read from their current state.".into());
+            let note = if source_rows {
+                "Selected source identities and their order are retained. Source health is available in current reads."
+            } else {
+                "Selected subjects and their order are retained. Mutable unit values are read from their current state."
+            };
+            answer.envelope.notes.push(note.into());
         }
         answer.envelope.read_as = read_as;
         if reads || !lifecycle {

@@ -93,6 +93,18 @@ impl Question {
         let Source::Table { table, .. } = query.source else {
             return Err(Error::Invalid(message.into()));
         };
+        if table == Table::Sources
+            && matches!(units, LifecycleUnits::Movable)
+            && query
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, Stage::AsOf(_)))
+        {
+            return Err(Error::Invalid(
+                "Historical source observations are read-only. Select individual events for a lifecycle operation."
+                    .into(),
+            ));
+        }
         let supported = match units {
             LifecycleUnits::Events => matches!(table, Table::Events | Table::Archive),
             LifecycleUnits::Movable => matches!(
@@ -246,7 +258,7 @@ impl Question {
         })
     }
 
-    pub fn reads_current_metadata(&self) -> bool {
+    pub fn retains_unit_subjects(&self) -> bool {
         self.population.is_some() && !self.event_population
     }
 

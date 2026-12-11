@@ -414,6 +414,45 @@ async fn accepted_mutable_groups_keep_keys_when_values_change_and_new_groups_app
 }
 
 #[devkit::test]
+async fn retained_historical_source_read_and_lifecycle_boundary(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let position = submit_events(&w, vec![command("first source reading", 1)]).await;
+    let source = "sources where source = terminal.atuin";
+    let query = format!("{source} | fields source,events,state | as of seq {position}");
+    let request = json!({
+        "operation":"rows", "request_id":"retained-source-evidence", "deadline":null,
+        "arguments":{"selection":query,"steps":[{"verb":"read"},{"verb":"save","name":"source-evidence"}]},
+    });
+    let (_, first) = rows_as(&w, OPERATOR, request.clone()).await;
+    assert_eq!(first["outcome"], "ok", "{first}");
+    let expected = json!([{"source":"terminal.atuin","events":1,"state":null}]);
+    assert_eq!(first["value"]["population"]["rows"], expected);
+
+    submit_events(&w, vec![command("later source reading", 2)]).await;
+    let (_, retry) = rows_as(&w, OPERATOR, request).await;
+    assert_eq!(retry["outcome"], "ok", "{retry}");
+    assert_eq!(retry["value"]["population"]["rows"], expected);
+    assert_eq!(retry["value"]["steps"][1], first["value"]["steps"][1]);
+    assert!(retry["notes"].as_array().unwrap().iter().any(|note| {
+        note.as_str()
+            .is_some_and(|note| note.contains("Source health is available in current reads"))
+    }));
+
+    let historical = format!("{source} | as of seq {position}");
+    let (_, refused) = rows_as(&w, OPERATOR, lifecycle_request(historical, "archive")).await;
+    assert_eq!(refused["outcome"], "error", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("Historical source observations")),
+        "{refused}"
+    );
+
+    let (_, current) = rows_as(&w, OPERATOR, lifecycle_request(source, "archive")).await;
+    lifecycle_receipt(&current);
+}
+
+#[devkit::test]
 async fn missing_accepted_subject_reports_failure_and_keeps_committed_write(
     db: devkit::pg::TestDatabase,
 ) {

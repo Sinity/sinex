@@ -369,7 +369,8 @@ by then. The latest still-live missing coverage reading supplies its recorded
 error, even if it used an older kind version. Historical declarations,
 exclusions, input health and unpositioned failure counts are unknown and return
 `null`. Past source rows require recorded evidence. Current grants apply
-to historical evidence.
+to historical evidence. Select individual event rows for lifecycle operations
+at a historical position.
 
 Run lifetimes and the catalog shape used to interpret them are current
 metadata. The inferred `gaps` relation requires a current read. Query recorded
