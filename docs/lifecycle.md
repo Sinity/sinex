@@ -26,9 +26,13 @@ sinex 'writes where by:self since:1d' undo --all --dry-run
 The selection resolves once and the operation stores that exact scope. Event rows
 mean their readings and chains; material rows mean whole materials; run rows mean
 the readings produced by that run. Operation rows use `undo`, not archive/restore.
-A retry retains the accepted scope, per-step identities, committed outcomes and
-undo lines; it cannot pick newly matching rows after an earlier step changed the
-query. `--all` authorizes a multirow query write. A preview writes nothing,
+The request keeps the selected identities in order at the accepted position.
+For example, a line can read a live key, archive its reading and restore that same
+reading. Retrying the line uses those identities even if a live key now resolves
+to another reading. Receipts and their undo lines come from the committed
+operations. Current grants apply to the selection, each batch's effects and the
+disclosure of receipts on retry. A read failure keeps any committed outcomes that
+the caller can still see. `--all` authorizes a multirow query write. A preview writes nothing,
 including request records, run records and retained derivation trials.
 
 The current archive and restore surface accepts event references, event queries,

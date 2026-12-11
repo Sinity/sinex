@@ -161,6 +161,7 @@ enum WriterJob {
     Lifecycle {
         operation: Box<lifecycle::Operation>,
         roots: lifecycle::Roots,
+        grants: Option<String>,
         reply: Reply<LifecycleStep>,
     },
     LifecycleEnd {
@@ -712,10 +713,20 @@ impl WriterHandle {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn lifecycle_step(
         &self,
         operation: &lifecycle::Operation,
         roots: lifecycle::Roots,
+    ) -> Result<LifecycleStep, WriteError> {
+        self.lifecycle_batch(operation, roots, None).await
+    }
+
+    pub(crate) async fn lifecycle_batch(
+        &self,
+        operation: &lifecycle::Operation,
+        roots: lifecycle::Roots,
+        grants: Option<&str>,
     ) -> Result<LifecycleStep, WriteError> {
         let priority = if matches!(
             operation.scope,
@@ -728,6 +739,7 @@ impl WriterHandle {
         self.ask(priority, |reply| WriterJob::Lifecycle {
             operation: Box::new(operation.clone()),
             roots,
+            grants: grants.map(str::to_owned),
             reply,
         })
         .await
@@ -971,11 +983,20 @@ pub(crate) async fn run_notifying(
             WriterJob::Lifecycle {
                 operation,
                 roots,
+                grants,
                 reply,
             } => {
                 answer!(
                     reply,
-                    lifecycle_step(&mut connection, &operation, roots, keys.as_ref(), store).await
+                    lifecycle_step(
+                        &mut connection,
+                        &operation,
+                        roots,
+                        keys.as_ref(),
+                        store,
+                        grants.as_deref()
+                    )
+                    .await
                 );
             }
             WriterJob::LifecycleEnd {
@@ -1376,7 +1397,7 @@ impl From<sinex_store::Error> for WriteError {
         }
         match error {
             Error::RequestConflict => Self::RequestConflict,
-            Error::KeyOwnership => Self::Unauthorized(error.to_string()),
+            Error::KeyOwnership | Error::LifecycleGrant => Self::Unauthorized(error.to_string()),
             Error::StaleCheckpoint => Self::Stale("signal checkpoint changed".into()),
             Error::ArchiveFirst(outputs) => Self::ArchiveFirst(outputs),
             Error::Blob(hashed_blobs::Error::Refused(_) | hashed_blobs::Error::Corrupt { .. }) => {
@@ -1657,6 +1678,7 @@ async fn lifecycle_step(
     mut roots: lifecycle::Roots,
     keys: &dyn DirtyKeys,
     store: Option<&Blobs>,
+    grants: Option<&str>,
 ) -> Result<LifecycleStep, WriteError> {
     let started = Instant::now();
     let mut tx = connection.begin().await?;
@@ -1713,7 +1735,10 @@ async fn lifecycle_step(
         // than the previous batch. Roll it back and retry fewer roots.
         lifecycle::set_batch_statement_timeout(tx.connection(), Duration::from_secs(2)).await?;
     }
-    let step = match tx.lifecycle_step(operation, progress, roots, keys).await {
+    let step = match tx
+        .lifecycle_step(operation, progress, roots, keys, grants)
+        .await
+    {
         Ok(step) => step,
         Err(error) => {
             tx.rollback().await?;

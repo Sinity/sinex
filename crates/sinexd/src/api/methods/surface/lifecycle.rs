@@ -1,4 +1,4 @@
-//! Lifecycle steps retain their accepted operation before moving any batch.
+//! One accepted selection supplies every lifecycle step in the line.
 use super::*;
 use sinex_model::{
     EventId, OperationId,
@@ -7,16 +7,108 @@ use sinex_model::{
 use sinex_protocol::rows::{Rows, Step, StepOutcome, StepReply};
 use sinex_store::{
     lifecycle::Operation,
-    requests::{Accepted, CommittedStep},
+    query::Question,
+    requests::{Accepted, CommittedStep, LifecyclePopulation},
 };
+use sqlx::{Connection, PgConnection};
+
+pub(super) async fn resolve_events(
+    conn: &mut PgConnection,
+    named: &[String],
+) -> Result<(Vec<EventId>, i64)> {
+    let position = sinex_store::query::current_seq(conn).await?;
+    let mut events = Vec::with_capacity(named.len());
+    for text in named {
+        let reference = query::parse_reference(text).map_err(|error| error.failure(text))?;
+        events.push(EventId(
+            sinex_store::query::resolve(conn, &reference).await?,
+        ));
+    }
+    Ok((events, position))
+}
 
 impl Api {
+    pub(super) async fn lifecycle_population(
+        &self,
+        conn: &mut PgConnection,
+        request: &Rows,
+        named: Option<&[String]>,
+        question: Option<&Question>,
+        accepted: Option<&Accepted>,
+    ) -> Result<LifecyclePopulation> {
+        if let Some(accepted) = accepted
+            && let Some(population) = accepted.lifecycle_population()?
+        {
+            sinex_store::lifecycle::check_scope_grants(
+                conn,
+                &population.scope,
+                population.position,
+            )
+            .await?;
+            return Ok(population);
+        }
+        let (scope, count, position) = if let Some(named) = named {
+            let mut snapshot = conn.begin().await?;
+            sinex_store::query::read_one_snapshot(&mut snapshot).await?;
+            let (events, position) = resolve_events(&mut snapshot, named).await?;
+            snapshot.commit().await?;
+            let count = events.len() as u64;
+            (
+                Scope::Events {
+                    events,
+                    query: None,
+                },
+                count,
+                position,
+            )
+        } else if let Some(text) = request
+            .selection
+            .as_deref()
+            .and_then(|text| text.strip_prefix("op:"))
+        {
+            let operation = text
+                .parse::<uuid::Uuid>()
+                .map_err(|_| Error::bad_request("op: needs an operation ID"))?;
+            (
+                Scope::Operation {
+                    operation: OperationId(operation),
+                },
+                1,
+                sinex_store::query::current_seq(conn).await?,
+            )
+        } else {
+            let question = question.ok_or_else(|| {
+                Error::bad_request(
+                    "lifecycle steps need event, material, run, source or operation subjects",
+                )
+            })?;
+            let (scope, count) = question.lifecycle_scope(conn).await?;
+            (scope, count, question.position)
+        };
+        let population = LifecyclePopulation {
+            scope,
+            count,
+            position,
+        };
+        sinex_store::lifecycle::check_scope_grants(conn, &population.scope, population.position)
+            .await?;
+        if let Some(accepted) = accepted {
+            sinex_store::requests::accept_lifecycle_population(
+                conn,
+                accepted.operation,
+                &population,
+            )
+            .await?;
+        }
+        Ok(population)
+    }
+
     pub(super) async fn lifecycle_line(
         &self,
         request: &Rows,
         caller: &Caller,
-        conn: &mut sqlx::PgConnection,
-        question: Option<&sinex_store::query::Question>,
+        conn: &mut PgConnection,
+        population: &LifecyclePopulation,
         accepted: Option<&Accepted>,
         index: usize,
     ) -> Result<StepOutcome> {
@@ -26,84 +118,21 @@ impl Api {
             Step::Undo(options) => (Act::Undo, options),
             _ => unreachable!("lifecycle step"),
         };
-        let writer = self.writer()?;
-        if let Some(recorded) = accepted.and_then(|accepted| accepted.step(index)) {
-            let recorded: CommittedStep = serde_json::from_value(recorded.clone())?;
-            return Ok(lifecycle_outcome(recorded.reply));
+        if let Some(outcome) = saved_lifecycle(conn, accepted, index).await? {
+            return Ok(outcome);
         }
-        let stored = accepted
-            .and_then(|accepted| accepted.progress.get("lifecycle")?.get(index.to_string()));
-        let operation: Operation = if let Some(stored) = stored {
-            serde_json::from_value(stored.clone())?
+        let operation = if let Some(operation) = lifecycle_operation(accepted, index)? {
+            operation
         } else {
-            let (scope, count, position) = if let Some(question) = question {
-                let (scope, count) = question.lifecycle_scope(conn).await?;
-                (scope, count, question.position)
-            } else if let Some(text) = request
-                .selection
-                .as_deref()
-                .filter(|text| text.starts_with("op:"))
-            {
-                let operation = text[3..]
-                    .parse::<uuid::Uuid>()
-                    .map_err(|_| Error::bad_request("op: needs an operation ID"))?;
-                (
-                    Scope::Operation {
-                        operation: OperationId(operation),
-                    },
-                    1,
-                    sinex_store::query::current_seq(conn).await?,
-                )
-            } else if let Some(named) = request.references.as_ref().cloned().or_else(|| {
-                request
-                    .selection
-                    .as_ref()
-                    .filter(|text| query::parse_reference(text).is_ok())
-                    .map(|text| vec![text.clone()])
-            }) {
-                use sqlx::Connection;
-                let mut snapshot = conn.begin().await?;
-                sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-                let position = sinex_store::query::current_seq(&mut snapshot).await?;
-                let mut events = Vec::with_capacity(named.len());
-                for text in named {
-                    let reference =
-                        query::parse_reference(&text).map_err(|error| error.failure(&text))?;
-                    events.push(EventId(
-                        sinex_store::query::resolve(&mut snapshot, &reference).await?,
-                    ));
-                }
-                snapshot.commit().await?;
-                let count = events.len() as u64;
-                (
-                    Scope::Events {
-                        events,
-                        query: None,
-                    },
-                    count,
-                    position,
-                )
-            } else {
-                let text = request
-                    .selection
-                    .as_deref()
-                    .expect("validated lifecycle selection");
-                let question =
-                    sinex_store::query::Question::accept(conn, text, &self.context()).await?;
-                let (scope, count) = question.lifecycle_scope(conn).await?;
-                (scope, count, question.position)
-            };
-            if count > 1 && !options.all && request.references.is_none() {
-                return Ok(StepOutcome::Failed {
-                    error: Error::refused(
-                        "this query selects several rows; --all authorizes the complete selection",
-                    )
-                    .failure(),
-                });
+            if population.count > 1 && !options.all && request.references.is_none() {
+                return Err(Error::refused(
+                    "this query selects several rows; --all authorizes the complete selection",
+                ));
             }
             let mut operation =
-                sinex_store::lifecycle::begin(conn, act, caller.actor, scope).await?;
-            operation.start_seq = position;
+                sinex_store::lifecycle::begin(conn, act, caller.actor, population.scope.clone())
+                    .await?;
+            operation.start_seq = population.position;
             if let Some(accepted) = accepted.filter(|_| !options.dry_run) {
                 sinex_store::requests::accept_lifecycle(conn, accepted.operation, index, operation)
                     .await?
@@ -112,38 +141,82 @@ impl Api {
             }
         };
         let result = if options.dry_run {
-            // The existing comparison shares scope, cascade and refusal checks;
-            // it never records even an operation or request identity.
-            crate::lifecycle::preview(conn, &operation).await?
+            crate::lifecycle::preview_granted(conn, &operation).await?
         } else {
-            crate::lifecycle::retry(conn, writer, &operation).await?
+            crate::lifecycle::retry(conn, self.writer()?, &operation, &caller.grants).await?
         };
-        match result {
-            crate::lifecycle::Answer::Refused(reason) => Ok(StepOutcome::Failed {
-                error: Error::refused(reason).failure(),
-            }),
-            crate::lifecycle::Answer::Done(reply)
-            | crate::lifecycle::Answer::StoppedEarly(_, reply) => {
-                if let Some(accepted) = accepted.filter(|_| !options.dry_run) {
-                    let receipt =
-                        CommittedStep::new(reply.clone(), &sinex_store::Outcome::default());
-                    let mut tx = sqlx::Connection::begin(&mut *conn).await?;
-                    sinex_store::requests::save_step(
-                        &mut tx,
-                        accepted.operation,
-                        index,
-                        &serde_json::to_value(receipt)?,
-                    )
-                    .await?;
-                    tx.commit().await?;
-                }
-                Ok(lifecycle_outcome(reply))
+        let outcome = lifecycle_outcome(result);
+        if let Some(accepted) = accepted.filter(|_| !options.dry_run)
+            && let StepOutcome::Done {
+                reply: StepReply::Written(reply),
             }
+            | StepOutcome::StoppedEarly { reply, .. } = &outcome
+        {
+            // Explicit resume can later advance the native operation. Keep the
+            // ordered request's original reply after it has been observed here.
+            let receipt = CommittedStep::new(reply.clone(), &sinex_store::Outcome::default());
+            sinex_store::requests::save_step(
+                conn,
+                accepted.operation,
+                index,
+                &serde_json::to_value(receipt)?,
+            )
+            .await?;
         }
+        Ok(outcome)
     }
 }
 
-pub(super) fn lifecycle_outcome(reply: Value) -> StepOutcome {
+pub(super) async fn committed_lifecycle(
+    conn: &mut PgConnection,
+    accepted: Option<&Accepted>,
+    index: usize,
+) -> Result<Option<StepOutcome>> {
+    if let Some(outcome) = saved_lifecycle(conn, accepted, index).await? {
+        return Ok(Some(outcome));
+    }
+    let Some(operation) = lifecycle_operation(accepted, index)? else {
+        return Ok(None);
+    };
+    Ok(crate::lifecycle::committed_granted(conn, &operation)
+        .await?
+        .map(lifecycle_outcome))
+}
+
+async fn saved_lifecycle(
+    conn: &mut PgConnection,
+    accepted: Option<&Accepted>,
+    index: usize,
+) -> Result<Option<StepOutcome>> {
+    let Some(saved) = accepted.and_then(|accepted| accepted.step(index)) else {
+        return Ok(None);
+    };
+    let operation = lifecycle_operation(accepted, index)?
+        .ok_or_else(|| Error::internal("committed lifecycle step has no operation"))?;
+    let receipt: CommittedStep = serde_json::from_value(saved.clone())?;
+    let refusals = serde_json::from_value::<Vec<_>>(receipt.reply["refusals"].clone())?;
+    sinex_store::lifecycle::check_receipt_grants(conn, &operation, &refusals).await?;
+    Ok(Some(receipt_outcome(receipt.reply)))
+}
+
+fn lifecycle_operation(accepted: Option<&Accepted>, index: usize) -> Result<Option<Operation>> {
+    match accepted {
+        Some(accepted) => Ok(accepted.lifecycle(index)?),
+        None => Ok(None),
+    }
+}
+
+fn lifecycle_outcome(answer: crate::lifecycle::Answer) -> StepOutcome {
+    match answer {
+        crate::lifecycle::Answer::Refused(reason) => StepOutcome::Failed {
+            error: Error::refused(reason).failure(),
+        },
+        crate::lifecycle::Answer::Done(reply)
+        | crate::lifecycle::Answer::StoppedEarly(_, reply) => receipt_outcome(reply),
+    }
+}
+
+fn receipt_outcome(reply: Value) -> StepOutcome {
     if reply["result"] == "stopped_early" {
         let operation = reply["operation"].as_str().unwrap_or("unknown");
         StepOutcome::StoppedEarly {

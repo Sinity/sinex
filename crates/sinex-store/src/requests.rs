@@ -3,7 +3,7 @@
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sinex_model::{DbCheck, OperationId};
+use sinex_model::{DbCheck, OperationId, lifecycle::Scope};
 use sqlx::{Connection, PgConnection};
 
 /// The authenticated retry namespace and original normalized request.
@@ -26,6 +26,74 @@ impl Accepted {
     pub fn step(&self, index: usize) -> Option<&Value> {
         self.progress.get("steps")?.get(index.to_string())
     }
+}
+
+/// The entire selection of a lifecycle line, shared by its ordered steps.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LifecyclePopulation {
+    pub scope: Scope,
+    pub count: u64,
+    pub position: i64,
+}
+
+impl Accepted {
+    pub fn lifecycle(&self, index: usize) -> Result<Option<crate::lifecycle::Operation>> {
+        self.progress
+            .get("lifecycle")
+            .and_then(|plans| plans.get(index.to_string()))
+            .cloned()
+            .map(decode)
+            .transpose()
+    }
+
+    pub fn lifecycle_population(&self) -> Result<Option<LifecyclePopulation>> {
+        if let Some(population) = self.progress.get("lifecycle_population") {
+            return decode(population.clone()).map(Some);
+        }
+        // Requests accepted before the line owned its selection already have
+        // exact scopes on their plans. Use the earliest plan for unbound steps.
+        let Some(plan) = self.progress["lifecycle"].as_object().and_then(|plans| {
+            plans
+                .iter()
+                .min_by_key(|(index, _)| index.parse::<usize>().ok())
+        }) else {
+            return Ok(None);
+        };
+        let operation: crate::lifecycle::Operation = decode(plan.1.clone())?;
+        let count = match &operation.scope {
+            Scope::Events { events, .. } => events.len() as u64,
+            Scope::Materials { materials } => materials.len() as u64,
+            _ => 1,
+        };
+        Ok(Some(LifecyclePopulation {
+            scope: operation.scope,
+            count,
+            position: operation.start_seq,
+        }))
+    }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(value: Value) -> Result<T> {
+    serde_json::from_value(value).map_err(|error| Error::Invalid(error.to_string()))
+}
+
+/// The caller holds the request lock across selection and all of its steps.
+pub async fn accept_lifecycle_population(
+    conn: &mut PgConnection,
+    operation: OperationId,
+    population: &LifecyclePopulation,
+) -> Result<()> {
+    let value =
+        serde_json::to_value(population).map_err(|error| Error::Invalid(error.to_string()))?;
+    sqlx::query!(
+        r#"UPDATE core.operations SET progress=jsonb_set(progress,'{lifecycle_population}',$2)
+           WHERE id=$1 AND kind='request' AND NOT progress ? 'lifecycle_population'"#,
+        operation.0,
+        value,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
 }
 
 /// Accept once, or return the same operation after a lost response or restart.
@@ -95,6 +163,7 @@ pub async fn accept_question(
     conn: &mut PgConnection,
     operation: OperationId,
     mut question: crate::query::Question,
+    lifecycle: bool,
 ) -> Result<crate::query::Question> {
     let mut tx = conn.begin().await?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -116,7 +185,9 @@ pub async fn accept_question(
     sqlx::query_scalar!("SELECT set_config('TimeZone',$1,true)", zone)
         .fetch_one(&mut *tx)
         .await?;
-    question.accept_population(&mut tx, operation).await?;
+    question
+        .accept_population(&mut tx, operation, lifecycle)
+        .await?;
     let stored =
         serde_json::to_value(&question).map_err(|error| Error::Invalid(error.to_string()))?;
     sqlx::query!(
@@ -136,18 +207,26 @@ pub async fn question(
     operation: OperationId,
     caller: &str,
 ) -> Result<crate::query::Question> {
-    let question = sqlx::query_scalar!(
-        r#"SELECT question FROM core.operation_requests
-           WHERE operation_id=$1 AND caller=$2"#,
+    let row = sqlx::query!(
+        r#"SELECT r.question, o.progress FROM core.operation_requests r
+           JOIN core.operations o ON o.id=r.operation_id
+           WHERE r.operation_id=$1 AND r.caller=$2 AND r.question IS NOT NULL"#,
         operation.0,
         caller,
     )
-    .fetch_optional(conn)
+    .fetch_optional(&mut *conn)
     .await?
-    .flatten()
     .ok_or_else(|| Error::NotFound("accepted question is unavailable for this caller".into()))?;
-    serde_json::from_value(question)
-        .map_err(|error| Error::Invalid(format!("accepted question: {error}")))
+    let question = decode(row.question.expect("selected non-null question"))?;
+    let accepted = Accepted {
+        operation,
+        progress: row.progress,
+        question: None,
+    };
+    if let Some(population) = accepted.lifecycle_population()? {
+        crate::lifecycle::check_scope_grants(conn, &population.scope, population.position).await?;
+    }
+    Ok(question)
 }
 
 /// Read a committed outcome before preparing a repeated step.

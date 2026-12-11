@@ -67,8 +67,12 @@ pub(super) async fn finish_phase(
     op: &Operation,
     phase: Phase,
     seq: i64,
+    check_grants: bool,
 ) -> Result<Moved> {
     let (ids, to) = selected(conn, op, phase).await?;
+    if check_grants {
+        super::grants::materials(conn, &ids).await?;
+    }
     let mut moved = Moved {
         materials: ids.len() as u64,
         ..Moved::default()
@@ -113,8 +117,12 @@ pub(super) async fn compare_phase(
     conn: &mut PgConnection,
     op: &Operation,
     phase: Phase,
+    check_grants: bool,
 ) -> Result<Moved> {
     let (ids, to) = selected(conn, op, phase).await?;
+    if check_grants {
+        super::grants::materials(conn, &ids).await?;
+    }
     let mut moved = Moved {
         materials: ids.len() as u64,
         ..Moved::default()

@@ -13,6 +13,8 @@ pub struct Question {
     pub position: i64,
     #[serde(default)]
     population: Option<(sinex_model::OperationId, i64)>,
+    #[serde(default)]
+    event_population: bool,
 }
 
 impl Question {
@@ -41,7 +43,7 @@ impl Question {
             ));
         }
         context.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
-        let mut query = sinex_query::template::bind(&self.template, &context)?;
+        let query = sinex_query::template::bind(&self.template, &context)?;
         let Source::Table { table, .. } = query.source else {
             return Err(Error::Invalid(
                 "archive and restore need event, material or run rows".into(),
@@ -65,24 +67,25 @@ impl Question {
         sqlx::query_scalar!("SELECT set_config('TimeZone',$1,true)", self.zone)
             .fetch_one(&mut *tx)
             .await?;
-        if self.population.is_some() {
-            query = accepted_subjects(&query);
-        }
-        let mut compiled = compile_query(&mut tx, &context, self.position, &query).await?;
-        if let Some((operation, _)) = self.population {
-            compiled = compiled.accepted_population(operation);
-        }
-        let field = if table.is_events() {
-            "_event_id"
-        } else {
-            "_row_identity"
-        };
-        let mut selection = SqlFragment::text(format!("SELECT q.\"{field}\"::text FROM ("));
-        selection.append(compiled.answer).push(") q");
-        let (sql, values) = selection.render();
-        let ids: Vec<String> = sql::bind_scalar(sqlx::query_scalar(&sql), values)
+        let ids: Vec<String> = if let Some((operation, _)) = self.population {
+            sqlx::query_scalar!(
+                "SELECT identity FROM core.operation_rows WHERE operation_id=$1 ORDER BY ordinal",
+                operation.0,
+            )
             .fetch_all(&mut *tx)
-            .await?;
+            .await?
+        } else {
+            let compiled = compile_query(&mut tx, &context, self.position, &query).await?;
+            let order = compiled.order_by();
+            let mut selection = SqlFragment::text("SELECT q.\"_row_identity\" FROM (");
+            selection
+                .append(compiled.answer)
+                .push(format!(") q ORDER BY {order}"));
+            let (sql, values) = selection.render();
+            sql::bind_scalar(sqlx::query_scalar(&sql), values)
+                .fetch_all(&mut *tx)
+                .await?
+        };
         let count = ids.len() as u64;
         if self
             .population
@@ -189,6 +192,7 @@ impl Question {
             declarations: catalog.declarations,
             position,
             population: None,
+            event_population: false,
         })
     }
 
@@ -199,6 +203,7 @@ impl Question {
         &mut self,
         conn: &mut PgConnection,
         operation: sinex_model::OperationId,
+        lifecycle: bool,
     ) -> Result<()> {
         let mut context = self.context()?;
         let refs: Vec<_> = self
@@ -210,7 +215,16 @@ impl Question {
             sinex_schema::kinds::load(conn, &refs).await?.into_values(),
         ));
         let query = sinex_query::template::bind(&self.template, &context)?;
-        if !matches!(query.source, Source::Table { table,.. } if !table.is_events()) {
+        let Source::Table { table, .. } = query.source else {
+            return Ok(());
+        };
+        if table.is_events()
+            && (!lifecycle
+                || query
+                    .stages
+                    .iter()
+                    .any(|stage| matches!(stage, Stage::Group(_))))
+        {
             return Ok(());
         }
         initialize_calendar(conn).await?;
@@ -231,11 +245,12 @@ impl Question {
             .fetch_one(conn)
             .await?;
         self.population = Some((operation, count));
+        self.event_population = table.is_events();
         Ok(())
     }
 
     pub fn reads_current_metadata(&self) -> bool {
-        self.population.is_some()
+        self.population.is_some() && !self.event_population
     }
 
     pub fn context(&self) -> Result<Context> {

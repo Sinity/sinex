@@ -148,7 +148,7 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
         let attempt = worker.lifecycle_step(&request, next).await?;
         assert!(matches!(attempt.step, Step::ReadModelsBusy));
         entered.send(()).unwrap();
-        let answer = retry(&mut conn, &worker, &request).await?;
+        let answer = retry(&mut conn, &worker, &request, "").await?;
         finished.send(answer).unwrap();
         Ok(())
     }));
@@ -198,7 +198,7 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
         matches!(report, Answer::Done(ref r) if r["cascade"]["tombstoned"]["command.executed"] == 3 && r["batches"] == 2),
         "{report:?}"
     );
-    let repeated = retry(&mut read, &writer, &operation).await.unwrap();
+    let repeated = retry(&mut read, &writer, &operation, "").await.unwrap();
     assert!(matches!((report, repeated), (Answer::Done(a), Answer::Done(b)) if a == b));
     let mut delayed = search.begin().await.unwrap();
     sinex_store::read_models::apply_search_text(&mut delayed, &page.events)
@@ -297,7 +297,7 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
     assert_eq!(second.batches, first.batches + 1);
     assert_ne!(second.after, first.after);
     assert_eq!(live(&mut read).await, 1);
-    let Answer::Done(done) = retry(&mut read, &writer, &operation).await.unwrap() else {
+    let Answer::Done(done) = retry(&mut read, &writer, &operation, "").await.unwrap() else {
         panic!("retry did not finish")
     };
     assert_eq!(done["cascade"]["archived"]["command.executed"], 3);
@@ -307,7 +307,7 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
         .await
         .unwrap();
     assert!(matches!(repeated.step, Step::Moved { done: true, .. }));
-    let Answer::Done(again) = retry(&mut read, &writer, &operation).await.unwrap() else {
+    let Answer::Done(again) = retry(&mut read, &writer, &operation, "").await.unwrap() else {
         panic!("completed operation did not retain its result")
     };
     assert_eq!(again, done);
@@ -331,14 +331,15 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
         .await
         .unwrap();
     // A restarted reader can still hold the zero from before that first batch.
-    let Answer::StoppedEarly(_, stopped) = drive(&writer, &restore, Progress::default(), None)
-        .await
-        .unwrap()
+    let Answer::StoppedEarly(_, stopped) =
+        drive(&writer, &restore, Progress::default(), None, None)
+            .await
+            .unwrap()
     else {
         panic!("a refusal after a committed batch must report the moved prefix")
     };
     assert_eq!(stopped["batches"], 1);
-    let Answer::StoppedEarly(_, recorded) = retry(&mut read, &writer, &restore).await.unwrap()
+    let Answer::StoppedEarly(_, recorded) = retry(&mut read, &writer, &restore, "").await.unwrap()
     else {
         panic!("the stopped prefix must remain available to retry")
     };
@@ -445,7 +446,7 @@ async fn operations_run_in_writer_batches_and_resume(db: devkit::pg::TestDatabas
     .unwrap() else {
         panic!("archive refused");
     };
-    let Answer::Done(resumed) = resume(&mut read, &writer, OperationId(restore))
+    let Answer::Done(resumed) = resume(&mut read, &writer, OperationId(restore), None)
         .await
         .unwrap()
     else {
@@ -532,7 +533,7 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
                 }
             })
             .boxed();
-        drive(&worker, &operation, saved, Some(selected)).await
+        drive(&worker, &operation, saved, Some(selected), None).await
     });
     waiting.await.unwrap();
     let new = reading(9999, 9999);

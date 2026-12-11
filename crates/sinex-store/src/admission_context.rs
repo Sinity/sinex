@@ -168,6 +168,7 @@ impl AdmissionTransaction<'_> {
         progress: crate::lifecycle::Progress,
         roots: crate::lifecycle::Roots,
         keys: &dyn DirtyKeys,
+        grants: Option<&str>,
     ) -> Result<crate::lifecycle::Step> {
         let (step, position) = crate::lifecycle::step_at(
             self.transaction.as_mut().expect("open transaction"),
@@ -175,6 +176,7 @@ impl AdmissionTransaction<'_> {
             progress,
             roots,
             keys,
+            grants,
         )
         .await?;
         if let (crate::lifecycle::Step::Moved { done, .. }, Some(position)) = (&step, position) {

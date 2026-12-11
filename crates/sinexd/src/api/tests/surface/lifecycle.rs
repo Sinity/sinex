@@ -67,8 +67,7 @@ async fn typed_lifecycle_previews_all_subjects_and_retries_the_same_operation(
     assert_eq!(archived["cascade"], receipt(&preview)["cascade"]);
     assert_eq!(live_count(&w).await, 0);
     admit(&w, &["new match after acceptance"], 3).await;
-    // A crash after the lifecycle commit and before saving the request receipt
-    // leaves this same operation binding and no saved step outcome.
+    // Simulate a lost final response before the outer step snapshots its reply.
     let lost = sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id=$1")
         .bind("archive-once").execute(&w.reads).await.unwrap();
     assert_eq!(lost.rows_affected(), 1);
@@ -283,7 +282,6 @@ async fn typed_operation_undo_reverses_both_phases_and_retries_its_receipt(
     assert_eq!(undone["cascade"]["restored"]["command.executed"], 2);
     assert_eq!(live_count(&w).await, 2);
     let before = operation_count(&w).await;
-    // Lost final request receipt must recover the same native undo operation.
     let lost = sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id='undo-once'")
         .execute(&w.reads).await.unwrap();
     assert_eq!(lost.rows_affected(), 1);
@@ -303,4 +301,261 @@ async fn typed_operation_undo_reverses_both_phases_and_retries_its_receipt(
         2
     );
     assert_eq!(live_count(&w).await, 0);
+}
+
+#[devkit::test]
+async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut revoked_api = None;
+    let mut w = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(4),
+        |api| {
+            revoked_api = Some(api.clone());
+            api.agent_grants = vec![Class::Guarded];
+        },
+    )
+    .await;
+    let mut original = command("synthetic protected reading", 0);
+    original.class = Class::Guarded;
+    let original_id = original.id;
+    admit_events(&w, vec![original]).await;
+    let key: String = sqlx::query_scalar("SELECT equivalence_key FROM core.events WHERE id=$1")
+        .bind(original_id.0)
+        .fetch_one(&w.reads)
+        .await
+        .unwrap();
+    let selection = format!("sinex:key/terminal.atuin/command.executed/{key}");
+    let mut composed = move_request(
+        "key-read-archive-restore",
+        &selection,
+        "archive",
+        false,
+        false,
+    );
+    composed["arguments"]["steps"] = json!([{"verb":"read"},{"verb":"archive"},{"verb":"restore"}]);
+
+    let (_, first) = rows_as(&w, AGENT, composed.clone()).await;
+    assert_eq!(first["outcome"], "ok", "{first}");
+    assert_eq!(
+        first["value"]["references"],
+        json!([format!("sinex:ev/{original_id}")])
+    );
+    let steps = first["value"]["steps"].as_array().unwrap();
+    assert_eq!(
+        steps[0]["outcome"]["reply"]["reply"][0]["payload"]["command"],
+        "synthetic protected reading"
+    );
+    assert_eq!(
+        steps[1]["outcome"]["reply"]["reply"]["scope"]["events"],
+        json!([original_id])
+    );
+    assert_eq!(
+        steps[1]["outcome"]["reply"]["reply"]["cascade"]["archived"]["command.executed"],
+        1
+    );
+    assert_eq!(
+        steps[2]["outcome"]["reply"]["reply"]["scope"]["events"],
+        json!([original_id])
+    );
+    assert_eq!(
+        steps[2]["outcome"]["reply"]["reply"]["cascade"]["restored"]["command.executed"],
+        1
+    );
+    assert_eq!(live_count(&w).await, 1);
+
+    let mut archive = move_request("key-read-archive", &selection, "archive", false, false);
+    archive["arguments"]["steps"] = json!([{"verb":"read"},{"verb":"archive"}]);
+    let (_, archived) = rows_as(&w, AGENT, archive.clone()).await;
+    assert_eq!(archived["outcome"], "ok", "{archived}");
+    assert_eq!(live_count(&w).await, 0);
+    let (_, missing) = rows_as(
+        &w,
+        AGENT,
+        json!({"operation":"rows","arguments":{"selection":selection}}),
+    )
+    .await;
+    assert!(missing.get("error").is_some(), "{missing}");
+    // Both the native receipt and the pre-convergence per-step binding
+    // survive a lost request reply even when the live key has gone away.
+    sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps'-'lifecycle_population' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id='key-read-archive'")
+        .execute(&w.reads).await.unwrap();
+    let (_, archived_retry) = rows_as(&w, AGENT, archive.clone()).await;
+    assert_eq!(archived_retry["value"], archived["value"]);
+
+    let replacement = command("synthetic open replacement", 0);
+    let replacement_id = replacement.id;
+    admit_events(&w, vec![replacement]).await;
+    let (_, current) = rows_as(
+        &w,
+        AGENT,
+        json!({"operation":"rows","arguments":{"selection":selection}}),
+    )
+    .await;
+    assert_eq!(
+        current["value"]["references"],
+        json!([format!("sinex:ev/{replacement_id}")])
+    );
+    let before = operation_count(&w).await;
+    let (_, relinked_retry) = rows_as(&w, AGENT, archive.clone()).await;
+    assert_eq!(relinked_retry["value"], archived["value"]);
+    let (_, composed_retry) = rows_as(&w, AGENT, composed).await;
+    assert_eq!(composed_retry["value"], first["value"]);
+    assert_eq!(operation_count(&w).await, before);
+    assert_eq!(live_count(&w).await, 1);
+
+    // Rebuild the route with the same token and actor, after its grant is revoked.
+    let tokens = Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into()));
+    w.app = router(
+        revoked_api.unwrap(),
+        tokens,
+        w.commits.subscribe(),
+        w.read_models.subscribe(),
+    );
+    let (status, denied) = rows_as(&w, AGENT, archive).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{denied}");
+    assert_eq!(denied["error"]["kind"], "refused", "{denied}");
+    assert!(denied.get("value").is_none(), "{denied}");
+    assert!(!denied.to_string().contains("synthetic protected reading"));
+    assert_eq!(operation_count(&w).await, before);
+    assert_eq!(live_count(&w).await, 1);
+
+    let operation = &archived["value"]["steps"][1]["outcome"]["reply"]["reply"]["operation"];
+    // A stopped run can have committed effects even if it still needs to finish.
+    sqlx::query("UPDATE core.operations SET result='stopped_early' WHERE id=$1")
+        .bind(operation.as_str().unwrap().parse::<uuid::Uuid>().unwrap())
+        .execute(&w.reads)
+        .await
+        .unwrap();
+    let (_, denied_resume) = call_unbounded(
+        &w,
+        Some(AGENT),
+        json!({"method":"resume", "operation":operation}),
+    )
+    .await;
+    assert_eq!(
+        denied_resume["failure"]["kind"], "refused",
+        "{denied_resume}"
+    );
+    let (_, denied_restore) = rows_as(
+        &w,
+        AGENT,
+        move_request(
+            "exact-protected-restore",
+            &format!("sinex:ev/{original_id}"),
+            "restore",
+            false,
+            false,
+        ),
+    )
+    .await;
+    assert_eq!(
+        denied_restore["error"]["kind"], "refused",
+        "{denied_restore}"
+    );
+    assert_eq!(live_count(&w).await, 1);
+}
+
+#[devkit::test]
+async fn typed_lifecycle_query_limit_and_order_survive_a_composed_move(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let oldest = command("oldest", 0);
+    let newest = command("newest", 1);
+    let outside = command("outside limit", 2);
+    let ids = [oldest.id, newest.id];
+    admit_events(&w, vec![oldest, newest, outside]).await;
+
+    let request = json!({
+        "operation":"rows", "request_id":"query-read-archive-restore", "deadline":null,
+        "arguments":{
+            "selection":"events | sort by when asc | limit 2 | fields text as id",
+            "page_size":1,
+            "steps":[{"verb":"read"},{"verb":"archive","all":true},{"verb":"restore","all":true}]
+        }
+    });
+    let (_, first) = rows_as(&w, AGENT, request.clone()).await;
+    let steps = first["value"]["steps"].as_array().unwrap();
+    assert_eq!(
+        first["value"]["references"],
+        json!([format!("sinex:ev/{}", ids[0])])
+    );
+    assert_eq!(
+        steps[1]["outcome"]["reply"]["reply"]["scope"]["events"],
+        json!(ids)
+    );
+    assert_eq!(
+        steps[2]["outcome"]["reply"]["reply"]["scope"]["events"],
+        json!(ids)
+    );
+    assert_eq!(
+        steps[2]["outcome"]["reply"]["reply"]["cascade"]["restored"]["command.executed"],
+        2
+    );
+    assert_eq!(live_count(&w).await, 3);
+
+    let next = first["next"][0]["request"].clone();
+    let (_, continued) = rows_as(&w, AGENT, next).await;
+    assert_eq!(
+        continued["value"]["references"],
+        json!([format!("sinex:ev/{}", ids[1])])
+    );
+    assert_eq!(continued["value"]["steps"].as_array().unwrap().len(), 1);
+    let (_, repeat) = rows_as(&w, AGENT, request).await;
+    assert_eq!(repeat["value"], first["value"]);
+}
+
+#[devkit::test]
+async fn typed_lifecycle_denies_a_protected_cascade_at_the_writer(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let root = command("synthetic open root", 0);
+    let at = Timestamp::from_unix_secs(1_789_372_800).unwrap();
+    let child = Event::build(
+        &sinex_model::event_types::ShellSession {
+            host: "synthetic".into(),
+            started_at: at,
+            ended_at: at,
+            end_is_lower_bound: false,
+            day: "2026-09-14".into(),
+            commands: 1,
+            failed: 0,
+            cwds: vec![],
+        },
+        "synthetic.sessions",
+        Origin::Derived {
+            parents: vec![root.id],
+        },
+        ReadingOrder(1),
+        [1; 32],
+        Class::Guarded,
+    )
+    .unwrap();
+    let selection = format!("sinex:ev/{}", root.id);
+    let before = submit_events(&w, vec![root, child]).await;
+    let request = move_request("guarded-descendant", &selection, "archive", false, false);
+    let (_, denied) = rows_as(&w, AGENT, request.clone()).await;
+    assert_eq!(
+        denied["value"]["steps"][0]["outcome"]["error"]["kind"], "refused",
+        "{denied}"
+    );
+    assert_eq!(live_count(&w).await, 1);
+    assert_eq!(
+        sinex_store::query::current_seq(&mut w.reads.acquire().await.unwrap())
+            .await
+            .unwrap(),
+        before
+    );
+
+    let (_, archived) = rows_as(&w, OPERATOR, request).await;
+    assert_eq!(
+        receipt(&archived)["cascade"]["archived"]["command.executed"],
+        1
+    );
+    assert_eq!(
+        receipt(&archived)["cascade"]["archived"]["shell.session"],
+        1
+    );
 }

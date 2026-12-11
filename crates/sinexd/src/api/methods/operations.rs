@@ -271,9 +271,15 @@ impl Api {
             Some("tombstone") if caller.actor != "operator" => {
                 Err(Error::refused("only the operator can continue a tombstone"))
             }
-            Some(_) => Ok(crate::lifecycle::resume(&mut conn, writer, operation)
-                .await?
-                .reply()),
+            Some(kind) => {
+                let grants = matches!(kind, "archive" | "restore" | "undo")
+                    .then_some(caller.grants.as_str());
+                Ok(
+                    crate::lifecycle::resume(&mut conn, writer, operation, grants)
+                        .await?
+                        .reply(),
+                )
+            }
         }
     }
 

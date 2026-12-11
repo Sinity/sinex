@@ -101,7 +101,7 @@ async fn accepted_timestamp_group_identity_uses_its_named_zone(db: devkit::pg::T
     )
     .await
     .unwrap();
-    let question = accept_question(&mut conn, accepted.operation, question)
+    let question = accept_question(&mut conn, accepted.operation, question, false)
         .await
         .unwrap();
     let answer = question

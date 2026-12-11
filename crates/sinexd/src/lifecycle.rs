@@ -66,7 +66,7 @@ pub(crate) async fn run(
     }
     crate::request_deadline::handoff_read(read).await?;
     let source = source_roots(read, &op, None)?;
-    drive(writer, &op, Progress::default(), source).await
+    drive(writer, &op, Progress::default(), source, None).await
 }
 
 fn source_roots<'a>(
@@ -101,6 +101,19 @@ fn source_roots<'a>(
 }
 
 pub(crate) async fn preview(read: &mut PgConnection, op: &Operation) -> Result<Answer> {
+    compare(read, op, false).await
+}
+
+pub(crate) async fn preview_granted(read: &mut PgConnection, op: &Operation) -> Result<Answer> {
+    use sqlx::Connection;
+    let mut tx = read.begin().await?;
+    sinex_store::query::read_one_snapshot(&mut tx).await?;
+    let answer = compare(&mut tx, op, true).await?;
+    tx.commit().await?;
+    Ok(answer)
+}
+
+async fn compare(read: &mut PgConnection, op: &Operation, check_grants: bool) -> Result<Answer> {
     if matches!(op.scope, Scope::MaterialOnly { .. }) {
         let mut roots = source_roots(read, op, None)?.expect("material-only scope streams roots");
         let mut matching_readings = 0u64;
@@ -114,7 +127,8 @@ pub(crate) async fn preview(read: &mut PgConnection, op: &Operation) -> Result<A
             "matching_readings": matching_readings,
         })));
     }
-    let Comparison { counts, refusals } = lifecycle::compare(read, op, FIRST_ROOTS * 16).await?;
+    let Comparison { counts, refusals } =
+        lifecycle::compare_with_grants(read, op, FIRST_ROOTS * 16, check_grants).await?;
     Ok(Answer::Done(json!({
         "compare_only": true,
         "act": op.act.as_db(),
@@ -138,7 +152,7 @@ pub(crate) async fn archive_removed_source(
     };
     let existing = lifecycle::unfinished(read, Act::Archive, "sinex", &scope).await?;
     if let Some(id) = existing {
-        resume(read, writer, id).await
+        resume(read, writer, id, None).await
     } else {
         run(read, writer, Act::Archive, "sinex", scope, false).await
     }
@@ -149,16 +163,25 @@ pub(crate) async fn resume(
     read: &mut PgConnection,
     writer: &WriterHandle,
     operation: OperationId,
+    grants: Option<&str>,
 ) -> Result<Answer> {
     let (op, progress) = lifecycle::stored(read, operation).await?;
+    if grants.is_some()
+        && let Some(recorded) = lifecycle::recorded(read, op.id).await?
+    {
+        lifecycle::check_receipt_grants(read, &op, &recorded.refusals).await?;
+    }
     crate::request_deadline::handoff_read(read).await?;
     let source = if progress.phase == 0 {
         source_roots(read, &op, progress.after)?
     } else {
         None
     };
-    let answer = drive(writer, &op, progress, source).await?;
+    let answer = drive(writer, &op, progress, source, grants).await?;
     if let Some(recorded) = lifecycle::recorded(read, op.id).await? {
+        if grants.is_some() {
+            lifecycle::check_receipt_grants(read, &op, &recorded.refusals).await?;
+        }
         let receipt = report(
             &op,
             &recorded.progress,
@@ -174,28 +197,50 @@ pub(crate) async fn resume(
     Ok(answer)
 }
 
+pub(crate) async fn committed_granted(
+    read: &mut PgConnection,
+    op: &Operation,
+) -> Result<Option<Answer>> {
+    let Some(recorded) = lifecycle::recorded(read, op.id).await? else {
+        return Ok(None);
+    };
+    granted_answer(read, op, &recorded).await
+}
+
+async fn granted_answer(
+    read: &mut PgConnection,
+    op: &Operation,
+    recorded: &lifecycle::RecordedOperation,
+) -> Result<Option<Answer>> {
+    let Some(result) = &recorded.result else {
+        return Ok(None);
+    };
+    lifecycle::check_receipt_grants(read, op, &recorded.refusals).await?;
+    let value = report(op, &recorded.progress, &recorded.counts, &recorded.refusals);
+    Ok(Some(if result == "ok" {
+        Answer::Done(value)
+    } else {
+        Answer::StoppedEarly(refusal_line(op, &recorded.refusals), value)
+    }))
+}
+
 /// A typed request owns one operation identity, including the interval after
 /// its final batch commits and before the client receives its receipt.
 pub(crate) async fn retry(
     read: &mut PgConnection,
     writer: &WriterHandle,
     op: &Operation,
+    grants: &str,
 ) -> Result<Answer> {
     loop {
         let stored = lifecycle::recorded(read, op.id).await?;
         let progress = if let Some(stored) = stored {
-            let progress = stored.progress;
-            if let Some(result) = stored.result {
-                let counts = stored.counts;
-                let refusals = stored.refusals;
-                let value = report(op, &progress, &counts, &refusals);
-                return Ok(if result == "ok" {
-                    Answer::Done(value)
-                } else {
-                    Answer::StoppedEarly(refusal_line(op, &refusals), value)
-                });
+            if let Some(answer) = granted_answer(read, op, &stored).await? {
+                return Ok(answer);
             }
-            progress
+            // A retry may have less access even while the operation is still unfinished.
+            lifecycle::check_receipt_grants(read, op, &stored.refusals).await?;
+            stored.progress
         } else {
             Progress::default()
         };
@@ -205,7 +250,7 @@ pub(crate) async fn retry(
         } else {
             None
         };
-        let result = drive(writer, op, progress, source).await?;
+        let result = drive(writer, op, progress, source, Some(grants)).await?;
         if matches!(result, Answer::Refused(_)) {
             return Ok(result);
         }
@@ -220,6 +265,7 @@ async fn drive(
     op: &Operation,
     mut progress: Progress,
     source: Option<SourceRoots<'_>>,
+    grants: Option<&str>,
 ) -> Result<Answer> {
     let mut source = source.map(StreamExt::fuse);
     let material_only = matches!(op.scope, Scope::MaterialOnly { .. });
@@ -246,7 +292,7 @@ async fn drive(
         } else {
             lifecycle::Roots::Query(roots)
         };
-        let completed = match writer.lifecycle_step(op, selected).await {
+        let completed = match writer.lifecycle_batch(op, selected, grants).await {
             Err(WriteError::LifecycleBatchTimeout) if material_only && roots > 1 => {
                 roots /= 2;
                 continue;

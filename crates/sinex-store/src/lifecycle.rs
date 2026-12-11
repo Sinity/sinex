@@ -38,6 +38,8 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 use uuid::Uuid;
 
+mod grants;
+pub use grants::{check_receipt_grants, check_scope_grants};
 mod bytes;
 mod materials;
 mod owned_blobs;
@@ -439,7 +441,7 @@ pub async fn step(
     roots: Roots,
     keys: &dyn DirtyKeys,
 ) -> Result<Step> {
-    Ok(step_at(conn, op, progress, roots, keys).await?.0)
+    Ok(step_at(conn, op, progress, roots, keys, None).await?.0)
 }
 
 /// [`step`], with the commit position a batch that moved wrote at: where it
@@ -450,9 +452,19 @@ pub(crate) async fn step_at(
     mut progress: Progress,
     roots: Roots,
     keys: &dyn DirtyKeys,
+    grants: Option<&str>,
 ) -> Result<(Step, Option<i64>)> {
+    let check_grants = grants.is_some();
+    if let Some(grants) = grants {
+        sqlx::query_scalar!("SELECT set_config('sinex.grants', $1, true)", grants)
+            .fetch_one(&mut *conn)
+            .await?;
+    }
     let committed = progress;
     if progress.batches == 0 && progress.phase == 0 && progress.after.is_none() {
+        if check_grants {
+            check_scope_grants(conn, &op.scope, op.start_seq).await?;
+        }
         let refusals = select::whole_request(conn, op).await?;
         if !refusals.is_empty() {
             return Ok((
@@ -508,6 +520,9 @@ pub(crate) async fn step_at(
             let found = select::source_batch(conn, op, phase, ids).await?;
             if !found.is_empty() {
                 let planned = plan(conn, phase, &found, &HashSet::new(), material_only).await?;
+                if check_grants {
+                    planned.check_grants(conn, &found).await?;
+                }
                 if !planned.refusals.is_empty() {
                     return Ok((
                         Step::Refused {
@@ -534,7 +549,7 @@ pub(crate) async fn step_at(
                 progress.after = Some(*last);
             }
             if *complete {
-                let moved = materials::finish_phase(conn, op, phase, seq).await?;
+                let moved = materials::finish_phase(conn, op, phase, seq, check_grants).await?;
                 counts.materials += moved.materials;
                 counts.bytes_removed += moved.remove.len() as u64;
                 counts.bytes_kept.extend(moved.kept);
@@ -550,7 +565,7 @@ pub(crate) async fn step_at(
         };
         let found = select::roots(conn, op, phase, progress.after, *limit).await?;
         if found.is_empty() {
-            let moved = materials::finish_phase(conn, op, phase, seq).await?;
+            let moved = materials::finish_phase(conn, op, phase, seq, check_grants).await?;
             counts.materials += moved.materials;
             counts.bytes_removed += moved.remove.len() as u64;
             counts.bytes_kept.extend(moved.kept);
@@ -563,6 +578,9 @@ pub(crate) async fn step_at(
             break;
         }
         let planned = plan(conn, phase, &found, &HashSet::new(), false).await?;
+        if check_grants {
+            planned.check_grants(conn, &found).await?;
+        }
         if !planned.refusals.is_empty() {
             return Ok((
                 Step::Refused {
@@ -731,6 +749,18 @@ pub async fn run_on(
 /// What `op` would move, without writing anything: the same selection,
 /// chains and refusals as its batches.
 pub async fn compare(conn: &mut PgConnection, op: &Operation, roots: i64) -> Result<Comparison> {
+    compare_with_grants(conn, op, roots, false).await
+}
+
+pub async fn compare_with_grants(
+    conn: &mut PgConnection,
+    op: &Operation,
+    roots: i64,
+    check_grants: bool,
+) -> Result<Comparison> {
+    if check_grants {
+        check_scope_grants(conn, &op.scope, op.start_seq).await?;
+    }
     let mut comparison = Comparison {
         refusals: select::whole_request(conn, op).await?,
         ..Comparison::default()
@@ -750,6 +780,9 @@ pub async fn compare(conn: &mut PgConnection, op: &Operation, roots: i64) -> Res
             };
             after = Some(last);
             let planned = plan(conn, phase, &found, &leaving, false).await?;
+            if check_grants {
+                planned.check_grants(conn, &found).await?;
+            }
             comparison.refusals.extend(planned.refusals);
             for member in &planned.members {
                 if seen.insert((phase.takes_live(), member.id)) {
@@ -766,7 +799,7 @@ pub async fn compare(conn: &mut PgConnection, op: &Operation, roots: i64) -> Res
             }
             comparison.counts.derived_again += planned.derived_again.len() as u64;
         }
-        let materials = materials::compare_phase(conn, op, phase).await?;
+        let materials = materials::compare_phase(conn, op, phase, check_grants).await?;
         comparison.counts.materials += materials.materials;
         comparison.counts.bytes_removed += materials.remove.len() as u64;
         comparison.counts.bytes_kept.extend(materials.kept);
@@ -796,6 +829,24 @@ struct Plan {
     /// keys are derived again.
     derived_again: Vec<Uuid>,
     refusals: Vec<Refusal>,
+}
+
+impl Plan {
+    async fn check_grants(&self, conn: &mut PgConnection, roots: &[Uuid]) -> Result<()> {
+        let ids: Vec<_> = roots
+            .iter()
+            .copied()
+            .chain(
+                self.members
+                    .iter()
+                    .chain(&self.live)
+                    .map(|member| member.id),
+            )
+            .chain(self.derived_again.iter().copied())
+            .chain(self.refusals.iter().map(|refusal| refusal.member))
+            .collect();
+        grants::events(conn, &ids).await
+    }
 }
 
 async fn plan(

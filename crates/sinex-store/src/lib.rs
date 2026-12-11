@@ -103,6 +103,8 @@ pub enum Error {
     KeyOwnership,
     #[error("{0}")]
     PrivacyChangeRefused(String),
+    #[error("current grants do not permit this lifecycle selection or its effects")]
+    LifecycleGrant,
     /// A named record (an event, an operation, a rule) that does not exist
     /// or is not visible to the caller.
     #[error("{0}")]

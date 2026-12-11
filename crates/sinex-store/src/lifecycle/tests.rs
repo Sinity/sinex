@@ -1232,7 +1232,7 @@ async fn archive_after_its_first_batch(conn: &mut AdmissionContext) -> (Operatio
     .unwrap();
     let mut tx = conn.begin().await.unwrap();
     let Step::Moved { progress, done, .. } = tx
-        .lifecycle_step(&op, Progress::default(), Roots::Query(1), &OneKey)
+        .lifecycle_step(&op, Progress::default(), Roots::Query(1), &OneKey, None)
         .await
         .unwrap()
     else {
@@ -1264,7 +1264,7 @@ async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
     // A batch that does not commit holds nothing.
     let before = held.now();
     let mut tx = conn.begin().await.unwrap();
-    tx.lifecycle_step(&op, progress, Roots::Query(1), &OneKey)
+    tx.lifecycle_step(&op, progress, Roots::Query(1), &OneKey, None)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -1277,7 +1277,7 @@ async fn dirty_keys_wait_for_operation(db: devkit::pg::TestDatabase) {
             done,
             ..
         } = tx
-            .lifecycle_step(&op, progress, Roots::Query(1), &OneKey)
+            .lifecycle_step(&op, progress, Roots::Query(1), &OneKey, None)
             .await
             .unwrap()
         else {
