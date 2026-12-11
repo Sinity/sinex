@@ -611,9 +611,12 @@ impl<'c> Compiler<'c> {
         if similar.is_some() && !table.is_events() {
             return Err(invalid("similar ranks event rows"));
         }
-        if q.stages.iter().any(|s| matches!(s, Stage::AsOf(_))) && !table.is_events() {
+        if q.stages.iter().any(|s| matches!(s, Stage::AsOf(_)))
+            && !table.is_events()
+            && !matches!(table, Table::Sources | Table::Gaps)
+        {
             return Err(invalid(format!(
-                "`as of` reads events; {} have no commit history",
+                "`as of` supports event and source observations. {} have no commit history",
                 table.name()
             )));
         }
