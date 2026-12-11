@@ -3,18 +3,19 @@
 //! planner then places every draft (a new record, a revision of the record
 //! holding its uniqueness slot, or "already"), refusing the whole request when
 //! any write is refused. The daemon stores the planned records as the
-//! request's material and admits them only if [`verify`] still holds inside
-//! the admitting transaction.
+//! request's material and checks its planned read inside the admitting
+//! transaction.
 use crate::curation::{self, Snapshot, Statement, slot_digest};
 use crate::reads;
 use authored::{Arrival, OnStale, OrderKey, Plan, Revision, Target as Withdrawn, Write};
 use serde::Serialize;
 use serde_json::{Value, json};
-use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
-    Act, Curation, CurationKind, PropertyType, TagRelation, Target, ValueOrigin,
+    Act, Curation, CurationKind, FileCopy, Item, PropertyType, Rendition, TagRelation, Target,
+    ValueOrigin,
 };
-use sinex_model::planned_read::PlannedRead;
+use sinex_model::planned_read::{PlannedRead, Test};
+use sinex_model::{EventPayload, Timestamp};
 use sinex_store::Connection as Conn;
 use std::collections::BTreeMap;
 
@@ -157,7 +158,8 @@ fn digest_hex<T: Serialize + ?Sized>(content: &T) -> String {
         .collect()
 }
 
-/// Plan a request of acts from the CLI, MCP or web. Stale bases are refused.
+/// Plan a request of acts from one repeatable read on `conn`. The caller
+/// closes that read before handing the plan to the writer.
 pub async fn plan(
     conn: &mut Conn,
     request: Option<String>,
@@ -624,37 +626,46 @@ impl Resolver<'_> {
     /// rendition, one it has. With `pin`, a target that follows the item is
     /// fixed to its current revision.
     async fn target(
-        &self,
+        &mut self,
         conn: &mut Conn,
         act: usize,
         target: &Target,
         pin: bool,
     ) -> Result<Target, PlanError> {
+        let items = std::slice::from_ref(&target.item);
+        self.snapshot
+            .observe(Item::EVENT_TYPE, &["item"], items, Test::Equals);
         let item = reads::item(conn, &target.item)
             .await?
             .ok_or_else(|| invalid(act, format!("no library item {}", target.item)))?;
         let mut out = target.clone();
-        if let Some(revision) = &target.revision
-            && !reads::revisions(conn, &target.item)
+        if let Some(revision) = &target.revision {
+            self.snapshot
+                .observe(FileCopy::EVENT_TYPE, &["item"], items, Test::Equals);
+            if !reads::revisions(conn, &target.item)
                 .await?
                 .iter()
                 .any(|r| &r.revision == revision)
-        {
-            return Err(invalid(
-                act,
-                format!("{} has no revision {revision}", target.item),
-            ));
+            {
+                return Err(invalid(
+                    act,
+                    format!("{} has no revision {revision}", target.item),
+                ));
+            }
         }
-        if let Some(rendition) = &target.rendition
-            && !reads::renditions(conn, &target.item)
+        if let Some(rendition) = &target.rendition {
+            self.snapshot
+                .observe(Rendition::EVENT_TYPE, &["item"], items, Test::Equals);
+            if !reads::renditions(conn, &target.item)
                 .await?
                 .iter()
                 .any(|r| &r.rendition == rendition)
-        {
-            return Err(invalid(
-                act,
-                format!("{} has no rendition {rendition}", target.item),
-            ));
+            {
+                return Err(invalid(
+                    act,
+                    format!("{} has no rendition {rendition}", target.item),
+                ));
+            }
         }
         if pin && out.revision.is_none() {
             out.revision = Some(item.revision);

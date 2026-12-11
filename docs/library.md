@@ -71,8 +71,13 @@ through the [public write contract](producers.md#application-writes). The
 current daemon plans and admits these requests internally.
 
 - Write *n* of a request of several writes gets the revision `<request>.<n>`; a request of one write uses the request ID. A request commits all its records or none.
-- A request is planned from a read at a commit position, and the plan records what it read: the records of each root it loaded, the withdrawals naming them, and the holders of each slot it claims. Inside the admitting transaction Sinex refuses the request as a conflict if any reading in that planned read was admitted, archived or restored after the position, so a stale base, a newly held slot or a withdrawal target that left can never commit. The application
-can read again and plan a new request.
+- All acts in a request see one committed snapshot. Repeated targets that pin
+  the current item revision pick the same revision. The plan records the
+  items it resolves, copy or rendition evidence used to check explicit targets,
+  and the curation records, withdrawals and slot holders it reads. The
+  admitting transaction checks those scopes against the snapshot's commit
+  position and refuses a stale plan as a conflict. The application can read
+  again and plan a new request.
 - The caller may name the request ID and reuse it on retry: the same ID with the same content answers the original records without writing; the same ID with other content is refused.
 - The **author** of each record (the operator, an agent) and the channel are computed by the daemon from the caller and stored in the material's manifest, which the request parser reads; no request field names an author ([callers](interfaces.md#callers)).
 - A curation record cites its subject (an item, revision, rendition or part; a collection by its root) as a **typed reference in its payload**. It is never a derived event of the reading it describes or corrects, so replaying the subject does not break it; the reference resolves to the subject's new reading by its key.

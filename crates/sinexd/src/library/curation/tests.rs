@@ -2,17 +2,20 @@
 //! are planned, stored as request material and admitted like every write.
 use super::super::tests::{World, world};
 use super::super::{Library, Stored};
+use super::plan_request;
 use authored::{History, RootState};
+use command_surface::FailureKind;
 use proptest::strategy::{Strategy, ValueTree};
 use serde_json::{Value, json};
 use sinex_library::curation::{Snapshot, header};
-use sinex_library::plan::{self, Caller, Outcome};
+use sinex_library::plan::{self, Caller, Outcome, Planned};
 use sinex_library::shown;
 use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
     Curation, CurationKind, LibraryRecord, Target, ValueOrigin,
 };
 use sinex_protocol::Request;
+use sqlx::Connection;
 
 async fn item(w: &mut World, name: &str, text: &str) -> String {
     let path = w.root.join(name);
@@ -198,7 +201,7 @@ async fn a_failed_part_of_a_request_leaves_none_of_its_records(db: devkit::pg::T
     let seen = written(&first, 0);
     w.curate(json!([{"act": "set", "target": t(&a), "property": "medium", "value": "two"}]))
         .await;
-    let before: i64 = count(&mut w).await;
+    let before: i64 = count(&mut w.conn).await;
     for refused in [
         // Invalid: rating on an undefined scale.
         json!([
@@ -214,16 +217,16 @@ async fn a_failed_part_of_a_request_leaves_none_of_its_records(db: devkit::pg::T
         ]),
     ] {
         assert!(w.curate_as("operator", refused).await.is_err());
-        assert_eq!(count(&mut w).await, before);
+        assert_eq!(count(&mut w.conn).await, before);
     }
     let v = view(&mut w, &a).await;
     assert_eq!(tag_state(&v, "x"), None);
     assert!(v["collections"].as_array().unwrap().is_empty());
 }
 
-async fn count(w: &mut World) -> i64 {
+async fn count(conn: &mut sqlx::PgConnection) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type = 'library.curation'")
-        .fetch_one(&mut w.conn)
+        .fetch_one(conn)
         .await
         .unwrap()
 }
@@ -322,6 +325,127 @@ async fn entries_pin_their_revision_and_removal_addresses_one_entry(db: devkit::
 }
 
 #[devkit::test]
+async fn repeated_current_targets_use_one_cut_and_refuse_a_changed_item(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut w = world(db).await;
+    let a = item(&mut w, "a.txt", "first bytes").await;
+    let b = item(&mut w, "b.txt", "unrelated bytes").await;
+    let revision = |bytes| format!("blake3:{}", blake3::hash(bytes));
+    let old = revision(b"first bytes");
+    let new = revision(b"second bytes");
+    let acts: Vec<_> = serde_json::from_value(json!([
+        {"act": "collect", "target": t(&a), "collection": "c"},
+        {"act": "collect", "target": t(&a), "collection": "c"},
+    ]))
+    .unwrap();
+    let caller = Caller {
+        author: "operator".into(),
+        via: "api".into(),
+    };
+    let at = Timestamp::now();
+    let pins = |plan: &Planned| {
+        plan.records
+            .iter()
+            .filter(|record| record.kind == CurationKind::Entry)
+            .map(|record| record.target.as_ref().unwrap().revision.clone().unwrap())
+            .collect::<Vec<_>>()
+    };
+
+    let mut reader = w.connect().await;
+    let mut cut = reader.begin().await.unwrap();
+    sinex_store::query::read_one_snapshot(&mut cut)
+        .await
+        .unwrap();
+    let Outcome::Written(first) = plan::plan(&mut cut, None, &acts[..1], &caller, at)
+        .await
+        .unwrap()
+    else {
+        panic!("new request")
+    };
+    assert_eq!(pins(&first), [old.clone()]);
+    assert_eq!(item(&mut w, "a.txt", "second bytes").await, a);
+    assert_eq!(view(&mut w, &a).await["revision"], new);
+    let Outcome::Written(stale) = plan::plan(&mut cut, None, &acts, &caller, at)
+        .await
+        .unwrap()
+    else {
+        panic!("new request")
+    };
+    assert_eq!(pins(&stale), [old.clone(), old.clone()]);
+    cut.commit().await.unwrap();
+
+    let request_id = "consistent-entries".to_owned();
+    let Outcome::Written(fresh) =
+        plan_request(&mut reader, Some(request_id.clone()), &acts, &caller, at)
+            .await
+            .unwrap()
+    else {
+        panic!("new request")
+    };
+    assert_eq!(pins(&fresh), [new.clone(), new.clone()]);
+    assert_eq!(item(&mut w, "b.txt", "unrelated update").await, b);
+
+    let before = count(&mut w.conn).await;
+    let library = Library {
+        writer: &w.writer,
+        blobs: &w.blobs,
+        host: "h",
+        roots: &[],
+        cache: w.root.as_path(),
+        time_settings: sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .unwrap(),
+    };
+    let refusal = library
+        .store_planned(&mut reader, stale, "operator", at, "curate")
+        .await
+        .unwrap_err()
+        .failure();
+    assert_eq!(refusal.kind, FailureKind::Conflict);
+    assert!(
+        refusal.message.contains("changed after commit"),
+        "{refusal:?}"
+    );
+    assert_eq!(count(&mut w.conn).await, before);
+
+    let admitted = library
+        .store_planned(&mut reader, fresh, "operator", at, "curate")
+        .await
+        .unwrap();
+    assert_eq!(count(&mut w.conn).await, before + 3);
+    let listed = entries(&mut w, "c").await;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["entry"], "consistent-entries.2");
+    assert_eq!(listed[1]["entry"], "consistent-entries.3");
+    for entry in &listed {
+        assert_eq!(entry["item"], a);
+        assert_eq!(entry["revision"], new);
+    }
+    assert_eq!(item(&mut w, "a.txt", "third bytes").await, a);
+    assert_eq!(view(&mut w, &a).await["revision"], revision(b"third bytes"));
+    let repeated = w
+        .ok(Request::LibraryCurate {
+            request_id: Some(request_id),
+            writes: acts,
+        })
+        .await;
+    assert_eq!(repeated["repeat"], true);
+    assert_eq!(repeated["written"], admitted["written"]);
+    assert_eq!(count(&mut w.conn).await, before + 3);
+    assert_eq!(entries(&mut w, "c").await, listed);
+
+    w.curate(json!([
+        {"act": "collect", "target": {"item": a, "revision": old}, "collection": "explicit"},
+        {"act": "collect", "target": {"item": a, "revision": new}, "collection": "explicit"},
+    ]))
+    .await;
+    let listed = entries(&mut w, "explicit").await;
+    assert_eq!(listed.len(), 2);
+    assert_eq!(listed[0]["revision"], old);
+    assert_eq!(listed[1]["revision"], new);
+}
+
+#[devkit::test]
 async fn punctuation_labels_are_written_and_shown_as_plain_tags(db: devkit::pg::TestDatabase) {
     let mut w = world(db).await;
     let a = item(&mut w, "a.txt", "a").await;
@@ -354,11 +478,11 @@ async fn a_retried_request_is_answered_without_writing_and_other_content_is_refu
         writes,
     };
     let first = w.ok(send(writes.clone())).await;
-    let before = count(&mut w).await;
+    let before = count(&mut w.conn).await;
     let again = w.ok(send(writes)).await;
     assert_eq!(again["repeat"], true);
     assert_eq!(again["written"], first["written"]);
-    assert_eq!(count(&mut w).await, before);
+    assert_eq!(count(&mut w.conn).await, before);
     let other =
         serde_json::from_value(json!([{"act": "note", "target": t(&a), "text": "twice"}])).unwrap();
     assert!(w.run(send(other)).await.is_err());
@@ -376,7 +500,7 @@ async fn a_plan_is_not_admitted_after_curation_changed_since_read_it(db: devkit:
         via: "api".into(),
     };
     let at = Timestamp::now();
-    let Outcome::Written(stale) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+    let Outcome::Written(stale) = plan_request(&mut w.conn, None, &acts, &caller, at)
         .await
         .unwrap()
     else {
@@ -429,7 +553,7 @@ async fn requests_planned_against_the_same_records_commit_once(db: devkit::pg::T
         )
         .unwrap();
         let at = Timestamp::now();
-        let Outcome::Written(planned) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+        let Outcome::Written(planned) = plan_request(&mut w.conn, None, &acts, &caller, at)
             .await
             .unwrap()
         else {
@@ -490,7 +614,7 @@ async fn a_stale_base_or_withdrawal_expectation_is_refused_inside_admission(
         };
         let acts = serde_json::from_value::<Vec<_>>(acts).unwrap();
         let at = Timestamp::now();
-        let Outcome::Written(stale) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+        let Outcome::Written(stale) = plan_request(&mut w.conn, None, &acts, &caller, at)
             .await
             .unwrap()
         else {
@@ -554,7 +678,7 @@ async fn a_plan_over_a_record_archived_and_tombstoned_since_is_refused(
         };
         let acts = serde_json::from_value::<Vec<_>>(acts).unwrap();
         let at = Timestamp::now();
-        let Outcome::Written(planned) = plan::plan(&mut w.conn, None, &acts, &caller, at)
+        let Outcome::Written(planned) = plan_request(&mut w.conn, None, &acts, &caller, at)
             .await
             .unwrap()
         else {

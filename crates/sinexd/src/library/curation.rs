@@ -1,8 +1,7 @@
 //! Curation requests, views, and curation imported from other applications'
 //! sidecar files. A request's acts are planned into curation records against
-//! one snapshot of the live records (`sinex_library::plan`), stored as the
-//! request's material, and admitted only while none of the records the plan
-//! read changed (the plan's planned read, checked inside the admitting transaction).
+//! one snapshot (`sinex_library::plan`), stored as the request's material,
+//! and admitted only while the plan's reads still hold.
 use super::{Library, R, Stored, VIA_API};
 use crate::Error;
 use serde_json::{Value, json};
@@ -13,12 +12,26 @@ use sinex_model::event_types::library::{
     Act, CurationKind, LibraryRecord, Target, ValueOrigin, View,
 };
 use sinex_sources::sources::library as library_source;
-use sqlx::PgConnection;
+use sqlx::{Connection, PgConnection};
 use std::path::{Path, PathBuf};
 
 /// Imported values planned and admitted per request; an import continues
 /// over as many requests as it needs.
 const IMPORT_REQUEST_RECORDS: usize = 2000;
+
+async fn plan_request(
+    conn: &mut PgConnection,
+    request: Option<String>,
+    acts: &[Act],
+    caller: &Caller,
+    at: Timestamp,
+) -> R<Outcome> {
+    let mut snapshot = conn.begin().await?;
+    sinex_store::query::read_one_snapshot(&mut snapshot).await?;
+    let outcome = plan::plan(&mut snapshot, request, acts, caller, at).await?;
+    snapshot.commit().await?;
+    Ok(outcome)
+}
 
 impl Library<'_> {
     /// Plan, store and admit one curation request.
@@ -39,7 +52,7 @@ impl Library<'_> {
             via: VIA_API.to_owned(),
         };
         let at = Timestamp::now();
-        match plan::plan(conn, request, acts, &caller, at).await? {
+        match plan_request(conn, request, acts, &caller, at).await? {
             Outcome::Repeat(records) => Ok(json!({
                 "request": records[0].request,
                 "repeat": true,
