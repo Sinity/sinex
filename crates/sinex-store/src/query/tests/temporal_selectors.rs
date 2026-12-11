@@ -1,6 +1,283 @@
 //! State span endpoints are independent of an event's occurrence clock.
 use super::*;
 
+async fn adjacent_ticks(conn: &mut crate::AdmissionContext) -> Vec<Uuid> {
+    use sinex_model::event_types::shell::CommandImported;
+    let events: Vec<_> = [
+        ("before", Some("1999-12-31T23:59:59.999999Z")),
+        ("epoch", Some("2000-01-01T00:00:00.000000Z")),
+        ("after", Some("2000-01-01T00:00:00.000001Z")),
+        ("recent", Some("2026-09-14T08:00:00.000000Z")),
+        ("unknown", None),
+    ]
+    .into_iter()
+    .map(|(label, at)| {
+        Event::build(
+            &CommandImported {
+                command: label.into(),
+                hostname: "synthetic".into(),
+                started_at: at.map(|at| serde_json::from_value(json!(at)).unwrap()),
+                header_elapsed: None,
+                paths: vec![],
+                n: 0,
+            },
+            "synthetic.time",
+            Origin::Record {
+                location: RecordLocation {
+                    material: MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            },
+            ReadingOrder(1),
+            *blake3::hash(label.as_bytes()).as_bytes(),
+            Class::Open,
+        )
+        .unwrap()
+    })
+    .collect();
+    let ids = events.iter().map(|event| event.id.0).collect();
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit(
+        &Batch {
+            run: RunId::new(),
+            kind: BatchKind::Api {
+                actor: "test".into(),
+            },
+            records: vec![RecordOutcome::Events {
+                location: None,
+                events,
+            }],
+            archive: vec![],
+        },
+        &NoDerivations,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    ids
+}
+
+#[devkit::test]
+async fn fractional_bounds_select_exact_rows_and_lifecycle_subjects(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = adjacent_ticks(&mut conn).await;
+    let selected = "events where source = synthetic.time";
+    for (instant, split) in [
+        ("1999-12-31T23:59:59.999999999Z", 1),
+        ("2000-01-01T00:00:00.000000001Z", 2),
+    ] {
+        for (op, expected) in [
+            ("=", &ids[..0]),
+            ("!=", &ids[..4]),
+            ("<", &ids[..split]),
+            ("<=", &ids[..split]),
+            (">", &ids[split..4]),
+            (">=", &ids[split..4]),
+        ] {
+            for query in [
+                format!("{selected} AND when {op} {instant} | sort by when | fields id"),
+                format!(
+                    "{selected} | sort by when | fields id, when as t | where t {op} {instant} | fields id"
+                ),
+            ] {
+                let answer = ask(&mut conn, &query).await;
+                assert_eq!(answer.total, expected.len() as i64, "{query}");
+                assert_eq!(
+                    column(&answer, "id"),
+                    expected.iter().map(|id| json!(id)).collect::<Vec<_>>(),
+                    "{query}"
+                );
+            }
+        }
+    }
+    let aligned = "2000-01-01T00:00:00.000000Z";
+    let off_grid = "2000-01-01T00:00:00.000000001Z";
+    let not = ask(
+        &mut conn,
+        &format!("{selected} AND NOT (when = {off_grid}) | sort by when | fields id"),
+    )
+    .await;
+    assert_eq!(
+        column(&not, "id"),
+        ids[..4].iter().map(|id| json!(id)).collect::<Vec<_>>()
+    );
+    let set = ask(
+        &mut conn,
+        &format!("{selected} AND when = ({aligned} | {off_grid}) | fields id"),
+    )
+    .await;
+    assert_eq!(column(&set, "id"), [json!(ids[1])]);
+    for (instant, expected) in [(aligned, vec![EventId(ids[1])]), (off_grid, vec![])] {
+        let text = format!("{selected} | fields when as t | where t = {instant} | fields t");
+        let question = Question::accept(&mut conn, &text, &ctx()).await.unwrap();
+        let (scope, count) = question.lifecycle_scope(&mut conn).await.unwrap();
+        let sinex_model::lifecycle::Scope::Events { events, .. } = scope else {
+            panic!("expected event scope, got {scope:?}");
+        };
+        assert_eq!(count, expected.len() as u64);
+        assert_eq!(events, expected);
+    }
+    assert_eq!(ask(&mut conn, selected).await.total, 5);
+}
+
+#[devkit::test]
+async fn computed_instants_survive_projection_join_calendar_and_cursor(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = adjacent_ticks(&mut conn).await;
+    let base = format!("events where id = {}", ids[3]);
+    let answer = ask(
+        &mut conn,
+        &format!(
+            "{base} | fields when, when + 0.000000001s as shifted
+         | fields shifted, shifted - when as delta | where delta > 0s"
+        ),
+    )
+    .await;
+    assert_eq!(
+        answer.rows,
+        [json!({"shifted": "2026-09-14T08:00:00.000000001+00:00", "delta": 0.000000001})]
+    );
+    let query = format!(
+        "{base} | join ({base} | fields when + 0.000000001s as shifted, source) on source = source
+         | where match.shifted > 2026-09-14T08:00:00.000000Z
+         | fields match.shifted - when as delta"
+    );
+    assert_eq!(
+        column(&ask(&mut conn, &query).await, "delta"),
+        [json!(0.000000001)]
+    );
+    for (offset, expected) in [("0s", 1), ("0.000000001s", 0)] {
+        let query =
+            format!("{base} | join ({base} | fields when + {offset} as shifted) on when = shifted");
+        assert_eq!(ask(&mut conn, &query).await.total, expected, "{query}");
+    }
+    let query = format!(
+        "{base} | fields source, when + 0.000000001s as shifted
+         | group by source | agg min(shifted) as first
+         | where first > 2026-09-14T08:00:00.000000Z | fields first"
+    );
+    assert_eq!(
+        column(&ask(&mut conn, &query).await, "first"),
+        [json!("2026-09-14T08:00:00.000000001+00:00")]
+    );
+    let query =
+        format!("{base} | fields when - 0.000000001s as shifted | fields hour(shifted) as hour");
+    assert_eq!(column(&ask(&mut conn, &query).await, "hour"), [json!(7)]);
+    let query = format!(
+        "events where id = ({} | {}) |
+         fields id, when + 0.000000001s as shifted | sort by shifted",
+        ids[2], ids[3],
+    );
+    let first = ask_page(
+        &mut conn,
+        &query,
+        Page {
+            size: Some(1),
+            cursor: None,
+        },
+    )
+    .await;
+    assert_eq!(column(&first, "id"), [json!(ids[2])]);
+    let next = ask_page(
+        &mut conn,
+        &query,
+        Page {
+            size: Some(1),
+            cursor: Some(first.page.cursor.unwrap()),
+        },
+    )
+    .await;
+    assert_eq!(column(&next, "id"), [json!(ids[3])]);
+    assert_eq!(next.total, 2);
+    assert!(next.page.cursor.is_none());
+}
+
+#[devkit::test]
+async fn fractional_bound_keeps_timestamp_index_condition(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    sqlx::query(
+        "INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,
+            ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash,class)
+         SELECT uuidv7(),'command.imported','synthetic.time',uuidv7(),uuidv7(),n,
+            '2000-01-01T00:00:00Z'::timestamptz + n * interval '1 microsecond',
+            'intrinsic',1,'{}',1,decode(repeat('01',32),'hex'),'open'
+         FROM generate_series(1, 5000) n",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query("ANALYZE core.events")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    async fn explain_native(conn: &mut PgConnection, operator: &str) -> Json {
+        let text = format!(
+            "events where event_type = command.imported
+             AND when {operator} 2000-01-01T00:00:00.004998001Z | fields id"
+        );
+        let context = ctx();
+        let plan = bind(&text, &context).unwrap();
+        let compiled = compile::Compiler::new(&context, 1).compile(&plan).unwrap();
+        let (statement, values) = compiled.answer.render();
+        let explain = format!("EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) {statement}");
+        sql::bind_scalar(sqlx::query_scalar(&explain), values)
+            .fetch_one(conn)
+            .await
+            .unwrap()
+    }
+    let native = explain_native(&mut conn, ">=").await;
+    let numeric: Json = sqlx::query_scalar(
+        "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF)
+         SELECT id FROM core.events WHERE event_type = 'command.imported'
+         AND extract(epoch from ts_orig) >= 946684800.004998001",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    fn plan_has(node: &Json, predicate: &impl Fn(&Json) -> bool) -> bool {
+        predicate(node)
+            || node["Plans"]
+                .as_array()
+                .is_some_and(|plans| plans.iter().any(|plan| plan_has(plan, predicate)))
+    }
+    let time_index = |node: &Json| {
+        node["Index Cond"]
+            .as_str()
+            .is_some_and(|cond| cond.contains("ts_orig >="))
+    };
+    assert_eq!(
+        native[0]["Plan"]["Actual Rows"].as_f64(),
+        Some(2.),
+        "{native}"
+    );
+    assert_eq!(
+        numeric[0]["Plan"]["Actual Rows"].as_f64(),
+        Some(2.),
+        "{numeric}"
+    );
+    assert!(plan_has(&native[0]["Plan"], &time_index), "{native}");
+    assert!(!plan_has(&numeric[0]["Plan"], &time_index), "{numeric}");
+
+    let equality = explain_native(&mut conn, "=").await;
+    assert_eq!(
+        equality[0]["Plan"]["Actual Rows"].as_f64(),
+        Some(0.),
+        "{equality}"
+    );
+    assert!(
+        plan_has(&equality[0]["Plan"], &|node| node["One-Time Filter"]
+            == "false"),
+        "{equality}"
+    );
+}
+
 async fn marks(conn: &mut crate::AdmissionContext) {
     let events = [1, 2]
         .into_iter()
@@ -73,6 +350,16 @@ async fn matched_endpoints_keep_spans_and_half_open_membership(db: devkit::pg::T
     assert_eq!(column(&contained, "match.payload.text"), [json!("mark-1")]);
     let during=ask(&mut conn,"events where event_type = operator.mark AND during (commands) at match.end | fields payload.text").await;
     assert_eq!(column(&during, "payload.text"), [json!("mark-1")]);
+    for (start, end, expected) in [
+        ("00.000000001Z", "00.000000002Z", 1),
+        ("02.000000000Z", "02.000000001Z", 0),
+        ("01.999999999Z", "02.000000000Z", 1),
+    ] {
+        let text = format!(
+            "commands where overlaps 2026-09-14T08:00:{start} .. 2026-09-14T08:00:{end} | fields id"
+        );
+        assert_eq!(ask(&mut conn, &text).await.total, expected, "{text}");
+    }
 }
 
 #[devkit::test]

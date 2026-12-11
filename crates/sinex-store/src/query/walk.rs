@@ -475,15 +475,17 @@ async fn resolve_at(
     let (start, end, inclusive) = super::fields::span(sinex_query::Table::Events, Some(alias.name))
         .ok_or_else(|| Error::Invalid("event type has no query span".into()))?;
     let (start, end) = (start.replace("{t}", "e"), end.replace("{t}", "e"));
-    let at = time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
-        .map_err(|e| Error::Invalid(e.to_string()))?;
+    use sinex_query::Op;
+    let start_bound = super::compile::time_bound(at, Op::Le)?;
+    let end_bound = super::compile::time_bound(at, if inclusive { Op::Ge } else { Op::Gt })?;
     let sql = format!(
-        "SELECT e.id FROM core.visible_events e WHERE e.event_type=$1 AND {start} <= $2 AND ({end} IS NULL OR {end} {} $2) AND e.payload IS NOT NULL AND NOT e.payload ? 'withheld' AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY e.id",
+        "SELECT e.id FROM core.visible_events e WHERE e.event_type=$1 AND {start} <= $2 AND ({end} IS NULL OR {end} {} $3) AND e.payload IS NOT NULL AND NOT e.payload ? 'withheld' AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY e.id",
         if inclusive { ">=" } else { ">" }
     );
     let ids: Vec<Uuid> = sqlx::query_scalar(&sql)
         .bind(event_type)
-        .bind(at)
+        .bind(start_bound)
+        .bind(end_bound)
         .fetch_all(conn)
         .await?;
     match ids.as_slice() {

@@ -267,7 +267,7 @@ impl Compiler<'_> {
             .as_ref()
             .ok_or_else(|| invalid("logical-day SQL requires shared boundary preparation"))?;
         let mut out = SqlFragment::text(format!(
-            "(SELECT to_timestamp(trunc(d.{boundary}/1000000000)::double precision) + (mod(d.{boundary},1000000000)/1000)::bigint * interval '1 microsecond' FROM pg_temp.sinex_query_days d WHERE d.setting="
+            "(SELECT d.{boundary} * 0.000000001 FROM pg_temp.sinex_query_days d WHERE d.setting="
         ));
         out.param(setting.clone())
             .push(format!(" AND d.{label}="))
@@ -276,7 +276,7 @@ impl Compiler<'_> {
         Ok(out)
     }
     /// Calendar arithmetic uses the instant at the shared bucket boundary.
-    pub(super) fn time_bucket(&self, func: TimeFn, t: SqlFragment) -> Result<SqlFragment> {
+    pub(super) fn time_bucket(&self, func: TimeFn, seconds: SqlFragment) -> Result<SqlFragment> {
         let column = match func {
             TimeFn::Day => "from_ns",
             TimeFn::Week => "week_from_ns",
@@ -291,10 +291,10 @@ impl Compiler<'_> {
             .calendar
             .as_ref()
             .ok_or_else(|| invalid("logical-day SQL requires shared boundary preparation"))?;
-        let mut ns = SqlFragment::text("(extract(epoch from ");
-        ns.append(t).push(")*1000000000)");
+        let mut ns = SqlFragment::text("(");
+        ns.append(seconds).push("*1000000000)");
         let mut out = SqlFragment::text(format!(
-            "(SELECT to_timestamp(trunc(d.{column}/1000000000)::double precision) + (mod(d.{column},1000000000)/1000)::bigint * interval '1 microsecond' FROM pg_temp.sinex_query_days d WHERE d.setting="
+            "(SELECT d.{column} * 0.000000001 FROM pg_temp.sinex_query_days d WHERE d.setting="
         ));
         out.param(setting.clone())
             .push(" AND d.from_ns<=")
@@ -467,19 +467,25 @@ impl Preparation<'_> {
         let (sql, params) = {
             let compiled = Compiler::with_calendar(self.ctx, self.seq).compile(&selected)?;
             let mut value = SqlFragment::text(compiled.output_column(&field.name())?);
+            let mut kind = Kind::Typed(FieldType::Time);
             if let FieldRef::Output(column) = field
                 && let Some(func @ (TimeFn::Day | TimeFn::Week | TimeFn::Month)) =
                     column.time_function()
             {
                 value =
                     Compiler::with_calendar(self.ctx, self.seq).time_bucket_label(func, value)?;
+                kind = Kind::ExactTime;
             } else if matches!(Operand::Field(field.clone()).field_type()?, FieldType::Json) {
                 value = Compiler::typed_json(value, FieldType::Time);
+            } else if compiled.exact_times.contains(&field.name()) {
+                kind = Kind::ExactTime;
             }
-            let mut input = SqlFragment::text("SELECT DISTINCT (extract(epoch from ");
+            // Boundaries are aligned to nanoseconds, so the containing tick
+            // prepares the same day even after fractional duration arithmetic.
+            let mut input = SqlFragment::text("SELECT DISTINCT floor(");
             input
-                .append(value.clone())
-                .push(")*1000000000)::numeric::text FROM (")
+                .append(epoch_seconds(value.clone(), kind))
+                .push("*1000000000)::text FROM (")
                 .append(compiled.answer)
                 .push(") q WHERE ")
                 .append(value)

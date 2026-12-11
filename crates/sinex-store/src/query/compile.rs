@@ -11,7 +11,7 @@ use sinex_query::{
     AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, JoinOn, Op,
     Operand, OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) mod calendar;
 mod expr;
@@ -26,6 +26,7 @@ pub(crate) struct Compiled {
     pub count: SqlFragment,
     pub columns: Vec<String>,
     pub keys: Vec<(String, bool)>,
+    exact_times: BTreeSet<String>,
     withheld_columns: Vec<String>,
 }
 
@@ -97,12 +98,18 @@ impl Compiled {
 
     /// Public row object, independent of the private pagination columns.
     pub(crate) fn json_object(&self) -> String {
-        self.json_values("q.\"_withheld\"", |name| {
-            format!("to_jsonb(q.{})", quote(name))
+        self.json_values("q.\"_withheld\"", |name, column| {
+            let value = format!("q.{}", quote(column));
+            let value = if self.exact_times.contains(name) {
+                time_text(&value)
+            } else {
+                value
+            };
+            format!("to_jsonb({value})")
         })
     }
 
-    fn json_values(&self, withheld: &str, value: impl Fn(&str) -> String) -> String {
+    fn json_values(&self, withheld: &str, value: impl Fn(&str, &str) -> String) -> String {
         let parts: Vec<_> = self
             .columns
             .chunks(50)
@@ -112,7 +119,7 @@ impl Compiled {
                     .iter()
                     .enumerate()
                     .map(|(index, name)| {
-                        let value = value(&format!("_value{}", chunk_index * 50 + index));
+                        let value = value(name, &format!("_value{}", chunk_index * 50 + index));
                         let value = if self.withheld_columns.contains(name) {
                             format!(
                                 "CASE WHEN {withheld} IS NOT NULL THEN {withheld} ELSE {value} END"
@@ -164,6 +171,7 @@ enum Cols {
         table: Table,
         grouped: bool,
         renamed: BTreeMap<String, String>,
+        exact_times: BTreeSet<String>,
         ordinal: Option<String>,
     },
 }
@@ -191,6 +199,7 @@ struct CompileState {
     columns: Vec<String>,
     withheld_columns: Vec<String>,
     renamed: BTreeMap<String, String>,
+    exact_times: BTreeSet<String>,
     ordinal: Option<String>,
     group_order: Vec<String>,
     is_grouped: bool,
@@ -201,12 +210,22 @@ struct CompileState {
 }
 
 impl CompileState {
+    fn set_column(&mut self, name: String, alias: String, exact_time: bool) {
+        if exact_time {
+            self.exact_times.insert(name.clone());
+        } else {
+            self.exact_times.remove(&name);
+        }
+        self.renamed.insert(name, alias);
+    }
+
     fn cols(&self, r: &str) -> Cols {
         Cols::Named {
             r: r.into(),
             table: self.table,
             grouped: self.is_grouped,
             renamed: self.renamed.clone(),
+            exact_times: self.exact_times.clone(),
             ordinal: self.ordinal.clone(),
         }
     }
@@ -216,8 +235,25 @@ impl CompileState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
     Typed(FieldType),
+    /// Numeric Unix seconds. Physical only; the bound operand is still a time.
+    ExactTime,
+    TimeLiteral(jiff::Timestamp),
     /// A time function's text or number.
     Derived,
+}
+
+impl Kind {
+    fn is_exact_time(self) -> bool {
+        matches!(self, Self::ExactTime | Self::TimeLiteral(_))
+    }
+
+    fn field_type(self) -> Option<FieldType> {
+        match self {
+            Self::Typed(ty) => Some(ty),
+            Self::ExactTime | Self::TimeLiteral(_) => Some(FieldType::Time),
+            Self::Derived => None,
+        }
+    }
 }
 
 fn invalid(msg: impl Into<String>) -> Error {
@@ -237,10 +273,84 @@ pub(crate) fn text_array(items: &[String]) -> String {
     format!("{{{}}}", quoted.join(","))
 }
 
-fn time_value(t: jiff::Timestamp) -> Result<Param> {
-    let odt = time::OffsetDateTime::from_unix_timestamp_nanos(t.as_nanosecond())
-        .map_err(|e| invalid(format!("time out of range: {e}")))?;
-    Ok(Param::from(odt))
+/// PostgreSQL timestamps are on a microsecond grid. Bind an aligned threshold
+/// so SQLx's epoch-relative truncation cannot change the predicate.
+pub(super) fn time_bound(t: jiff::Timestamp, op: Op) -> Result<time::OffsetDateTime> {
+    let ns = t.as_nanosecond();
+    let remainder = ns.rem_euclid(1000);
+    let floor = ns - remainder;
+    let bound = if remainder != 0 && matches!(op, Op::Lt | Op::Ge) {
+        floor + 1000
+    } else {
+        floor
+    };
+    time::OffsetDateTime::from_unix_timestamp_nanos(bound)
+        .map_err(|e| invalid(format!("time out of range: {e}")))
+}
+
+fn exact_time(t: jiff::Timestamp) -> SqlFragment {
+    let mut sql = SqlFragment::text("(");
+    sql.param(t.as_nanosecond().to_string())
+        .push("::numeric * 0.000000001)");
+    sql
+}
+
+fn epoch_seconds(sql: SqlFragment, kind: Kind) -> SqlFragment {
+    if kind.is_exact_time() {
+        return sql;
+    }
+    let mut out = SqlFragment::text("extract(epoch from ");
+    out.append(sql).push(")");
+    out
+}
+
+// Render seconds and fractional seconds independently. Timestamp conversion
+// sees only integral seconds, split into days and seconds to keep both exact.
+fn time_text(seconds: &str) -> String {
+    let whole = format!("floor({seconds})::bigint");
+    let utc = format!(
+        "timestamp 'epoch' + ({whole}/86400)::int * interval '1 day' + ({whole}%86400) * interval '1 second'"
+    );
+    let nanos = format!("trunc(({seconds}-floor({seconds}))*1000000000)::text");
+    let fraction = format!("coalesce('.' || nullif(rtrim(lpad({nanos},9,'0'),'0'),''),'')");
+    format!(
+        r"regexp_replace(to_jsonb(({utc}) AT TIME ZONE 'UTC') #>> '{{}}', '(T[0-9]{{2}}:[0-9]{{2}}:[0-9]{{2}})', '\1' || {fraction})"
+    )
+}
+
+fn native_time_comparison(lhs: SqlFragment, op: Op, t: jiff::Timestamp) -> Result<SqlFragment> {
+    if matches!(op, Op::Eq | Op::Ne) && t.as_nanosecond().rem_euclid(1000) != 0 {
+        // No known timestamp equals both adjacent ticks. PostgreSQL can
+        // discard the contradictory seek, and NULL stays unknown under NOT.
+        let mut out = SqlFragment::text(if op == Op::Ne { "(NOT (" } else { "((" });
+        out.append(lhs.clone())
+            .push(" = ")
+            .param(time_bound(t, Op::Le)?)
+            .push(" AND ")
+            .append(lhs)
+            .push(" = ")
+            .param(time_bound(t, Op::Ge)?)
+            .push("))");
+        return Ok(out);
+    }
+    let mut out = SqlFragment::text("(");
+    out.append(lhs)
+        .push(" ")
+        .push(op_sql(op))
+        .push(" ")
+        .param(time_bound(t, op)?)
+        .push(")");
+    Ok(out)
+}
+
+fn reverse_order(op: Op) -> Op {
+    match op {
+        Op::Lt => Op::Gt,
+        Op::Le => Op::Ge,
+        Op::Gt => Op::Lt,
+        Op::Ge => Op::Le,
+        _ => op,
+    }
 }
 
 fn value_param(v: &Value) -> Result<Param> {
@@ -249,7 +359,7 @@ fn value_param(v: &Value) -> Result<Param> {
         Value::Integer(i) => Param::from(*i),
         Value::Number(n) => Param::from(*n),
         Value::Bool(b) => Param::from(*b),
-        Value::Time(t) => time_value(*t)?,
+        Value::Time(_) => return Err(invalid("time parameter needs a physical representation")),
         Value::Id(u) => Param::from(*u),
         Value::List(_) | Value::Unknown | Value::Operand(_) => {
             return Err(invalid("non-scalar SQL parameter"));
@@ -661,6 +771,7 @@ impl<'c> Compiler<'c> {
             columns,
             withheld_columns,
             renamed,
+            exact_times: BTreeSet::new(),
             ordinal: None,
             group_order,
             is_grouped,
@@ -834,7 +945,7 @@ impl<'c> Compiler<'c> {
         }
         for row in matched {
             let mut select = vec![SqlFragment::text(format!("{r}.*"))];
-            for (visible, (name, value)) in row
+            for (visible, (name, value, exact_time)) in row
                 .columns
                 .into_iter()
                 .map(|column| (true, column))
@@ -845,7 +956,7 @@ impl<'c> Compiler<'c> {
                 if visible && !state.columns.contains(&name) {
                     state.columns.push(name.clone());
                 }
-                state.renamed.insert(name, alias);
+                state.set_column(name, alias, exact_time);
             }
             let mut with_matched = SqlFragment::text("SELECT ");
             with_matched
@@ -990,14 +1101,19 @@ impl<'c> Compiler<'c> {
             table: state.table,
             grouped: state.is_grouped,
             renamed: state.renamed.clone(),
+            exact_times: state.exact_times.clone(),
             ordinal: state.ordinal.clone(),
         };
         let mut keys = Vec::new();
         let mut select = Vec::new();
         let mut names = Vec::new();
         let mut group_names = BTreeMap::new();
+        let mut exact_times = BTreeSet::new();
         for k in &g.keys {
-            let (sql, _) = self.operand(&gcols, k)?;
+            let (sql, kind) = self.operand(&gcols, k)?;
+            if kind.is_exact_time() {
+                exact_times.insert(k.column());
+            }
             keys.push(sql.clone());
             let mut c = sql;
             let alias = self.alias("c");
@@ -1007,7 +1123,10 @@ impl<'c> Compiler<'c> {
             names.push(k.column());
         }
         for agg in &g.aggregates {
-            let mut c = self.aggregate(&gcols, agg)?;
+            let (mut c, exact_time) = self.aggregate(&gcols, agg)?;
+            if exact_time {
+                exact_times.insert(agg.column());
+            }
             let alias = self.alias("c");
             group_names.insert(agg.column(), alias.clone());
             c.push(format!(" AS {}", quote(&alias)));
@@ -1036,7 +1155,15 @@ impl<'c> Compiler<'c> {
         let identity_keys = g
             .keys
             .iter()
-            .map(|k| format!("g_identity.{}", quote(&group_names[&k.column()])))
+            .map(|key| {
+                let name = key.column();
+                let value = format!("g_identity.{}", quote(&group_names[&name]));
+                if exact_times.contains(&name) {
+                    time_text(&value)
+                } else {
+                    value
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let mut identified = SqlFragment::text(format!(
@@ -1047,6 +1174,7 @@ impl<'c> Compiler<'c> {
         state.withheld_columns.clear();
         state.columns = names;
         state.renamed = group_names;
+        state.exact_times = exact_times;
         state.ordinal = None;
         state.group_order = state.columns.clone();
         state.internal = vec![
@@ -1125,7 +1253,7 @@ impl<'c> Compiler<'c> {
             )));
             state.ordinal = Some(pair_ordinal);
         }
-        for (visible, (name, value)) in joined
+        for (visible, (name, value, exact_time)) in joined
             .columns
             .into_iter()
             .map(|column| (true, column))
@@ -1141,7 +1269,7 @@ impl<'c> Compiler<'c> {
             if visible && !state.columns.contains(&name) {
                 state.columns.push(name.clone());
             }
-            state.renamed.insert(name, alias);
+            state.set_column(name, alias, exact_time);
         }
         let mut combined = SqlFragment::text("SELECT ");
         combined
@@ -1172,8 +1300,12 @@ impl<'c> Compiler<'c> {
             .append(order)
             .push(format!(") AS {}", quote(&next_ordinal)));
         let mut selected_names = BTreeMap::new();
+        let mut exact_times = BTreeSet::new();
         for operand in operands {
-            let (value, _) = self.operand(&cols, operand)?;
+            let (value, kind) = self.operand(&cols, operand)?;
+            if kind.is_exact_time() {
+                exact_times.insert(operand.column());
+            }
             let alias = self.alias("c");
             selected_fields
                 .push(", ")
@@ -1213,14 +1345,15 @@ impl<'c> Compiler<'c> {
             .collect();
         state.columns = operands.iter().map(Operand::column).collect();
         state.renamed = selected_names;
+        state.exact_times = exact_times;
         state.ordinal = Some(next_ordinal);
         state.sort = None;
         Ok(())
     }
 
-    fn aggregate(&self, gcols: &Cols, agg: &sinex_query::Aggregate) -> Result<SqlFragment> {
-        let c = match (&agg.function, &agg.argument) {
-            (AggFn::Count, None) => SqlFragment::text("count(*)"),
+    fn aggregate(&self, gcols: &Cols, agg: &sinex_query::Aggregate) -> Result<(SqlFragment, bool)> {
+        Ok(match (&agg.function, &agg.argument) {
+            (AggFn::Count, None) => (SqlFragment::text("count(*)"), false),
             (func, Some(f)) => {
                 let (arg, kind) = self.operand(gcols, f)?;
                 let arg = if kind == Kind::Typed(FieldType::Json)
@@ -1239,11 +1372,13 @@ impl<'c> Compiler<'c> {
                     AggFn::CountDistinct => "count(DISTINCT ",
                 });
                 c.append(arg).push(")");
-                c
+                (
+                    c,
+                    matches!(func, AggFn::Min | AggFn::Max) && kind.is_exact_time(),
+                )
             }
             (_, None) => return Err(invalid("this aggregate needs a field")),
-        };
-        Ok(c)
+        })
     }
 
     fn numbered_answer(
@@ -1257,6 +1392,7 @@ impl<'c> Compiler<'c> {
             table: state.table,
             grouped: state.is_grouped,
             renamed: state.renamed,
+            exact_times: state.exact_times.clone(),
             ordinal: state.ordinal,
         };
         let order = self.order(
@@ -1341,6 +1477,11 @@ impl<'c> Compiler<'c> {
             count,
             columns: state.columns,
             keys,
+            exact_times: if native.is_some() {
+                BTreeSet::new()
+            } else {
+                state.exact_times
+            },
             withheld_columns: state.withheld_columns,
         })
     }

@@ -25,7 +25,7 @@ impl Compiler<'_> {
             }
             (Cols::Named { .. }, FieldRef::BuiltIn(field)) => Ok((
                 SqlFragment::text(Self::named(cols, field.name())),
-                Kind::Typed(field.field_type()),
+                Self::named_kind(cols, field.name(), field.field_type()),
             )),
             (Cols::Base { alias, .. }, FieldRef::Field(field)) => {
                 let sql = alias
@@ -45,16 +45,27 @@ impl Compiler<'_> {
             ))),
             (Cols::Named { .. }, FieldRef::Output(column)) => Ok((
                 SqlFragment::text(Self::named(cols, column.name())),
-                Kind::Typed(column.field_type()),
+                Self::named_kind(cols, column.name(), column.field_type()),
             )),
             (Cols::Named { .. }, FieldRef::Field(field)) => Ok((
                 SqlFragment::text(Self::named(cols, field.name)),
-                Kind::Typed(field.ty),
+                Self::named_kind(cols, field.name, field.ty),
             )),
             (Cols::Named { .. }, FieldRef::Payload { ty, .. }) => Ok((
                 Self::typed_json(SqlFragment::text(Self::named(cols, &column_name(f))), *ty),
                 Kind::Typed(*ty),
             )),
+        }
+    }
+
+    fn named_kind(cols: &Cols, name: &str, ty: FieldType) -> Kind {
+        match cols {
+            Cols::Named { exact_times, .. }
+                if ty == FieldType::Time && exact_times.contains(name) =>
+            {
+                Kind::ExactTime
+            }
+            _ => Kind::Typed(ty),
         }
     }
 
@@ -100,17 +111,17 @@ impl Compiler<'_> {
         out
     }
 
-    pub(super) fn time_fn(&self, func: TimeFn, t: SqlFragment) -> Result<SqlFragment> {
+    fn time_fn(&self, func: TimeFn, seconds: SqlFragment) -> Result<SqlFragment> {
         let setting = self
             .calendar
             .as_ref()
             .ok_or_else(|| invalid("logical-day SQL requires shared boundary preparation"))?;
+        let mut ns = SqlFragment::text("(");
+        ns.append(seconds.clone()).push("*1000000000)");
         if func == TimeFn::Hour {
-            let mut ns = SqlFragment::text("(extract(epoch from ");
-            ns.append(t).push(")*1000000000)");
-            let mut out = SqlFragment::text("(SELECT floor(mod(mod(floor(");
-            out.append(ns.clone())
-                .push("/1000000000)::bigint + o.offset_seconds,86400)+86400,86400)/3600)::bigint FROM pg_temp.sinex_query_offsets o WHERE o.setting=")
+            let mut out = SqlFragment::text("(SELECT mod(mod(floor(");
+            out.append(seconds)
+                .push(")::bigint + o.offset_seconds,86400)+86400,86400)/3600 FROM pg_temp.sinex_query_offsets o WHERE o.setting=")
                 .param(setting.clone())
                 .push(" AND o.from_ns<=")
                 .append(ns.clone())
@@ -128,8 +139,6 @@ impl Compiler<'_> {
             TimeFn::Year => "year",
             TimeFn::Hour => unreachable!(),
         };
-        let mut ns = SqlFragment::text("(extract(epoch from ");
-        ns.append(t).push(")*1000000000)");
         let mut out = SqlFragment::text(format!(
             "(SELECT d.{column} FROM pg_temp.sinex_query_days d WHERE d.setting="
         ));
@@ -149,10 +158,13 @@ impl Compiler<'_> {
             Operand::Literal { value, kind } => {
                 use query_language::catalog::FieldKind as K;
                 let ty = o.field_type().map_err(|e| invalid(e.to_string()))?;
+                if let Value::Time(t) = value {
+                    return Ok((exact_time(*t), Kind::TimeLiteral(*t)));
+                }
                 let cast = match kind {
                     K::Integer | K::Number | K::Money | K::Duration => "numeric",
                     K::Bool => "boolean",
-                    K::Time => "timestamptz",
+                    K::Time => "numeric",
                     K::Reference => "uuid",
                     K::Json => "jsonb",
                     _ => "text",
@@ -163,7 +175,14 @@ impl Compiler<'_> {
                 } else {
                     sql.param(value_param(value)?).push(format!("::{cast}"));
                 }
-                Ok((sql, Kind::Typed(ty)))
+                Ok((
+                    sql,
+                    if ty == FieldType::Time {
+                        Kind::ExactTime
+                    } else {
+                        Kind::Typed(ty)
+                    },
+                ))
             }
             Operand::Glob { left, right } => {
                 let (mut text, text_kind) = self.operand(cols, left)?;
@@ -193,6 +212,14 @@ impl Compiler<'_> {
             }
             Operand::Text(value) => {
                 let (value, kind) = self.operand(cols, value)?;
+                if kind.is_exact_time() {
+                    let mut out = SqlFragment::text(format!(
+                        "(SELECT {} FROM (SELECT ",
+                        time_text("instant.seconds")
+                    ));
+                    out.append(value).push(" AS seconds) instant)");
+                    return Ok((out, Kind::Typed(FieldType::Text)));
+                }
                 let mut out = SqlFragment::text(if kind == Kind::Typed(FieldType::Json) {
                     "core.query_text("
                 } else {
@@ -263,42 +290,29 @@ impl Compiler<'_> {
                     r = Self::typed_json(r, FieldType::Number);
                 }
                 let mut out = SqlFragment::new();
-                if *operator == A::Subtract && left_time && right_time {
-                    out.push("extract(epoch from (")
-                        .append(l)
-                        .push(" - ")
-                        .append(r)
-                        .push("))");
-                } else if left_time || right_time {
-                    if left_time {
-                        out.push("(")
-                            .append(l)
-                            .push(" ")
-                            .push(operator.symbol())
-                            .push(" (")
-                            .append(r)
-                            .push(" * interval '1 second'))");
-                    } else {
-                        out.push("(")
-                            .append(r)
-                            .push(" + (")
-                            .append(l)
-                            .push(" * interval '1 second'))");
-                    }
-                } else {
-                    out.push("((")
-                        .append(l)
-                        .push(")::numeric ")
-                        .push(operator.symbol());
-                    if *operator == A::Divide {
-                        out.push(" NULLIF((").append(r).push(")::numeric, 0))");
-                    } else {
-                        out.push(" (").append(r).push(")::numeric)");
-                    }
+                if left_time {
+                    l = epoch_seconds(l, lk);
                 }
+                if right_time {
+                    r = epoch_seconds(r, rk);
+                }
+                out.push("((")
+                    .append(l)
+                    .push(")::numeric ")
+                    .push(operator.symbol());
+                if *operator == A::Divide {
+                    out.push(" NULLIF((").append(r).push(")::numeric, 0))");
+                } else {
+                    out.push(" (").append(r).push(")::numeric)");
+                }
+                let ty = o.field_type().map_err(|e| invalid(e.to_string()))?;
                 Ok((
                     out,
-                    Kind::Typed(o.field_type().map_err(|e| invalid(e.to_string()))?),
+                    if ty == FieldType::Time {
+                        Kind::ExactTime
+                    } else {
+                        Kind::Typed(ty)
+                    },
                 ))
             }
             Operand::CaseEqual { left, right, value } => {
@@ -312,7 +326,14 @@ impl Compiler<'_> {
                     .push(" THEN ")
                     .append(value)
                     .push(" ELSE NULL END)");
-                Ok((out, kind))
+                Ok((
+                    out,
+                    if kind.is_exact_time() {
+                        Kind::ExactTime
+                    } else {
+                        kind
+                    },
+                ))
             }
             Operand::TimeFn(func, f) => {
                 let (t, kind) = self.semantic_operand(cols, &Operand::Field(f.clone()))?;
@@ -322,7 +343,7 @@ impl Compiler<'_> {
                     t
                 };
                 Ok((
-                    self.time_fn(*func, t)?,
+                    self.time_fn(*func, epoch_seconds(t, kind))?,
                     if matches!(func, TimeFn::Hour | TimeFn::Year) {
                         Kind::Typed(FieldType::Integer)
                     } else {
@@ -343,8 +364,8 @@ impl Compiler<'_> {
                     value
                 };
                 Ok((
-                    self.time_bucket(*func, value)?,
-                    Kind::Typed(FieldType::Time),
+                    self.time_bucket(*func, epoch_seconds(value, kind))?,
+                    Kind::ExactTime,
                 ))
             }
             Operand::Field(FieldRef::Output(column))
@@ -359,7 +380,7 @@ impl Compiler<'_> {
                         column.time_function().expect("calendar lineage"),
                         value,
                     )?,
-                    Kind::Typed(FieldType::Time),
+                    Kind::ExactTime,
                 ))
             }
             _ => self.operand(cols, operand),
@@ -369,26 +390,28 @@ impl Compiler<'_> {
     pub(super) fn compare_operands(
         &self,
         mut left: SqlFragment,
-        left_kind: Kind,
+        mut left_kind: Kind,
         op: Op,
         mut right: SqlFragment,
-        right_kind: Kind,
+        mut right_kind: Kind,
     ) -> Result<SqlFragment> {
         if left_kind == Kind::Typed(FieldType::Json) && right_kind != Kind::Typed(FieldType::Json) {
-            let Kind::Typed(ty) = right_kind else {
+            let Some(ty) = right_kind.field_type() else {
                 return Err(invalid(
                     "dynamic JSON cannot compare to an untyped calendar label",
                 ));
             };
             left = Self::typed_json(left, ty);
+            left_kind = Kind::Typed(ty);
         }
         if right_kind == Kind::Typed(FieldType::Json) && left_kind != Kind::Typed(FieldType::Json) {
-            let Kind::Typed(ty) = left_kind else {
+            let Some(ty) = left_kind.field_type() else {
                 return Err(invalid(
                     "dynamic JSON cannot compare to an untyped calendar label",
                 ));
             };
             right = Self::typed_json(right, ty);
+            right_kind = Kind::Typed(ty);
         }
         if left_kind == Kind::Typed(FieldType::Json) && right_kind == left_kind {
             let null_if = |value| {
@@ -398,6 +421,22 @@ impl Compiler<'_> {
             };
             left = null_if(left);
             right = null_if(right);
+        }
+        if left_kind == Kind::Typed(FieldType::Time)
+            && let Kind::TimeLiteral(t) = right_kind
+        {
+            return native_time_comparison(left, op, t);
+        }
+        if right_kind == Kind::Typed(FieldType::Time)
+            && let Kind::TimeLiteral(t) = left_kind
+        {
+            return native_time_comparison(right, reverse_order(op), t);
+        }
+        if left_kind.is_exact_time() && right_kind == Kind::Typed(FieldType::Time) {
+            right = epoch_seconds(right, right_kind);
+        }
+        if right_kind.is_exact_time() && left_kind == Kind::Typed(FieldType::Time) {
+            left = epoch_seconds(left, left_kind);
         }
         let mut out = SqlFragment::text("(");
         match op {
@@ -515,15 +554,14 @@ impl Compiler<'_> {
         if let Value::TimeRange { from, to } = v {
             let mut range = SqlFragment::text(if op == Op::Ne { "(NOT (" } else { "((" });
             range
-                .append(lhs.clone())
-                .push(" >= ")
-                .param(time_value(*from)?)
+                .append(self.compare(lhs.clone(), kind, Op::Ge, &Value::Time(*from))?)
                 .push(" AND ")
-                .append(lhs)
-                .push(" < ")
-                .param(time_value(*to)?)
+                .append(self.compare(lhs, kind, Op::Lt, &Value::Time(*to))?)
                 .push("))");
             return Ok(range);
+        }
+        if let Value::Time(t) = v {
+            return self.compare_operands(lhs, kind, op, exact_time(*t), Kind::TimeLiteral(*t));
         }
         if matches!(kind, Kind::Typed(FieldType::PathList | FieldType::TextList)) {
             let paths = kind == Kind::Typed(FieldType::PathList);
@@ -830,21 +868,15 @@ impl Compiler<'_> {
             }
             Expr::Within { lhs, from, to } => {
                 let (l, kind) = self.semantic_operand(cols, lhs)?;
-                let l = if kind == Kind::Typed(FieldType::Json) {
-                    Self::typed_json(l, FieldType::Time)
-                } else {
-                    l
-                };
-                let mut f = SqlFragment::text("(");
-                f.append(l.clone())
-                    .push(" >= ")
-                    .param(time_value(*from)?)
-                    .push(" AND ")
-                    .append(l)
-                    .push(" < ")
-                    .param(time_value(*to)?)
-                    .push(")");
-                f
+                self.compare(
+                    l,
+                    kind,
+                    Op::Eq,
+                    &Value::TimeRange {
+                        from: *from,
+                        to: *to,
+                    },
+                )?
             }
             Expr::Similar { .. } => SqlFragment::text("true"),
             Expr::Overlaps { from, to } => self.overlaps(cols, *from, *to)?,
@@ -857,6 +889,11 @@ impl Compiler<'_> {
         from: jiff::Timestamp,
         to: Option<jiff::Timestamp>,
     ) -> Result<SqlFragment> {
+        let end = to.unwrap_or(from);
+        let start_op = if to.is_some() { Op::Lt } else { Op::Le };
+        let latest_start = time_bound(end, start_op)?;
+        let exclusive_end = time_bound(from, Op::Gt)?;
+        let inclusive_end = time_bound(from, Op::Ge)?;
         if let Cols::Named {
             r,
             grouped: false,
@@ -875,35 +912,34 @@ impl Compiler<'_> {
                 // the exact test accepts. Instants are not recorded there;
                 // the window's own time test selects them.
                 let kinds = text_array(&reach_indexed_kinds());
-                let window = if to.is_some() { "[)" } else { "[]" };
                 out.push(format!(
                     "({r}.\"_id\" = ANY(ARRAY(SELECT li.event_id FROM core.live_intervals li WHERE li.ended_at IS NOT NULL AND li.event_type = ANY("
                 ))
                 .param(kinds.clone())
                 .push("::text[]) AND tstzrange(li.started_at, li.ended_at, '[]') && tstzrange(")
-                .param(time_value(from)?)
+                // Expand outwards for the GiST candidate search. A window
+                // wholly between ticks can still intersect a stored span.
+                .param(time_bound(from, Op::Le)?)
                 .push(", ")
-                .param(time_value(to.unwrap_or(from))?)
-                .push(format!(
-                    ", '{window}') UNION ALL SELECT li.event_id FROM core.live_intervals li WHERE li.ended_at IS NULL AND li.event_type = ANY("
-                ))
+                .param(time_bound(end, Op::Ge)?)
+                .push(", '[]') UNION ALL SELECT li.event_id FROM core.live_intervals li WHERE li.ended_at IS NULL AND li.event_type = ANY(")
                 .param(kinds)
                 .push(format!(
                     "::text[]) AND li.started_at {} ",
-                    if to.is_some() { "<" } else { "<=" }
+                    op_sql(start_op)
                 ))
-                .param(time_value(to.unwrap_or(from))?)
+                .param(latest_start)
                 .push(format!(")) OR {r}.\"_reach_unindexed\") AND "));
             }
             out.push(format!(
                 "{r}.\"_has_span\" AND {r}.\"_s\" {} ",
-                if to.is_some() { "<" } else { "<=" }
+                op_sql(start_op)
             ));
-            out.param(time_value(to.unwrap_or(from))?)
+            out.param(latest_start)
                 .push(format!(" AND ({r}.\"_e\" IS NULL OR {r}.\"_e\" > "))
-                .param(time_value(from)?)
-                .push(format!(" OR ({r}.\"_inclusive\" AND {r}.\"_e\" = "))
-                .param(time_value(from)?)
+                .param(exclusive_end)
+                .push(format!(" OR ({r}.\"_inclusive\" AND {r}.\"_e\" >= "))
+                .param(inclusive_end)
                 .push(")))");
             return Ok(out);
         }
@@ -927,16 +963,17 @@ impl Compiler<'_> {
             f.param(text_array(
                 &a.kinds.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
             ))
-            .push(format!(
-                "::text[]) AND {start} {} ",
-                if to.is_some() { "<" } else { "<=" }
-            ))
-            .param(time_value(to.unwrap_or(from))?)
+            .push(format!("::text[]) AND {start} {} ", op_sql(start_op)))
+            .param(latest_start)
             .push(format!(
                 " AND ({end} IS NULL OR {end} {} ",
                 if inclusive { ">=" } else { ">" }
             ))
-            .param(time_value(from)?)
+            .param(if inclusive {
+                inclusive_end
+            } else {
+                exclusive_end
+            })
             .push("))");
             parts.push(f);
         }

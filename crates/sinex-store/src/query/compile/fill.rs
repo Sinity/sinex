@@ -38,7 +38,7 @@ impl Compiler<'_> {
         let (ticks, bucket) = if func == TimeFn::Hour {
             let local = |at| -> Result<SqlFragment> {
                 let mut out = SqlFragment::text("(");
-                out.param(time_value(at)?)
+                out.param(time_bound(at, Op::Le)?)
                     .push(" AT TIME ZONE ")
                     .param(self.ctx.zone_name())
                     .push(")");

@@ -25,7 +25,14 @@ Recall accounts use the same row filters and ordering as the displayed
 selection, including filters on projected fields.
 
 Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison. A timestamp written to a minute or second compares for equality across
-that whole half-open period. Fractions compare to an instant.
+that whole half-open period. Fractions compare to an instant at nanosecond
+precision. PostgreSQL timestamp columns store whole microseconds. An instant
+between two stored ticks compares strictly between them and equals neither
+one. Unknown timestamps still give unknown comparisons, including under
+negation. Computed timestamps preserve nanoseconds through projection,
+comparison and sorting. For example, `(when + 0.000000001s) - when` is one
+nanosecond for a known `when`. Lifecycle question scopes and standing
+queries use the same comparisons.
 Use `F:known` and `F:unknown` for presence tests, and `(A | B)` for a set of values. `glob(text, pattern)` performs case-sensitive whole-text matching with `*` as its only wildcard; `%`, `_` and backslash are literal. For example, `events where glob(source, "terminal.*") = true` selects that source family, while `source = "terminal.*"` names that exact source.
 
 `| group by F | first N` selects the first N original rows in each group, preserving the incoming order and each row's identity and provenance. It keeps the original row fields for later filters and projections.

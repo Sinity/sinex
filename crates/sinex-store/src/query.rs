@@ -742,7 +742,12 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
     let values = compiled
         .keys
         .iter()
-        .map(|(name, _)| format!("q.\"{name}\""))
+        .map(|(name, _)| {
+            let key = format!("q.\"{name}\"");
+            // The cursor's JSON number reader can round a decimal before
+            // PostgreSQL sees it again. Carry the exact SQL text for numeric keys.
+            format!("CASE WHEN pg_typeof({key}) = 'numeric'::regtype THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
+        })
         .collect::<Vec<_>>();
     let order = compiled.order_by();
     let total = read.prior.is_none().then(|| compiled.count.render());
@@ -924,8 +929,7 @@ async fn page_of(
 
 /// The commit position Sinex had reached at a time.
 async fn seq_at(conn: &mut PgConnection, t: jiff::Timestamp) -> Result<i64> {
-    let odt = time::OffsetDateTime::from_unix_timestamp_nanos(t.as_nanosecond())
-        .map_err(|e| Error::Invalid(format!("time out of range: {e}")))?;
+    let odt = compile::time_bound(t, sinex_query::Op::Le)?;
     Ok(sqlx::query_scalar!(
         r#"SELECT coalesce(max(commit_seq), 0) AS "seq!" FROM (
                SELECT commit_seq FROM core.events WHERE ts_persisted <= $1

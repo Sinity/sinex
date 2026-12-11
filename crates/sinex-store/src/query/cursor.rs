@@ -146,6 +146,9 @@ pub(super) fn question_identity(
     scope: &(String, String),
 ) -> Result<String> {
     digest(&serde_json::json!([
+        // A prior compiler can have counted different rows or sorted them
+        // with rounded time keys. Its continuation cannot resume this answer.
+        "sinex.query.v2",
         identity,
         programmatic,
         definitions,

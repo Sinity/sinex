@@ -11,6 +11,27 @@ async fn standing_query(
 }
 
 #[devkit::test]
+async fn standing_queries_keep_fractional_instants_exact(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(&mut conn, &[("tick", "/synthetic")]).await;
+    let seq = current_seq(&mut conn).await.unwrap();
+    for (instant, expected) in [
+        ("2026-09-14T08:00:00.000000Z", vec![Some(EventId(ids[0].0))]),
+        ("2026-09-14T08:00:00.000000001Z", vec![]),
+    ] {
+        let text = format!("commands where when = {instant} | fields command");
+        let answer = standing_query(&mut conn, &text, &ctx(), seq).await.unwrap();
+        assert!(answer.complete);
+        assert_eq!(
+            answer.rows.iter().map(|row| row.event).collect::<Vec<_>>(),
+            expected
+        );
+    }
+}
+
+#[devkit::test]
 async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
     db: devkit::pg::TestDatabase,
 ) {

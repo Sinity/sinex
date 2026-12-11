@@ -6,8 +6,8 @@ use sinex_query::JoinOn;
 
 pub(super) struct Joined {
     pub lateral: SqlFragment,
-    pub columns: Vec<(String, String)>,
-    pub hidden_columns: Vec<(String, String)>,
+    pub columns: Vec<(String, String, bool)>,
+    pub hidden_columns: Vec<(String, String, bool)>,
     pub identity: Option<String>,
     pub ordinal: Option<String>,
     pub parents: Option<String>,
@@ -109,11 +109,15 @@ impl Compiler<'_> {
         let (relation, within, at, outer_point, inner_point) = match on {
             JoinOn::Key { left, right } => {
                 let (left, left_kind) = self.field(outer, left)?;
-                let right_kind = Kind::Typed(
-                    Operand::Field(right.clone())
-                        .field_type()
-                        .map_err(|error| invalid(error.to_string()))?,
-                );
+                let right_kind = if inner.exact_times.contains(&right.name()) {
+                    Kind::ExactTime
+                } else {
+                    Kind::Typed(
+                        Operand::Field(right.clone())
+                            .field_type()
+                            .map_err(|error| invalid(error.to_string()))?,
+                    )
+                };
                 let right_column = inner.output_column(&right.name())?;
                 return self.compare_operands(
                     left,
@@ -390,6 +394,7 @@ impl Compiler<'_> {
                     table: join.inner.source.table(),
                     grouped: false,
                     renamed,
+                    exact_times: inner.exact_times.clone(),
                     ordinal: None,
                 };
                 for key in &join.pick {
@@ -416,6 +421,7 @@ impl Compiler<'_> {
             let column = (
                 format!("match.{name}"),
                 format!("{i}.{}", quote(&format!("_value{index}"))),
+                inner.exact_times.contains(name),
             );
             if display.contains(name) {
                 columns.push(column);
@@ -428,7 +434,7 @@ impl Compiler<'_> {
             _ => false,
         };
         if expose_distance {
-            columns.push(("match.distance".into(), format!("{i}.\"_distance\"")));
+            columns.push(("match.distance".into(), format!("{i}.\"_distance\""), false));
         }
         Ok(Joined {
             lateral,
