@@ -41,7 +41,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Paths, command lines and terminal output.
     class: Class::Guarded,
     parser: "session-socket",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "editor.reported",
         "terminal.reported",
@@ -66,15 +66,24 @@ sinex_model::payload_enum! {
 
 /// `$SINEX_SESSION_SOCKET`, or `$XDG_RUNTIME_DIR/sinex/session.sock`.
 pub fn default_path(context: &sinex_source_core::discovery::DiscoveryContext) -> Option<PathBuf> {
+    let executions = context
+        .environment
+        .get("SINEX_EXECUTION_CAPTURE")
+        .is_some_and(|mode| mode == "1");
+    let (variable, name) = if executions {
+        ("SINEX_EXECUTION_SOCKET", "executions.sock")
+    } else {
+        ("SINEX_SESSION_SOCKET", "session.sock")
+    };
     context
         .environment
-        .get("SINEX_SESSION_SOCKET")
+        .get(variable)
         .map(PathBuf::from)
         .or_else(|| {
             context
                 .runtime_dir
                 .as_ref()
-                .map(|root| root.join("sinex").join("session.sock"))
+                .map(|root| root.join("sinex").join(name))
         })
 }
 
@@ -358,7 +367,10 @@ impl StatelessParser for SessionSocketParser {
                 cmdline: take_str(&mut m, "cmdline"),
                 exit_status: take_i64(&mut m, "exit_status"),
                 title: take_str(&mut m, "title"),
-                output: take_str(&mut m, "output").map(|ansi| plain(&ansi)),
+                output: match m.remove("output") {
+                    Some(Value::String(ansi)) => Some(plain(&ansi)),
+                    _ => None,
+                },
                 extra: m,
             }),
             "shell" if event == "command" => Produced::Command(command(m)?),
@@ -423,6 +435,7 @@ pub struct ShellReport {
     pub exit_code: Option<i64>,
     pub session: Option<String>,
     pub atuin_id: Option<String>,
+    pub origin: Option<String>,
     pub git_identity: Option<GitIdentity>,
 }
 
@@ -450,6 +463,7 @@ pub fn shell_line(report: &ShellReport) -> Value {
     optional("exit_code", report.exit_code.map(Value::from));
     optional("session", report.session.clone().map(Value::from));
     optional("atuin_id", report.atuin_id.clone().map(Value::from));
+    optional("execution_origin", report.origin.clone().map(Value::from));
     optional(
         "git_identity",
         report
@@ -475,12 +489,33 @@ pub fn git_identity(cwd: &Path, timeout: Duration) -> Option<GitIdentity> {
     })
 }
 
-/// Send a shell report, keeping the complete line beside the socket when the
-/// listener cannot receive it. Capture drains these files into the same spool.
-pub fn send_or_queue(socket: &Path, line: &Value, timeout: Duration) -> std::io::Result<()> {
-    if send(socket, line, timeout).is_ok() {
-        return Ok(());
+/// Queue paired Kitty output through the same durable handoff as shell
+/// completions. General terminal events still use the integration socket.
+pub fn queue_output(socket: &Path, line: &Value) -> std::io::Result<()> {
+    let execution = line["execution"]
+        .as_str()
+        .and_then(|value| uuid::Uuid::parse_str(value).ok());
+    let coverage = line["output_coverage"].as_str();
+    if line["source"] != "kitty"
+        || line["event"] != "cmd_end"
+        || !execution.is_some_and(|id| id.get_version_num() == 7)
+        || !matches!(
+            (coverage, &line["output"]),
+            (Some("complete" | "partial"), Value::String(_))
+                | (Some("partial" | "unavailable"), Value::Null)
+        )
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "invalid paired terminal output report",
+        ));
     }
+    queue_report(socket, line)
+}
+
+/// Place a complete report before the capture claims it. A socket write
+/// could fail after sending a prefix, and does not acknowledge custody.
+pub fn queue_report(socket: &Path, line: &Value) -> std::io::Result<()> {
     let pending = socket.with_extension("pending");
     std::fs::create_dir_all(&pending)?;
     std::fs::File::open(pending.parent().expect("pending directory has a parent"))?.sync_all()?;
@@ -528,16 +563,6 @@ fn drain_reports(socket: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::Re
     }
     std::fs::File::open(&pending)?.sync_all()?;
     Ok(reports.len() as u64)
-}
-
-/// Write one line to the integration socket, bounded by its send timeout.
-pub fn send(socket: &Path, line: &Value, timeout: Duration) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut stream = UnixStream::connect(socket)?;
-    stream.set_write_timeout(Some(timeout))?;
-    let mut bytes = serde_json::to_vec(line)?;
-    bytes.push(b'\n');
-    stream.write_all(&bytes)
 }
 
 fn plain(ansi: &str) -> String {

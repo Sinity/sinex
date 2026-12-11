@@ -4556,6 +4556,7 @@ dependencies = [
  "sinex-transport",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]
@@ -4709,6 +4710,7 @@ dependencies = [
  "sinex-protocol",
  "tempfile",
  "tokio",
+ "uuid",
 ]
 
 [[package]]

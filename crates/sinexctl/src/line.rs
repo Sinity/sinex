@@ -38,6 +38,7 @@ impl SelectionRules for Rules {
             || matches!(
                 word,
                 "status"
+                    | "execution"
                     | "mcp"
                     | "doctor"
                     | "store"

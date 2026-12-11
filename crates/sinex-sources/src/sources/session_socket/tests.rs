@@ -116,11 +116,13 @@ fn a_shell_report_written_by_the_integration_reads_back_as_itself() {
         exit_code: Some(1),
         session: Some("77".into()),
         atuin_id: None,
+        origin: Some("automation".into()),
         git_identity: None,
     };
     let Produced::Command(c) = parse(&shell_line(&report).to_string()).unwrap() else {
         panic!()
     };
+    assert_eq!(c.extra["execution_origin"], "automation");
     assert_eq!(
         (
             c.execution,
@@ -500,7 +502,7 @@ fn command_reported_while_listener_down_arrives_after_start() {
     let spool = dir.path().join("spool");
     let line = json!({"source":"shell", "event":"command", "execution":"command-1",
         "shell":"bash", "host":"fixture", "command":"echo recorded", "started_at":"2026-01-01T00:00:00Z"});
-    send_or_queue(&socket, &line, Duration::from_millis(200)).unwrap();
+    queue_report(&socket, &line).unwrap();
     assert_eq!(capture(&socket, &spool, Some(Duration::ZERO)).unwrap(), 1);
     let material = driver(spool.clone(), "fixture".into())
         .poll(&Value::Null)
@@ -522,14 +524,15 @@ fn command_reported_while_listener_down_arrives_after_start() {
 }
 
 #[devkit::test]
-fn send_deadline_queues_the_complete_report() {
+fn queue_keeps_a_complete_large_output_report() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("session.sock");
-    let _listener = UnixListener::bind(&socket).unwrap();
-    // A listening peer that never reads cannot accept this complete report
-    // into its socket buffer before the send deadline.
-    let line = json!({"source":"shell", "event":"command", "command":"x".repeat(8 << 20)});
-    send_or_queue(&socket, &line, Duration::from_millis(1)).unwrap();
+    let line = json!({
+        "source":"kitty", "event":"cmd_end",
+        "execution":"01900000-0000-7000-8000-000000000001",
+        "output_coverage":"partial","output":"x".repeat(8 << 20)
+    });
+    queue_output(&socket, &line).unwrap();
     let spool = dir.path().join("spool");
     let writer = Arc::new(Mutex::new(
         SpoolWriter::open(&spool, Rotation::default()).unwrap(),

@@ -29,11 +29,13 @@ enum Command {
     /// Capture the session's sources and produce them to `sinexd` over the
     /// NATS ingress, until stopped.
     Run(Run),
-    /// Report one finished command execution to the integration socket (run
-    /// by the shell integration's hooks). Reports wait in a local queue when
-    /// the listener cannot receive them.
+    /// Queue one finished execution in the session integration capture.
+    /// Called by the shell hooks.
     #[command(hide = true)]
     ReportCommand(ReportCommand),
+    /// Queue one paired terminal-output observation from standard input.
+    #[command(hide = true)]
+    ReportOutput,
     /// Print one clipboard frame for the content on standard input (run by
     /// `wl-paste --watch`).
     #[command(hide = true)]
@@ -107,6 +109,9 @@ struct ReportCommand {
     /// The Atuin history row started for this execution.
     #[arg(long)]
     atuin_id: Option<String>,
+    /// Explicit automation or assisted origin. Omission stays unknown.
+    #[arg(long, value_parser = ["automation", "assisted"])]
+    origin: Option<String>,
     /// The command line, exactly as the shell received it.
     #[arg(last = true, allow_hyphen_values = true)]
     command: Vec<String>,
@@ -141,11 +146,14 @@ fn main() -> ExitCode {
                 Err(e) => fail(e),
             }
         }
-        Command::ReportCommand(report) => {
-            // Failing to report is never the shell's problem.
-            let _ = report_command(report, environment);
-            ExitCode::SUCCESS
-        }
+        Command::ReportCommand(report) => match report_command(report, environment) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        },
+        Command::ReportOutput => match report_output(environment) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => fail(error),
+        },
         Command::ClipboardFrame { selection } => {
             match sinex_sources::sources::clipboard::print_frame(&selection) {
                 Ok(()) => ExitCode::SUCCESS,
@@ -172,6 +180,25 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
+fn integration_socket(
+    environment: std::collections::BTreeMap<String, String>,
+) -> Result<PathBuf, String> {
+    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
+        "localhost",
+        PathBuf::new(),
+        environment,
+    );
+    sinex_sources::sources::session_socket::default_path(&context)
+        .ok_or_else(|| "no integration socket".into())
+}
+
+fn report_output(environment: std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    use sinex_sources::sources::session_socket;
+    let line = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
+    session_socket::queue_output(&integration_socket(environment)?, &line)
+        .map_err(|e| e.to_string())
+}
+
 fn report_command(
     report: ReportCommand,
     environment: std::collections::BTreeMap<String, String>,
@@ -181,12 +208,14 @@ fn report_command(
         .map_err(|e| e.to_string())?
         .trim()
         .to_owned();
-    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
-        &host,
-        PathBuf::new(),
-        environment,
-    );
-    let socket = session_socket::default_path(&context).ok_or("no integration socket")?;
+    let socket = integration_socket(environment)?;
+    let execution: uuid::Uuid = report
+        .execution
+        .parse()
+        .map_err(|_| "invalid execution UUID")?;
+    if execution.get_version_num() != 7 {
+        return Err("invalid execution UUID: expected version 7".into());
+    }
     let started_at =
         sinex_model::Timestamp::from_unix_ns(report.started_at_ns).map_err(|e| e.to_string())?;
     let duration_ns = report
@@ -195,7 +224,7 @@ fn report_command(
         .filter(|ns| *ns >= 0);
     let probe = Duration::from_millis(200);
     let line = session_socket::shell_line(&ShellReport {
-        execution: report.execution,
+        execution: execution.to_string(),
         shell: report.shell,
         host,
         command: report.command.join(" "),
@@ -209,8 +238,9 @@ fn report_command(
         exit_code: report.exit,
         session: report.session,
         atuin_id: report.atuin_id.filter(|id| !id.is_empty()),
+        origin: report.origin,
     });
-    session_socket::send_or_queue(&socket, &line, probe).map_err(|e| e.to_string())
+    session_socket::queue_report(&socket, &line).map_err(|e| e.to_string())
 }
 
 fn fail(e: String) -> ExitCode {

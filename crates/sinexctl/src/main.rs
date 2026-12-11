@@ -9,6 +9,7 @@
 //! With `--json`, existing commands print `{"error": …}` for a failure.
 //! Selection lines retain the shared typed answer envelope. Both use stdout.
 mod client;
+mod execution;
 mod line;
 mod mcp;
 mod output;
@@ -91,7 +92,9 @@ fn cli() -> Command {
                     .action(ArgAction::SetTrue)
                     .help("page through the whole answer"),
             );
-    app = app.subcommand(status_command());
+    app = app
+        .subcommand(status_command())
+        .subcommand(execution::command());
     for c in COMMANDS {
         app = app.subcommand(sinex_protocol::cli::subcommand(c));
     }
@@ -518,6 +521,15 @@ async fn main() -> ExitCode {
         Ok(c) => c,
         Err(failure) => return fail(&failure, json),
     };
+    if name == "execution" {
+        return match execution::read(&client, &sub).await {
+            Ok(value) => {
+                print_json(&value);
+                ExitCode::SUCCESS
+            }
+            Err(failure) => fail(&failure, true),
+        };
+    }
     if name == "mcp" {
         return match mcp::serve(client).await {
             Ok(()) => ExitCode::SUCCESS,

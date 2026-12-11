@@ -24,24 +24,35 @@ end
 
 function _sinex_preexec --on-event fish_preexec
     set -g _sinex_started_ns (_sinex_now_ns)
-    set -g _sinex_execution (_sinex_uuid7 $_sinex_started_ns)
+    set -g SINEX_EXECUTION (_sinex_uuid7 $_sinex_started_ns)
     set -g _sinex_command $argv[1]
+    set -g _sinex_origin "$SINEX_EXECUTION_ORIGIN"
     set -g _sinex_cwd $PWD
     set -g _sinex_atuin_id "$ATUIN_HISTORY_ID"
-    if set -q KITTY_WINDOW_ID
-        printf '\e]1337;SetUserVar=sinex_execution=%s\a' (printf %s $_sinex_execution | base64 -w0) > /dev/tty
+    if test "$SINEX_EXECUTION_CAPTURE" = 1; and set -q KITTY_WINDOW_ID
+        printf '\e]1337;SetUserVar=sinex_execution=%s\a' (printf %s $SINEX_EXECUTION | base64 -w0) > /dev/tty
     end
 end
 
 function _sinex_postexec --on-event fish_postexec
     set -l exit $status
-    set -q _sinex_execution; and test -n "$_sinex_execution"; or return 0
+    set -q SINEX_EXECUTION; and test -n "$SINEX_EXECUTION"; or return 0
+    set -g SINEX_LAST_EXECUTION "$SINEX_EXECUTION"
+    set -g SINEX_EXECUTION ""
+    test "$SINEX_EXECUTION_CAPTURE" = 1; or return 0
     set -l ended (_sinex_now_ns)
+    if set -q KITTY_WINDOW_ID
+        printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' (printf %s $SINEX_LAST_EXECUTION | base64 -w0) > /dev/tty
+    end
     set -l atuin "$ATUIN_HISTORY_ID"
     test -n "$atuin"; or set atuin $_sinex_atuin_id
-    command $_sinex_bin report-command --shell fish --execution $_sinex_execution \
+    set -l origin
+    switch "$_sinex_origin"
+        case automation assisted
+            set origin --origin "$_sinex_origin"
+    end
+    command env SINEX_EXECUTION_CAPTURE=1 $_sinex_bin report-command --shell fish --execution $SINEX_LAST_EXECUTION \
         --started-at-ns $_sinex_started_ns --ended-at-ns $ended --exit $exit \
-        --cwd $_sinex_cwd --session $fish_pid --atuin-id "$atuin" -- $_sinex_command >/dev/null 2>&1 &
+        --cwd $_sinex_cwd --session $fish_pid --atuin-id "$atuin" $origin -- $_sinex_command >/dev/null 2>&1 &
     disown 2>/dev/null
-    set -g _sinex_execution ""
 end

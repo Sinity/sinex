@@ -30,6 +30,8 @@ import os
 import re
 import socket
 import subprocess
+import tempfile
+import uuid
 
 _HOST = socket.gethostname()
 try:
@@ -38,14 +40,15 @@ try:
 except OSError:
     _BOOT_ID = None
 _ROW_END = re.compile(r"(\r\n|\r)")
+_OUTPUT_START = re.compile(r"^(?:\x1b\[[0-9;]*m)*\x1b\]133;C\x1b\\")
 _timer = None
 # Window id -> kitty's count of rows added to that window's history when its
 # scrollback was last sent.
 _sent = {}
 # Windows whose scrollback was sent in full as kitty quit.
 _finished = set()
-# Window id -> the execution token Sinex's shell integration made for the
-# command running there (the `sinex_execution` user variable).
+# Window -> (execution, phase). Only a Kitty span with matching shell
+# start and end tokens may disclose output.
 _execution = {}
 
 
@@ -94,19 +97,48 @@ def _git_identity(cwd):
             "branch": git("symbolic-ref", "--quiet", "--short", "HEAD")}
 
 
-def _send(event, window, **fields):
-    line = {"source": "kitty", "event": event, "window_id": getattr(window, "id", None)}
+def _report(event, window, **fields):
+    line = {"source": "kitty", "event": event, "window_id": window.id}
     try:
         line["cwd"] = window.cwd_of_child
     except Exception:
         pass
-    line["git_identity"] = _git_identity(line.get("cwd"))
     line["terminal_identity"] = {
         "host": _HOST, "boot_id": _BOOT_ID, "adapter": "kitty", "process_id": os.getpid(),
         "parent_process_id": os.getppid(), "window_id": str(window.id),
     }
     line.update({k: v for k, v in fields.items() if v is not None})
+    return line
+
+
+def _send(event, window, **fields):
+    line = _report(event, window, **fields)
+    line["git_identity"] = _git_identity(line.get("cwd"))
     _write(line)
+
+
+def _queue_output(line):
+    # Hand the captured bytes to the existing owner. A capture process
+    # restart does not require Kitty to reconstruct the screen later.
+    try:
+        with tempfile.TemporaryFile() as report:
+            report.write(json.dumps(line).encode())
+            report.seek(0)
+            proc = subprocess.Popen(
+                [os.environ.get("SINEX_SESSION_BIN", "sinex-session"), "report-output"],
+                stdin=report, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                env={**os.environ, "SINEX_EXECUTION_CAPTURE": "1"},
+            )
+        from kitty.fast_data_types import add_timer
+        add_timer(lambda _: _reap(proc), 0.25, False)
+    except OSError:
+        pass
+
+
+def _reap(proc):
+    if proc.poll() is None:
+        from kitty.fast_data_types import add_timer
+        add_timer(lambda _: _reap(proc), 0.25, False)
 
 
 def _rows(text):
@@ -203,32 +235,61 @@ def on_close(boss, window, data):
     _send("close", window)
 
 
+def _token(value):
+    try:
+        token = uuid.UUID(value)
+    except (ValueError, TypeError, AttributeError):
+        return None
+    return str(token) if token.version == 7 else None
+
+
+def forget_execution(boss, window, data):
+    _execution.pop(window.id, None)
+
+
 def on_set_user_var(boss, window, data):
-    if data.get("key") == "sinex_execution":
-        value = data.get("value")
-        if value:
-            _execution[window.id] = value
-        else:
-            _execution.pop(window.id, None)
+    key = data.get("key")
+    if key not in ("sinex_execution", "sinex_execution_end"):
+        return
+    token = _token(data.get("value"))
+    previous = _execution.pop(window.id, None)
+    if key == "sinex_execution" and token:
+        _execution[window.id] = (token, "waiting")
+    elif token and previous and previous == (token, "running"):
+        _execution[window.id] = (token, "ended")
 
 
 def on_cmd_startstop(boss, window, data):
-    # The shell sets the token in its preexec hook; kitty's own hook may mark
-    # the start first, so a start carries the token only when it arrived.
-    execution = _execution.get(window.id)
-    if data.get("is_start"):
-        _send("cmd_start", window, cmdline=data.get("cmdline"), execution=execution)
+    state = _execution.pop(window.id, None)
+    if not state:
         return
-    try:
-        output = window.cmd_output(as_ansi=True)
-    except Exception:
-        output = None
-    _send(
-        "cmd_end",
-        window,
-        cmdline=data.get("cmdline"),
-        exit_status=data.get("exit_status"),
-        output=output,
-        execution=execution,
-    )
-    _execution.pop(window.id, None)
+    token, phase = state
+    if data.get("is_start"):
+        if phase == "waiting":
+            _execution[window.id] = (token, "running")
+        return
+    if phase != "ended":
+        return
+
+    screen = window.screen
+    coverage, output = "unavailable", None
+    if not screen.is_using_alternate_linebuf():
+        try:
+            from kitty.window import CommandOutput
+
+            rows = []
+            screen.cmd_output(CommandOutput.last_run, rows.append, True, False)
+            text = "".join(rows)
+            # Kitty's native ANSI reconstruction re-emits its start mark
+            # only when that output boundary survives in screen or history.
+            # An unanchored fragment must never be passed off as this command.
+            mark = _OUTPUT_START.match(text)
+            if mark:
+                coverage, output = "complete", text[mark.end():]
+            else:
+                coverage = "partial"
+        except Exception:
+            pass
+    _queue_output(_report(
+        "cmd_end", window, execution=token, output=output, output_coverage=coverage,
+    ))
