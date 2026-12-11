@@ -148,6 +148,8 @@ pub(crate) struct Compiler<'c> {
     /// exactly the live intervals this read sees and can supply the
     /// intervals that reach a window by index.
     at_head: bool,
+    /// An explicit historical read uses evidence even when it names the head.
+    source_history: bool,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
@@ -433,11 +435,19 @@ impl<'c> Compiler<'c> {
             ctx,
             seq,
             at_head: false,
+            source_history: false,
             next: 0,
             calendar: None,
             indexed_words: false,
             order_answer: true,
             native_output: false,
+        }
+    }
+
+    pub(super) fn for_head(ctx: &'c Context, seq: i64) -> Self {
+        Self {
+            at_head: true,
+            ..Self::new(ctx, seq)
         }
     }
 
@@ -488,6 +498,18 @@ impl<'c> Compiler<'c> {
 
     /// Compile a whole query into its numbered answer.
     pub(crate) fn compile(&mut self, q: &Plan) -> Result<Compiled> {
+        let inherited = self.source_history;
+        self.source_history |= q.stages.iter().any(|stage| matches!(stage, Stage::AsOf(_)));
+        let result = self.compile_query(q);
+        self.source_history = inherited;
+        result
+    }
+
+    fn current_source_health(&self) -> bool {
+        self.at_head && !self.source_history
+    }
+
+    fn compile_query(&mut self, q: &Plan) -> Result<Compiled> {
         let order_candidates = q.ranked
             && matches!(
                 &q.source,
@@ -512,6 +534,11 @@ impl<'c> Compiler<'c> {
 
     fn compile_relation(&mut self, q: &Plan, order_candidates: bool) -> Result<Compiled> {
         let (table, alias, similar) = self.check_source(q)?;
+        if table == Table::Gaps && !self.current_source_health() {
+            return Err(invalid(
+                "gaps describe current run lifetimes; query recorded capture.gap events for an earlier position",
+            ));
+        }
         let t = self.alias("t");
         let a = self.alias("a");
         let base = Cols::Base { table, alias, t, a };
@@ -878,7 +905,19 @@ impl<'c> Compiler<'c> {
     }
 
     fn base_from(&mut self, base: &Cols, table: Table, search: &SearchColumns<'_>) -> SqlFragment {
-        let mut from = self.positioned(base, fields::from(table));
+        let current_health = self.current_source_health();
+        let sql = fields::from(table, current_health);
+        let mut from = if table == Table::Sources && current_health {
+            let (before, after) = sql
+                .split_once("{now}")
+                .expect("source health needs a clock");
+            let mut from = SqlFragment::text(Self::template(base, before));
+            from.param(self.ctx.now.to_string())
+                .push(Self::template(base, after));
+            from
+        } else {
+            self.positioned(base, sql)
+        };
         if let Some(words) = search.indexed {
             let hits = self.alias("words");
             let event = self.alias("event");

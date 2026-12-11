@@ -26,6 +26,7 @@ impl Compiler<'_> {
         }
         let mut compiler = Compiler::new(self.ctx, self.seq);
         compiler.at_head = self.at_head;
+        compiler.source_history = self.source_history;
         compiler.calendar = self.calendar.clone();
         Ok(compiler)
     }

@@ -360,6 +360,20 @@ from stored facts, in this order:
 Startup copies configured exclusions by source name to `registry.sources.exclusion`
 and clears that column for sources no longer excluded. The source query owns this
 classification for online status, offline status and `doctor`.
+It evaluates current health against the query's clock.
+
+At an explicit `as of` position, `sources` lists sources named by readings or
+coverage visible to the caller at that cut. Counts describe retained readings
+live at the cut. First, last and seen times come from retained readings admitted
+by then. The latest still-live missing coverage reading supplies its recorded
+error, even if it used an older kind version. Historical declarations,
+exclusions, input health and unpositioned failure counts are unknown and return
+`null`. Past source rows require recorded evidence. Current grants apply
+to historical evidence.
+
+Run lifetimes and the catalog shape used to interpret them are current
+metadata. The inferred `gaps` relation requires a current read. Query recorded
+`capture.gap` and `source.coverage` events for evidence at an earlier position.
 
 The full state vocabulary also includes decided targets that the current build
 does not yet produce: `backlogged`, `held`, `finished`, and unavailable causes

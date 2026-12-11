@@ -10,7 +10,7 @@ use sinex_query::{
 };
 
 /// The `FROM` clause of a table, with `{t}` (and `{a}`) for its aliases.
-pub(crate) fn from(table: Table) -> &'static str {
+pub(crate) fn from(table: Table, current_health: bool) -> &'static str {
     match table {
         Table::Events | Table::Drift => "core.visible_events {t}",
         Table::Gaps => super::source_views::GAPS,
@@ -22,7 +22,8 @@ pub(crate) fn from(table: Table) -> &'static str {
              LEFT JOIN raw.revisions {t}_v ON {t}_v.id = {t}.revision_id"
         }
         Table::Runs => "core.runs {t} LEFT JOIN core.manifests {t}_m ON {t}_m.id = {t}.manifest_id",
-        Table::Sources => super::source_views::SOURCES.as_str(),
+        Table::Sources if current_health => super::source_views::CURRENT.as_str(),
+        Table::Sources => super::source_views::HISTORICAL,
         Table::Operations => "core.operations {t}",
         Table::Failures => {
             "raw.failures {t} LEFT JOIN raw.materials {t}_m ON {t}_m.id = {t}.material_id \
@@ -39,11 +40,6 @@ pub(crate) fn tiebreak(table: Table) -> &'static str {
         Table::Gaps => "{t}.source || '/' || {t}.run::text",
         _ => "{t}.id",
     }
-}
-
-/// A column of the source's counts: `{t}` is the source row.
-fn source_count(column: &str) -> String {
-    format!("(SELECT sc.{column} FROM core.source_counts sc WHERE sc.source = {{t}}.name)")
 }
 
 /// The SQL of a declared field. The match is exhaustive, so a field the model
@@ -183,15 +179,15 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
                 SourceField::Version => "{t}.version::bigint".to_string(),
                 SourceField::EventTypes => "array_to_string({t}.event_types, ',')".to_string(),
                 SourceField::Purpose => "{t}.purpose".to_string(),
-                SourceField::Events => format!("coalesce({}, 0)", source_count("events")),
-                SourceField::First => source_count("first_event"),
-                SourceField::LastEvent => source_count("last_event"),
-                SourceField::LastSeen => source_count("last_seen"),
-                SourceField::Failed24h => "(SELECT count(*) FROM raw.failures sf \
+                SourceField::Events => "{t}.events".to_string(),
+                SourceField::First => "{t}.first_event".to_string(),
+                SourceField::LastEvent => "{t}.last_event".to_string(),
+                SourceField::LastSeen => "{t}.last_seen".to_string(),
+                SourceField::Failed24h => "(CASE WHEN {t}.evaluated_at IS NOT NULL THEN (SELECT count(*) FROM raw.failures sf \
                   JOIN raw.materials sm ON sm.id = sf.material_id \
                   JOIN raw.inputs si ON si.id = sm.input_id \
                   JOIN raw.bindings sb ON sb.binding = si.binding \
-                  WHERE sb.source = {t}.name AND sf.failed_at > now() - interval '24 hours')"
+                  WHERE sb.source = {t}.name AND sf.failed_at > {t}.evaluated_at - interval '24 hours') END)"
                     .to_string(),
             });
         }

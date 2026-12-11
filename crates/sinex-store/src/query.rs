@@ -162,7 +162,7 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
         .execute(&mut *tx)
         .await?;
     let seq = current_seq(&mut tx).await?;
-    let compiled = compile::Compiler::new(ctx, seq).compile(&query)?;
+    let compiled = compile::Compiler::for_head(ctx, seq).compile(&query)?;
     let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.json_object()));
     let order = compiled.order_by();
     rows.append(compiled.answer)

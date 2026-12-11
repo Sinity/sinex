@@ -354,6 +354,130 @@ async fn sources_classify_coverage_before_recent_activity(db: devkit::pg::TestDa
 }
 
 #[devkit::test]
+async fn historical_sources_use_admitted_evidence_and_current_grants(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut writer = crate::AdmissionContext::connect(&url).await.unwrap();
+    write_sources(&mut writer, &[source("test.old", Expectation::OnDemand)])
+        .await
+        .unwrap();
+    let at = Timestamp::from_unix_secs(1_796_940_000).unwrap();
+    let mut guarded = reading("test.protected", at);
+    guarded.class = Class::Guarded;
+    admit(
+        &mut writer,
+        vec![
+            reading("test.old", at),
+            coverage("test.old", CoverageState::Missing, Some("old refusal"), at),
+            guarded,
+        ],
+    )
+    .await;
+    let position = current_seq(&mut writer).await.unwrap();
+    let text = format!(
+        "sources where source = (test.old | test.protected | test.future) \
+         | fields source,state,reason,last_error,expectation,events,gaps,record_failures,failed_24h \
+         | sort by source | as of seq {position}"
+    );
+    let mut reader = PgConnection::connect(&url).await.unwrap();
+    set_grants(&mut reader, "").await.unwrap();
+    let before = ask(&mut reader, &text).await;
+    assert_eq!(
+        before.rows,
+        [
+            json!({"source":"test.old","state":null,"reason":null,"last_error":"old refusal",
+            "expectation":null,"events":1,"gaps":null,"record_failures":null,"failed_24h":null})
+        ],
+        "an explicit historical read at the head also excludes current policy"
+    );
+
+    write_sources(
+        &mut writer,
+        &[
+            source("test.old", Expectation::Export),
+            source("test.future", Expectation::OnDemand),
+        ],
+    )
+    .await
+    .unwrap();
+    write_exclusions(
+        &mut writer,
+        &[("test.old".into(), "new exclusion".into())].into(),
+    )
+    .await
+    .unwrap();
+    let later = Timestamp::from_unix_secs(at.0.unix_timestamp() + 3_600).unwrap();
+    admit(
+        &mut writer,
+        vec![reading("test.old", later), reading("test.future", later)],
+    )
+    .await;
+    assert_eq!(ask(&mut reader, &text).await.rows, before.rows);
+    let live = ask(
+        &mut reader,
+        "sources where source = test.old | fields state,reason,events",
+    )
+    .await;
+    assert_eq!(
+        live.rows,
+        [json!({"state":"excluded","reason":"new exclusion","events":2})]
+    );
+
+    set_grants(&mut reader, "guarded").await.unwrap();
+    let granted = ask(&mut reader, &text).await;
+    assert_eq!(granted.rows.len(), 2);
+    assert_eq!(granted.rows[1]["source"], "test.protected");
+    assert_eq!(granted.rows[1]["events"], 1);
+    set_grants(&mut reader, "").await.unwrap();
+    assert_eq!(ask(&mut reader, &text).await.rows, before.rows);
+    let gap = run(
+        &mut reader,
+        &format!("gaps | as of seq {position}"),
+        None,
+        &ctx(),
+        &Page::default(),
+    )
+    .await;
+    assert!(matches!(gap, Err(Error::Invalid(message)) if message.contains("capture.gap")));
+}
+
+#[devkit::test]
+async fn current_source_health_uses_the_bound_clock(db: devkit::pg::TestDatabase) {
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    write_sources(
+        &mut writer,
+        &[source(
+            "test.clock",
+            Expectation::Continuous {
+                silent_after: Duration::from_secs(300),
+            },
+        )],
+    )
+    .await
+    .unwrap();
+    let at = Timestamp::from_unix_secs(1_700_000_000).unwrap();
+    admit(&mut writer, vec![reading("test.clock", at)]).await;
+    let text = "sources where source = test.clock | fields state";
+    let before = Context::utc("2023-11-14T22:15:00Z".parse().unwrap());
+    let after = Context::utc("2023-11-14T22:20:00Z".parse().unwrap());
+    assert_eq!(
+        run(&mut writer, text, None, &before, &Page::default())
+            .await
+            .unwrap()
+            .rows,
+        [json!({"state":"capturing"})]
+    );
+    assert_eq!(
+        run(&mut writer, text, None, &after, &Page::default())
+            .await
+            .unwrap()
+            .rows,
+        [json!({"state":"stalled"})]
+    );
+}
+
+#[devkit::test]
 async fn answer_times_share_the_context_zone(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await

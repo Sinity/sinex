@@ -53,9 +53,11 @@ const REPEATED_SOURCES: &str = r#"(
 
 fn relation(template: &str) -> String {
     format!(
-        "SELECT to_jsonb(s) FROM {} ORDER BY s.name",
+        "SELECT to_jsonb(s) - ARRAY['evaluated_at','events','first_event','last_event','last_seen']
+         FROM {} WHERE $1::bigint IS NOT NULL ORDER BY s.name",
         template
             .replace("{coverage_kind}", SourceCoverage::EVENT_TYPE)
+            .replace("{now}", "now()")
             .replace("{seq}", "$1")
             .replace("{t}", "s")
     )
@@ -114,9 +116,7 @@ async fn insert_coverage(
 }
 
 #[devkit::test]
-async fn current_and_historical_coverage_keep_the_same_visibility_and_latest_nulls(
-    db: devkit::pg::TestDatabase,
-) {
+async fn source_coverage_keeps_exact_errors_at_the_read_cut(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -218,57 +218,50 @@ async fn current_and_historical_coverage_keep_the_same_visibility_and_latest_nul
         conn.execute("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
             .await
             .unwrap();
-        for seq in [10, 19, 20, 29, 30, 39, 40] {
-            let actual = rows(&mut conn, &super::super::super::source_views::SOURCES, seq).await;
-            assert_eq!(
-                actual,
-                rows(&mut conn, REPEATED_SOURCES, seq).await,
-                "seq={seq}, grants={grants}"
-            );
-            let row = |name: &str| actual.iter().find(|row| row["name"] == name).unwrap();
-            assert_eq!(row("test.empty")["state"], "unavailable");
-            assert_eq!(row("test.unregistered")["state"], "quiet");
-            assert_eq!(row("test.versioned")["state"], "quiet");
-            assert_eq!(row("test.excluded")["reason"], "deliberate exclusion");
-            assert_eq!(
-                row("test.guarded")["state"],
-                if grants.is_empty() {
-                    "unavailable"
-                } else {
-                    "stalled"
-                }
-            );
-            assert_eq!(
-                row("test.archived")["state"],
-                if (20..30).contains(&seq) {
-                    "unavailable"
-                } else {
-                    "stalled"
-                }
-            );
-            assert_eq!(
-                row("test.future")["state"],
-                if seq < 40 { "unavailable" } else { "stalled" }
-            );
-            if seq >= 20 {
-                assert_eq!(
-                    row("test.cadence")["state"],
-                    "quiet",
-                    "newest NULL does not revive an older ended_at"
-                );
-                assert!(
-                    row("test.missing")["last_error"].is_null(),
-                    "newest missing reason may be NULL"
-                );
-                assert_eq!(
-                    row("test.older-missing")["last_error"],
-                    "older binding failed",
-                    "a newer successful binding does not erase another missing binding"
-                );
+        let live = rows(&mut conn, &super::super::super::source_views::CURRENT, 40).await;
+        assert_eq!(live, rows(&mut conn, REPEATED_SOURCES, 40).await);
+        let row = |name: &str| live.iter().find(|row| row["name"] == name).unwrap();
+        assert_eq!(row("test.empty")["state"], "unavailable");
+        assert_eq!(row("test.unregistered")["state"], "quiet");
+        assert_eq!(row("test.versioned")["state"], "quiet");
+        assert_eq!(row("test.excluded")["reason"], "deliberate exclusion");
+        assert_eq!(row("test.cadence")["state"], "quiet");
+        assert_eq!(
+            row("test.guarded")["state"],
+            if grants.is_empty() {
+                "unavailable"
             } else {
-                assert_eq!(row("test.cadence")["state"], "stalled");
-                assert_eq!(row("test.missing")["last_error"], "old error");
+                "stalled"
             }
+        );
+
+        for seq in [10, 19, 20, 29, 30, 39, 40] {
+            let evidence = rows(
+                &mut conn,
+                super::super::super::source_views::HISTORICAL,
+                seq,
+            )
+            .await;
+            let row = |name: &str| evidence.iter().find(|row| row["name"] == name);
+            let error = |name: &str| row(name).unwrap()["last_error"].clone();
+            assert!(row("test.empty").is_none());
+            assert!(row("test.unregistered").is_some());
+            assert_eq!(error("test.versioned"), "old kind");
+            assert!(row("test.excluded").unwrap()["reason"].is_null());
+            assert_eq!(error("test.excluded"), "excluded error");
+            assert_eq!(row("test.guarded").is_some(), !grants.is_empty());
+            assert_eq!(row("test.archived").is_none(), (20..30).contains(&seq));
+            assert_eq!(row("test.future").is_some(), seq == 40);
+            assert_eq!(error("test.older-missing"), "older binding failed");
+            assert_eq!(
+                error("test.missing"),
+                if seq < 20 {
+                    json!("old error")
+                } else {
+                    Json::Null
+                },
+                "the newest missing reading can have no error text"
+            );
         }
         conn.execute("COMMIT").await.unwrap();
     }
@@ -316,13 +309,13 @@ async fn coverage_plan_does_not_scan_every_source_event(db: devkit::pg::TestData
         .await
         .unwrap();
     assert_eq!(
-        rows(&mut conn, &super::super::super::source_views::SOURCES, 6144).await,
+        rows(&mut conn, &super::super::super::source_views::CURRENT, 6144).await,
         rows(&mut conn, REPEATED_SOURCES, 6144).await
     );
     let mut plans = Vec::new();
     for template in [
         REPEATED_SOURCES,
-        &super::super::super::source_views::SOURCES,
+        &super::super::super::source_views::CURRENT,
     ] {
         let plan: Json = sqlx::query_scalar(&format!(
             "EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON,TIMING OFF) {}",
@@ -362,7 +355,7 @@ async fn coverage_plan_does_not_scan_every_source_event(db: devkit::pg::TestData
         &context,
     )
     .unwrap();
-    let compiled = compile::Compiler::new(&context, 6144)
+    let compiled = compile::Compiler::for_head(&context, 6144)
         .compile(&query)
         .unwrap();
     let mut statement = SqlFragment::text("EXPLAIN (ANALYZE,BUFFERS,FORMAT JSON,TIMING OFF) ");
