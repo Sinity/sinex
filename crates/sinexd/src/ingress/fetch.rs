@@ -258,12 +258,13 @@ impl Requests {
             sinex_store::query::read_one_snapshot(&mut conn)
                 .await
                 .map_err(unavailable)?;
-            let material_family =
-                sinex_store::producer_reads::material_family(&mut conn, request.material.0)
+            let origin =
+                sinex_store::producer_reads::material_origin(&mut conn, request.material.0)
                     .await
                     .map_err(unavailable)?
                     .ok_or_else(missing)?;
-            let (Some(_family), Some(prefixes)) = material_family else {
+            let (Some(_family), Some(prefixes)) = (origin.family, origin.write_kind_prefixes)
+            else {
                 return Err(unavailable(
                     "the family that wrote the historical material is unknown",
                 ));
@@ -323,17 +324,14 @@ impl Requests {
                 .await
                 .map_err(unavailable)?
                 .ok_or_else(missing)?;
-            let sources =
-                sinex_store::producer_reads::material_sources(&mut conn, &[request.material.0])
-                    .await
-                    .map_err(unavailable)?;
-            let (_, name, version) = sources.into_iter().next().ok_or_else(|| {
-                unavailable("material source is unknown; explicit historical mapping required")
-            })?;
             let source = sinex_model::SourceRef {
-                name: name.ok_or_else(|| unavailable("material source is unknown"))?,
+                name: origin
+                    .source_name
+                    .ok_or_else(|| unavailable("material source is unknown"))?,
                 version: u32::try_from(
-                    version.ok_or_else(|| unavailable("material source version is unknown"))?,
+                    origin
+                        .source_version
+                        .ok_or_else(|| unavailable("material source version is unknown"))?,
                 )
                 .map_err(unavailable)?,
             };

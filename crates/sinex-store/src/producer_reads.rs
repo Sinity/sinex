@@ -39,11 +39,24 @@ pub async fn replay_extents(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec
     .fetch_all(conn)
     .await?)
 }
-pub async fn material_family(
-    conn: &mut PgConnection,
-    id: Uuid,
-) -> Result<Option<(Option<String>, Option<Vec<String>>)>> {
-    Ok(sqlx::query!("SELECT family,write_kind_prefixes FROM core.ingress_frames WHERE material_id=$1 AND refusal IS NULL ORDER BY number LIMIT 1",id).fetch_optional(conn).await?.map(|row|(row.family,row.write_kind_prefixes)))
+pub struct MaterialOrigin {
+    pub family: Option<String>,
+    pub write_kind_prefixes: Option<Vec<String>>,
+    pub source_name: Option<String>,
+    pub source_version: Option<i64>,
+}
+
+/// A material page uses one original positive receipt for its authority
+/// and its source metadata. Later frames cannot supply either field.
+pub async fn material_origin(conn: &mut PgConnection, id: Uuid) -> Result<Option<MaterialOrigin>> {
+    Ok(sqlx::query_as!(
+        MaterialOrigin,
+        "SELECT family,write_kind_prefixes,source_name,source_version FROM core.ingress_frames
+         WHERE material_id=$1 AND refusal IS NULL ORDER BY number LIMIT 1",
+        id,
+    )
+    .fetch_optional(conn)
+    .await?)
 }
 pub struct MaterialOutput {
     pub kind: String,

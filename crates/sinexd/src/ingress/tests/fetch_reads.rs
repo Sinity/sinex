@@ -568,6 +568,7 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
         )
         .await;
     assert_eq!(ack.refusal(), None);
+    let event = ack.admitted()[0];
     let mut request = FetchMaterial {
         material,
         offset: 3,
@@ -599,6 +600,7 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
             panic!("material page refused: {reply:?}")
         };
         assert_eq!(metadata.id, material);
+        assert_eq!(metadata.source, test_source("kitty"));
         assert_eq!(metadata.length, original.len() as u64);
         assert_eq!(returned, offset);
         assert_eq!(bytes, expected);
@@ -633,6 +635,42 @@ async fn fetch_material_returns_bytes_and_ranges_and_pages_by_bytes(db: devkit::
     .await
     .unwrap();
     assert_eq!(material_refusal(reply).kind, FetchRefusalKind::Invalid);
+
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let source = sqlx::query_scalar!("SELECT source FROM core.events WHERE id=$1", event.0)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sinex_store::privacy::add_rule(
+        &mut conn,
+        &sinex_store::privacy::NewRule {
+            name: "synthetic-material-withheld".into(),
+            source,
+            event_type: Some("command.imported".into()),
+            field: Some("/command".into()),
+            matcher: "all".into(),
+            matcher_arg: None,
+            class: sinex_model::Class::Guarded,
+            action: sinex_store::privacy::Action::DropField,
+            author: "synthetic-test".into(),
+        },
+    )
+    .await
+    .unwrap();
+    request.offset = 7;
+    request.byte_budget = 4;
+    let reply: FetchMaterialReply = sinex_transport::replies::request_json(
+        &h.client,
+        h.subjects.fetch_material("replica"),
+        "replica",
+        &request,
+        Duration::from_secs(20),
+    )
+    .await
+    .unwrap();
+    let refused = material_refusal(reply);
+    assert_eq!(refused.kind, FetchRefusalKind::Denied);
+    assert!(refused.reason.contains("privacy rules"));
 }
 
 /// One page answers each ID under the caller's grant: a readable event

@@ -6,12 +6,19 @@ async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
     let mut families = material_families(conn, ids).await.unwrap();
     families.sort();
     let unknown = family_unknown(conn, "p", ids, "family-a").await.unwrap();
-    let family = material_family(conn, ids[0]).await.unwrap();
+    let origin = material_origin(conn, ids[0]).await.unwrap().map(|origin| {
+        serde_json::json!({
+            "family": origin.family,
+            "prefixes": origin.write_kind_prefixes,
+            "name": origin.source_name,
+            "version": origin.source_version,
+        })
+    });
     let mut sources = material_sources(conn, ids).await.unwrap();
     sources.sort();
     let refusals = crate::diagnostics::ingress_refusals(conn).await.unwrap();
     let errors = crate::diagnostics::producer_errors(conn).await.unwrap();
-    serde_json::json!({"families":families,"unknown":unknown,"family":family,
+    serde_json::json!({"families":families,"unknown":unknown,"origin":origin,
         "sources":sources,"refusals":refusals,"errors":errors})
 }
 
@@ -50,8 +57,10 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
     );
     assert_eq!(found["unknown"], true);
     assert_eq!(
-        found["family"],
-        serde_json::json!(["family-a", ["example."]])
+        found["origin"],
+        serde_json::json!({
+            "family":"family-a", "prefixes":["example."], "name":"example.source", "version":3
+        })
     );
     assert_eq!(
         found["sources"],
@@ -76,7 +85,7 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
         {"producer":"p","frame":"last-malformed","reason":"last shape"},
         {"producer":"q","frame":"q-malformed","reason":"q shape"}])
     );
-    assert!(material_family(&mut tx, ids[1]).await.unwrap().is_none());
+    assert!(material_origin(&mut tx, ids[1]).await.unwrap().is_none());
     assert!(
         !family_unknown(&mut tx, "p", &[Uuid::from_u128(3)], "family-a")
             .await
