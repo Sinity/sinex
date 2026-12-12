@@ -142,7 +142,7 @@ impl Framer {
         let mut complete = true;
         let mut tail = std::collections::VecDeque::new();
         let mut bytes = 0usize;
-        let mut remember = |(start, end)| {
+        let mut remember = |(start, end)| -> Result<(), E> {
             if let Some(record) = select((start, end))? {
                 let length = end - start;
                 tail.push_back((record, length));

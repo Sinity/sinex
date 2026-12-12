@@ -223,8 +223,10 @@ impl AppendState {
     }
 
     /// Where an equal record was remembered, consuming one copy of it.
-    fn take(&mut self, hash: &[u8; 32]) -> Option<RecordLocation> {
-        self.records.get_mut(hash)?.pop_front()
+    fn take(&mut self, record: &[u8]) -> Option<RecordLocation> {
+        self.records
+            .get_mut(blake3::hash(record).as_bytes())?
+            .pop_front()
     }
 
     /// Forget the record read at `location`: its reading was replaced.
@@ -743,8 +745,7 @@ impl AppendFile {
             let aligning = !previous.is_empty();
             let mut fresh = Vec::new();
             for &(s, e) in &records {
-                let hash = *blake3::hash(&data[s..e]).as_bytes();
-                let read_at = match previous.take(&hash) {
+                let read_at = match previous.take(&data[s..e]) {
                     // Read before: the record keeps that reading, and so
                     // does an open record.
                     Some(read_at) => {
@@ -765,7 +766,7 @@ impl AppendFile {
                         }
                     }
                 };
-                state.insert_at(hash, e - s, read_at);
+                state.insert_at(*blake3::hash(&data[s..e]).as_bytes(), e - s, read_at);
             }
             // A record the writer expired keeps its reading; the record
             // the cursor rested at was read again grown, and its earlier
