@@ -297,9 +297,8 @@ pub(super) fn sections(
     Ok(sections)
 }
 
-/// The data-quality findings from source coverage: every binding whose current
-/// read failed or was partial, failures first. A read that succeeded is not a
-/// data-quality finding.
+/// Data-quality findings cite failed or partial reads overlapping the brief's
+/// day, with failures first.
 fn source_read_findings(panel: &super::panel::Panel, settings: &Settings) -> Result<Vec<Finding>> {
     use sinex_model::event_types::coverage::{CoverageState, SourceCoverage};
     let mut observations = Vec::new();

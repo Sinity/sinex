@@ -5,6 +5,7 @@ use super::super::*;
 use crate::derivation_runner::DerivationRunner;
 use crate::dirty_keys::Registered as Keys;
 use crate::writer::{self, Priority};
+use serde_json::Value;
 use sinex_analysis::Cell;
 use sinex_model::event_types::code::GitCommit;
 use sinex_model::{
@@ -252,8 +253,22 @@ async fn the_brief_reports_coverage_first_and_never_shows_missing_as_zero(
     db: devkit::pg::TestDatabase,
 ) {
     let w = World::new(db).await;
-    w.derive(vec![commit("a", 0), commit("b", 2), observed(0, 2)])
-        .await;
+    let failed = |binding: &str, hour| {
+        let mut event = observed_by(binding, hour, hour + 1);
+        event.payload["state"] = serde_json::json!("missing");
+        event.payload["reason"] = serde_json::json!(binding);
+        event.payload["failures"] = serde_json::json!(1);
+        event
+    };
+    w.derive(vec![
+        commit("a", 0),
+        commit("b", 2),
+        observed(0, 2),
+        failed("prior read error", -24),
+        failed("same-day read error", 1),
+        failed("future read error", 48),
+    ])
+    .await;
     let mut conn = w.conn().await;
     let to = parse_day("2026-09-14").unwrap();
     let from = to.checked_sub(jiff::Span::new().days(56)).unwrap();
@@ -274,6 +289,9 @@ async fn the_brief_reports_coverage_first_and_never_shows_missing_as_zero(
         .unwrap();
     let titles: Vec<_> = p.sections.iter().map(|s| s.title.as_str()).collect();
     assert_eq!(titles[0], "Data quality");
+    assert!(p.markdown.contains("same-day read error"));
+    assert!(!p.markdown.contains("prior read error"));
+    assert!(!p.markdown.contains("future read error"));
     assert!(
         p.markdown
             .contains("Commits made (git.commits) on 2026-09-14: 2"),
@@ -460,32 +478,107 @@ async fn stored_questions_rederive_after_late_inputs_and_reuse_their_request_mat
 
 #[devkit::test]
 async fn analysis_refresh_in_period(db: devkit::pg::TestDatabase) {
+    use super::super::stored::StoredProducts;
+    use sinex_derivations::{AnyKeyed, Env};
+    use sinex_store::{derivations, query};
+
+    async fn stored_panel(
+        conn: &mut PgConnection,
+        request: &str,
+    ) -> (sinex_model::EventId, Value, Vec<uuid::Uuid>) {
+        let (id, payload) = query::live_payload(conn, "analysis.panel", "request", request)
+            .await
+            .unwrap()
+            .unwrap();
+        let parents = sqlx::query_scalar("SELECT core.event_parent_ids($1)")
+            .bind(id.0)
+            .fetch_one(conn)
+            .await
+            .unwrap();
+        (id, payload, parents)
+    }
+
     let w = World::new(db).await;
-    w.derive(vec![commit("first", 0), observed(0, 24)]).await;
+    w.derive(vec![commit("first", 0), observed(0, 1)]).await;
     let mut conn = w.conn().await;
     let day = parse_day("2026-09-14").unwrap();
     let metric = sinex_derivations::figures::metric("git.commits").unwrap();
-    w.prepare(&mut conn, "panel", None, &[metric], day, day)
+    let request = w
+        .prepare(&mut conn, "panel", None, &[metric], day, day)
         .await;
-    // Questions dirtied by an admission after `seq`.
-    async fn dirtied_after(conn: &mut PgConnection, seq: i64) -> i64 {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM derivation.dirty
-             WHERE derivation = 'analysis.products' AND last_dirty_seq > $1",
-        )
-        .bind(seq)
-        .fetch_one(conn)
+    let (_, key) = query::live_payload(&mut conn, "analysis.request", "request", &request)
         .await
         .unwrap()
-    }
-    // Coverage from another binding, two days later, is outside the
-    // question's period. (A newer reading of the question's own binding
-    // replaces its input, which dirties it through the lifecycle instead.)
-    let before = sinex_store::query::current_seq(&mut conn).await.unwrap();
-    w.admit(vec![observed_by("later", 48, 72)]).await;
-    assert_eq!(dirtied_after(&mut conn, before).await, 0);
-    // Coverage ending inside the question's day makes it dirty.
-    let before = sinex_store::query::current_seq(&mut conn).await.unwrap();
-    w.admit(vec![observed_by("same-day", 2, 10)]).await;
-    assert_eq!(dirtied_after(&mut conn, before).await, 1);
+        .unwrap();
+    let first = stored_panel(&mut conn, &request).await;
+
+    // A new binding has no prior parent whose replacement could dirty the key.
+    let crossing = observed_by("crossing", 2, 24);
+    let crossing_id = crossing.id;
+    w.admit(vec![crossing]).await;
+    let dirty = query::key_dirty(&mut conn, "analysis.products", &key)
+        .await
+        .unwrap();
+    w.prepare(&mut conn, "panel", None, &[metric], day, day)
+        .await;
+    let incremental = stored_panel(&mut conn, &request).await;
+
+    // One binding is wholly later and the other starts at the day boundary.
+    let later = observed_by("later", 48, 72);
+    let touching = observed_by("touching", 18, 20);
+    w.admit(vec![later, touching]).await;
+    assert!(
+        !query::key_dirty(&mut conn, "analysis.products", &key)
+            .await
+            .unwrap()
+    );
+    w.prepare(&mut conn, "panel", None, &[metric], day, day)
+        .await;
+
+    // Compare the saved answer with a fresh computation in the same snapshot.
+    let mut snapshot = conn.begin().await.unwrap();
+    query::read_one_snapshot(&mut snapshot).await.unwrap();
+    let saved = stored_panel(&mut snapshot, &request).await;
+    assert_eq!(
+        saved, incremental,
+        "a future binding must leave the panel unchanged"
+    );
+    let env = Env::at(at(72), Settings::operator_default().time_settings);
+    let input = StoredProducts.inputs(&key, &env).unwrap();
+    let events: Vec<_> = derivations::read_window(&mut snapshot, &input)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.event)
+        .collect();
+    let cold = StoredProducts.compute(&key, &events, &env);
+    assert!(cold.error.is_none());
+    let cold = cold.outputs.into_iter().next().unwrap();
+    let Origin::Derived { parents } = cold.origin else {
+        panic!("expected a derived panel");
+    };
+    let cold_parents: Vec<_> = parents.into_iter().map(|id| id.0).collect();
+    assert_eq!(
+        saved.2, cold_parents,
+        "saved and cold parents at the same cut (crossing dirtied the key: {dirty})"
+    );
+    let expected: std::collections::BTreeSet<_> =
+        first.2.into_iter().chain([crossing_id.0]).collect();
+    assert_eq!(
+        saved
+            .2
+            .iter()
+            .copied()
+            .collect::<std::collections::BTreeSet<_>>(),
+        expected
+    );
+    assert_eq!(first.1["cells"][0]["observed_seconds"], 3_600.000001);
+    assert_eq!(saved.1["cells"][0]["observed_seconds"], 61_200.000001);
+    assert!(saved.1["read_as"].as_i64().unwrap() > first.1["read_as"].as_i64().unwrap());
+    // The runner stamps the persisted result after computation.
+    let mut payload = saved.1;
+    payload["read_as"] = cold.payload["read_as"].clone();
+    payload.as_object_mut().unwrap().remove("producer_versions");
+    assert_eq!(payload, cold.payload);
+    assert!(dirty);
 }

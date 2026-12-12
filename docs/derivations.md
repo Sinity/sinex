@@ -63,11 +63,13 @@ The current in-daemon `analysis.products` derivation reads admitted
 `analysis.request` questions,
 selected daily figures and `source.coverage` observations. It stores panels,
 recipe answers, findings and daily context packs. An empty or not-estimable answer
-keeps its request as a parent. Questions reuse their identity; changed
-inputs replace the complete output set. The selected coverage retains the latest
-read status per source binding and host, including failure reasons, alongside the
-declared intervals that overlap the question. A running process or a successful
-read without declared temporal bounds does not establish observed coverage.
+keeps its request as a parent. Questions reuse their identity and changed
+inputs replace the complete output set. A saved question cites live observations
+whose intervals overlap its period. The daily brief reports failed or partial
+reads overlapping its day. The [sources relation](sources.md#source-health)
+reports the latest binding status independently of saved questions. A running
+process or a successful read without declared temporal bounds does not
+establish observed coverage.
 
 The [analysis application](evidence.md) will own these questions and products.
 It must react to new evidence or coverage whose range overlaps a question,

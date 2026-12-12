@@ -13,18 +13,18 @@ use sinex_analysis::panel::{self, DayFigure};
 use sinex_derivations::derived_event::derived;
 use sinex_derivations::figures::{METRICS, Metric};
 use sinex_derivations::{Computed, Env, KeyView, Keyed};
-use sinex_model::Event;
 use sinex_model::derivation::{AffectedRange, InputQuery, Kind, OutputRange};
 use sinex_model::event_types::analysis::*;
-use sinex_model::event_types::coverage::{CoverageState, SourceCoverage};
+use sinex_model::event_types::coverage::SourceCoverage;
 use sinex_model::event_types::work::ContextPack;
 use sinex_model::time_settings::TimeSettings;
+use sinex_model::{Event, Timestamp};
 
 pub(crate) struct StoredProducts;
 impl Keyed for StoredProducts {
     type Key = AnalysisRequest;
     const NAME: &'static str = "analysis.products";
-    const VERSION: u32 = 1;
+    const VERSION: u32 = 2;
     const INPUTS: &'static [&'static str] =
         &["analysis.request", "metric.figure", "source.coverage"];
     const OUTPUTS: &'static [&'static str] = &[
@@ -106,24 +106,19 @@ impl Keyed for StoredProducts {
         // they describe. Their acquisition time cannot clip a record window.
         Some(InputQuery::all(kinds))
     }
-    /// A figure or coverage observation refreshes only the stored questions
-    /// whose panel period it falls in; questions about other days stay clean.
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let Some(start) = input.ts_orig else {
-            return vec![];
+        let range = match input.event_type {
+            "source.coverage" => serde_json::from_value(input.payload.clone())
+                .ok()
+                .and_then(|row| coverage_dependency(&row)),
+            "metric.figure" if input.payload["grain"] == "day" => input.ts_orig.map(|start| {
+                let end =
+                    serde_json::from_value(input.payload["period_end"].clone()).unwrap_or(start);
+                panel_dependency(start, end)
+            }),
+            _ => None,
         };
-        let end = input
-            .payload
-            .get("period_end")
-            .or_else(|| input.payload.get("ended_at"))
-            .and_then(|v| serde_json::from_value(v.clone()).ok())
-            .unwrap_or(start);
-        vec![AffectedRange {
-            key_field: None,
-            output_type: "analysis.panel",
-            start,
-            end,
-        }]
+        range.into_iter().collect()
     }
     fn compute(&self, key: &Self::Key, inputs: &[Event], env: &Env) -> Computed {
         match compute(key, inputs, env) {
@@ -141,6 +136,33 @@ impl Keyed for StoredProducts {
             },
         }
     }
+}
+
+fn panel_dependency(start: Timestamp, end: Timestamp) -> AffectedRange {
+    AffectedRange {
+        key_field: None,
+        output_type: "analysis.panel",
+        start,
+        end,
+    }
+}
+
+fn coverage_dependency(row: &SourceCoverage) -> Option<AffectedRange> {
+    let start = row.started_at.unix_ns();
+    let end = row.ended_at.unix_ns();
+    if start >= end {
+        return None;
+    }
+    // The index compares inclusive bounds at PostgreSQL's microsecond
+    // precision. Move to the first instant after start and the last before
+    // end so a panel that merely touches the observation stays clean.
+    let start = Timestamp::from_unix_ns((start.div_euclid(1_000) + 1) * 1_000).ok()?;
+    let end = Timestamp::from_unix_ns((end - 1).div_euclid(1_000) * 1_000).ok()?;
+    Some(panel_dependency(start, end))
+}
+
+fn coverage_overlaps(row: &SourceCoverage, start: Timestamp, end: Timestamp) -> bool {
+    coverage_dependency(row).is_some_and(|range| start <= range.end && end >= range.start)
 }
 
 fn metrics(request: &AnalysisRequest) -> Vec<&'static Metric> {
@@ -165,12 +187,10 @@ fn settings(request: &AnalysisRequest) -> Result<Settings> {
     let time_settings = TimeSettings::from_parts(zone, start);
     Ok(Settings { time_settings })
 }
-fn coverage(inputs: &[&Event]) -> Vec<Coverage> {
-    let mut rows: Vec<_> = inputs
+fn coverage(observations: &[(&Event, SourceCoverage)]) -> Vec<Coverage> {
+    let mut rows: Vec<_> = observations
         .iter()
-        .filter_map(|event| {
-            sinex_analysis::coverage::from_observation(&event.payload_as::<SourceCoverage>()?)
-        })
+        .filter_map(|(_, row)| sinex_analysis::coverage::from_observation(row))
         .collect();
     rows.sort_by(|a, b| {
         (
@@ -196,6 +216,7 @@ fn panel(
     request: &AnalysisRequest,
     settings: &Settings,
     inputs: &[&Event],
+    observations: &[(&Event, SourceCoverage)],
     from: jiff::civil::Date,
     to: jiff::civil::Date,
 ) -> Result<Panel> {
@@ -241,7 +262,7 @@ fn panel(
             })
         })
         .collect();
-    let coverage = coverage(inputs);
+    let coverage = coverage(observations);
     let mut cells: Vec<_> = metrics(request)
         .into_iter()
         .flat_map(|m| panel::cells(m, &units, &figures, &coverage))
@@ -273,11 +294,10 @@ fn panel(
             };
         }
     }
-    let mut coverage_observations: Vec<_> = inputs
+    let mut coverage_observations: Vec<_> = observations
         .iter()
-        .filter(|event| event.event_type == "source.coverage")
         .map(
-            |event| json!({"citation":format!("sinex:ev/{}",event.id),"observation":event.payload}),
+            |(event, _)| json!({"citation":format!("sinex:ev/{}",event.id),"observation":event.payload}),
         )
         .collect();
     coverage_observations.sort_by(|a, b| a["citation"].as_str().cmp(&b["citation"].as_str()));
@@ -301,58 +321,24 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Com
     let settings = settings(request)?;
     let from = super::parse_day(&request.from)?;
     let to = super::parse_day(&request.to)?;
-    let requested_days: std::collections::BTreeSet<_> =
-        panel::days(&settings.time_settings, from, to)?
-            .into_iter()
-            .map(|day| day.label)
-            .collect();
-    let visible: Vec<_> = inputs
-        .iter()
-        .filter(|event| visible(event, request))
-        .collect();
-    let mut latest = std::collections::BTreeMap::new();
-    for event in visible
-        .iter()
-        .copied()
-        .filter(|e| e.event_type == "source.coverage")
-    {
-        let Some(row) = event.payload_as::<SourceCoverage>() else {
-            continue;
-        };
-        let order = (row.ended_at, row.started_at, event.id);
-        let entry = latest
-            .entry((row.observed_source, row.binding, row.host))
-            .or_insert((order, event.id));
-        if order > entry.0 {
-            *entry = (order, event.id);
+    let mut parents = Vec::new();
+    let mut observations = Vec::new();
+    for event in inputs.iter().filter(|event| visible(event, request)) {
+        if event.event_type == "source.coverage" {
+            let Some(row) = event.payload_as::<SourceCoverage>() else {
+                continue;
+            };
+            if !coverage_overlaps(&row, request.started_at, request.ended_at) {
+                continue;
+            }
+            observations.push((event, row));
         }
+        parents.push(event);
     }
-    let selected: Vec<_> = visible
-        .into_iter()
-        .filter(|event| match event.event_type.as_str() {
-            "metric.figure" => event.payload["day"]
-                .as_str()
-                .is_some_and(|day| requested_days.contains(day)),
-            "source.coverage" => event.payload_as::<SourceCoverage>().is_some_and(|row| {
-                latest
-                    .get(&(
-                        row.observed_source.clone(),
-                        row.binding.clone(),
-                        row.host.clone(),
-                    ))
-                    .is_some_and(|(_, id)| *id == event.id)
-                    || (matches!(row.state, CoverageState::Observed | CoverageState::Partial)
-                        && row.started_at < request.ended_at
-                        && row.ended_at > request.started_at)
-            }),
-            _ => true,
-        })
-        .collect();
-    let mut parents = selected.clone();
     if !parents.iter().any(|e| e.id == request_event.id) {
         parents.push(request_event);
     }
-    let p = panel(request, &settings, &selected, from, to)?;
+    let p = panel(request, &settings, &parents, &observations, from, to)?;
     let coverage_evidence = p.coverage_observations.clone();
     let parent_citations: Vec<String> = parents
         .iter()
@@ -429,8 +415,10 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Com
     }
     let mut wait = None;
     if request.operation == "brief" {
-        let today = panel(request, &settings, &selected, to, to)?;
+        let day_start = settings.time_settings.day_start(to)?;
         let day_end = settings.time_settings.day_end(to)?;
+        observations.retain(|(_, row)| coverage_overlaps(row, day_start, day_end));
+        let today = panel(request, &settings, &parents, &observations, to, to)?;
         if env.now < day_end {
             let mut pending = sinex_derivations::Wait::on(request);
             pending.schedule(day_end);
