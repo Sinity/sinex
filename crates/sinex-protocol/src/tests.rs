@@ -194,11 +194,6 @@ fn deadlines_keep_absence_none_and_large_milliseconds_distinct() {
     .unwrap();
     assert_eq!(call.deadline, Deadline::None);
     assert_eq!(call.request.method(), "recall");
-    assert_eq!(deadline("none").unwrap(), Deadline::None);
-    assert_eq!(
-        deadline(&u64::MAX.to_string()).unwrap(),
-        Deadline::Milliseconds(u64::MAX)
-    );
 }
 
 #[devkit::test]

@@ -8,6 +8,16 @@ fn rows(args: &[&str]) -> Line {
 }
 
 #[devkit::test]
+fn line_keeps_the_full_deadline_and_explicit_zero_budget() {
+    let call = rows(&["--deadline", &u64::MAX.to_string(), "events", "--budget=0"]).request;
+    assert_eq!(
+        call.deadline,
+        command_surface::Deadline::Milliseconds(u64::MAX)
+    );
+    assert_eq!(call.budget_tokens, command_surface::TokenBudget::Tokens(0));
+}
+
+#[devkit::test]
 fn lifecycle_flags_belong_to_the_selected_step() {
     let archive = rows(&["--", "archive", "read"]);
     assert_eq!(archive.request.arguments["selection"], "archive");

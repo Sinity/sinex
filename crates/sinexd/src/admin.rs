@@ -284,7 +284,7 @@ async fn admin_table(
             Arg::new("deadline")
                 .long("deadline")
                 .value_name("MS|none")
-                .value_parser(sinex_protocol::deadline),
+                .value_parser(str::parse::<command_surface::Deadline>),
         )
         .arg(Arg::new("host").long("host").default_value("localhost"))
         .arg(Arg::new("zone").long("zone"))

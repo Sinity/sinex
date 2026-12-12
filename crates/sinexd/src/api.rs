@@ -319,7 +319,7 @@ async fn follow(
     let deadline = match params
         .deadline
         .as_deref()
-        .map(sinex_protocol::deadline)
+        .map(str::parse::<command_surface::Deadline>)
         .transpose()
     {
         Ok(deadline) => deadline.unwrap_or_default(),

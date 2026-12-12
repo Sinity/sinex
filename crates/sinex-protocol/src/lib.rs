@@ -37,7 +37,7 @@ pub use nats::{
     ReplayBatch, ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplayScopeRefusal,
     ReplaySelection, Restored, Subjects,
 };
-pub use request::{Call, Reply, Request, deadline, stopped_early};
+pub use request::{Call, Reply, Request, stopped_early};
 pub use sinex_model::SourceRef;
 
 /// The notice at the head of every result that carries captured text: the

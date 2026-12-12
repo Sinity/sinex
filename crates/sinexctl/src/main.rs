@@ -71,7 +71,7 @@ fn cli() -> Command {
                 sinex_commands::steps().verbs().iter().map(|step|step.verb()).collect::<Vec<_>>().join(", "),
             ))
             .arg(Arg::new("deadline").long("deadline").global(true)
-                .value_name("MS|none").value_parser(sinex_protocol::deadline)
+                .value_name("MS|none").value_parser(str::parse::<command_surface::Deadline>)
                 .help("read execution budget in milliseconds; none waits without a deadline"))
             .arg(Arg::new("endpoint").long("endpoint").global(true).help(
                 "unix:/path/to/socket or http://127.0.0.1:PORT (default: $SINEX_ENDPOINT, else the daemon's socket)",

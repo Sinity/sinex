@@ -1,7 +1,7 @@
 //! Selection lines use the declared steps; query and reference interpretation
 //! remains with the daemon. Existing commands retain their owning handlers.
 use command_surface::{
-    Failure, FailureKind, Format, RunnableRequest, TokenBudget,
+    Failure, FailureKind, Format, RunnableRequest,
     line::{FirstWord, SelectionRules, SplitError},
 };
 use serde_json::Value;
@@ -109,19 +109,11 @@ fn option(
             options.has_request_options = true;
         }
         "--deadline" => {
-            request.deadline = sinex_protocol::deadline(&argument()?)?;
+            request.deadline = argument()?.parse()?;
             options.has_request_options = true;
         }
         "--budget" => {
-            let word = argument()?;
-            request.budget_tokens = if word == "none" {
-                TokenBudget::Unlimited
-            } else {
-                TokenBudget::Tokens(
-                    word.parse()
-                        .map_err(|_| bad("budget must be a number of tokens or none"))?,
-                )
-            };
+            request.budget_tokens = argument()?.parse()?;
             options.has_request_options = true;
         }
         _ => return Ok(false),

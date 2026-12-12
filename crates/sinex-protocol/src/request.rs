@@ -6,23 +6,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sinex_model::TagName;
 
-/// CLI and streaming spelling of the shared numeric-or-null wire budget.
-pub fn deadline(value: &str) -> Result<command_surface::Deadline, Failure> {
-    if value == "none" {
-        Ok(command_surface::Deadline::None)
-    } else {
-        value
-            .parse()
-            .map(command_surface::Deadline::Milliseconds)
-            .map_err(|_| {
-                Failure::new(
-                    FailureKind::BadRequest,
-                    "deadline must be milliseconds or none",
-                )
-            })
-    }
-}
-
 /// A command and its execution budget. The flat wire spelling stays the
 /// command's strict tagged object, with shared `deadline` metadata beside it.
 #[derive(Clone, Debug, PartialEq)]
