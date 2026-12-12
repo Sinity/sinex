@@ -137,7 +137,7 @@ impl Blobs {
             .collect::<Result<Vec<_>>>()?;
         // Committed reads never acquire the append mutex. A large admission
         // cannot hold an unrelated point read behind its segment copy.
-        let mut known = catalog_extents(conn, names).await?;
+        let mut known = catalog_extents(conn, names, false).await?;
         let unresolved: Vec<_> = hashes
             .iter()
             .filter(|hash| !known.contains_key(hash))
@@ -164,7 +164,7 @@ impl Blobs {
             .filter(|hash| !known.contains_key(hash))
             .map(Hash::to_string)
             .collect();
-        known.extend(catalog_extents(conn, &missing).await?);
+        known.extend(catalog_extents(conn, &missing, false).await?);
         let unresolved: BTreeSet<_> = hashes
             .iter()
             .filter(|hash| {
@@ -217,7 +217,7 @@ impl Blobs {
             .filter(|hash| !pending_parts.contains_key(hash) && !known.contains_key(hash))
             .map(Hash::to_string)
             .collect();
-        known.extend(catalog_extents(conn, &missing).await?);
+        known.extend(catalog_extents(conn, &missing, false).await?);
         hashes
             .into_iter()
             .map(|hash| {
@@ -261,13 +261,14 @@ impl Blobs {
 pub(super) async fn catalog_extents(
     conn: &mut sqlx::PgConnection,
     names: &[String],
+    include_deleting: bool,
 ) -> Result<BTreeMap<Hash, Extent>> {
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
     let rows = sqlx::query!(
-        "SELECT x.hash,x.descriptor,s.committed_end FROM core.blob_extents x LEFT JOIN core.blob_segments s ON s.segment=$2 WHERE x.hash=ANY($1) AND NOT x.deleting",
-        names, SEGMENT,
+        "SELECT x.hash,x.descriptor,s.committed_end FROM core.blob_extents x LEFT JOIN core.blob_segments s ON s.segment=$2 WHERE x.hash=ANY($1) AND ($3 OR NOT x.deleting)",
+        names, SEGMENT, include_deleting,
     ).fetch_all(conn).await?;
     let mut extents = BTreeMap::new();
     for row in rows {

@@ -1809,9 +1809,6 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
             .unwrap(),
         b"abcxyz"
     );
-    let (removed, left) = remove_unreferenced(&mut conn, &blobs).await.unwrap();
-    assert_eq!(removed, [direct.clone()]);
-    assert!(left.is_empty());
     let status: String = sqlx::query_scalar("SELECT status FROM core.blobs WHERE hash=$1")
         .bind(&direct)
         .fetch_one(&mut *conn)

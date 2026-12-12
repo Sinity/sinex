@@ -217,61 +217,65 @@ pub(super) async fn unreferenced(conn: &mut PgConnection, blob: &str) -> Result<
     .await?)
 }
 
-/// Punch the extents of bytes marked for removal and keep their names as
-/// `removed`: after a tombstone commits, and at writer start for any a crash
-/// left behind. Bytes staged again meanwhile are `present` and kept, as are
-/// bytes a row holds again. Returns the names removed and those whose punch
-/// failed (they stay marked for the next attempt).
+/// Finish committed removal work under the writer claim. The returned names
+/// describe catalog transitions and direct removals still blocked by a hold.
+/// A released name may still serve as a chunk or have a detached range queued.
 pub async fn remove_unreferenced(
     conn: &mut PgConnection,
     blobs: &crate::Blobs,
 ) -> Result<(Vec<String>, Vec<String>)> {
-    let waiting: Vec<String> =
-        sqlx::query_scalar!("SELECT hash FROM core.blobs WHERE status = 'deleting' ORDER BY hash")
-            .fetch_all(&mut *conn)
-            .await?;
-    let (mut removed, mut left) = (Vec::new(), Vec::new());
-    for name in waiting {
-        let mut tx = conn.begin().await?;
-        // Each statement reads its own snapshot, so the reference check after
-        // the row lock sees every reference committed while it waited; a new
-        // reference waits on this lock until the bytes and the row change
-        // together. The writer runs this and admission in turn.
-        sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *tx)
-            .await?;
-        let status = sqlx::query_scalar!(
-            "SELECT status FROM core.blobs WHERE hash = $1 FOR UPDATE",
-            name
-        )
-        .fetch_optional(&mut *tx)
+    let mut tx = conn.begin().await?;
+    sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
         .await?;
-        if status.as_deref() != Some("deleting") || !unreferenced(&mut tx, &name).await? {
+    let waiting = sqlx::query_scalar!(
+        "SELECT hash FROM core.blobs WHERE status='deleting' ORDER BY hash FOR UPDATE"
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    let mut retire = Vec::new();
+    for name in waiting {
+        // Check after taking the catalog locks so references committed while
+        // waiting for a lock are visible.
+        if unreferenced(&mut tx, &name).await? {
+            retire.push(name);
+        } else {
             sqlx::query!(
                 "WITH restored AS (
-                   UPDATE core.blobs SET status='present' WHERE hash=$1 AND status='deleting' RETURNING hash
+                   UPDATE core.blobs SET status='present' WHERE hash=$1 RETURNING hash
                  ) UPDATE core.blob_extents SET deleting=false
                    WHERE hash IN (SELECT hash FROM restored) AND deleting",
                 name
             )
             .execute(&mut *tx)
             .await?;
-            tx.commit().await?;
-            continue;
         }
-        if !matches!(blobs.delete(&mut tx, &name).await, Ok(true)) {
-            tx.commit().await?;
-            left.push(name);
-            continue;
-        }
-        sqlx::query!(
-            "UPDATE core.blobs SET status = 'removed' WHERE hash = $1 AND status = 'deleting'",
-            name
-        )
-        .execute(&mut *tx)
-        .await?;
-        tx.commit().await?;
-        removed.push(name);
     }
+    if !retire.is_empty() {
+        crate::blobs::mark_detached_extents(&mut tx, &retire).await?;
+    }
+    tx.commit().await?;
+
+    let finished = crate::blobs::finish_deleting_extents(conn, blobs).await?;
+    if retire.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+    let mut removed = sqlx::query_scalar!(
+        "UPDATE core.blobs b SET status='removed'
+         WHERE b.hash=ANY($1) AND b.status='deleting'
+           AND (b.hash=ANY($2) OR NOT EXISTS (
+                  SELECT 1 FROM core.blob_extents e WHERE e.hash=b.hash AND e.deleting
+                ))
+         RETURNING b.hash",
+        &retire,
+        &finished.pending
+    )
+    .fetch_all(conn)
+    .await?;
+    removed.sort_unstable();
+    let left = retire
+        .into_iter()
+        .filter(|name| removed.binary_search(name).is_err())
+        .collect();
     Ok((removed, left))
 }

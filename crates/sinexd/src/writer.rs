@@ -897,11 +897,6 @@ pub(crate) async fn run_notifying(
             if let Err(error) = lifecycle::remove_unreferenced(&mut connection, store).await {
                 tracing_punch_error(&error);
             }
-            if let Err(error) =
-                sinex_store::blobs::finish_deleting_extents(&mut connection, store).await
-            {
-                tracing_punch_error(&error);
-            }
             released_punches = false;
         }
         let queue_time = job.queued_at.elapsed();

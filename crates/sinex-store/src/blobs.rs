@@ -5,13 +5,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 mod database;
 mod located;
+mod reclaim;
+pub use database::commit_pending_extents;
 pub(crate) use database::register;
-pub use database::{commit_pending_extents, delete_unreferenced_extents, finish_deleting_extents};
 pub use hashed_blobs::DEFAULT_FRAME as BLOB_FRAME_BYTES;
 pub use located::{ChunkBytes, Located};
+pub use reclaim::delete_unreferenced_extents;
+pub(crate) use reclaim::{finish_deleting_extents, mark_detached_extents};
 
 /// Explicit budgets supplied by an unlocked operation.
 #[derive(Clone, Copy, Debug)]
@@ -42,11 +45,13 @@ struct State {
     groups: Vec<Arc<SyncedGroup>>,
     committed_end: u64,
     initialized: bool,
+    punch_incomplete: bool,
 }
 struct Inner {
     root: PathBuf,
     mode: u32,
     state: Mutex<State>,
+    pending_claims: RwLock<()>,
 }
 #[derive(Clone)]
 pub struct Blobs(Arc<Inner>);
@@ -64,6 +69,7 @@ impl Blobs {
         Ok(Self(Arc::new(Inner {
             root: root.to_owned(),
             mode,
+            pending_claims: RwLock::new(()),
             state: Mutex::new(State {
                 initialized: !root.join(SEGMENT).exists(),
                 ..State::default()
@@ -105,6 +111,7 @@ impl Blobs {
         }
         Ok(hash.to_string())
     }
+
     /// Prepared external encodings have already passed common identity verification.
     /// The segment append checks encoded bytes again before they can commit.
     pub fn put_prepared(&self, prepared: Prepared) -> Result<String> {
@@ -157,6 +164,14 @@ impl Blobs {
                 "chunked blob {name} names no chunks"
             )));
         }
+        // Publish the pending claim under the same lock that protects a punch.
+        // A producer holding an older descriptor must still be able to read it.
+        let _claims = self
+            .0
+            .pending_claims
+            .read()
+            .map_err(|_| claim_lock_error())?;
+        self.state()?.require_known_punch()?;
         let mut whole = blake3::Hasher::new();
         let mut total = 0u64;
         let mut order = Vec::with_capacity(chunks.len());
@@ -226,20 +241,7 @@ impl Blobs {
         if !parts.iter().any(|hash| state.prepared.contains_key(hash)) {
             return Ok(());
         }
-        if !state.initialized {
-            return Err(crate::Error::Invalid(
-                "load the committed segment boundary before appending to an existing store".into(),
-            ));
-        }
-        if state.writer.is_none() {
-            state.writer = Some(SegmentWriter::open(
-                self.root(),
-                SEGMENT,
-                state.committed_end,
-                &[],
-                self.0.mode,
-            )?);
-        }
+        self.open_writer(&mut state)?;
         let prepared: Vec<_> = parts
             .iter()
             .filter_map(|hash| state.prepared.remove(hash))
@@ -356,158 +358,24 @@ impl Blobs {
             out,
         )?)
     }
-    /// Complete a marked deletion. A blob name can be released while shared
-    /// bytes stay available to another blob. A held extent remains marked.
-    pub async fn delete(&self, conn: &mut sqlx::PgConnection, name: &str) -> Result<bool> {
-        let hash = parse(name)?;
-        let chunked = self.state()?.unrecorded_chunk_lists.contains_key(&hash)
-            || sqlx::query_scalar!(
-                r#"SELECT EXISTS(SELECT 1 FROM core.blob_chunks WHERE blob=$1) AS "chunked!""#,
-                name
-            )
-            .fetch_one(&mut *conn)
-            .await?;
-        if chunked {
-            return self.delete_chunked(conn, name).await;
+    fn open_writer(&self, state: &mut State) -> Result<()> {
+        if !state.initialized {
+            return Err(crate::Error::Invalid(
+                "load the committed segment boundary before appending to an existing store".into(),
+            ));
         }
-        let shared = sqlx::query_scalar!(
-            r#"SELECT EXISTS(SELECT 1 FROM core.blob_chunks c JOIN core.blobs b ON b.hash=c.blob
-               WHERE c.chunk=$1 AND c.blob<>$1 AND b.status<>'removed') AS "shared!""#,
-            name,
-        )
-        .fetch_one(&mut *conn)
-        .await?;
-        if shared || self.held_by_pending_chunk(name)? {
-            return Ok(true);
+        if state.writer.is_none() {
+            state.writer = Some(SegmentWriter::open(
+                self.root(),
+                SEGMENT,
+                state.committed_end,
+                &[],
+                self.0.mode,
+            )?);
         }
-        let descriptor = sqlx::query_scalar!(
-            "SELECT descriptor FROM core.blob_extents WHERE hash=$1",
-            name
-        )
-        .fetch_optional(&mut *conn)
-        .await?;
-        let extent = descriptor.as_deref().map(Extent::decode).transpose()?;
-        if let Some(extent) = &extent
-            && crate::backup::covers(conn, &extent.segment, extent.offset).await?
-        {
-            return Ok(false);
-        }
-        self.punch(name, extent.as_ref())?;
-        sqlx::query!(
-            "DELETE FROM core.blob_extents WHERE hash=$1 AND deleting",
-            name
-        )
-        .execute(conn)
-        .await?;
-        Ok(true)
-    }
-    /// A prepared chunk list can reuse an extent before its SQL reference commits.
-    pub(crate) fn held_by_pending_chunk(&self, name: &str) -> Result<bool> {
-        let hash = parse(name)?;
-        let state = self.state()?;
-        Ok(state
-            .unrecorded_chunk_lists
-            .iter()
-            .any(|(blob, chunks)| *blob != hash && chunks.iter().any(|chunk| chunk.hash == hash)))
-    }
-    /// Remove a chunked blob: punch the chunks no held blob shares (neither
-    /// held as a blob of their own nor listed by another blob that is not
-    /// removed) and forget its chunk list. Shared chunks stay.
-    async fn delete_chunked(&self, conn: &mut sqlx::PgConnection, name: &str) -> Result<bool> {
-        let hash = parse(name)?;
-        let unshared: Vec<String> = sqlx::query_scalar!(
-            r#"SELECT DISTINCT c.chunk AS "chunk!" FROM core.blob_chunks c WHERE c.blob=$1
-               AND NOT EXISTS (SELECT 1 FROM core.blobs b WHERE b.hash=c.chunk AND b.status<>'removed')
-               AND NOT EXISTS (SELECT 1 FROM core.blob_chunks o JOIN core.blobs b ON b.hash=o.blob
-                               WHERE o.chunk=c.chunk AND o.blob<>c.blob AND b.status<>'removed')
-               ORDER BY 1"#,
-            name
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        // Lists not yet recorded belong to bytes admitted after this check.
-        let unrecorded: BTreeSet<Hash> = {
-            let state = self.state()?;
-            state
-                .unrecorded_chunk_lists
-                .iter()
-                .filter(|(blob, _)| **blob != hash)
-                .flat_map(|(_, chunks)| chunks.iter().map(|chunk| chunk.hash))
-                .collect()
-        };
-        let mut removed = Vec::new();
-        for chunk in unshared {
-            if unrecorded.contains(&parse(&chunk)?) {
-                continue;
-            }
-            let descriptor = sqlx::query_scalar!(
-                "SELECT descriptor FROM core.blob_extents WHERE hash=$1",
-                chunk
-            )
-            .fetch_optional(&mut *conn)
-            .await?;
-            let Some(descriptor) = descriptor else {
-                continue;
-            };
-            let extent = Extent::decode(&descriptor)?;
-            if crate::backup::covers(conn, &extent.segment, extent.offset).await? {
-                return Ok(false);
-            }
-            removed.push((chunk, extent));
-        }
-        {
-            let mut state = self.state()?;
-            if !removed.is_empty() {
-                if state.writer.is_none() {
-                    state.writer = Some(SegmentWriter::open(
-                        self.root(),
-                        SEGMENT,
-                        state.committed_end,
-                        &[],
-                        self.0.mode,
-                    )?);
-                }
-                let extents: Vec<Extent> =
-                    removed.iter().map(|(_, extent)| extent.clone()).collect();
-                state
-                    .writer
-                    .as_mut()
-                    .expect("writer opened")
-                    .punch(&extents)?;
-            }
-            state.unrecorded_chunk_lists.remove(&hash);
-        }
-        let names: Vec<String> = removed.into_iter().map(|(chunk, _)| chunk).collect();
-        sqlx::query!("DELETE FROM core.blob_extents WHERE hash=ANY($1)", &names)
-            .execute(&mut *conn)
-            .await?;
-        sqlx::query!("DELETE FROM core.blob_chunks WHERE blob=$1", name)
-            .execute(&mut *conn)
-            .await?;
-        Ok(true)
-    }
-    fn punch(&self, name: &str, recorded: Option<&Extent>) -> Result<()> {
-        let hash = parse(name)?;
-        let mut state = self.state()?;
-        if let Some(extent) = recorded.cloned().or_else(|| state.pending_extent(&hash)) {
-            if state.writer.is_none() {
-                state.writer = Some(SegmentWriter::open(
-                    self.root(),
-                    SEGMENT,
-                    state.committed_end,
-                    &[],
-                    self.0.mode,
-                )?);
-            }
-            state
-                .writer
-                .as_mut()
-                .expect("writer opened")
-                .punch(&[extent])?;
-        }
-        state.prepared.remove(&hash);
         Ok(())
     }
+
     pub fn verify(&self, located: &Located) -> Result<Verified> {
         if !located.present(self.root())? {
             return Ok(Verified::Missing);
@@ -524,6 +392,15 @@ impl Blobs {
     }
 }
 impl State {
+    fn require_known_punch(&self) -> Result<()> {
+        if self.punch_incomplete {
+            return Err(crate::Error::Invalid(
+                "extent punch outcome needs recovery at store open".into(),
+            ));
+        }
+        Ok(())
+    }
+
     fn pending_extent(&self, hash: &Hash) -> Option<Extent> {
         self.writer
             .as_ref()
@@ -550,6 +427,10 @@ impl State {
         }
         found
     }
+}
+
+fn claim_lock_error() -> crate::Error {
+    crate::Error::Invalid("pending chunk claim lock poisoned".into())
 }
 
 pub(crate) fn parse(name: &str) -> Result<Hash> {

@@ -408,11 +408,12 @@ async fn recovery_finishes_catalog_deletion_after_an_earlier_punch_removed_its_e
     let root = tempfile::tempdir().unwrap();
     let blobs = Blobs::open(root.path()).unwrap();
     blobs.recover(&mut conn).await.unwrap();
-    let (removed, left) = crate::lifecycle::remove_unreferenced(&mut conn, &blobs)
+    let status: String = sqlx::query_scalar("SELECT status FROM core.blobs WHERE hash=$1")
+        .bind(name)
+        .fetch_one(&mut conn)
         .await
         .unwrap();
-    assert_eq!(removed, [name]);
-    assert!(left.is_empty());
+    assert_eq!(status, "removed");
 }
 
 #[devkit::test]

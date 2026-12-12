@@ -239,17 +239,6 @@ async fn serve(
     let mut writer_conn = writer::claim(writer_conn).await?;
     crate::backup::policy::recover(&mut writer_conn).await?;
     blobs.recover(&mut writer_conn).await?;
-    // Finish removing bytes a tombstone freed before sources resume.
-    let (removed, left) = sinex_store::lifecycle::remove_unreferenced(&mut writer_conn, &blobs)
-        .await
-        .map_err(|e| Error::from(e).within("removing tombstoned bytes"))?;
-    if !removed.is_empty() || !left.is_empty() {
-        eprintln!(
-            "sinexd: removed {} tombstoned byte ranges left by a stop; {} could not be removed",
-            removed.len(),
-            left.len()
-        );
-    }
     // Remove committed extents whose admission left no catalog row.
     let without_rows = sinex_store::blobs::delete_unreferenced_extents(&mut writer_conn, &blobs)
         .await

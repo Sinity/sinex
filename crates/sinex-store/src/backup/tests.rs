@@ -42,7 +42,13 @@ async fn two_holds_protect_a_prefix_across_restart_until_last_release(
     .execute(&mut conn)
     .await
     .unwrap();
-    assert!(!blobs.delete(&mut conn, &name).await.unwrap());
+    assert!(
+        crate::blobs::finish_deleting_extents(&mut conn, &blobs)
+            .await
+            .unwrap()
+            .punched
+            .is_empty()
+    );
     drop(blobs);
     let reopened = Blobs::open(dir.path()).unwrap();
     reopened.recover(&mut conn).await.unwrap();
@@ -53,11 +59,23 @@ async fn two_holds_protect_a_prefix_across_restart_until_last_release(
     release(&mut conn, one, OperationId::new(), "test")
         .await
         .unwrap();
-    assert!(!reopened.delete(&mut conn, &name).await.unwrap());
+    assert!(
+        crate::blobs::finish_deleting_extents(&mut conn, &reopened)
+            .await
+            .unwrap()
+            .punched
+            .is_empty()
+    );
     release(&mut conn, two, OperationId::new(), "test")
         .await
         .unwrap();
-    assert!(reopened.delete(&mut conn, &name).await.unwrap());
+    assert_eq!(
+        crate::blobs::finish_deleting_extents(&mut conn, &reopened)
+            .await
+            .unwrap()
+            .punched,
+        [name]
+    );
     assert_ne!(
         std::fs::read(dir.path().join("segments/current.hb")).unwrap(),
         original
@@ -98,8 +116,9 @@ async fn a_prefix_hold_defers_orphan_cleanup_but_not_newer_appends(db: devkit::p
     assert_eq!(
         crate::blobs::finish_deleting_extents(&mut conn, &blobs)
             .await
-            .unwrap(),
-        vec![old]
+            .unwrap()
+            .punched,
+        [old]
     );
 }
 

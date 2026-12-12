@@ -345,7 +345,6 @@ async fn unrelated_commit_and_cleanup_keep_pending_chunk_ownership(db: devkit::p
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&unrelated))
         .await
         .unwrap();
-    assert!(blobs.held_by_pending_chunk(&shared_name).unwrap());
     let recorded: i64 = sqlx::query_scalar("SELECT count(*) FROM core.blob_chunks WHERE blob=$1")
         .bind(&pending)
         .fetch_one(&mut conn)
@@ -377,7 +376,6 @@ async fn unrelated_commit_and_cleanup_keep_pending_chunk_ownership(db: devkit::p
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&pending))
         .await
         .unwrap();
-    assert!(!blobs.held_by_pending_chunk(&shared_name).unwrap());
     drop(blobs);
     let reopened = Blobs::open(dir.path()).unwrap();
     reopened.recover(&mut conn).await.unwrap();
@@ -387,4 +385,213 @@ async fn unrelated_commit_and_cleanup_keep_pending_chunk_ownership(db: devkit::p
             .unwrap(),
         original
     );
+}
+
+#[devkit::test]
+async fn chunk_extent_marks_survive_hold_and_failed_ack_then_same_digest_can_return(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let chunk = blobs.put(b"covered chunk").unwrap();
+    let neighbor = blobs.put(b"surviving neighbor").unwrap();
+    register(&mut conn, std::slice::from_ref(&neighbor), &[18])
+        .await
+        .unwrap();
+    commit_pending_extents(&mut conn, &blobs, &[chunk.clone(), neighbor.clone()])
+        .await
+        .unwrap();
+    let located = blobs.locate(&mut conn, &chunk).await.unwrap();
+    let old = located.extents().unwrap().remove(0);
+    let prefix = std::fs::read(dir.path().join(SEGMENT)).unwrap();
+    let hold = sinex_model::OperationId::new();
+    crate::backup::hold(&mut conn, hold, "test").await.unwrap();
+
+    let later = Preparation::new(dir.path().join("scratch"))
+        .unwrap()
+        .plain(b"later chunk".as_slice(), 3)
+        .unwrap();
+    let bytes = b"covered chunklater chunk";
+    let blob = name(bytes);
+    blobs
+        .put_chunks(
+            &blob,
+            bytes.len() as u64,
+            vec![
+                (chunk.clone(), ChunkBytes::Located(located)),
+                (later.hash().to_string(), ChunkBytes::Prepared(later)),
+            ],
+        )
+        .unwrap();
+    register(
+        &mut conn,
+        std::slice::from_ref(&blob),
+        &[bytes.len() as i64],
+    )
+    .await
+    .unwrap();
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&blob))
+        .await
+        .unwrap();
+    sqlx::query("UPDATE core.blobs SET status='deleting' WHERE hash=$1")
+        .bind(&blob)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    crate::lifecycle::remove_unreferenced(&mut conn, &blobs)
+        .await
+        .unwrap();
+    assert!(!blobs.contains(&mut conn, &blob).await.unwrap());
+    let marked: Vec<String> =
+        sqlx::query_scalar("SELECT hash FROM core.blob_extents WHERE deleting")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(marked, [chunk.clone()]);
+    let segment = dir.path().join(SEGMENT);
+    assert_eq!(&std::fs::read(&segment).unwrap()[..prefix.len()], prefix);
+
+    // Reopen after the mark while it is still protected. Then inject the
+    // database failure after the physical punch but before its acknowledgment.
+    drop(blobs);
+    let blobs = Blobs::open(dir.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    assert_eq!(&std::fs::read(&segment).unwrap()[..prefix.len()], prefix);
+    crate::backup::release(&mut conn, hold, sinex_model::OperationId::new(), "test")
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION core.fail_extent_ack() RETURNS trigger LANGUAGE plpgsql AS $$
+           BEGIN RAISE EXCEPTION 'synthetic extent acknowledgment failure'; END
+         $$;
+         CREATE TRIGGER fail_extent_ack BEFORE DELETE ON core.blob_extents
+         FOR EACH ROW EXECUTE FUNCTION core.fail_extent_ack()",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let error = crate::lifecycle::remove_unreferenced(&mut conn, &blobs)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("synthetic extent acknowledgment failure")
+    );
+    let punched = std::fs::read(&segment).unwrap();
+    assert!(
+        punched[old.offset as usize..old.end() as usize]
+            .iter()
+            .all(|byte| *byte == 0)
+    );
+    let marked: bool = sqlx::query_scalar("SELECT deleting FROM core.blob_extents WHERE hash=$1")
+        .bind(&chunk)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert!(marked);
+    let mut attempted = conn.begin().await.unwrap();
+    register(&mut attempted, std::slice::from_ref(&chunk), &[13])
+        .await
+        .unwrap();
+    assert!(
+        blobs
+            .commit_extents(&mut attempted, std::slice::from_ref(&chunk))
+            .await
+            .is_err()
+    );
+    attempted.rollback().await.unwrap();
+
+    sqlx::query("DROP TRIGGER fail_extent_ack ON core.blob_extents")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    drop(blobs);
+    let blobs = Blobs::open(dir.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    assert!(!blobs.contains(&mut conn, &chunk).await.unwrap());
+    assert_eq!(blobs.put(b"covered chunk").unwrap(), chunk);
+    let mut tx = conn.begin().await.unwrap();
+    register(&mut tx, std::slice::from_ref(&chunk), &[13])
+        .await
+        .unwrap();
+    let committed = blobs
+        .commit_extents(&mut tx, std::slice::from_ref(&chunk))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    blobs.acknowledge(committed).unwrap();
+    crate::lifecycle::remove_unreferenced(&mut conn, &blobs)
+        .await
+        .unwrap();
+    let new = blobs.locate(&mut conn, &chunk).await.unwrap();
+    assert!(new.extents().unwrap()[0].offset > old.offset);
+    assert_eq!(blobs.read(&new).unwrap(), b"covered chunk");
+    assert_eq!(
+        blobs
+            .read(&blobs.locate(&mut conn, &neighbor).await.unwrap())
+            .unwrap(),
+        b"surviving neighbor"
+    );
+}
+
+#[devkit::test]
+async fn a_prepared_chunk_reclaims_the_same_marked_extent_under_a_hold(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let chunk = b"held bytes";
+    let chunk_name = blobs.put(chunk).unwrap();
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&chunk_name))
+        .await
+        .unwrap();
+    let old = blobs
+        .locate(&mut conn, &chunk_name)
+        .await
+        .unwrap()
+        .extents()
+        .unwrap();
+    let hold = sinex_model::OperationId::new();
+    crate::backup::hold(&mut conn, hold, "test").await.unwrap();
+    assert!(
+        delete_unreferenced_extents(&mut conn, &blobs)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let prep = Preparation::new(dir.path().join("scratch")).unwrap();
+    let tail = b" and fresh bytes";
+    let parts = [chunk.as_slice(), tail].map(|part| {
+        let prepared = prep.plain(part, 3).unwrap();
+        (prepared.hash().to_string(), ChunkBytes::Prepared(prepared))
+    });
+    let whole = [chunk.as_slice(), tail].concat();
+    let whole_name = name(&whole);
+    blobs
+        .put_chunks(&whole_name, whole.len() as u64, parts.into())
+        .unwrap();
+    register(
+        &mut conn,
+        std::slice::from_ref(&whole_name),
+        &[whole.len() as i64],
+    )
+    .await
+    .unwrap();
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&whole_name))
+        .await
+        .unwrap();
+    crate::backup::release(&mut conn, hold, sinex_model::OperationId::new(), "test")
+        .await
+        .unwrap();
+    crate::lifecycle::remove_unreferenced(&mut conn, &blobs)
+        .await
+        .unwrap();
+    let restored = blobs.locate(&mut conn, &whole_name).await.unwrap();
+    assert_eq!(restored.extents().unwrap()[..1], old);
+    assert_eq!(blobs.read(&restored).unwrap(), whole);
 }

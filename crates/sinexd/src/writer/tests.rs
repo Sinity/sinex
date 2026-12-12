@@ -752,7 +752,8 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         .execute(&mut conn)
         .await
         .unwrap();
-    sinex_store::blobs::commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&name))
+    let orphan = blobs.put(b"orphan protected by the same holds").unwrap();
+    sinex_store::blobs::commit_pending_extents(&mut conn, &blobs, &[name.clone(), orphan.clone()])
         .await
         .unwrap();
     let before = std::fs::read(root.path().join("segments/current.hb")).unwrap();
@@ -774,8 +775,8 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         .await
         .unwrap();
     // Mirror the marker a real tombstone commits.
-    sqlx::query("UPDATE core.blob_extents SET deleting=true WHERE hash=$1")
-        .bind(&name)
+    sqlx::query("UPDATE core.blob_extents SET deleting=true WHERE hash=ANY($1)")
+        .bind([name.clone(), orphan.clone()])
         .execute(&mut conn)
         .await
         .unwrap();
@@ -799,6 +800,13 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         .await
         .unwrap();
     assert_eq!(status, "removed");
+    let orphan_exists: bool =
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.blob_extents WHERE hash=$1)")
+            .bind(orphan)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert!(!orphan_exists);
     assert_ne!(
         &std::fs::read(root.path().join("segments/current.hb")).unwrap()[..before.len()],
         before
