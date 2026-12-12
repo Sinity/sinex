@@ -76,9 +76,7 @@ fn presence(secs: i64, end: i64, status: &str) -> Event {
 /// Fold `events` (in the given arrival order) for one rule, as intervals.
 fn lift(state: &str, events: &[Event]) -> Vec<StateInterval> {
     let r = rule(state).unwrap();
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| e.ts_orig.at);
-    let mut out: Vec<StateInterval> = fold(r, &sorted)
+    let mut out: Vec<StateInterval> = fold(r, events)
         .into_iter()
         .map(|l| {
             to_event(r, l)
@@ -435,6 +433,46 @@ fn suspend_closes_open_focus_interval() {
             parents: vec![focused.id, suspend.id]
         }
     );
+}
+
+#[devkit::test]
+fn losing_a_host_on_refresh_changes_only_that_workspace_scope() {
+    let mut first = workspace(0, 1);
+    first.payload["host"] = json!("box");
+    let mut other = workspace(1, 2);
+    other.payload["scope"] = json!("other");
+    other.payload["host"] = json!("box");
+    let cleared = workspace(2, 1);
+    let stop = input("sleep.started", 3, json!({"host":"box"}));
+    let next = workspace(4, 3);
+    let expected = [
+        (0, 4, None, vec![first.id, cleared.id, next.id]),
+        (1, 3, Some("box"), vec![other.id, stop.id]),
+    ];
+    let env = Env::at(
+        at(10),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let result = StateIntervals.compute(
+        &key("desktop.workspace"),
+        &[first, other, cleared, stop, next],
+        &env,
+    );
+    for (start, end, host, parents) in expected {
+        let event = result
+            .outputs
+            .iter()
+            .find(|e| e.ts_orig.at == Some(at(start)))
+            .unwrap();
+        let value = event.payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.ended_at, Some(at(end)));
+        assert_eq!(value.attributes.get("host").map(String::as_str), host);
+        assert_eq!(
+            value.ended_at_evidence.unwrap().parent,
+            *parents.last().unwrap()
+        );
+        assert_eq!(event.origin, Origin::Derived { parents });
+    }
 }
 
 #[devkit::test]

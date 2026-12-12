@@ -404,9 +404,10 @@ next observation onward the predecessor is independent of the change.
 
 Adjacent-transition reads stream the day's states once. Only named scopes
 need neighbours. A backward read keeps every live state at each scope's
-latest earlier timestamp. Interruptions from the earliest such timestamp
-through the day can match fields on the selected priors or the day's states.
-The latest matching interruption can replace a prior, retaining all ties.
+latest earlier timestamp. The last observation at that timestamp determines
+which interruptions before the day can replace the prior, retaining all ties.
+The last observation of the day likewise determines whether the scope still
+needs a closer after the day.
 The resulting boundary records are loaded by identity, without widening the
 input window over the intervening history.
 
@@ -430,8 +431,16 @@ ID or name, preserving literal strings and serialized non-string JSON. Missing
 subjects never count as same-state refreshes. SQL boundary candidates may be a
 superset; the shared interpretation decides which records belong to a scope.
 
-AFK matches a scope, and suspend matches a host across that host's captured
-scopes. Every refresh through the first real closer remains in reach, including
+AFK matches the captured scope. A suspend ends each open state whose **latest
+observation so far** names that host. At equal times, reading order and then
+the stable record key decide which observation precedes the interruption.
+A same-subject refresh can introduce, change or clear the host for subsequent
+suspends. A host change is a cited refresh even when the label stays the same.
+No later record can supply a host for an earlier suspend. In particular, a
+different subject that closes an interval fixes its end even if another
+scope needs a longer read.
+
+Every refresh through the first real closer remains in reach, including
 stored evidence whose clock is later than the runner's clock. Original start
 records, changed attributes and the closing records remain interval parents;
 replay and the lifecycle use those same records. No additional state archive or

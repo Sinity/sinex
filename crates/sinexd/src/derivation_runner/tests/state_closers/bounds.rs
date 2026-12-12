@@ -541,7 +541,7 @@ async fn explicit_key_recompute_preserves_history_and_other_keys(db: devkit::pg:
                 .unwrap();
         assert!(live);
     }
-    assert_eq!(<StateIntervals as Keyed>::VERSION, 7);
+    assert_eq!(<StateIntervals as Keyed>::VERSION, 8);
     corrected.end_runs().await.unwrap();
 }
 
@@ -746,4 +746,241 @@ async fn a_late_transition_during_recomputation_meets_the_new_bounds(db: devkit:
         }
     }
     runner.end_runs().await.unwrap();
+}
+
+fn desktop(scope: &str, window: &str, seconds: i64, host: Option<&str>) -> Event {
+    let mut event = observation(scope, window, seconds, seconds, "fixture.desktop");
+    event.payload["host"] = json!(host);
+    event.record_hash = *blake3::hash(event.payload.to_string().as_bytes()).as_bytes();
+    event
+}
+
+fn suspend(seconds: i64, host: &str) -> Event {
+    let cursor = format!("sleep-{seconds}-{host}");
+    Event::build(
+        &sinex_model::event_types::system::SleepStarted {
+            host: Some(host.into()),
+            boot_id: None,
+            cursor: cursor.clone(),
+            logged_at: Some(at(seconds)),
+            state: Some("suspend".into()),
+        },
+        "fixture.sleep",
+        location(0),
+        ReadingOrder(seconds),
+        *blake3::hash(cursor.as_bytes()).as_bytes(),
+        Class::Open,
+    )
+    .unwrap()
+}
+
+#[devkit::test]
+async fn a_later_host_beyond_the_closer_cannot_change_focus(db: devkit::pg::TestDatabase) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let a = desktop("s", "a", 0, None);
+    let stop = suspend(DAY, "h");
+    let b = desktop("s", "b", 2 * DAY, None);
+    let c = desktop("s", "c", 3 * DAY, Some("h"));
+    let x = desktop("x", "x", 1, None);
+    let y = desktop("x", "y", 4 * DAY, None);
+    w.admit(vec![a.clone(), stop.clone(), b.clone(), c.clone()])
+        .await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(5 * DAY));
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let target = key("desktop.focus", &runner.env());
+    let query = AnyKeyed::inputs(&StateIntervals, &target, &runner.env()).unwrap();
+    for wide in [false, true] {
+        if wide {
+            w.admit(vec![x.clone(), y.clone()]).await;
+        }
+        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let expected = if wide {
+            vec![a.id, x.id, stop.id, b.id, c.id, y.id]
+        } else {
+            vec![a.id, stop.id, b.id]
+        };
+        assert_eq!(
+            selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+            expected
+        );
+        compare_full(&mut conn, "desktop.focus").await;
+        runner.catch_up().await.unwrap();
+        let stored = derivations::outputs(&mut conn, "state.intervals", &target)
+            .await
+            .unwrap();
+        let output = stored
+            .iter()
+            .find(|e| e.payload["subject_id"] == "a")
+            .unwrap();
+        let interval = output.payload_as::<StateInterval>().unwrap();
+        assert_eq!(interval.ended_at, Some(at(2 * DAY)), "wide={wide}");
+        assert_eq!(interval.ended_at_evidence.unwrap().parent, b.id);
+        assert_eq!(
+            output.origin,
+            Origin::Derived {
+                parents: vec![a.id, b.id]
+            }
+        );
+    }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn host_refresh_changes_only_subsequent_suspends_and_the_next_opening(
+    db: devkit::pg::TestDatabase,
+) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let a = desktop("s", "a", 0, None);
+    let before = suspend(DAY, "h");
+    let refresh = desktop("s", "a", 2 * DAY, Some("h"));
+    let after = suspend(3 * DAY, "h");
+    let renewed = desktop("s", "a", 4 * DAY, None);
+    let b = desktop("s", "b", 5 * DAY, None);
+    w.admit(vec![
+        a.clone(),
+        before.clone(),
+        after.clone(),
+        renewed.clone(),
+        b.clone(),
+    ])
+    .await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(6 * DAY));
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let env = runner.env();
+    let day_key = |day: i64| json!({"state":"desktop.focus","day":env.time_settings.day(at(day * DAY)).unwrap().to_string()});
+    for step in 0..4 {
+        match step {
+            0 => (),
+            1 => w.admit(vec![refresh.clone()]).await,
+            2 => w.moved(Act::Archive, vec![refresh.id]).await,
+            _ => w.moved(Act::Restore, vec![refresh.id]).await,
+        }
+        let split = step % 2 == 1;
+        runner.catch_up().await.unwrap();
+        for day in [0, 2, 4] {
+            let query = AnyKeyed::inputs(&StateIntervals, &day_key(day), &env).unwrap();
+            let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+            let expected = match (day, split) {
+                (0, true) => vec![a.id, before.id, refresh.id, after.id],
+                (0, false) => vec![a.id, before.id, after.id, renewed.id, b.id],
+                (2, true) => vec![a.id, refresh.id, after.id],
+                (2, false) => vec![],
+                (4, true) => vec![after.id, renewed.id, b.id],
+                (4, false) => vec![a.id, renewed.id, b.id],
+                _ => unreachable!(),
+            };
+            assert_eq!(
+                selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+                expected,
+                "step {step}, day {day}"
+            );
+            let folded = compare_day(&mut conn, "desktop.focus", day).await;
+            let stored = derivations::outputs(&mut conn, "state.intervals", &day_key(day))
+                .await
+                .unwrap();
+            let (start, end, parents) = match (day, split) {
+                (0, true) => (&a, &after, vec![a.id, refresh.id, after.id]),
+                (0, false) => (&a, &b, vec![a.id, b.id]),
+                (4, true) => (&renewed, &b, vec![renewed.id, b.id]),
+                _ => {
+                    assert!(stored.is_empty() && folded.outputs.is_empty());
+                    continue;
+                }
+            };
+            assert_eq!(stored.len(), 1);
+            assert_eq!(stored[0].payload, interval(&folded, "a").payload);
+            assert_eq!(stored[0].origin, Origin::Derived { parents });
+            let value = stored[0].payload_as::<StateInterval>().unwrap();
+            assert_eq!(value.started_at_evidence.unwrap().parent, start.id);
+            assert_eq!(value.ended_at, end.ts_orig.at);
+            assert_eq!(value.ended_at_evidence.unwrap().parent, end.id);
+        }
+    }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn tied_host_changes_use_recorded_order_on_both_sides_of_the_day(
+    db: devkit::pg::TestDatabase,
+) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let mut start = desktop("s", "a", 0, Some("old"));
+    start.reading_order = ReadingOrder(1);
+    let displaced = desktop("s", "lost", 0, Some("lost"));
+    let ignored = suspend(3600, "lost");
+    let mut refresh = desktop("s", "a", DAY, Some("new"));
+    refresh.reading_order = ReadingOrder(DAY - 1);
+    let old = suspend(DAY, "old");
+    let later = desktop("s", "a", 2 * DAY, Some("new"));
+    let stop = suspend(3 * DAY, "new");
+    let tail = desktop("s", "b", 4 * DAY, None);
+    // Commit the suspend first. In recorded order the refresh has
+    // already changed host, so the old host cannot end the interval.
+    w.admit(vec![start.clone(), old.clone()]).await;
+    w.admit(vec![
+        displaced.clone(),
+        ignored.clone(),
+        refresh.clone(),
+        later.clone(),
+        stop.clone(),
+        tail,
+    ])
+    .await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let env = environment();
+    for day in 0..=2 {
+        let target = json!({"state":"desktop.focus","day":env.time_settings.day(at(day * DAY)).unwrap().to_string()});
+        let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
+        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let expected = match day {
+            0 => vec![
+                start.id,
+                displaced.id,
+                ignored.id,
+                old.id,
+                refresh.id,
+                later.id,
+                stop.id,
+            ],
+            1 => vec![
+                start.id,
+                displaced.id,
+                old.id,
+                refresh.id,
+                later.id,
+                stop.id,
+            ],
+            _ => vec![refresh.id, later.id, stop.id],
+        };
+        assert_eq!(
+            selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+            expected
+        );
+        let result = compare_day(&mut conn, "desktop.focus", day).await;
+        if day == 0 {
+            let output = interval(&result, "a");
+            assert_eq!(
+                output.origin,
+                Origin::Derived {
+                    parents: vec![start.id, refresh.id, stop.id]
+                }
+            );
+            assert_eq!(
+                output
+                    .payload_as::<StateInterval>()
+                    .unwrap()
+                    .ended_at_evidence
+                    .unwrap()
+                    .parent,
+                stop.id
+            );
+        } else {
+            assert!(result.outputs.is_empty());
+        }
+    }
 }

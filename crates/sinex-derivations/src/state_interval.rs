@@ -26,7 +26,7 @@ use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kin
 use serde_json::Value;
 use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, StateInterval};
-use sinex_model::state_transition::{self, SubjectField};
+use sinex_model::state_transition::{self, Order, SubjectField, Target};
 use sinex_model::{Event, EventPayload, Origin, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
@@ -221,14 +221,15 @@ impl<'a> Open<'a> {
         }
     }
 
-    fn same_subject(&self, other: &Self) -> bool {
-        self.subject.is_some() && self.subject == other.subject
-    }
-
     /// A later observation of the same state: keep the start, take the newer
     /// label and attributes.
-    fn refresh(&mut self, other: &Self) {
-        if (other.label.is_some() && other.label != self.label)
+    fn refresh(&mut self, other: Self) {
+        // An observation without a host withdraws the previous routing
+        // evidence even if all of its displayed fields are unchanged.
+        let lost_host =
+            !other.attributes.contains_key("host") && self.attributes.remove("host").is_some();
+        if lost_host
+            || (other.label.is_some() && other.label != self.label)
             || other
                 .attributes
                 .iter()
@@ -237,9 +238,9 @@ impl<'a> Open<'a> {
             self.refreshes.push(other.start);
         }
         if other.label.is_some() {
-            self.label.clone_from(&other.label);
+            self.label = other.label;
         }
-        self.attributes.extend(other.attributes.clone());
+        self.attributes.extend(other.attributes);
     }
 }
 
@@ -300,12 +301,8 @@ fn to_event(rule: &IntervalRule, l: PendingInterval<'_>) -> Result<Event, sinex_
     )
 }
 
-fn interrupts(rule: &IntervalRule, e: &Event) -> bool {
-    Interruption::of(&e.event_type, &e.payload).is_some_and(|f| rule.ended_by.contains(&f))
-}
-
-/// Fold one rule over time-sorted events. Returns every interval whose start
-/// is among `events`, closed or still open.
+/// One scope in recorded order. Every non-state record here is an
+/// interruption already matched to the observation that preceded it.
 fn fold_one<'a>(rule: &IntervalRule, events: &[&'a Event]) -> Vec<PendingInterval<'a>> {
     let mut out: Vec<PendingInterval<'a>> = Vec::new();
     match rule.shape {
@@ -313,36 +310,33 @@ fn fold_one<'a>(rule: &IntervalRule, events: &[&'a Event]) -> Vec<PendingInterva
             let mut open: Option<Open<'a>> = None;
             for &e in events {
                 let Some(at) = e.ts_orig.at else { continue };
-                if interrupts(rule, e)
-                    && let Some(o) = open.take_if(|o| o.at <= at)
-                {
-                    out.push(PendingInterval {
-                        open: o,
-                        end: Some((at, e.event_type.as_str())),
-                        closers: vec![e],
-                        end_evidence: Some(time_evidence(e, IntervalTimeBoundary::Transition)),
-                    });
-                }
-                if !rule.event_types.contains(&e.event_type.as_str()) {
-                    continue;
-                }
-                let current = Open::new(rule, e, at);
-                match &mut open {
-                    None => open = Some(current),
-                    // A tie: the later transition in recorded/stable order takes
-                    // the state's place; no zero-length interval.
-                    Some(o) if o.at == at => *o = current,
-                    Some(o) if o.same_subject(&current) => o.refresh(&current),
-                    Some(_) => {
-                        let o = open.replace(current).expect("matched Some");
+                let next = rule
+                    .event_types
+                    .contains(&e.event_type.as_str())
+                    .then(|| Open::new(rule, e, at));
+                open = match (open, next) {
+                    (None, next) => next,
+                    // The winner of a tie replaces a simultaneous opening.
+                    (Some(o), Some(next)) if o.at == at => Some(next),
+                    (Some(mut o), Some(next))
+                        if state_transition::refreshes(
+                            o.subject.as_deref(),
+                            next.subject.as_deref(),
+                        ) =>
+                    {
+                        o.refresh(next);
+                        Some(o)
+                    }
+                    (Some(o), next) => {
                         out.push(PendingInterval {
                             open: o,
                             end: Some((at, e.event_type.as_str())),
                             closers: vec![e],
                             end_evidence: Some(time_evidence(e, IntervalTimeBoundary::Transition)),
                         });
+                        next
                     }
-                }
+                };
             }
             if let Some(o) = open {
                 out.push(PendingInterval {
@@ -356,7 +350,7 @@ fn fold_one<'a>(rule: &IntervalRule, events: &[&'a Event]) -> Vec<PendingInterva
         Shape::Span { end } => {
             let interruptions: Vec<(&'a Event, Timestamp)> = events
                 .iter()
-                .filter(|e| interrupts(rule, e))
+                .filter(|e| !rule.event_types.contains(&e.event_type.as_str()))
                 .filter_map(|&e| Some((e, e.ts_orig.at?)))
                 .collect();
             for &e in events {
@@ -411,57 +405,35 @@ fn scope_key(rule: &IntervalRule, event: &Event) -> Option<String> {
     })
 }
 
-fn fold<'a>(rule: &IntervalRule, events: &[&'a Event]) -> Vec<PendingInterval<'a>> {
-    // Each captured scope contains its transitions and matching interruptions.
+fn fold<'a>(rule: &IntervalRule, events: &'a [Event]) -> Vec<PendingInterval<'a>> {
+    // Route each interruption at its position in the stream. A refresh
+    // supplies the current host even when it changes no displayed label.
+    let mut ordered: Vec<_> = events.iter().filter(|e| e.ts_orig.at.is_some()).collect();
+    ordered.sort_by_cached_key(|e| Order::of(e));
     let mut scopes = BTreeMap::<String, Vec<&Event>>::new();
-    for &event in events {
-        if rule.event_types.contains(&event.event_type.as_str())
-            && let Some(scope) = scope_key(rule, event)
+    for event in ordered {
+        if rule.event_types.contains(&event.event_type.as_str()) {
+            if let Some(name) = scope_key(rule, event) {
+                scopes.entry(name).or_default().push(event);
+            }
+        } else if let Some(stop) = Interruption::of(&event.event_type, &event.payload)
+            && rule.ended_by.contains(&stop)
+            && let Some(target) = Target::new(&event.payload, stop.neighbour().per)
         {
-            scopes.entry(scope).or_default().push(event);
-        }
-    }
-    for &interruption in events.iter().filter(|event| interrupts(rule, event)) {
-        let scope = state_transition::scope(&interruption.payload);
-        let per = Interruption::of(&interruption.event_type, &interruption.payload)
-            .and_then(|kind| kind.neighbour().per);
-        for (name, scoped) in &mut scopes {
-            let shared_value = per.is_some_and(|field| {
-                interruption
-                    .payload
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| {
-                        scoped.iter().any(|event| {
-                            event.payload.get(field).and_then(Value::as_str) == Some(value)
-                        })
-                    })
-            });
-            if (scope.as_ref() == Some(name) || shared_value)
-                && !scoped.iter().any(|event| event.id == interruption.id)
-            {
-                scoped.push(interruption);
+            for (name, scoped) in &mut scopes {
+                if let Some(latest) = scoped.last()
+                    && rule.event_types.contains(&latest.event_type.as_str())
+                    && target.matches(name, &latest.payload)
+                {
+                    scoped.push(event);
+                }
             }
         }
     }
-    let mut result = Vec::new();
-    for mut scoped in scopes.into_values() {
-        if !scoped
-            .iter()
-            .any(|event| rule.event_types.contains(&event.event_type.as_str()))
-        {
-            continue;
-        }
-        scoped.sort_by_cached_key(|event| {
-            (
-                event.ts_orig.at,
-                event.reading_order,
-                sinex_model::record::stable(event),
-            )
-        });
-        result.extend(fold_one(rule, &scoped));
-    }
-    result
+    scopes
+        .into_values()
+        .flat_map(|scoped| fold_one(rule, &scoped))
+        .collect()
 }
 
 mod machine;
@@ -478,7 +450,7 @@ pub enum StateKey {
 impl Keyed for StateIntervals {
     type Key = StateKey;
     const NAME: &'static str = "state.intervals";
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUT_TYPES;
     const OUTPUTS: &'static [&'static str] = &[StateInterval::EVENT_TYPE];
@@ -565,10 +537,8 @@ impl Keyed for StateIntervals {
         ) else {
             return Computed::default();
         };
-        let mut events: Vec<&Event> = inputs.iter().filter(|e| e.ts_orig.at.is_some()).collect();
-        events.sort_by_key(|e| e.ts_orig.at);
         let mut wait = None;
-        let outputs: Vec<_> = fold(r, &events)
+        let outputs: Vec<_> = fold(r, inputs)
             .into_iter()
             .filter(|l| l.open.at >= start && l.open.at < end)
             .map(|mut interval| {
@@ -602,12 +572,10 @@ impl Keyed for StateIntervals {
         if types.is_empty() {
             return None;
         }
-        let scope = if stop == Some(Interruption::Suspend) && text(input.payload, "host").is_some()
-        {
-            // Suspend can interrupt every captured scope of the host.
-            None
-        } else {
-            Some(state_transition::scope(input.payload)?)
+        let scope = match Target::new(input.payload, stop.and_then(|s| s.neighbour().per))? {
+            Target::Scope(name) => Some(name.to_owned()),
+            // A suspend can interrupt every captured scope of the host.
+            Target::Field(..) => None,
         };
         let day = env.time_settings.day(input.ts_orig?).ok()?;
         let from = env.time_settings.day_end(day).ok()?;
