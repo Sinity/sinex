@@ -3,6 +3,7 @@
 use super::*;
 use command_surface::{Answer as SurfaceAnswer, Operation, OperationFuture, RequestContext};
 use sinex_commands::Status;
+use sqlx::Connection;
 use std::sync::Arc;
 
 mod lifecycle;
@@ -303,63 +304,46 @@ impl Api {
         } else {
             None
         };
-        let records;
-        let mut event_ids = Vec::new();
-        let population;
-        let position;
-        if !reads {
-            records = Vec::new();
-            population = None;
-            position = lifecycle_population
-                .as_ref()
-                .map_or(0, |population| population.position);
-        } else if let Some(named) = named {
-            let read = async {
-                use sqlx::Connection;
-                let mut snapshot = conn.begin().await?;
-                sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-                let (events, at) = match &lifecycle_population {
-                    Some(population) => {
-                        let sinex_model::lifecycle::Scope::Events { events, .. } =
-                            &population.scope
-                        else {
-                            return Err(Error::internal("accepted references need event subjects"));
-                        };
-                        (events.clone(), population.position)
-                    }
-                    None => sinex_store::query::resolve_events(&mut snapshot, &named).await?,
-                };
-                let ids: Vec<_> = events.iter().map(|event| event.0).collect();
-                let records =
-                    sinex_store::query::read_events(&mut snapshot, &ids, Some(at)).await?;
-                snapshot.commit().await?;
-                Ok::<_, Error>((ids, at, records))
-            }
-            .await;
-            let (ids, at, selected) = match read {
-                Ok(selected) => selected,
-                Err(error) => {
-                    if let Some(accepted) = &accepted {
-                        writer
-                            .expect("write request")
-                            .finish_request(accepted.operation, true)
-                            .await?;
-                        return retained_write_reply(
-                            &mut conn,
-                            &request,
-                            accepted,
-                            error.failure(),
-                        )
-                        .await;
-                    }
-                    return Err(error);
-                }
-            };
-            position = at;
-            event_ids = ids;
-            records = selected;
-            population = None;
+        // Keep read-only named lines on the snapshot that resolved their
+        // references. Mixed lines keep their accepted cut across writes.
+        let in_snapshot = named.is_some() && !lifecycle && !writes;
+        let mut snapshot = None;
+        let conn = if in_snapshot {
+            let tx = snapshot.insert(conn.begin().await?);
+            sinex_store::query::read_one_snapshot(tx).await?;
+            &mut **tx
         } else {
+            &mut *conn
+        };
+        let selected = async {
+            if !reads {
+                let position = lifecycle_population
+                    .as_ref()
+                    .map_or(0, |population| population.position);
+                return Ok((Vec::new(), position, None));
+            }
+            if let Some(named) = &named {
+                let (events, position) = if let Some(population) = &lifecycle_population {
+                    let sinex_model::lifecycle::Scope::Events { events, .. } = &population.scope
+                    else {
+                        return Err(Error::internal("accepted references need event subjects"));
+                    };
+                    (events.clone(), population.position)
+                } else if in_snapshot {
+                    sinex_store::query::resolve_events(conn, named).await?
+                } else {
+                    let mut tx = conn.begin().await?;
+                    sinex_store::query::read_one_snapshot(&mut tx).await?;
+                    let resolved = sinex_store::query::resolve_events(&mut tx, named).await?;
+                    tx.commit().await?;
+                    resolved
+                };
+                return Ok((
+                    events.into_iter().map(|event| event.0).collect(),
+                    position,
+                    None,
+                ));
+            }
             let text = request.selection.as_deref().expect("validated selection");
             let window_query;
             let text = if matches!(selected_reference, Some(query::Reference::Window { .. })) {
@@ -373,44 +357,39 @@ impl Api {
                 cursor: metadata.cursor().map(str::to_owned),
             };
             let selected = if let Some(question) = &question {
-                question.read(&mut conn, &page).await
+                question.read(conn, &page).await
             } else {
-                sinex_store::query::read_page(&mut conn, text, &context, &page).await
+                sinex_store::query::read_page(conn, text, &context, &page).await
             }
             .map_err(|error| match error {
                 sinex_store::Error::Query(error) => Error::from(error).in_query(text),
                 error => Error::from(error),
-            });
-            let selected = match selected {
-                Ok(selected) => selected,
-                Err(error) => {
-                    if let Some(accepted) = &accepted {
-                        writer
-                            .expect("write request")
-                            .finish_request(accepted.operation, true)
-                            .await?;
-                        return retained_write_reply(
-                            &mut conn,
-                            &request,
-                            accepted,
-                            error.failure(),
-                        )
-                        .await;
-                    }
-                    return Err(error);
-                }
-            };
+            })?;
             let page = selected.answer;
-            position = page.resolved.commit_seq;
+            let position = page.resolved.commit_seq;
             context.now = page.resolved.now.parse()?;
-            event_ids.extend(selected.event_ids.into_iter().flatten());
-            records = page.rows.clone();
-            population = Some(page);
+            let ids = selected.event_ids.into_iter().flatten().collect();
+            Ok((ids, position, Some(page)))
         }
-        let count = population
+        .await;
+        let (event_ids, position, population) = match selected {
+            Ok(selected) => selected,
+            Err(error) => {
+                if let Some(accepted) = &accepted {
+                    writer
+                        .expect("write request")
+                        .finish_request(accepted.operation, true)
+                        .await?;
+                    return retained_write_reply(conn, &request, accepted, error.failure()).await;
+                }
+                return Err(error);
+            }
+        };
+        let shown = population
             .as_ref()
-            .map_or(records.len() as u64, |page| page.total as u64);
-        let shown = records.len() as u64;
+            .map_or(event_ids.len(), |page| page.rows.len()) as u64;
+        let count = population.as_ref().map_or(shown, |page| page.total as u64);
+        let event_selection = event_ids.len() as u64 == shown;
         let mut reports = Vec::new();
         let mut next = Vec::new();
         let mut failed = false;
@@ -418,14 +397,14 @@ impl Api {
             let Step::Read(read) = step else {
                 if matches!(step, Step::Archive(_) | Step::Restore(_) | Step::Undo(_)) {
                     let result = if failed {
-                        lifecycle::committed_lifecycle(&mut conn, accepted.as_ref(), index)
+                        lifecycle::committed_lifecycle(conn, accepted.as_ref(), index)
                             .await
                             .map(|outcome| outcome.unwrap_or(StepOutcome::NotRun))
                     } else {
                         self.lifecycle_line(
                             &request,
                             caller,
-                            &mut conn,
+                            conn,
                             lifecycle_population
                                 .as_ref()
                                 .expect("lifecycle selection accepted"),
@@ -484,7 +463,7 @@ impl Api {
                                 .iter()
                                 .any(|step| matches!(step, Step::Read(_)))
                             {
-                                crate::request_deadline::handoff_read(&mut conn).await?;
+                                crate::request_deadline::handoff_read(conn).await?;
                             }
                             StepOutcome::Done {
                                 reply: StepReply::Written(reply),
@@ -519,17 +498,31 @@ impl Api {
                         .unwrap_or(position);
                     match read.view {
                         ReadView::Full => {
-                            if event_ids.len() == records.len() {
-                                Ok(StepReply::Records(
-                                    sinex_store::query::read_events(
-                                        &mut conn,
+                            if event_selection {
+                                let rows = if in_snapshot {
+                                    let historical = read.at.is_some().then_some(at);
+                                    sinex_store::query::read_events(conn, &event_ids, historical)
+                                        .await?
+                                } else if named.is_some() {
+                                    let mut tx = conn.begin().await?;
+                                    sinex_store::query::read_one_snapshot(&mut tx).await?;
+                                    let rows = sinex_store::query::read_events(
+                                        &mut tx,
                                         &event_ids,
                                         Some(at),
                                     )
-                                    .await?,
-                                ))
+                                    .await?;
+                                    tx.commit().await?;
+                                    rows
+                                } else {
+                                    sinex_store::query::read_events(conn, &event_ids, Some(at))
+                                        .await?
+                                };
+                                Ok(StepReply::Records(rows))
                             } else if at == position {
-                                Ok(StepReply::Records(records.clone()))
+                                Ok(StepReply::Records(
+                                    population.as_ref().expect("grouped rows").rows.clone(),
+                                ))
                             } else {
                                 // Grouped rows exist only at the selection's
                                 // position; there is no event to reread.
@@ -539,24 +532,26 @@ impl Api {
                             }
                         }
                         ReadView::Trace => {
-                            if event_ids.len() != records.len() {
+                            if !event_selection {
                                 return Err(Error::bad_request(
                                     "trace needs event references, not grouped rows",
                                 ));
                             }
                             let mut pages = Vec::new();
                             for id in &event_ids {
-                                let page = sinex_store::query::trace_at(
-                                    &mut conn,
-                                    *id,
-                                    &context,
-                                    &Page {
-                                        size: read.page_size,
-                                        cursor: read.cursor.clone(),
-                                    },
-                                    at,
-                                )
-                                .await?;
+                                let page = Page {
+                                    size: read.page_size,
+                                    cursor: read.cursor.clone(),
+                                };
+                                let page = if in_snapshot {
+                                    sinex_store::query::trace_resolved(
+                                        conn, *id, &context, &page, at,
+                                    )
+                                    .await?
+                                } else {
+                                    sinex_store::query::trace_at(conn, *id, &context, &page, at)
+                                        .await?
+                                };
                                 if let Some(cursor) = &page.page.cursor {
                                     let mut continued = read.clone();
                                     continued.cursor = Some(cursor.clone());
@@ -589,6 +584,13 @@ impl Api {
                 verb: "read".into(),
                 outcome,
             });
+        }
+        if let Some(snapshot) = snapshot {
+            if failed {
+                snapshot.rollback().await?;
+            } else {
+                snapshot.commit().await?;
+            }
         }
         if let Some(accepted) = &accepted {
             writer

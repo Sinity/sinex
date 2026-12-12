@@ -243,6 +243,17 @@ pub(crate) async fn walk_at(
         ));
     }
     let id = resolve(conn, reference).await?;
+    walk_event_at(conn, walk, id, position, head).await
+}
+
+pub(super) async fn walk_event_at(
+    conn: &mut PgConnection,
+    walk: Walk,
+    id: Uuid,
+    position: i64,
+    head: i64,
+) -> Result<Vec<Json>> {
+    let historical = position < head;
     if historical && before_position(conn, &[id], position).await?.is_empty() {
         return Err(Error::NotFound(
             "the event was not present at this read position".into(),
