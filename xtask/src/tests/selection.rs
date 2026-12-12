@@ -167,7 +167,7 @@ fn package_and_target_flags_build_only_selected_tests() {
     );
 }
 
-fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
+fn lock_fixture(root: &Path) {
     let lock = devkit::cargo_command()
         .args(["generate-lockfile", "--offline"])
         .current_dir(root)
@@ -178,7 +178,10 @@ fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
         "{}",
         String::from_utf8_lossy(&lock.stderr)
     );
+}
 
+fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
+    lock_fixture(root);
     let mut selected = options(args);
     // The nested fixture owns its build output and does not need durability scratch.
     selected.tmpfs = false;
@@ -196,6 +199,21 @@ fn fixture_requirements_follow_the_cargo_graph_including_indirect_users() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let needs = |args: &[&str]| test_selection::test_services(root, &options(args).args);
     assert_eq!(needs(&["-p", "sinex-query", "--lib"]), Services::default());
+    assert_eq!(
+        needs(&[
+            "--incremental",
+            "-p",
+            "sinex-derivations",
+            "--lib",
+            "-E",
+            "test(suspend_closes_open_focus_interval)",
+            "--build-jobs",
+            "2",
+            "--test-threads",
+            "2",
+        ]),
+        Services::default()
+    );
     assert_eq!(needs(&["-p", "sinex-schema", "--lib"]), Services::DATABASE);
     assert_eq!(needs(&["-p", "sinex-library"]), Services::DATABASE);
     assert_eq!(
@@ -212,9 +230,108 @@ fn fixture_requirements_follow_the_cargo_graph_including_indirect_users() {
             "-p",
             "sinex-store",
             "-E",
-            "package(sinex-transport)"
+            "package(sinex-transport)",
+            "--build-jobs",
+            "2",
+            "--test-threads",
+            "2",
         ]),
         Services::ALL
     );
     assert_eq!(needs(&["-p", "missing-package"]), Services::ALL);
+}
+
+#[devkit::test]
+fn fixture_requirements_follow_features_in_focused_and_affected_builds() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['app','full','db','broker']\nresolver='2'\n",
+    )
+    .unwrap();
+    package(root, "db", "sqlx", "", "", false);
+    package(root, "broker", "async-nats", "", "", false);
+    package(
+        root,
+        "app",
+        "app",
+        "[features]\njetstream=['dep:broker']\n\
+         [dev-dependencies]\ndb={package='sqlx',path='../db'}\n\
+         [build-dependencies]\nbroker={package='async-nats',path='../broker',optional=true}\n",
+        "",
+        false,
+    );
+    fs::write(root.join("app/build.rs"), "fn main() {}\n").unwrap();
+    package(
+        root,
+        "full",
+        "full",
+        "[features]\ndefault=['app/jetstream']\n[dependencies]\napp={path='../app'}\n",
+        "",
+        false,
+    );
+    fs::create_dir(root.join("app/tests")).unwrap();
+    let test_source = root.join("app/tests/sample.rs");
+    fs::write(&test_source, "#[test] fn sample() {}\n").unwrap();
+    lock_fixture(root);
+
+    let focused = |features: &[&str]| {
+        let mut args = vec!["-p", "app", "--lib", "--build-jobs", "2"];
+        args.extend_from_slice(features);
+        test_selection::test_services(root, &options(&args).args)
+    };
+    assert_eq!(focused(&[]), Services::DATABASE);
+    assert_eq!(focused(&["-F", "app/jetstream"]), Services::ALL);
+    assert_eq!(focused(&["--all-features"]), Services::ALL);
+    assert_eq!(focused(&["-p", "full"]), Services::ALL);
+    assert_eq!(
+        focused(&["-p", "full", "--no-default-features"]),
+        Services::DATABASE
+    );
+
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .args([
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.invalid",
+            ])
+            .args(args)
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    git(&["init", "-q"]);
+    git(&["add", "."]);
+    git(&["commit", "--no-gpg-sign", "-qm", "fixture"]);
+    assert!(
+        test_selection::affected_arguments(root, "HEAD")
+            .unwrap()
+            .is_none()
+    );
+
+    fs::write(&test_source, "#[test] fn sample_changed() {}\n").unwrap();
+    let affected = test_selection::affected_arguments(root, "HEAD")
+        .unwrap()
+        .unwrap();
+    assert_eq!(affected.services, Services::ALL);
+    assert_eq!(
+        affected.args,
+        [
+            "--locked",
+            "-p",
+            "app",
+            "--features",
+            "app/jetstream",
+            "-E",
+            "(package(=app) & binary(=sample))"
+        ]
+    );
 }

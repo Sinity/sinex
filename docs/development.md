@@ -34,18 +34,11 @@ xtask command owns any services its run needs.
 
 `direnv allow` loads the same shell through `.envrc`. Its ignored
 `.envrc.local` is the place for personal build-output placement, job counts
-and compiler wrappers. The shell preserves an explicit `CARGO_TARGET_DIR`.
-When it is unset, an available `sinnix-cargo-target` helper selects the
-output location without populating it; otherwise the shell uses `target/`.
-The shell's Cargo entry point asks that same helper to prepare dependency
-artifacts immediately before a build, including aliases and `xtask`. Known
-Cargo metadata, project-location, package/tree inspection, version and help
-commands leave an empty target unpopulated. An explicit environment or
-`--target-dir` override keeps Cargo's ordinary behavior. Commands in scratch
-workspaces also keep their inherited Cargo environment. Other hosts run the
-selected toolchain's Cargo directly through the same entry point. The host
-selector must support `--select-only` and `--cargo`; update it before adopting
-this shell on a host that uses managed targets.
+and compiler wrappers. The shell runs the toolchain's Cargo directly.
+Cargo uses `target/` by default and honors `CARGO_TARGET_DIR` and
+`--target-dir`. A host can select and seed a checkout's build directory
+when entering the environment. Keep writable targets separate across
+checkouts, including for experiments.
 
 For local shared-crate development, run `cargo xtask link-common PATH`
 explicitly. Run `cargo xtask unlink-common` before committing either
@@ -110,10 +103,12 @@ The first build can take longer and use several more GiB in the checkout's
 target. Subsequent edits can reuse the compiler state. Changed test binaries
 still link. This flag leaves xtask and schema setup on their usual profiles.
 
-For a focused run, name the packages with `-p`. xtask reads their Cargo
-dependency tree, including build and development dependencies, before
-starting fixtures. The parser example above skips the schema tool,
-PostgreSQL and NATS. Store tests still compile against the current schema.
+For a focused run, name the packages with `-p`. xtask reads Cargo's resolved
+dependency tree for those packages and features, including build and
+development dependencies, before starting fixtures. `--build-jobs` and
+`--test-threads` change scheduling without changing fixture selection. The
+parser example above skips the schema tool, PostgreSQL and NATS. Store tests
+still compile against the current schema.
 Transport tests share a NATS server. A mixed selection gets the union, even
 if a nextest filter runs tests from only one package. Plain affected runs
 reuse the tree already checked for local features.

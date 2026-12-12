@@ -269,6 +269,8 @@ fn fixture_selection_never_guesses_from_filters_or_unknown_arguments() {
         vec!["-p", "parser", "--lib", "-E", "test(foo)"],
         vec!["--package=parser", "--test", "io", "--", "-p", "elsewhere"],
         vec!["--test-threads", "2", "-pparser", "some_test"],
+        vec!["-p", "parser", "--build-jobs=2", "--jobs", "-1"],
+        vec!["-p", "parser", "--build-jobs", "-1", "-j2"],
         vec!["-F", "parser/extra", "-p", "parser", "-Etest(foo)"],
     ] {
         assert_eq!(packages(&args), Some(owned(&["parser"])), "{args:?}");
@@ -285,6 +287,8 @@ fn fixture_selection_never_guesses_from_filters_or_unknown_arguments() {
         vec!["-p", "parser", "--manifest-path", "other/Cargo.toml"],
         vec!["--unknown", "-p", "parser"],
         vec!["-p", "parser", "--config", "build.target='other'"],
+        vec!["-p", "parser", "--build-jobs", "2", "--target=other"],
+        vec!["-p", "parser", "--build-jobs"],
     ] {
         assert_eq!(packages(&args), None, "{args:?}");
     }
