@@ -5,6 +5,17 @@ use crate::state_transition::SubjectField;
 use crate::{Event, Timestamp, TokenLifetime};
 use serde_json::Value;
 
+/// A changed input can alter a live output that overlaps these inclusive
+/// bounds. An optional key field limits the lookup to the same independent
+/// state, even when several states emit the same output type.
+#[derive(Clone, Debug)]
+pub struct AffectedRange {
+    pub output_type: &'static str,
+    pub key_field: Option<(&'static str, &'static str)>,
+    pub start: Timestamp,
+    pub end: Timestamp,
+}
+
 /// Live readings of the requested kinds in the range, plus neighbours.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct InputQuery {

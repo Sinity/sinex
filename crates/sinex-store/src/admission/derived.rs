@@ -760,7 +760,7 @@ pub(crate) async fn store_inputs(
 pub(super) struct DirtyInputs {
     direct: Vec<(String, Value)>,
     stored: Vec<(String, Value, Uuid)>,
-    ranges: Vec<AffectedRange>,
+    ranges: Vec<(&'static str, AffectedRange)>,
     nearby: std::collections::HashMap<sinex_model::derivation::InputQuery, usize>,
 }
 

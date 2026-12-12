@@ -163,6 +163,7 @@ impl Keyed for WorkEpisodes {
             .ts_orig
             .map(|at| {
                 vec![AffectedRange {
+                    key_field: None,
                     output_type: "work.episode",
                     start: Timestamp::from_unix_ns(at.unix_ns() - 14 * 86_400 * SECOND)
                         .unwrap_or(Timestamp(time::PrimitiveDateTime::MIN.assume_utc())),
@@ -563,6 +564,7 @@ impl Keyed for ActivityDays {
             .ts_orig
             .map(|start| {
                 vec![AffectedRange {
+                    key_field: None,
                     output_type: "activity.day",
                     start,
                     end: end.unwrap_or(start),

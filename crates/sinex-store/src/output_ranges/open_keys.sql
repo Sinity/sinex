@@ -15,3 +15,4 @@ WITH RECURSIVE earliest(key, started_at) AS (
   ) next
 )
 SELECT key AS "key!" FROM earliest WHERE started_at <= $3::timestamptz
+  AND ($4::jsonb IS NULL OR key @> $4)

@@ -104,6 +104,7 @@ impl Keyed for Windows {
         };
         let (start, end) = key.affected(input);
         vec![AffectedRange {
+            key_field: None,
             output_type: SPAN,
             start,
             end,

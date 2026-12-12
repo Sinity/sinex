@@ -87,7 +87,10 @@ impl DirtyKeys for Registered {
     fn output_ranges(&self) -> Vec<OutputRange> {
         self.output_ranges.clone()
     }
-    fn affected_ranges(&self, event: &KeyInput<'_>) -> Vec<sinex_store::AffectedRange> {
+    fn affected_ranges(
+        &self,
+        event: &KeyInput<'_>,
+    ) -> Vec<(&'static str, sinex_store::AffectedRange)> {
         let Some(readers) = self.by_input.get(event.event_type) else {
             return Vec::new();
         };
@@ -106,12 +109,7 @@ impl DirtyKeys for Registered {
             .flat_map(|d| {
                 d.affected_ranges(&view, &env)
                     .into_iter()
-                    .map(move |range| sinex_store::AffectedRange {
-                        derivation: d.name(),
-                        output_type: range.output_type,
-                        start: range.start.0,
-                        end: range.end.0,
-                    })
+                    .map(move |range| (d.name(), range))
             })
             .collect()
     }

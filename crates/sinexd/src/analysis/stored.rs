@@ -119,6 +119,7 @@ impl Keyed for StoredProducts {
             .and_then(|v| serde_json::from_value(v.clone()).ok())
             .unwrap_or(start);
         vec![AffectedRange {
+            key_field: None,
             output_type: "analysis.panel",
             start,
             end,

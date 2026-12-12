@@ -14,6 +14,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sinex_model::clock::IntervalKind;
+pub use sinex_model::derivation::AffectedRange;
 use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
@@ -73,16 +74,6 @@ pub struct OutputRange {
     /// A stored output with no end stops overlapping after this field's
     /// time: something later bounded it without ending it.
     pub fence_field: Option<&'static str>,
-}
-
-/// An input can change a key whose existing output of `output_type` covers
-/// part of this range ([`Keyed::OUTPUT_RANGES`] declares what an output
-/// covers).
-#[derive(Clone, Debug)]
-pub struct AffectedRange {
-    pub output_type: &'static str,
-    pub start: Timestamp,
-    pub end: Timestamp,
 }
 
 /// Whether a key can still receive inputs. Joins take closed inputs only;

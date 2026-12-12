@@ -65,15 +65,7 @@ pub struct OutputRange {
     pub fence_field: Option<&'static str>,
 }
 
-/// A changed input can affect the keys of a derivation whose live outputs of
-/// `output_type` cover part of this range.
-#[derive(Clone, Debug)]
-pub struct AffectedRange {
-    pub derivation: &'static str,
-    pub output_type: &'static str,
-    pub start: time::OffsetDateTime,
-    pub end: time::OffsetDateTime,
-}
+pub use sinex_model::derivation::AffectedRange;
 
 /// The key functions of the keyed derivations, supplied by the daemon, which
 /// owns the derivation registry. Admission marks every returned key dirty.
@@ -95,7 +87,7 @@ pub trait DirtyKeys: Send + Sync {
     fn output_ranges(&self) -> Vec<OutputRange> {
         Vec::new()
     }
-    fn affected_ranges(&self, _: &KeyInput<'_>) -> Vec<AffectedRange> {
+    fn affected_ranges(&self, _: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
         Vec::new()
     }
     fn nearby_inputs(&self, _: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {

@@ -29,21 +29,21 @@ impl DirtyKeys for Ranges {
             fence_field: Some("fence"),
         }]
     }
-    fn affected_ranges(&self, input: &KeyInput<'_>) -> Vec<AffectedRange> {
+    fn affected_ranges(&self, input: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
         let (start, end) = match input.payload.get("asked") {
             Some(asked) => (
-                at(asked[0].as_i64().unwrap()).0,
-                at(asked[1].as_i64().unwrap()).0,
+                at(asked[0].as_i64().unwrap()),
+                at(asked[1].as_i64().unwrap()),
             ),
-            None => (at(12).0, at(15).0),
+            None => (at(12), at(15)),
         };
         let range = AffectedRange {
-            derivation: NAME,
+            key_field: None,
             output_type: KIND,
             start,
             end,
         };
-        vec![range.clone(), range]
+        vec![(NAME, range.clone()), (NAME, range)]
     }
 }
 
@@ -508,6 +508,7 @@ async fn rows_read(conn: &mut PgConnection) -> (f64, f64) {
     .bind(vec![KIND.to_owned()])
     .bind(vec![at(1_000).0])
     .bind(vec![at(1_025).0])
+    .bind(vec![None::<Value>])
     .persistent(false)
     .fetch_one(&mut *conn)
     .await
@@ -519,6 +520,7 @@ async fn rows_read(conn: &mut PgConnection) -> (f64, f64) {
     .bind(NAME)
     .bind(KIND)
     .bind(at(1_025).0)
+    .bind(None::<Value>)
     .persistent(false)
     .fetch_one(&mut *conn)
     .await

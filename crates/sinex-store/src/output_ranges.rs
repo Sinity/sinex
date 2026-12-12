@@ -153,7 +153,7 @@ pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result
 /// is open.
 pub(crate) async fn affected_keys(
     conn: &mut PgConnection,
-    ranges: Vec<AffectedRange>,
+    ranges: Vec<(&'static str, AffectedRange)>,
 ) -> Result<HashSet<(String, Value)>> {
     let mut affected = HashSet::new();
     if ranges.is_empty() {
@@ -161,19 +161,26 @@ pub(crate) async fn affected_keys(
     }
     // One admission offers a range per input, most of them the same or
     // touching. Outputs are looked up once per distinct stretch of time.
-    let mut asked: BTreeMap<(&str, &str), Vec<(OffsetDateTime, OffsetDateTime)>> = BTreeMap::new();
-    for range in &ranges {
+    // Merge spans only within a single key constraint. A later request
+    // for one state must not extend another state's covered time.
+    type Target<'a> = (&'a str, &'a str, Option<(&'a str, &'a str)>);
+    let mut asked: BTreeMap<Target<'_>, Vec<_>> = BTreeMap::new();
+    for (derivation, range) in ranges {
         asked
-            .entry((range.derivation, range.output_type))
+            .entry((derivation, range.output_type, range.key_field))
             .or_default()
-            .push((range.start, range.end));
+            .push((range.start.0, range.end.0));
     }
+    let constraint =
+        |field: Option<(&str, &str)>| field.map(|(name, value)| serde_json::json!({(name): value}));
+    let mut constraints = Vec::new();
     let (mut derivations, mut output_types, mut starts, mut ends) =
         (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (&(derivation, output_type), spans) in &mut asked {
+    for (&(derivation, output_type, field), spans) in &mut asked {
         for (start, end) in joined(spans) {
             derivations.push(derivation.to_owned());
             output_types.push(output_type.to_owned());
+            constraints.push(constraint(field));
             starts.push(start);
             ends.push(end);
         }
@@ -184,6 +191,7 @@ pub(crate) async fn affected_keys(
         &output_types,
         &starts,
         &ends,
+        &constraints as &[Option<Value>],
     )
     .fetch_all(&mut *conn)
     .await?
@@ -192,7 +200,7 @@ pub(crate) async fn affected_keys(
     }
     // An open output is affected by any range that ends at or after its
     // start: the latest end asked decides for the key's earliest open output.
-    for ((derivation, output_type), spans) in &asked {
+    for ((derivation, output_type, field), spans) in &asked {
         let Some(latest) = spans.iter().map(|(_, end)| *end).max() else {
             continue;
         };
@@ -201,6 +209,7 @@ pub(crate) async fn affected_keys(
             derivation,
             output_type,
             latest,
+            constraint(*field),
         )
         .fetch_all(&mut *conn)
         .await?

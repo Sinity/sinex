@@ -174,6 +174,14 @@ pub fn rule(state_kind: &str) -> Option<&'static IntervalRule> {
     RULES.iter().find(|r| r.state_kind == state_kind)
 }
 
+fn affected_rules<'a>(input: &'a KeyView<'_>) -> impl Iterator<Item = &'static IntervalRule> + 'a {
+    let stop = Interruption::of(input.event_type, input.payload);
+    RULES.iter().filter(move |r| {
+        r.event_types.contains(&input.event_type)
+            || stop.is_some_and(|kind| r.ended_by.contains(&kind))
+    })
+}
+
 /// Every event type any rule reads, as transitions, spans or interruptions.
 const INPUT_TYPES: &[&str] = &[
     "window.focused",
@@ -492,22 +500,12 @@ impl Keyed for StateIntervals {
         let Ok(day) = env.time_settings.day(t) else {
             return vec![];
         };
-        let interruption = Interruption::of(input.event_type, input.payload);
-        machine.extend(
-            RULES
-                .iter()
-                .filter(|r| {
-                    r.event_types.contains(&input.event_type)
-                        || interruption.is_some_and(|f| r.ended_by.contains(&f))
-                })
-                .map(|r| {
-                    StateKey::Rule(crate::keys::RuleDayKey {
-                        state: r.state_kind.into(),
-                        day,
-                    })
-                })
-                .collect::<Vec<_>>(),
-        );
+        machine.extend(affected_rules(input).map(|rule| {
+            StateKey::Rule(crate::keys::RuleDayKey {
+                state: rule.state_kind.into(),
+                day,
+            })
+        }));
         machine
     }
 
@@ -634,13 +632,8 @@ impl Keyed for StateIntervals {
         // refreshed one has no output to find. Its first transition depends
         // on this day, but subsequent transitions have their own predecessor.
         let stop = Interruption::of(input.event_type, input.payload);
-        let types: Vec<_> = RULES
-            .iter()
-            .filter(|rule| {
-                matches!(rule.shape, Shape::AdjacentTransitions)
-                    && (rule.event_types.contains(&input.event_type)
-                        || stop.is_some_and(|kind| rule.ended_by.contains(&kind)))
-            })
+        let types: Vec<_> = affected_rules(input)
+            .filter(|rule| matches!(rule.shape, Shape::AdjacentTransitions))
             .flat_map(|rule| rule.event_types.iter().copied())
             .collect();
         if types.is_empty() {
@@ -662,23 +655,25 @@ impl Keyed for StateIntervals {
     }
 
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        // A presence span belongs to its starting day. Only an AFK span can
-        // also close a focus or workspace interval that started earlier.
-        if input.event_type == "presence.span"
-            && Interruption::of(input.event_type, input.payload).is_none()
-        {
+        let Some(at) = input.ts_orig else {
             return vec![];
-        }
-        input
-            .ts_orig
-            .map(|at| {
-                vec![AffectedRange {
-                    output_type: StateInterval::EVENT_TYPE,
-                    start: at,
-                    end: at,
-                }]
+        };
+        // A span carries both its ends. Only a transition or interruption
+        // can change a state that began earlier, possibly on another day.
+        let desktop = affected_rules(input)
+            .filter(|rule| matches!(rule.shape, Shape::AdjacentTransitions))
+            .map(|rule| rule.state_kind);
+        machine::states(input.event_type)
+            .iter()
+            .copied()
+            .chain(desktop)
+            .map(|state| AffectedRange {
+                output_type: StateInterval::EVENT_TYPE,
+                key_field: Some(("state", state)),
+                start: at,
+                end: at,
             })
-            .unwrap_or_default()
+            .collect()
     }
 
     fn key_state(&self, _key: &Self::Key, _env: &Env) -> KeyState {

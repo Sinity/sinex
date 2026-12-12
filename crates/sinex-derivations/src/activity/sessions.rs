@@ -126,6 +126,7 @@ impl Keyed for ActivitySessions {
                     .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok())
                     .unwrap_or(start);
                 vec![crate::AffectedRange {
+                    key_field: None,
                     output_type: "activity.session",
                     start: selection_time(start.unix_ns() - gap),
                     end: selection_time(end.unix_ns() + gap),

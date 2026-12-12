@@ -35,6 +35,53 @@ async fn state_closer_after_more_than_sixty_four_refreshes_is_not_lost(
 
 mod bounds;
 
+#[devkit::test]
+async fn a_focus_change_only_revisits_focus_intervals(db: devkit::pg::TestDatabase) {
+    let w = World::with_keys(db, state_keys()).await;
+    let workspace = |id: i64, secs| {
+        Event::build(
+            &sinex_model::event_types::desktop::WorkspaceSwitched {
+                scope: Some("synthetic-compositor".into()),
+                host: Some("box".into()),
+                received_at: at(secs),
+                workspace_id: Some(id),
+                workspace_name: None,
+            },
+            "wm.hyprland",
+            location(0),
+            ReadingOrder(0),
+            *blake3::hash(&id.to_le_bytes()).as_bytes(),
+            Class::Open,
+        )
+        .unwrap()
+    };
+    w.admit(vec![focus("a", 0), workspace(1, 1)]).await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(4 * 86400));
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    // First both intervals are open. Then insert into the closed interval
+    // from a later day. Both paths must find the earlier focus day.
+    for (window, day) in [("c", 2), ("b", 1)] {
+        runner.catch_up().await.unwrap();
+        w.admit(vec![focus(window, day * 86400)]).await;
+        let states: Vec<String> = sqlx::query_scalar(
+            "SELECT key->>'state' FROM derivation.dirty WHERE derivation='state.intervals' ORDER BY key->>'day'"
+        ).fetch_all(&mut conn).await.unwrap();
+        // Inserting the middle transition also rechecks the next day.
+        let days = if day == 2 { 2 } else { 3 };
+        assert_eq!(states, vec!["desktop.focus"; days]);
+        if day == 2 {
+            w.admit(vec![workspace(2, 2 * 86400 + 1)]).await;
+        }
+    }
+    runner.catch_up().await.unwrap();
+    let intervals = w.live::<StateInterval>().await;
+    assert_eq!(intervals.len(), 5);
+    assert_eq!(intervals[0].ended_at, Some(at(86400)));
+    assert_eq!(intervals[1].ended_at, Some(at(2 * 86400 + 1)));
+    runner.end_runs().await.unwrap();
+}
+
 fn presence_span(start: i64, end: i64, status: &str) -> Event {
     Event::build(
         &sinex_model::event_types::desktop::PresenceSpan {
@@ -81,7 +128,16 @@ async fn only_afk_presence_revisits_an_earlier_focus_day(db: devkit::pg::TestDat
         )
     };
     assert!(ranges(&present).is_empty(), "no historical output lookup");
-    assert_eq!(ranges(&afk).len(), 1);
+    assert_eq!(
+        ranges(&afk)
+            .into_iter()
+            .map(|(_, r)| r.key_field)
+            .collect::<Vec<_>>(),
+        [
+            Some(("state", "desktop.focus")),
+            Some(("state", "desktop.workspace"))
+        ]
+    );
 
     w.admit(vec![present]).await;
     let mut conn = PgConnection::connect(&w.url).await.unwrap();

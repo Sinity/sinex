@@ -19,12 +19,19 @@ pub struct MachineKey {
     pub unknown_record: Option<String>,
 }
 
-pub(super) fn keys(input: &KeyView<'_>, env: &Env) -> Vec<MachineKey> {
-    let states: &[&str] = match input.event_type {
+pub(super) fn states(event_type: &str) -> &'static [&'static str] {
+    match event_type {
         "boot.started" => &["machine.boot", "machine.suspend"],
         "sleep.started" | "sleep.ended" => &["machine.suspend"],
-        _ => return vec![],
-    };
+        _ => &[],
+    }
+}
+
+pub(super) fn keys(input: &KeyView<'_>, env: &Env) -> Vec<MachineKey> {
+    let states = states(input.event_type);
+    if states.is_empty() {
+        return vec![];
+    }
     let Some(at) = input.ts_orig else {
         return vec![];
     };
