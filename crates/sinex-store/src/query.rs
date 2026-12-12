@@ -291,17 +291,29 @@ pub struct QueryRead {
     pub event_ids: Vec<Option<uuid::Uuid>>,
 }
 
-/// Once identities are accepted, mutable predicates and display limits no
-/// longer choose membership. Values retain the ordinary visibility boundary.
+/// The accepted identities and ordinals select and order the final rows.
+/// A group identity contains its keys, not its contributors. Recompute its
+/// values with the complete input to the last aggregation (including count
+/// without keys). Per-group first selects rows without changing their identity.
 fn accepted_subjects(query: &Plan) -> Plan {
     let mut subjects = query.clone();
-    subjects.filter = None;
-    subjects.stages.retain(|stage| {
-        !matches!(
-            stage,
-            Stage::Where(_) | Stage::Limit(_) | Stage::GroupFirst { .. }
-        )
-    });
+    let output = subjects
+        .stages
+        .iter()
+        .rposition(|s| matches!(s, Stage::Group(_)))
+        .map_or(0, |i| i + 1);
+    if output == 0 {
+        subjects.filter = None;
+    }
+    subjects
+        .stages
+        .extract_if(output.., |stage| {
+            matches!(
+                stage,
+                Stage::Where(_) | Stage::Sort(_) | Stage::Limit(_) | Stage::GroupFirst { .. }
+            )
+        })
+        .for_each(drop);
     subjects
 }
 
@@ -626,7 +638,7 @@ async fn run_in_snapshot(
     let mut captured = None;
     let mut selected_parents = Vec::new();
     let mut selected_class = sinex_model::Class::Open;
-    let (mut answer, event_ids) = match &query.source {
+    let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
             let rows = match read_input {
                 ReadInput::Trace {
@@ -769,7 +781,6 @@ async fn run_in_snapshot(
             page_of(tx, rendered, table, text, query, &read, Some(account)).await?
         }
     };
-    answer.read_as = read_as(query, &read.ctx.zone);
     Ok(selected::SelectedPage {
         answer,
         event_ids,

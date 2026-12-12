@@ -767,3 +767,121 @@ async fn continuation_cannot_switch_retained_populations_at_the_same_cut(
         1
     );
 }
+
+#[devkit::test]
+async fn retained_groups_keep_order_and_membership_but_read_current_aggregates(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let first = runs(&mut conn).await;
+    let second = runs(&mut conn).await;
+    let third = runs(&mut conn).await;
+    crate::runs::end(&mut conn, third[1]).await.unwrap();
+    let text = "runs where status = running | group by producer | count \
+                | where count >= 2 | sort by count desc | limit 2";
+    let question = accept(&mut conn, "groups", text).await;
+    assert!(question.retains_unit_subjects());
+    let expected = [
+        json!({"producer":"cursor-a","count":3}),
+        json!({"producer":"cursor-b","count":2}),
+    ];
+    let direct = ask(&mut conn, text).await;
+    assert_eq!(direct.rows, expected);
+    let page = question.read(&mut conn, &Page::first(1)).await.unwrap();
+    assert_eq!(page.answer.read_as, direct.read_as);
+    assert_eq!(page.event_ids, [None]);
+    assert_eq!(page.answer.total, 2);
+    assert_eq!(page.answer.rows, expected[..1]);
+    let next = question
+        .read(&mut conn, &Page::after(&page.answer))
+        .await
+        .unwrap();
+    assert_eq!(next.answer.total, 2);
+    assert_eq!(next.answer.rows, expected[1..]);
+    assert!(next.answer.page.cursor.is_none());
+
+    // Both accepted groups survive even when their projected counts become equal.
+    let tied = accept(
+        &mut conn,
+        "ties",
+        "runs where status = running | group by producer | count \
+         | group by count | first 1 | fields count",
+    )
+    .await;
+    crate::runs::end(&mut conn, first[0]).await.unwrap();
+    let ties = tied.read(&mut conn, &Page::default()).await.unwrap();
+    assert_eq!(ties.answer.rows, [json!({"count":2}), json!({"count":2})]);
+
+    // A fresh query now excludes a and admits c. A retry keeps a before b.
+    crate::runs::end(&mut conn, second[0]).await.unwrap();
+    for _ in 0..3 {
+        calendar::point(&mut conn, "cursor-c", "2026-09-14T00:00:00Z").await;
+    }
+    assert_eq!(
+        column(&ask(&mut conn, text).await, "producer"),
+        ["cursor-c", "cursor-b"]
+    );
+    let retry = accept(&mut conn, "groups", text).await;
+    let answer = retry
+        .read(&mut conn, &Page::default())
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(
+        answer.rows,
+        [
+            json!({"producer":"cursor-a","count":1}),
+            expected[1].clone()
+        ]
+    );
+
+    // The accepted key no longer exists in the filtered relation.
+    crate::runs::end(&mut conn, third[0]).await.unwrap();
+    assert!(matches!(
+        retry.read(&mut conn, &Page::first(1)).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[devkit::test]
+async fn retained_aggregates_apply_all_stages_up_to_the_last_reduction(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    runs(&mut conn).await;
+    let ids = runs(&mut conn).await;
+    crate::runs::end(&mut conn, ids[1]).await.unwrap();
+    for (text, count) in [
+        ("runs where status = finished | count", 1),
+        ("runs | where status = running | count", 3),
+        (
+            "runs | sort by status desc | limit 1 | where status = running | count",
+            1,
+        ),
+        ("runs | group by producer | first 1 | count", 2),
+        (
+            "runs | group by status | count | where count > 1 | count",
+            1,
+        ),
+        ("runs where producer = missing | count", 0),
+    ] {
+        let question = accept(&mut conn, text, text).await;
+        let page = question
+            .read(&mut conn, &Page::default())
+            .await
+            .unwrap()
+            .answer;
+        assert_eq!(page.total, 1, "{text}");
+        assert_eq!(page.rows, [json!({"count":count})], "{text}");
+    }
+    let empty = accept(
+        &mut conn,
+        "empty",
+        "runs where producer = missing | group by status | count",
+    )
+    .await;
+    let page = empty.read(&mut conn, &Page::first(1)).await.unwrap().answer;
+    assert_eq!(page.total, 0);
+    assert!(page.rows.is_empty());
+    assert!(page.page.cursor.is_none());
+}

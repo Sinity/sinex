@@ -329,8 +329,13 @@ keep their original position.
   binding ownership. Current source health uses the coverage declaration
   and the original query clock, including for `failed_24h`. Explicit historical
   source reads use recorded evidence independently of current policy.
-  Retained subjects fix membership and order. A continuation still checks
-  dependencies of displayed values, such as a run's status.
+  Retained subjects fix membership and order. For a grouped result, Sinex
+  keeps the final group keys and their order. It recomputes aggregate values
+  from the original input stages, including filters, limits and per-group
+  `first` before the last aggregation. Later filters and limits have already
+  selected the retained groups. A missing group is reported as unavailable.
+  A continuation still checks dependencies of displayed values, such as a
+  run's status.
 
 - **Four budgets stay apart:**
 
