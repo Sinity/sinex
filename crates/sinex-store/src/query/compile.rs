@@ -123,27 +123,49 @@ impl Compiled {
         self
     }
 
-    /// Hash the ordered identities and values *after* visibility and projection.
-    /// The database streams fixed-size hashes, never another retained result.
-    pub(super) async fn retained_digest(&self, conn: &mut sqlx::PgConnection) -> Result<String> {
+    /// The visible row and the exact coordinates used for the next seek.
+    pub(super) fn page_record(&self) -> String {
+        let keys = self.keys.iter().map(|(name, _)| {
+            let key = format!("q.\"{name}\"");
+            // Preserve decimal precision, bounds and JSON null versus SQL NULL.
+            format!("CASE WHEN pg_typeof({key}) IN ('numeric'::regtype, 'jsonb'::regtype, 'text[]'::regtype, 'uuid[]'::regtype) THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
+        }).collect::<Vec<_>>().join(", ");
+        format!(
+            r#"jsonb_build_object('row',({}),'keys',jsonb_build_array({keys}),'types',q."_key_types",'id',q."_row_identity",'event_id',q."_event_id")"#,
+            self.json_object()
+        )
+    }
+
+    /// Hash fixed-size row digests in display order. This pass also gives
+    /// the exact total, including duplicates, without storing a second result.
+    pub(super) async fn answer_digest(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        recall: Option<&serde_json::Value>,
+    ) -> Result<(String, i64)> {
         use super::sql;
         use futures::TryStreamExt;
 
         let mut statement = SqlFragment::text(format!(
-            r#"SELECT sha256(convert_to(jsonb_build_array(q."_accepted_order", q."_row_identity", q."_event_id", {})::text, 'UTF8')) FROM ("#,
-            self.json_object()
+            "SELECT sha256(convert_to({}::text, 'UTF8')) FROM (",
+            self.page_record()
         ));
         statement
             .append(self.answer.clone())
-            .push(r#") q ORDER BY q."_accepted_order""#);
+            .push(format!(") q ORDER BY {}", self.order_by()));
         let (text, params) = statement.render();
         let mut hashes =
             sql::bind_scalar(sqlx::query_scalar::<_, Vec<u8>>(&text), params).fetch(conn);
         let mut result = blake3::Hasher::new();
+        if let Some(account) = recall {
+            result.update(super::cursor::digest(account)?.as_bytes());
+        }
+        let mut count = 0i64;
         while let Some(hash) = hashes.try_next().await.map_err(super::expression_error)? {
             result.update(&hash);
+            count += 1;
         }
-        Ok(result.finalize().to_hex().to_string())
+        Ok((result.finalize().to_hex().to_string(), count))
     }
 
     /// SQL identifier of an output value in the private answer relation.

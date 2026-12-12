@@ -27,14 +27,14 @@ pub(super) struct Availability {
 pub(super) struct MetadataPosition {
     pub version: MetadataVersion,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub retained: Option<String>,
+    pub answer: Option<String>,
 }
 
-/// For an accepted population the displayed values determine continuity.
-/// The version only tells us when we need to recompute them.
+/// For an accepted question the complete ordered answer determines continuity.
+/// The version tells us when to recompute its digest.
 impl PartialEq for MetadataPosition {
     fn eq(&self, other: &Self) -> bool {
-        match (&self.retained, &other.retained) {
+        match (&self.answer, &other.answer) {
             (None, None) => self.version == other.version,
             (left, right) => left == right,
         }

@@ -625,6 +625,8 @@ async fn run_in_snapshot(
         seal,
         query_id,
         availability,
+        dependencies,
+        accepted: accepted.is_some(),
         accepted_count: population.map(|(_, count)| count),
     };
     let table = match &query.source {
@@ -648,7 +650,7 @@ async fn run_in_snapshot(
                 _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
             };
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
-            read.validate(tx, &dependencies).await?;
+            read.validate(tx).await?;
             let total = rows.len() as i64;
             let columns = rows
                 .first()
@@ -729,14 +731,10 @@ async fn run_in_snapshot(
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
-                read.bind_retained(tx, &compiled).await?;
             }
-            read.validate(tx, &dependencies).await?;
-            let rendered = render_page(compiled, &read)?;
-            page_of(tx, rendered, table, text, query, &read, None).await?
+            page_of(tx, compiled, table, text, query, read, None).await?
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
-            read.validate(tx, &dependencies).await?;
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq).await?;
             let as_events = Plan {
                 source: Source::Table {
@@ -752,10 +750,7 @@ async fn run_in_snapshot(
                 stages: query.stages.clone(),
                 ranked: query.ranked,
             };
-            let rendered = render_page(
-                compile_query(tx, &read.ctx, read.seq, &as_events).await?,
-                &read,
-            )?;
+            let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
             let account = selection
                 .account(tx, read.seq, &as_events, &read.ctx)
                 .await?;
@@ -781,7 +776,7 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, rendered, table, text, query, &read, Some(account)).await?
+            page_of(tx, compiled, table, text, query, read, Some(account)).await?
         }
     };
     Ok(selected::SelectedPage {
@@ -849,7 +844,7 @@ async fn availability(
                 binding_sources,
                 coverage_version,
             },
-            retained: None,
+            answer: None,
         })
     } else {
         None
@@ -883,32 +878,43 @@ struct ReadPage {
     size: u64,
     prior: Option<cursor::Cursor>,
     availability: cursor::Availability,
+    dependencies: ReadDependencies,
+    accepted: bool,
     accepted_count: Option<i64>,
 }
 impl ReadPage {
-    /// Membership and ordinal are fixed. A save can change the global write
-    /// epoch immediately after the first page without changing a single
-    /// accepted value. Reuse the proof while its inputs are unchanged.
-    async fn bind_retained(&mut self, tx: &mut PgConnection, compiled: &Compiled) -> Result<()> {
-        let Some(metadata) = self.availability.metadata.as_mut() else {
-            return Ok(());
+    /// A mixed request may advance its own metadata epoch and event head
+    /// after rendering a page. Compare what the caller can actually read,
+    /// including the hidden seek keys. Reuse that proof for unchanged inputs.
+    async fn bind_answer(
+        &mut self,
+        tx: &mut PgConnection,
+        compiled: &Compiled,
+        recall: Option<&Json>,
+    ) -> Result<Option<i64>> {
+        let Some(metadata) = self
+            .availability
+            .metadata
+            .as_mut()
+            .filter(|_| self.accepted)
+        else {
+            return Ok(None);
         };
-        if self.prior.is_none() && self.accepted_count.is_some_and(|n| n as u64 <= self.size) {
-            return Ok(());
-        }
-        let cached = self
+        if let Some(cached) = self
             .prior
             .as_ref()
             .and_then(|prior| prior.availability.metadata.as_ref())
             .filter(|old| old.version == metadata.version)
-            .and_then(|old| old.retained.as_ref());
-        metadata.retained = Some(match cached {
-            Some(hash) => hash.clone(),
-            None => compiled.retained_digest(tx).await?,
-        });
-        Ok(())
+            .and_then(|old| old.answer.as_ref())
+        {
+            metadata.answer = Some(cached.clone());
+            return Ok(None);
+        }
+        let (hash, count) = compiled.answer_digest(tx, recall).await?;
+        metadata.answer = Some(hash);
+        Ok(Some(count))
     }
-    async fn validate(&self, tx: &mut PgConnection, dependencies: &ReadDependencies) -> Result<()> {
+    async fn validate(&self, tx: &mut PgConnection) -> Result<()> {
         if self
             .prior
             .as_ref()
@@ -916,7 +922,7 @@ impl ReadPage {
         {
             return Err(Error::StaleCursor);
         }
-        validate_references(tx, dependencies, self.seq).await
+        validate_references(tx, &self.dependencies, self.seq).await
     }
     fn resolved(&self) -> ResolvedRead {
         ResolvedRead {
@@ -955,11 +961,6 @@ impl ReadPage {
         })
     }
 }
-struct Rendered {
-    total: Option<(String, Vec<sql::Param>)>,
-    rows: (String, Vec<sql::Param>),
-    columns: Vec<String>,
-}
 fn typed_boundary(value: &Json, ty: &str) -> Result<SqlFragment> {
     let cast = match ty {
         "smallint"
@@ -992,25 +993,10 @@ fn typed_boundary(value: &Json, ty: &str) -> Result<SqlFragment> {
     f.param(sql::Param::Text(text)).push("::").push(cast);
     Ok(f)
 }
-fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
-    let object = compiled.json_object();
-    let values = compiled
-        .keys
-        .iter()
-        .map(|(name, _)| {
-            let key = format!("q.\"{name}\"");
-            // PostgreSQL text preserves decimal precision, array bounds and
-            // the distinction between JSON null and SQL NULL.
-            format!("CASE WHEN pg_typeof({key}) IN ('numeric'::regtype, 'jsonb'::regtype, 'text[]'::regtype, 'uuid[]'::regtype) THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
-        })
-        .collect::<Vec<_>>();
+fn render_page(compiled: &Compiled, read: &ReadPage) -> Result<SqlFragment> {
     let order = compiled.order_by();
-    let total = read.prior.is_none().then(|| compiled.count.render());
-    let mut rows = SqlFragment::text(format!(
-        "SELECT jsonb_build_object('row',({object}),'keys',jsonb_build_array({}),'types',q.\"_key_types\",'id',q.\"_row_identity\",'event_id',q.\"_event_id\") FROM (",
-        values.join(", ")
-    ));
-    rows.append(compiled.answer).push(") q");
+    let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.page_record()));
+    rows.append(compiled.answer.clone()).push(") q");
     if let Some(prior) = &read.prior {
         if prior.after.values.len() != compiled.keys.len()
             || prior.key_types.len() != compiled.keys.len()
@@ -1057,11 +1043,7 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
         )
         .map_err(|_| Error::Invalid("page size overflow".into()))?,
     );
-    Ok(Rendered {
-        total,
-        rows: rows.render(),
-        columns: compiled.columns,
-    })
+    Ok(rows)
 }
 fn expression_error(error: sqlx::Error) -> Error {
     if let sqlx::Error::Database(database) = &error {
@@ -1074,14 +1056,18 @@ fn expression_error(error: sqlx::Error) -> Error {
 
 async fn page_of(
     tx: &mut PgConnection,
-    rendered: Rendered,
+    compiled: Compiled,
     table: String,
     text: &str,
     query: &Plan,
-    read: &ReadPage,
+    mut read: ReadPage,
     recall: Option<Json>,
 ) -> Result<(QueryPage, Vec<Option<uuid::Uuid>>)> {
-    let (sql, values) = rendered.rows;
+    if read.prior.is_some() {
+        read.bind_answer(tx, &compiled, recall.as_ref()).await?;
+    }
+    read.validate(tx).await?;
+    let (sql, values) = render_page(&compiled, &read)?.render();
     let mut selected: Vec<Json> = sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *tx)
         .await
@@ -1111,7 +1097,12 @@ async fn page_of(
     if more {
         selected.pop();
     }
-    let total = if let Some(count) = read.accepted_count {
+    let measured = if more && read.prior.is_none() {
+        read.bind_answer(tx, &compiled, recall.as_ref()).await?
+    } else {
+        None
+    };
+    let total = if let Some(count) = read.accepted_count.or(measured) {
         count
     } else {
         match &read.prior {
@@ -1124,7 +1115,7 @@ async fn page_of(
                 {
                     total
                 } else {
-                    let (sql, values) = rendered.total.expect("first page has a total query");
+                    let (sql, values) = compiled.count.render();
                     sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
                         .fetch_one(&mut *tx)
                         .await
@@ -1177,7 +1168,7 @@ async fn page_of(
             query: text.into(),
             read_as: read_as(query, &read.ctx.zone),
             resolved: read.resolved(),
-            columns: rendered.columns,
+            columns: compiled.columns,
             rows: selected
                 .into_iter()
                 .map(|mut row| row["row"].take())

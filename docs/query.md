@@ -314,7 +314,8 @@ keep their original position.
   definition, grant or incompatible change refuses with `stale_cursor` and says how to
   restart. Totals count rows after semantic stages. A first page fetches one extra row
   to detect continuation. When that page contains the whole answer, its row count
-  is the exact total; otherwise a separate count runs in the same snapshot.
+  is the exact total. Otherwise the reader obtains it from the retained
+  population, an ordered comparison or a count in the same snapshot.
   Continued pages retain the sealed total.
 - SQL continuations seek after the last row's typed sort values and stable identity;
   grouped results retain their complete group identity even when fields hide a key.
@@ -346,11 +347,12 @@ keep their original position.
   `first` before the last aggregation. Later filters and limits have already
   selected the retained groups. A missing group is reported as unavailable.
 - A mixed request's own save can advance the shared epoch. For a paged
-  mutable selection the reader compares the ordered, visible values of
-  the retained population whenever that epoch or another metadata input
-  changes. It reuses the comparison while those inputs are unchanged.
-  A change to a displayed value such as a run's status requires a fresh
-  read. Changes to unselected rows or fields leave the cursor usable.
+  selection that reads mutable metadata, the reader seals a digest of the
+  ordered answer, including the hidden keys used to find the next page.
+  This covers retained subjects, projected event fields and joined rows.
+  When metadata inputs change the reader recomputes the digest at the
+  original event position. A changed visible status or seek key requires
+  a fresh read. An unrelated update leaves the cursor usable.
 
 - **Four budgets stay apart:**
 

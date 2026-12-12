@@ -137,36 +137,79 @@ async fn public_continuation_refuses_permanent_removal_instead_of_skipping_the_n
     );
 }
 
-async fn start_runs(w: &World) {
+async fn start_runs(w: &World) -> RunId {
+    let mut started = Vec::new();
     for name in ["cursor-a", "cursor-b", "cursor-c"] {
-        sinex_store::runs::start(
-            &mut w.reads.acquire().await.unwrap(),
-            &sinex_store::runs::Manifest {
-                name,
-                kind: "source",
-                version: "1",
-                build: "synthetic",
-                emits: &[],
-            },
-            "synthetic",
-        )
-        .await
-        .unwrap();
+        started.push(
+            sinex_store::runs::start(
+                &mut w.reads.acquire().await.unwrap(),
+                &sinex_store::runs::Manifest {
+                    name,
+                    kind: "source",
+                    version: "1",
+                    build: "synthetic",
+                    emits: &[],
+                },
+                "synthetic",
+            )
+            .await
+            .unwrap(),
+        );
     }
+    started[0]
 }
 
 #[devkit::test]
-async fn mixed_request_can_continue_its_own_retained_run_page(db: devkit::pg::TestDatabase) {
+async fn mixed_request_can_continue_its_own_run_and_event_pages(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
-    start_runs(&w).await;
+    let run = start_runs(&w).await;
+    let commands = vec![command("alpha", 0), command("beta", 1), command("gamma", 2)];
+    submit_for_run(&w, commands, Some(run)).await;
+    let mut continuations = Vec::new();
+    for (name, selection) in [
+        ("recent_runs", "runs | fields id, status"),
+        (
+            "event_hosts",
+            "events where source = terminal.atuin | fields id, host",
+        ),
+        (
+            "event_runs",
+            "events where source = terminal.atuin | join (runs) on run = id | fields id, match.status",
+        ),
+    ] {
+        continuations.push((name, continue_saved_page(&w, name, selection).await));
+    }
+    // Ending one run changes both the retained row and the join, but leaves
+    // the projected host and the seek order of every event untouched.
+    sinex_store::runs::end(&mut w.reads.acquire().await.unwrap(), run)
+        .await
+        .unwrap();
+    for (name, next) in continuations {
+        let (_, reply) = surface::rows_as(&w, OPERATOR, next).await;
+        if name == "event_hosts" {
+            assert_eq!(reply["outcome"], "ok", "{name}: {reply}");
+        } else {
+            assert_eq!(reply["outcome"], "error", "{name}: {reply}");
+            assert!(
+                reply["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("result changed"),
+                "{name}: {reply}"
+            );
+        }
+    }
+}
+
+async fn continue_saved_page(w: &World, name: &str, selection: &str) -> serde_json::Value {
     let request = json!({
-        "operation":"rows", "request_id":"mixed-run-page", "deadline":null,
+        "operation":"rows", "request_id":name, "deadline":null,
         "arguments":{
-            "selection":"runs | fields id, status", "page_size":1,
-            "steps":[{"verb":"read"},{"verb":"save","name":"recent_runs"}]
+            "selection":selection, "page_size":1,
+            "steps":[{"verb":"read"},{"verb":"save","name":name}]
         }
     });
-    let (_, first) = surface::rows_as(&w, OPERATOR, request).await;
+    let (_, first) = surface::rows_as(w, OPERATOR, request).await;
     assert_eq!(first["outcome"], "ok", "{first}");
     assert_eq!(
         first["value"]["steps"][1]["outcome"]["status"], "done",
@@ -174,8 +217,16 @@ async fn mixed_request_can_continue_its_own_retained_run_page(db: devkit::pg::Te
     );
     let next = first["next"][0]["request"].clone();
     assert!(next["arguments"]["accepted"].is_string(), "{first}");
-    let (_, continued) = surface::rows_as(&w, OPERATOR, next).await;
-    assert_eq!(continued["outcome"], "ok", "{continued}");
+    let (_, continued) = surface::rows_as(w, OPERATOR, next.clone()).await;
+    assert_eq!(continued["outcome"], "ok", "{name}: {continued}");
+    for page in [&first, &continued] {
+        let row = &page["value"]["population"]["rows"][0];
+        match name {
+            "event_hosts" => assert_eq!(row["host"], "synthetic", "{row}"),
+            "event_runs" => assert_eq!(row["match.status"], "running", "{row}"),
+            _ => {}
+        }
+    }
     assert_eq!(
         continued["value"]["population"]["total"],
         first["value"]["population"]["total"]
@@ -184,6 +235,7 @@ async fn mixed_request_can_continue_its_own_retained_run_page(db: devkit::pg::Te
         continued["value"]["population"]["rows"],
         first["value"]["population"]["rows"]
     );
+    next
 }
 
 #[devkit::test]
