@@ -205,8 +205,8 @@ fn no_run_takes_no_selection() {
 fn compile_requires_a_selection_and_passes_the_rest_to_cargo() {
     assert!(parse(owned(&["xtask", "compile"])).is_err());
     let got = compilation(&["-p", "sinex-model", "--tests", "--release", "--", "-x"]);
-    assert_eq!(got.packages(), ["sinex-model"]);
-    assert!(got.includes_development_targets());
+    assert_eq!(got.selection.packages(), ["sinex-model"]);
+    assert!(got.selection.includes_development_targets());
     assert_eq!(
         got.arguments(),
         ["-p", "sinex-model", "--tests", "--release", "--", "-x"]
@@ -222,8 +222,9 @@ fn compile_decides_from_packages_targets_and_features() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .unwrap();
-    let database_free =
-        |args: &[&str]| boundaries::compiles_without_database(root, &compilation(args)).unwrap();
+    let database_free = |args: &[&str]| {
+        boundaries::compiles_without_database(root, &compilation(args).selection).unwrap()
+    };
     for args in [
         vec!["-p", "sinexctl"],
         vec!["--package=sinex-session", "--tests"],
@@ -243,5 +244,35 @@ fn compile_decides_from_packages_targets_and_features() {
         vec!["--release"],
     ] {
         assert!(!database_free(&args), "{args:?}");
+    }
+}
+
+#[devkit::test]
+fn fixture_selection_never_guesses_from_filters_or_unknown_arguments() {
+    let packages = |args: &[&str]| {
+        arguments::test_scope(&options(args).args).map(|scope| scope.packages().to_vec())
+    };
+    for args in [
+        vec!["-p", "parser", "--lib", "-E", "test(foo)"],
+        vec!["--package=parser", "--test", "io", "--", "-p", "elsewhere"],
+        vec!["--test-threads", "2", "-pparser", "some_test"],
+        vec!["-F", "parser/extra", "-p", "parser", "-Etest(foo)"],
+    ] {
+        assert_eq!(packages(&args), Some(owned(&["parser"])), "{args:?}");
+    }
+    assert_eq!(
+        packages(&["-p", "parser", "-p", "store", "-E", "package(parser)"]),
+        Some(owned(&["parser", "store"]))
+    );
+    for args in [
+        vec![],
+        vec!["-E", "package(parser)"],
+        vec!["--", "-p", "parser"],
+        vec!["--workspace", "-p", "parser"],
+        vec!["-p", "parser", "--manifest-path", "other/Cargo.toml"],
+        vec!["--unknown", "-p", "parser"],
+        vec!["-p", "parser", "--config", "build.target='other'"],
+    ] {
+        assert_eq!(packages(&args), None, "{args:?}");
     }
 }

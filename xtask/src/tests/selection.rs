@@ -17,6 +17,48 @@ fn package(root: &Path, directory: &str, name: &str, manifest: &str, source: &st
 }
 
 #[devkit::test]
+fn focused_tests_run_without_the_unselected_schema_tool() {
+    let fixture = tempfile::tempdir().unwrap();
+    let root = fixture.path();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers=['parser','schema']\nresolver='3'\n",
+    )
+    .unwrap();
+    package(
+        root,
+        "parser",
+        "parser",
+        "",
+        "#[test] fn selected() {}\n#[test] fn other() { panic!() }\n",
+        false,
+    );
+    package(
+        root,
+        "schema",
+        "sinex-schema",
+        "",
+        "compile_error!(\"unrelated schema tool\");\n",
+        true,
+    );
+    let (mut run, selected) = fixture_run(root, &["-p", "parser", "--lib", "-E", "test(selected)"]);
+    run_tests(&mut run, &selected, None).unwrap();
+    let mut outcomes: Vec<_> = run
+        .tests
+        .iter()
+        .map(|t| (t.name.as_str(), t.status))
+        .collect();
+    outcomes.sort_by_key(|(name, _)| *name);
+    assert_eq!(
+        outcomes,
+        [
+            ("other", devkit::TestStatus::Filtered),
+            ("selected", devkit::TestStatus::Passed)
+        ]
+    );
+}
+
+#[devkit::test]
 fn package_and_target_flags_build_only_selected_tests() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();
@@ -87,40 +129,24 @@ fn package_and_target_flags_build_only_selected_tests() {
         )
         .unwrap();
     }
-    let lock = devkit::cargo_command()
-        .args(["generate-lockfile", "--offline"])
-        .current_dir(root)
-        .output()
-        .unwrap();
-    assert!(
-        lock.status.success(),
-        "{}",
-        String::from_utf8_lossy(&lock.stderr)
+    let (mut run, selected) = fixture_run(
+        root,
+        &[
+            "-p",
+            "sinex-model",
+            "-p",
+            "sinex-store",
+            "-p",
+            "sinex-sources",
+            "-p",
+            "sinexd",
+            "--lib",
+            "--bin",
+            "sinexd",
+            "-E",
+            "test(query::) | test(sources::analysis::) | test(analysis::recall::)",
+        ],
     );
-
-    let mut selected = options(&[
-        "-p",
-        "sinex-model",
-        "-p",
-        "sinex-store",
-        "-p",
-        "sinex-sources",
-        "-p",
-        "sinexd",
-        "--lib",
-        "--bin",
-        "sinexd",
-        "-E",
-        "test(query::) | test(sources::analysis::) | test(analysis::recall::)",
-    ]);
-    // The nested fixture owns its build output and does not need durability scratch.
-    selected.tmpfs = false;
-    selected.env.push((
-        "CARGO_TARGET_DIR".into(),
-        root.join("build").display().to_string(),
-    ));
-    let mut run = Run::unrecorded("test-selection", "test", &[]);
-    run.root = root.to_owned();
     let result = run.nextest("selected", &selected);
     assert!(result.is_ok(), "{result:?}\n{:?}", run.failure);
     let mut names: Vec<_> = run.tests.iter().map(|test| test.name.as_str()).collect();
@@ -139,4 +165,56 @@ fn package_and_target_flags_build_only_selected_tests() {
             .iter()
             .all(|test| test.status == devkit::TestStatus::Passed)
     );
+}
+
+fn fixture_run(root: &Path, args: &[&str]) -> (Run, Nextest) {
+    let lock = devkit::cargo_command()
+        .args(["generate-lockfile", "--offline"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(
+        lock.status.success(),
+        "{}",
+        String::from_utf8_lossy(&lock.stderr)
+    );
+
+    let mut selected = options(args);
+    // The nested fixture owns its build output and does not need durability scratch.
+    selected.tmpfs = false;
+    selected.env.push((
+        "CARGO_TARGET_DIR".into(),
+        root.join("build").display().to_string(),
+    ));
+    let mut run = Run::unrecorded("test-selection", "test", &[]);
+    run.root = root.to_owned();
+    (run, selected)
+}
+
+#[devkit::test]
+fn fixture_requirements_follow_the_cargo_graph_including_indirect_users() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let needs = |args: &[&str]| test_selection::test_services(root, &options(args).args);
+    assert_eq!(needs(&["-p", "sinex-query", "--lib"]), Services::default());
+    assert_eq!(needs(&["-p", "sinex-schema", "--lib"]), Services::DATABASE);
+    assert_eq!(needs(&["-p", "sinex-library"]), Services::DATABASE);
+    assert_eq!(
+        needs(&["-p", "sinex-transport"]),
+        Services {
+            database: false,
+            nats: true
+        }
+    );
+    assert_eq!(
+        needs(&[
+            "-p",
+            "sinex-transport",
+            "-p",
+            "sinex-store",
+            "-E",
+            "package(sinex-transport)"
+        ]),
+        Services::ALL
+    );
+    assert_eq!(needs(&["-p", "missing-package"]), Services::ALL);
 }

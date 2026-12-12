@@ -210,7 +210,9 @@ fn shell_target_setup_selects_once_without_populating_and_keeps_overrides() {
         } else if helper {
             selected.clone()
         } else {
-            dir.path().join("target")
+            // Bash derives PWD from getcwd. Devkit can expose the same
+            // directory through a short /proc/.../fd path for test sockets.
+            dir.path().canonicalize().unwrap().join("target")
         };
         let mut expected = target.as_os_str().as_encoded_bytes().to_vec();
         expected.push(0);

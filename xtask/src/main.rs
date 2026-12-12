@@ -11,6 +11,7 @@ use arguments::{Cli, Compilation, TestRun};
 use devkit::{Nextest, Run, pg::Schema};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use test_selection::Services;
 
 type Result<T = ()> = std::result::Result<T, String>;
 
@@ -27,7 +28,7 @@ fn main() -> ExitCode {
             development::execute(run, &options)
         }),
         Cli::Coverage(options) => recorded("coverage", &invocation(), |run| {
-            with_services(run, |run, env| {
+            with_services(run, Services::ALL, |run, env| {
                 devkit::coverage::execute(run, &options, env)
             })
         }),
@@ -115,24 +116,14 @@ fn check(run: &mut Run) -> Result {
 /// Clippy of the workspace, fuzz harness included, against the schema
 /// database.
 fn clippy(run: &mut Run) -> Result {
-    let mut prepared = None;
-    run.step("database", |run| {
-        prepared = Some(database::prepare(&run.root)?);
+    with_services(run, Services::DATABASE, |run, env| {
+        run.cargo_with(
+            "clippy",
+            &["clippy", "--locked", "--workspace", "--all-targets"],
+            env,
+        )?;
         Ok(())
-    })?;
-    // The server (stopped on drop when this run started it) lives until clippy ends.
-    let (server, databases) = prepared.expect("prepared");
-    let result = run.cargo_with(
-        "clippy",
-        &["clippy", "--locked", "--workspace", "--all-targets"],
-        &database::env(&server, &databases),
-    );
-    run.step("cleanup", |_| {
-        drop(server);
-        Ok(())
-    })?;
-    result?;
-    Ok(())
+    })
 }
 
 fn compile(run: &mut Run, compilation: &Compilation) -> Result {
@@ -141,68 +132,62 @@ fn compile(run: &mut Run, compilation: &Compilation) -> Result {
         .into_iter()
         .chain(arguments.iter().map(String::as_str))
         .collect();
-    if boundaries::compiles_without_database(&run.root, compilation)? {
+    if boundaries::compiles_without_database(&run.root, &compilation.selection)? {
         run.cargo_with("compile", &selected, &[])?;
-    } else {
-        let mut prepared = None;
-        run.step("database", |run| {
-            prepared = Some(database::prepare(&run.root)?);
-            Ok(())
-        })?;
-        let (server, databases) = prepared.expect("prepared");
-        let result = run.cargo_with("compile", &selected, &database::env(&server, &databases));
-        run.step("cleanup", |_| {
-            drop(server);
-            Ok(())
-        })?;
-        result?;
+        return Ok(());
     }
-    Ok(())
+    with_services(run, Services::DATABASE, |run, env| {
+        run.cargo_with("compile", &selected, env)?;
+        Ok(())
+    })
 }
 
-struct TestServices {
-    nats: devkit::nats::Server,
-    server: devkit::pg::Server,
-    databases: devkit::pg::SchemaDatabases,
+struct Running {
+    nats: Option<devkit::nats::Server>,
+    database: Option<(devkit::pg::Server, devkit::pg::SchemaDatabases)>,
 }
 
-impl TestServices {
+impl Running {
+    fn start(run: &mut Run, needs: Services) -> Result<Self> {
+        let database = needs
+            .database
+            .then(|| run.step("database", |run| Ok(database::prepare(&run.root)?)))
+            .transpose()?;
+        let nats = needs
+            .nats
+            .then(|| run.step("nats", |_| Ok(devkit::nats::Server::start()?)))
+            .transpose()?;
+        Ok(Self { database, nats })
+    }
+
     fn env(&self) -> Vec<(String, String)> {
-        let mut env = database::env(&self.server, &self.databases);
-        env.extend(self.nats.test_env());
+        let mut env = Vec::new();
+        if let Some((server, databases)) = &self.database {
+            env.extend(database::env(server, databases));
+        }
+        if let Some(nats) = &self.nats {
+            env.extend(nats.test_env());
+        }
         env
     }
-}
 
-fn services(run: &mut Run) -> Result<TestServices> {
-    let mut prepared = None;
-    run.step("database", |run| {
-        prepared = Some(database::prepare(&run.root)?);
+    fn stop(self, run: &mut Run) -> Result {
+        run.step("cleanup", |_| {
+            drop(self);
+            Ok(())
+        })?;
         Ok(())
-    })?;
-    let (server, databases) = prepared.ok_or("database not prepared")?;
-    let mut nats = None;
-    run.step("nats", |_| {
-        nats = Some(devkit::nats::Server::start()?);
-        Ok(())
-    })?;
-    Ok(TestServices {
-        server,
-        databases,
-        nats: nats.ok_or("NATS not started")?,
-    })
+    }
 }
 
 fn with_services(
     run: &mut Run,
+    needs: Services,
     command: impl FnOnce(&mut Run, &[(String, String)]) -> Result,
 ) -> Result {
-    let services = services(run)?;
+    let services = Running::start(run, needs)?;
     let result = command(run, &services.env());
-    run.step("cleanup", |_| {
-        drop(services);
-        Ok(())
-    })?;
+    services.stop(run)?;
     result
 }
 
@@ -211,30 +196,45 @@ fn with_services(
 /// workspace.
 fn test(run: &mut Run, selection: &TestRun) -> Result {
     let mut options = test_options(selection);
-    if let Some(base) = test_selection::plain_affected_base(&selection.rest)
+    let services = if let Some(base) = test_selection::plain_affected_base(&selection.rest)
         && selection.test_threads.is_none()
     {
-        let Some(args) = run.step("affected targets", |run| {
+        let Some(affected) = run.step("affected targets", |run| {
             Ok(test_selection::affected_arguments(&run.root, base)?)
         })?
         else {
             return run.step("test", |_| Ok(())).map_err(Into::into);
         };
-        options.args = args;
-    }
+        options.args = affected.args;
+        Some(affected.services)
+    } else {
+        None
+    };
+    run_tests(run, &options, services)
+}
+
+fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Result {
     let mut running = None;
-    let result = run.nextest_with_setup("test", &options, |run| {
-        let services = services(run)?;
-        services.server.prepare_test_run();
+    let result = run.nextest_with_setup("test", options, |run| {
+        let needs = match planned {
+            Some(services) => services,
+            None => run.step("test dependencies", |run| {
+                Ok(test_selection::test_services(&run.root, &options.args))
+            })?,
+        };
+        if needs == Services::default() {
+            return Ok(Vec::new());
+        }
+        let services = Running::start(run, needs)?;
+        if let Some((server, _)) = &services.database {
+            server.prepare_test_run();
+        }
         let env = services.env();
         running = Some(services);
         Ok(env)
     });
     if let Some(services) = running {
-        run.step("cleanup", |_| {
-            drop(services);
-            Ok(())
-        })?;
+        services.stop(run)?;
     }
     result.map_err(Into::into)
 }
@@ -251,19 +251,14 @@ fn test_options(selection: &TestRun) -> Nextest {
 
 /// Every test binary, built against the schema database and not run.
 fn build_tests(run: &mut Run) -> Result {
-    let mut prepared = None;
-    run.step("database", |run| {
-        prepared = Some(database::prepare(&run.root)?);
+    with_services(run, Services::DATABASE, |run, env| {
+        run.cargo_with(
+            "test build",
+            &["test", "--no-run", "--locked", "--workspace"],
+            env,
+        )?;
         Ok(())
-    })?;
-    let (server, databases) = prepared.expect("prepared");
-    let env = database::env(&server, &databases);
-    run.cargo_with(
-        "test build",
-        &["test", "--no-run", "--locked", "--workspace"],
-        &env,
-    )?;
-    Ok(())
+    })
 }
 
 fn target_dir() -> PathBuf {

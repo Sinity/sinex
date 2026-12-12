@@ -76,6 +76,7 @@ selection. Other invocations use Cargo's normal package and target rules.
 selection skips PostgreSQL, NATS and the test build:
 
 ```sh
+cargo xtask test -p sinex-query --lib -E 'test(joins_take_an_inner_relation)'
 cargo xtask test -p sinex-store --lib -E 'test(query::)'
 # Store query behavior and the daemon API boundary together:
 cargo xtask test -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'
@@ -87,7 +88,22 @@ them, even if `-E` names `api::tests`. Select `--bin sinexd` when checking
 the daemon API. The combined commands include those tests while excluding integration
 targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
-workspace run includes them. Database and NATS preparation stay with xtask.
+workspace run includes them.
+
+For a focused run, name the packages with `-p`. xtask reads their Cargo
+dependency tree, including build and development dependencies, before
+starting fixtures. The parser example above skips the schema tool,
+PostgreSQL and NATS. Store tests still compile against the current schema.
+Transport tests share a NATS server. A mixed selection gets the union, even
+if a nextest filter runs tests from only one package. Plain affected runs
+reuse the tree already checked for local features.
+
+The workspace, options xtask cannot interpret, and unresolved package
+selections keep both services. The original nextest arguments and the
+requirement to match tests are unchanged. The `test dependencies` stage
+measures the graph lookup separately from fixture setup and compilation.
+Only xtask requests devkit's CLI and run history. Focused test crates can
+use its fixtures without building that command surface.
 
 For test runs, `--build-jobs 1` limits compilation and `--test-threads 1`
 limits concurrent tests. Cargo overrides accept both `--config KEY=VALUE` and

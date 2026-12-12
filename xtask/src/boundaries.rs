@@ -163,7 +163,7 @@ fn pure(name: &str) -> bool {
         .any(|(package, rule)| *package == name && matches!(rule, RuntimeRule::NoIo))
 }
 
-fn database_dependency(name: &str) -> bool {
+pub(crate) fn database_dependency(name: &str) -> bool {
     name == "sinex-store" || name == "sqlx" || name.starts_with("sqlx-")
 }
 
@@ -443,7 +443,7 @@ mod tests;
 /// Whether the selected compilation can run without a schema database.
 pub fn compiles_without_database(
     root: &Path,
-    compilation: &crate::arguments::Compilation,
+    compilation: &crate::arguments::CargoSelection,
 ) -> Result<bool, String> {
     let selected: Vec<&str> = compilation.packages().iter().map(String::as_str).collect();
     let metadata = metadata(root, &compilation.feature_arguments(), &host_triple()?)?;

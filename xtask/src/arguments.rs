@@ -1,8 +1,7 @@
 //! The command lines of `test` and `compile`.
 //!
-//! xtask declares as clap fields only what it decides from: which packages
-//! and targets a compilation selects (whether the schema database is needed)
-//! and the test thread count (which a run records). Every other argument,
+//! xtask owns compilation selection and the recorded test thread count.
+//! Fixture selection only inspects nextest's arguments. Every other argument,
 //! with the values of its options, reaches Cargo or nextest unchanged and in
 //! order, so a flag xtask does not know cannot turn its value into a test
 //! name. An argument xtask does not declare starts the pass-through; xtask's
@@ -79,11 +78,10 @@ impl Targets {
     }
 }
 
-/// The compilation `compile` runs: `cargo check` of the selected packages
-/// and targets.
+/// The package, target and feature flags shared by Cargo and nextest.
 #[derive(Args, Debug, Default, Clone)]
-pub(crate) struct Compilation {
-    /// Check this package.
+pub(crate) struct CargoSelection {
+    /// Select this package.
     #[arg(short = 'p', long = "package", value_name = "SPEC")]
     packages: Vec<String>,
     /// Check every package.
@@ -101,16 +99,9 @@ pub(crate) struct Compilation {
     all_features: bool,
     #[arg(long)]
     no_default_features: bool,
-    /// Further `cargo check` arguments.
-    #[arg(
-        trailing_var_arg = true,
-        allow_hyphen_values = true,
-        value_name = "CARGO"
-    )]
-    rest: Vec<String>,
 }
 
-impl Compilation {
+impl CargoSelection {
     /// The packages named, or none for the workspace.
     pub(crate) fn packages(&self) -> &[String] {
         &self.packages
@@ -140,8 +131,7 @@ impl Compilation {
         arguments
     }
 
-    /// The arguments of `cargo check`, after `--locked`.
-    pub(crate) fn arguments(&self) -> Vec<String> {
+    pub(crate) fn package_arguments(&self) -> Vec<String> {
         let mut arguments = Vec::new();
         for package in &self.packages {
             arguments.extend(["-p".to_owned(), package.clone()]);
@@ -152,8 +142,29 @@ impl Compilation {
         for spec in &self.exclude {
             arguments.extend(["--exclude".to_owned(), spec.clone()]);
         }
-        arguments.extend(self.targets.arguments());
-        arguments.extend(self.feature_arguments());
+        arguments
+    }
+}
+
+#[derive(Args, Debug, Default, Clone)]
+pub(crate) struct Compilation {
+    #[command(flatten)]
+    pub(crate) selection: CargoSelection,
+    /// Further `cargo check` arguments.
+    #[arg(
+        trailing_var_arg = true,
+        allow_hyphen_values = true,
+        value_name = "CARGO"
+    )]
+    rest: Vec<String>,
+}
+
+impl Compilation {
+    /// The arguments of `cargo check`, after `--locked`.
+    pub(crate) fn arguments(&self) -> Vec<String> {
+        let mut arguments = self.selection.package_arguments();
+        arguments.extend(self.selection.targets.arguments());
+        arguments.extend(self.selection.feature_arguments());
         arguments.extend(self.rest.iter().cloned());
         arguments
     }
@@ -212,6 +223,29 @@ impl TestRun {
             _ => invocation.to_vec(),
         }
     }
+}
+
+/// Recognize ordinary focused invocations without changing nextest's argv.
+/// Unrecognized options (including workspace, manifest and target overrides)
+/// keep the full environment. A filterset or test name cannot narrow a build.
+#[derive(Parser)]
+struct FocusedTests {
+    #[arg(long)]
+    locked: bool,
+    #[command(flatten)]
+    cargo: CargoSelection,
+    #[arg(short = 'E', long = "filterset")]
+    filters: Vec<String>,
+    #[arg(long)]
+    test_threads: Option<String>,
+    names: Vec<String>,
+}
+
+pub(crate) fn test_scope(args: &[String]) -> Option<CargoSelection> {
+    FocusedTests::try_parse_from(std::iter::once("test").chain(args.iter().map(String::as_str)))
+        .ok()
+        .map(|selection| selection.cargo)
+        .filter(|cargo| !cargo.workspace() && !cargo.packages.is_empty())
 }
 
 #[derive(Parser)]
