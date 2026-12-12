@@ -1,7 +1,7 @@
 use super::*;
 use sinex_protocol::{
-    ConfirmedConsumer, ConfirmedConsumerReply, FetchEvents, FetchEventsReply, FetchRefusal,
-    FetchRefusalKind, FetchedEvent,
+    ConfirmedConsumer, ConfirmedConsumerReply, DeliveredCompletion, FetchEvents, FetchEventsReply,
+    FetchRefusal, FetchRefusalKind, FetchedEvent,
 };
 
 /// Fetch a page of events as `producer`.
@@ -25,7 +25,7 @@ async fn provision(
     h: &Harness,
     producer: &str,
     after: i64,
-    completion: Option<sinex_protocol::DeliveredCompletion>,
+    completion: Option<DeliveredCompletion>,
 ) -> ConfirmedConsumerReply {
     let reply = rpc(
         &h.client,
@@ -45,6 +45,97 @@ async fn provision(
     serde_json::from_slice(&reply.payload).unwrap()
 }
 
+async fn record_command(
+    h: &Harness,
+    producer: &str,
+    command: &str,
+    class: sinex_model::Class,
+) -> (MaterialId, EventId) {
+    let (material, frame) = h.material_for(producer, command, format!("{command}\n").as_bytes());
+    assert_eq!(h.send(producer, &frame).await.refusal(), None);
+    let mut event = imported(material, 0, command);
+    event.class = class;
+    let ack = h
+        .send(
+            producer,
+            &Ingress::Events {
+                source: Some(test_source(producer)),
+                frame: format!("{command}-event"),
+                events: vec![event],
+                failures: vec![],
+            },
+        )
+        .await;
+    assert_eq!(ack.refusal(), None);
+    (material, ack.admitted()[0])
+}
+
+/// This fixture fits in one pull. Resume reoffers the saved marker before any later event.
+async fn read_commands(
+    stream: &jetstream::stream::Stream,
+    consumer: &jetstream::consumer::PullConsumer,
+    resume: Option<i64>,
+) -> (Vec<EventId>, i64, DeliveredCompletion) {
+    let mut batch = consumer
+        .fetch()
+        .max_messages(100)
+        .expires(Duration::from_millis(300))
+        .messages()
+        .await
+        .unwrap();
+    if let Some(position) = resume {
+        let marker = batch.next().await.unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Confirmed>(&marker.payload).unwrap(),
+            Confirmed::PositionComplete {
+                commit_seq: position
+            }
+        );
+        marker.double_ack().await.unwrap();
+    }
+    let mut events = Vec::new();
+    let mut complete = resume.unwrap_or(0);
+    let mut last_event = complete;
+    let mut completion = None;
+    while let Some(message) = batch.next().await {
+        let message = message.unwrap();
+        let item: Confirmed = serde_json::from_slice(&message.payload).unwrap();
+        match item {
+            Confirmed::Event(event) => {
+                assert!(
+                    event.commit_seq > complete,
+                    "event behind the completion boundary"
+                );
+                last_event = event.commit_seq;
+                events.push(event.event);
+            }
+            Confirmed::PositionComplete { commit_seq } => {
+                assert!(commit_seq >= complete && commit_seq >= last_event);
+                complete = commit_seq;
+                let info = message.info().unwrap();
+                completion = Some(DeliveredCompletion {
+                    stream_instance: crate::publisher::stream_instance(stream),
+                    stream_sequence: info.stream_sequence,
+                    fingerprint: sinex_protocol::DeliveredCompletion::fingerprint(
+                        info.stream_sequence,
+                        info.published.unix_timestamp_nanos(),
+                        message.subject.as_str(),
+                        &message.payload,
+                    ),
+                });
+            }
+            other => panic!("unexpected scoped message: {other:?}"),
+        }
+        message.double_ack().await.unwrap();
+    }
+    assert!(complete >= last_event);
+    (
+        events,
+        complete,
+        completion.expect("a new completion marker"),
+    )
+}
+
 #[devkit::test]
 async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
     db: devkit::pg::TestDatabase,
@@ -61,39 +152,8 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
         std::collections::BTreeMap::from([("replica".into(), grant)]),
     )
     .await;
-    let (open, frame) = h.material_frame("open", b"open source\n");
-    assert_eq!(h.send("kitty", &frame).await.refusal(), None);
-    let ack = h
-        .send(
-            "kitty",
-            &Ingress::Events {
-                source: Some(test_source("kitty")),
-                frame: "open-event".into(),
-                events: vec![imported(open, 0, "open")],
-                failures: vec![],
-            },
-        )
-        .await;
-    assert_eq!(ack.refusal(), None);
-    let open_id = ack.admitted()[0];
-    let (guarded, frame) = h.material_for("phone", "guarded", b"guarded source\n");
-    assert_eq!(h.send("phone", &frame).await.refusal(), None);
-    let mut event = imported(guarded, 0, "guarded");
-    event.class = sinex_model::Class::Guarded;
-    assert_eq!(
-        h.send(
-            "phone",
-            &Ingress::Events {
-                source: Some(test_source("phone")),
-                frame: "guarded-event".into(),
-                events: vec![event],
-                failures: vec![]
-            }
-        )
-        .await
-        .refusal(),
-        None
-    );
+    let (_, open_id) = record_command(&h, "kitty", "open", sinex_model::Class::Open).await;
+    record_command(&h, "phone", "guarded", sinex_model::Class::Guarded).await;
     let js = jetstream::new(h.client.clone());
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     crate::publisher::ensure_stream(&mut conn, &js, &h.subjects)
@@ -148,42 +208,14 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
         panic!("replica consumer is provisioned")
     };
     assert_eq!(declared_consumer, h.subjects.consumer_name(&declared_scope));
-    let stream = js.get_stream(&declared_stream).await.unwrap();
-    let mut consumer: jetstream::consumer::PullConsumer =
-        stream.get_consumer(&declared_consumer).await.unwrap();
-    let mut batch = consumer
-        .fetch()
-        .max_messages(100)
-        .expires(Duration::from_millis(300))
-        .messages()
+    let subscriber = async_nats::connect(h.nats.url()).await.unwrap();
+    let stream = jetstream::new(subscriber.clone())
+        .get_stream(&declared_stream)
         .await
         .unwrap();
-    let mut events = Vec::new();
-    let mut complete = 0;
-    let mut completion = None;
-    while let Some(message) = batch.next().await {
-        let message = message.unwrap();
-        let item: Confirmed = serde_json::from_slice(&message.payload).unwrap();
-        match item {
-            Confirmed::Event(event) => events.push(event.event),
-            Confirmed::PositionComplete { commit_seq } => {
-                complete = commit_seq;
-                let info = message.info().unwrap();
-                completion = Some(sinex_protocol::DeliveredCompletion {
-                    stream_instance: crate::publisher::stream_instance(&stream),
-                    stream_sequence: info.stream_sequence,
-                    fingerprint: sinex_protocol::DeliveredCompletion::fingerprint(
-                        info.stream_sequence,
-                        info.published.unix_timestamp_nanos(),
-                        message.subject.as_str(),
-                        &message.payload,
-                    ),
-                });
-            }
-            other => panic!("unexpected scoped message: {other:?}"),
-        }
-        message.double_ack().await.unwrap();
-    }
+    let mut consumer: jetstream::consumer::PullConsumer =
+        stream.get_consumer(&declared_consumer).await.unwrap();
+    let (events, complete, completion) = read_commands(&stream, &consumer, None).await;
     assert_eq!(events, vec![open_id]);
     assert_eq!(complete, head);
     let page = fetch_page(&h, "replica", events).await;
@@ -218,42 +250,59 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
         delivered,
         "status does not reset the NATS durable consumer"
     );
-    let reply = provision(&h, "replica", head, completion.clone()).await;
+    subscriber.drain().await.unwrap();
+
+    // This publication happens with the durable subscriber disconnected.
+    let (_, offline_id) = record_command(&h, "kitty", "offline", sinex_model::Class::Open).await;
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
+        .await
+        .unwrap();
+    let new_head = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    assert!(new_head > head);
+    let reply = provision(&h, "replica", head, Some(completion.clone())).await;
     assert!(
         matches!(reply, ConfirmedConsumerReply::Provisioned { .. }),
         "{reply:?}"
     );
+    let stream = jetstream::new(async_nats::connect(h.nats.url()).await.unwrap())
+        .get_stream(&declared_stream)
+        .await
+        .unwrap();
     let current: jetstream::consumer::PullConsumer =
         stream.get_consumer(&declared_consumer).await.unwrap();
     assert_eq!(current.cached_info().delivered.consumer_sequence, 0);
     assert_eq!(
         current.cached_info().config.deliver_policy,
         jetstream::consumer::DeliverPolicy::ByStartSequence {
-            start_sequence: completion.as_ref().unwrap().stream_sequence,
+            start_sequence: completion.stream_sequence,
         },
         "restart offers again from the completion marker, without earlier history"
     );
-    let mut batch = current
-        .fetch()
-        .max_messages(100)
-        .expires(Duration::from_millis(300))
-        .messages()
-        .await
-        .unwrap();
-    let marker = batch.next().await.unwrap().unwrap();
+    let (events, complete, _) = read_commands(&stream, &current, Some(head)).await;
+    assert_eq!(events, vec![offline_id], "no earlier event is redelivered");
+    assert_eq!(complete, new_head);
+    let page = fetch_page(&h, "replica", events).await;
     assert!(
-        matches!(serde_json::from_slice::<Confirmed>(&marker.payload).unwrap(), Confirmed::PositionComplete { commit_seq } if commit_seq == head)
-    );
-    assert!(
-        batch.next().await.is_none(),
-        "no earlier event is redelivered"
+        matches!(&page[..], [FetchedEvent::Event(event)] if event.id == offline_id && event.payload["command"] == "offline"),
+        "{page:?}"
     );
     let reply = provision(&h, "replica", head - 1, None).await;
     assert!(
         matches!(reply, ConfirmedConsumerReply::SnapshotRequired { .. }),
         "an unproved scalar cannot skip history: {reply:?}"
     );
-    let reply = provision(&h, "replica", head + 1, None).await;
+    assert!(
+        stream
+            .delete_message(completion.stream_sequence)
+            .await
+            .unwrap()
+    );
+    let reply = provision(&h, "replica", head, Some(completion)).await;
+    assert!(
+        matches!(reply, ConfirmedConsumerReply::SnapshotRequired { .. }),
+        "a lost completion marker requires snapshot replay: {reply:?}"
+    );
+    let reply = provision(&h, "replica", new_head + 1, None).await;
     assert!(
         matches!(reply, ConfirmedConsumerReply::Gap { .. }),
         "{reply:?}"
@@ -304,22 +353,7 @@ async fn a_consumer_following_references_applies_the_commit_readers_changes(
             .enumerate()
         {
             let name = format!("follow-{round}-{index}");
-            let (material, frame) = h.material_frame(&name, format!("{name}\n").as_bytes());
-            assert_eq!(h.send("kitty", &frame).await.refusal(), None);
-            let mut event = imported(material, 0, &name);
-            event.class = class;
-            let ack = h
-                .send(
-                    "kitty",
-                    &Ingress::Events {
-                        source: Some(test_source("kitty")),
-                        frame: format!("{name}-event"),
-                        events: vec![event],
-                        failures: vec![],
-                    },
-                )
-                .await;
-            assert_eq!(ack.refusal(), None);
+            let (material, _) = record_command(&h, "kitty", &name, class).await;
             materials.push(material);
         }
         if round == 1 {
