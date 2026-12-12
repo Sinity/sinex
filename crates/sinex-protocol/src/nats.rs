@@ -610,6 +610,31 @@ impl Acknowledgment {
 pub struct FetchEvents {
     pub events: Vec<EventId>,
 }
+
+/// The authenticated event-read subject accepts an admitted-ID page or one
+/// exact execution UUID. The existing admitted-ID wire shape is unchanged.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(untagged)]
+pub enum EventRead {
+    ById(FetchEvents),
+    Execution(ExecutionLookup),
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ExecutionLookup {
+    pub execution: uuid::Uuid,
+    pub as_of: Option<i64>,
+    #[serde(default)]
+    pub include_contents: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "reply", rename_all = "snake_case")]
+pub enum ExecutionLookupReply {
+    Execution { context: Value },
+    Refused(FetchRefusal),
+}
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FetchRefusalKind {

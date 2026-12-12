@@ -35,6 +35,37 @@ pub async fn event_payload(
     .filter(|payload| payload.is_object() && payload.get("withheld").is_none()))
 }
 
+/// One capped set of guarded observations visible at a caller's pinned cut.
+pub async fn guarded_payload_matches(
+    conn: &mut PgConnection,
+    source: &str,
+    kinds: &[String],
+    contains: &Json,
+    as_of: i64,
+    limit: i64,
+) -> Result<Vec<Json>> {
+    sqlx::query_scalar!("SELECT set_config('sinex.grants', 'guarded', true)")
+        .fetch_one(&mut *conn)
+        .await?;
+    Ok(sqlx::query_scalar!(
+        r#"SELECT jsonb_build_object('id', e.id, 'event_type', e.event_type, 'payload', e.payload) AS "row!"
+           FROM core.visible_events e
+           WHERE e.source=$1 AND e.event_type=ANY($2) AND e.class='guarded'
+             AND core.class_visible(e.class) AND e.payload @> $3 AND e.commit_seq <= $4
+             AND NOT audit.is_archived_at(e.id, $4)
+           ORDER BY e.commit_seq, e.id LIMIT $5"#,
+        source, kinds, contains, as_of, limit,
+    ).fetch_all(conn).await?)
+}
+
+/// The source's current exclusion policy, as declared to the owner.
+pub async fn source_excluded(conn: &mut PgConnection, source: &str) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM registry.sources WHERE name=$1 AND exclusion IS NOT NULL) AS "excluded!""#,
+        source,
+    ).fetch_one(conn).await?)
+}
+
 pub async fn current_grants(conn: &mut PgConnection) -> Result<String> {
     Ok(sqlx::query_scalar!(
         r#"SELECT coalesce(current_setting('sinex.grants', true), '') AS "grants!""#

@@ -319,6 +319,27 @@ fn ack_shapes_round_trip() {
     }
 }
 
+#[devkit::test]
+fn event_read_distinguishes_admitted_ids_from_execution_uuid() {
+    let ids = serde_json::json!({"events":[EventId::new()]});
+    let lookup = serde_json::json!({"execution":uuid::Uuid::now_v7(), "as_of":7});
+    assert!(matches!(
+        serde_json::from_value::<EventRead>(ids.clone()).unwrap(),
+        EventRead::ById(_)
+    ));
+    assert!(matches!(
+        serde_json::from_value::<EventRead>(lookup.clone()).unwrap(),
+        EventRead::Execution(ExecutionLookup {
+            as_of: Some(7),
+            include_contents: false,
+            ..
+        })
+    ));
+    let mut mixed = lookup;
+    mixed["events"] = ids["events"].clone();
+    assert!(serde_json::from_value::<EventRead>(mixed).is_err());
+}
+
 /// A fetched page item is one of an event, an erasure or a refusal naming
 /// its event; a whole request can be refused.
 #[devkit::test]

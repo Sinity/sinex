@@ -528,12 +528,20 @@ async fn main() -> ExitCode {
             Err(error) => fail(&error, true),
         };
     }
-    let client = match client(&matches) {
-        Ok(c) => c,
-        Err(failure) => return fail(&failure, json),
-    };
     if name == "execution" {
-        return match execution::read(&client, &sub).await {
+        let request = match execution::request(&sub) {
+            Ok(request) => request,
+            Err(error) => return fail(&error, true),
+        };
+        let result = if sub.get_one::<String>("nats").is_some() {
+            execution_feed::lookup(&sub, request).await
+        } else {
+            match client(&matches) {
+                Ok(client) => execution::read(&client, request).await,
+                Err(error) => return fail(&error, true),
+            }
+        };
+        return match result {
             Ok(value) => {
                 print_json(&value);
                 ExitCode::SUCCESS
@@ -541,6 +549,10 @@ async fn main() -> ExitCode {
             Err(failure) => fail(&failure, true),
         };
     }
+    let client = match client(&matches) {
+        Ok(c) => c,
+        Err(failure) => return fail(&failure, json),
+    };
     if name == "mcp" {
         return match mcp::serve(client).await {
             Ok(()) => ExitCode::SUCCESS,

@@ -34,26 +34,38 @@ enum Cursor {
 }
 
 pub(crate) fn command() -> Command {
-    Command::new("execution-feed")
-        .about("Read one resumable page of the shell's confirmed execution feed as JSON")
+    nats_arguments(
+        Command::new("execution-feed")
+            .about("Read one resumable page of the shell's confirmed execution feed as JSON")
+            .arg(
+                Arg::new("cursor")
+                    .long("cursor")
+                    .value_parser(clap::value_parser!(PathBuf))
+                    .help("the caller's snapshot continuation or last fully applied cursor"),
+            ),
+        true,
+    )
+}
+
+pub(crate) fn nats_arguments(command: Command, required: bool) -> Command {
+    command
         .arg(
             Arg::new("nats")
                 .long("nats")
-                .required(true)
+                .required(required)
+                .requires_all(["subject-root", "password-file"])
                 .help("NATS server address without a username or password"),
         )
-        .arg(Arg::new("subject-root").long("subject-root").required(true))
+        .arg(
+            Arg::new("subject-root")
+                .long("subject-root")
+                .requires("nats"),
+        )
         .arg(
             Arg::new("password-file")
                 .long("password-file")
-                .required(true)
+                .requires("nats")
                 .value_parser(clap::value_parser!(PathBuf)),
-        )
-        .arg(
-            Arg::new("cursor")
-                .long("cursor")
-                .value_parser(clap::value_parser!(PathBuf))
-                .help("the caller's snapshot continuation or last fully applied cursor"),
         )
 }
 
@@ -61,7 +73,7 @@ fn failure(kind: FailureKind, message: impl std::fmt::Display) -> Failure {
     Failure::new(kind, message.to_string())
 }
 
-pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {
+async fn connect(args: &ArgMatches) -> Result<(async_nats::Client, Subjects), Failure> {
     let address = args.get_one::<String>("nats").expect("required");
     if address.contains('@') {
         return Err(failure(
@@ -73,13 +85,6 @@ pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {
     let password =
         std::fs::read_to_string(args.get_one::<PathBuf>("password-file").expect("required"))
             .map_err(|error| failure(FailureKind::Io, error))?;
-    let cursor = match args.get_one::<PathBuf>("cursor") {
-        Some(path) => serde_json::from_reader(
-            std::fs::File::open(path).map_err(|error| failure(FailureKind::Io, error))?,
-        )
-        .map_err(|error| failure(FailureKind::BadRequest, error))?,
-        None => Cursor::Snapshot { cursor: None },
-    };
     let subjects = Subjects::new(root);
     let client = async_nats::ConnectOptions::with_user_and_password(
         IDENTITY.into(),
@@ -90,6 +95,41 @@ pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {
     .connect(address.as_str())
     .await
     .map_err(|error| failure(FailureKind::NotRunning, error))?;
+    Ok((client, subjects))
+}
+
+pub(crate) async fn lookup(
+    args: &ArgMatches,
+    request: sinex_protocol::nats::ExecutionLookup,
+) -> Result<Value, Failure> {
+    use sinex_protocol::nats::ExecutionLookupReply;
+    let (client, subjects) = connect(args).await?;
+    let reply: ExecutionLookupReply = sinex_transport::replies::request_json(
+        &client,
+        subjects.fetch_events(IDENTITY),
+        IDENTITY,
+        &request,
+        TIMEOUT,
+    )
+    .await
+    .map_err(|error| failure(FailureKind::NotRunning, error))?;
+    match reply {
+        ExecutionLookupReply::Execution { context } => Ok(context),
+        ExecutionLookupReply::Refused(refusal) => {
+            Err(failure(FailureKind::Refused, refusal.reason))
+        }
+    }
+}
+
+pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {
+    let cursor = match args.get_one::<PathBuf>("cursor") {
+        Some(path) => serde_json::from_reader(
+            std::fs::File::open(path).map_err(|error| failure(FailureKind::Io, error))?,
+        )
+        .map_err(|error| failure(FailureKind::BadRequest, error))?,
+        None => Cursor::Snapshot { cursor: None },
+    };
+    let (client, subjects) = connect(args).await?;
     match cursor {
         Cursor::Snapshot { cursor } => snapshot(&client, &subjects, cursor).await,
         other => next(&client, &subjects, other).await,

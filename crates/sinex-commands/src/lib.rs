@@ -1,5 +1,6 @@
 //! Typed declarations for the selection-first surface. Runtime handlers bind
 //! these declarations; transports do not reconstruct another schema.
+pub mod execution;
 mod steps;
 use command_surface::{
     ArgumentForm, ArgumentSpec, Deadlines, FailureKind, LatencyClass, OperationDeclarations,

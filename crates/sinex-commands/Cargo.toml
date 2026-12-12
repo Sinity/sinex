@@ -12,6 +12,7 @@ command-surface = { workspace = true, features = ["runtime"] }
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 devkit.workspace = true

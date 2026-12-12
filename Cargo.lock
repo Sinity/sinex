@@ -4383,6 +4383,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sinex-protocol",
+ "uuid",
 ]
 
 [[package]]
@@ -4489,6 +4490,7 @@ dependencies = [
  "serde_json",
  "signals",
  "sinex-model",
+ "uuid",
 ]
 
 [[package]]

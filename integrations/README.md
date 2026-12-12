@@ -41,6 +41,17 @@ path. A caller without guarded read access cannot match the execution UUID
 inside the guarded payload. An unobserved result is not evidence of an
 empty output. The shell can present it as pending for its own last execution.
 
+### Dedicated shell credential
+
+Pass `--nats ADDRESS --subject-root ROOT --password-file FILE` to
+`sinexctl --json execution UUID` to use the dedicated `sinnix-shell`
+credential through the authenticated event-read subject. The daemon
+requires both guarded execution kinds and reads only exact matching
+observations from `session.integrations`. It rechecks these grants on
+every request, including reads at a historical cut. Use `--include-contents`
+only for authorized disclosure. The default result includes the accepted
+cut, evidence references and states.
+
 ### Confirmed updates
 
 `sinexctl execution-feed --nats ADDRESS --subject-root ROOT --password-file FILE`
@@ -55,8 +66,7 @@ the continuation. After the snapshot, a complete reply contains references
 and lifecycle changes through its broker-confirmed commit and a `next`
 cursor. Store that cursor with the applied result. `idle` leaves the cursor
 unchanged. `gap` and `snapshot_required` require a new snapshot. The feed
-discloses only references and lifecycle state. Payload reads use the
-ordinary granted read interfaces.
+discloses only references and lifecycle state. Use the exact execution lookup to read the corresponding evidence.
 
 ## General integrations
 

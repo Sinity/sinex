@@ -15,7 +15,10 @@ mod recall;
 mod saved;
 mod selected;
 pub mod signals;
-pub use products::{current_grants, event_payload, key_dirty, live_payload};
+pub use products::{
+    current_grants, event_payload, guarded_payload_matches, key_dirty, live_payload,
+    source_excluded,
+};
 pub use saved::{saved_definitions, saved_records};
 pub use selected::{RecallRead, read_recall};
 mod source_views;

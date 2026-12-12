@@ -3,6 +3,7 @@ use super::*;
 use crate::{Error, Result};
 use serde::Deserialize;
 use sinex_model::{Class, DbCheck};
+use sinex_protocol::nats::{ExecutionLookup, ExecutionLookupReply};
 use sinex_protocol::{
     FetchEvents, FetchEventsReply, FetchMaterial, FetchMaterialReply, FetchRefusalKind,
     FetchedEvent,
@@ -150,6 +151,69 @@ impl Requests {
             .get(producer)
             .filter(|grant| !grant.kind_prefixes.is_empty() && !grant.classes.is_empty())
             .ok_or_else(denied)
+    }
+
+    pub(super) async fn fetch_execution(
+        &self,
+        producer: &str,
+        request: ExecutionLookup,
+    ) -> ExecutionLookupReply {
+        use sinex_commands::execution::{KINDS, MAX_OBSERVATIONS, SOURCE, project};
+        use sinex_store::query;
+        let read: ReadResult<_> = async {
+            let grant = self.grants(producer)?;
+            if !KINDS.iter().all(|kind| grant.allows(kind, Class::Guarded)) {
+                return Err(denied());
+            }
+            if request.execution.get_version_num() != 7 || request.as_of.is_some_and(|cut| cut < 0)
+            {
+                return Err(Refusal {
+                    kind: FetchRefusalKind::Invalid,
+                    reason: "expected an execution UUIDv7 and a nonnegative read position".into(),
+                });
+            }
+            let mut connection = self.reads.acquire().await.map_err(unavailable)?;
+            let mut tx = connection.begin().await.map_err(unavailable)?;
+            query::read_one_snapshot(&mut tx)
+                .await
+                .map_err(unavailable)?;
+            let head = query::current_seq(&mut tx).await.map_err(unavailable)?;
+            let position = request.as_of.unwrap_or(head);
+            if position > head {
+                return Err(Refusal {
+                    kind: FetchRefusalKind::Invalid,
+                    reason: "read position is outside the known archive".into(),
+                });
+            }
+            let rows = query::guarded_payload_matches(
+                &mut tx,
+                SOURCE,
+                &KINDS.map(str::to_owned),
+                &serde_json::json!({"execution": request.execution}),
+                position,
+                i64::from(MAX_OBSERVATIONS) + 1,
+            )
+            .await
+            .map_err(unavailable)?;
+            let excluded = request.as_of.is_none()
+                && rows.is_empty()
+                && query::source_excluded(&mut tx, SOURCE)
+                    .await
+                    .map_err(unavailable)?;
+            Ok(project(
+                request.execution,
+                position,
+                &rows,
+                rows.len() > MAX_OBSERVATIONS as usize,
+                excluded.then_some("excluded"),
+                request.include_contents,
+            ))
+        }
+        .await;
+        match read {
+            Ok(context) => ExecutionLookupReply::Execution { context },
+            Err(refusal) => ExecutionLookupReply::Refused(refusal),
+        }
     }
     /// Read a page of events at one snapshot. A refusal of the whole page
     /// means the caller has no read grant or the store is unavailable; each
