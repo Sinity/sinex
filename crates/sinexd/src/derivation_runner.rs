@@ -144,18 +144,18 @@ impl Catalog {
         names
     }
 
-    pub(crate) fn enabled(&self, enabled: impl Fn(&str) -> bool) -> Self {
+    pub(crate) fn select(&self, include: impl Fn(&str) -> bool) -> Self {
         Self {
             keyed: self
                 .keyed
                 .iter()
-                .filter(|d| enabled(d.name()))
+                .filter(|d| include(d.name()))
                 .cloned()
                 .collect(),
             per_event: self
                 .per_event
                 .iter()
-                .filter(|d| enabled(d.name()))
+                .filter(|d| include(d.name()))
                 .cloned()
                 .collect(),
         }
@@ -424,18 +424,7 @@ impl DerivationRunner {
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
-        let keyed: Vec<_> = catalog
-            .keyed
-            .iter()
-            .filter(|d| d.name() == name)
-            .cloned()
-            .collect();
-        let per_event: Vec<_> = catalog
-            .per_event
-            .iter()
-            .filter(|d| d.name() == name)
-            .cloned()
-            .collect();
+        let Catalog { keyed, per_event } = catalog.select(|candidate| candidate == name);
         let (version, emits) = if let Some(d) = keyed.first() {
             (d.version_for(&time_settings), d.output_types())
         } else if let Some(d) = per_event.first() {

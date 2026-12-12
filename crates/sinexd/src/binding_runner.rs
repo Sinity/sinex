@@ -95,6 +95,15 @@ impl Config {
                 missing.join(", ")
             )));
         }
+        if let Some(name) = self
+            .derivations
+            .keys()
+            .find(|name| !built_names.contains(name))
+        {
+            return Err(Error::not_found(format!(
+                "derivation {name}: no such derivation"
+            )));
+        }
         Ok(())
     }
     pub(crate) fn runs(&self, name: &str) -> Option<bool> {

@@ -276,15 +276,6 @@ async fn serve(
     if o.sources.is_some() {
         sources.validate_derivations(&built_names)?;
     }
-    if let Some(name) = sources
-        .derivations
-        .keys()
-        .find(|name| !built_names.contains(name))
-    {
-        return Err(Error::not_found(format!(
-            "derivation {name}: no such derivation"
-        )));
-    }
     let exclusions = sources
         .exclude
         .iter()
@@ -310,7 +301,7 @@ async fn serve(
             .or_default()
             .push(o.telemetry_spool.clone());
     }
-    let active_derivations = catalog.enabled(|name| sources.runs(name) == Some(true));
+    let active_derivations = catalog.select(|name| sources.runs(name) == Some(true));
     let sampled_derivations = capture_telemetry.then(|| {
         active_derivations
             .per_event

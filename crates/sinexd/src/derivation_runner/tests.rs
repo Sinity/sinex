@@ -284,7 +284,7 @@ async fn paused_derivation_keeps_outputs_and_marks_new_inputs(db: devkit::pg::Te
         DerivationRunner::start(
             PgConnection::connect(&w.url).await.unwrap(),
             w.handle.clone(),
-            catalog.enabled(|name| fusion_enabled && name == "command.fusion"),
+            catalog.select(|name| fusion_enabled && name == "command.fusion"),
             &built,
             "test",
             time_settings.clone(),

@@ -870,11 +870,16 @@ fn a_configuration_names_every_built_derivation() {
         serde_json::to_vec(&json!({"derivations":derivations})).unwrap(),
     )
     .unwrap();
-    let config = Config::load(&path).unwrap();
+    let mut config = Config::load(&path).unwrap();
     config.validate_derivations(&catalog.built_names()).unwrap();
     for name in names {
         assert_eq!(config.runs(&name), Some(false));
     }
+    config.derivations.insert("unknown.name".into(), false);
+    let error = config
+        .validate_derivations(&catalog.built_names())
+        .unwrap_err();
+    assert!(error.to_string().contains("unknown.name"), "{error}");
 }
 
 /// One plan pass as the runner makes it: saved bindings and what decides a
