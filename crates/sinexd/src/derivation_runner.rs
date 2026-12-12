@@ -531,7 +531,7 @@ impl DerivationRunner {
         index: usize,
         key: &Value,
         env: &Env,
-    ) -> Result<(Vec<Event>, Vec<Event>, bool)> {
+    ) -> Result<(Vec<Event>, Vec<derivations::OutputValue>, bool)> {
         sinex_store::query::initialize_calendar(&mut self.read).await?;
         let mut snapshot = self.read.begin().await?;
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
@@ -567,26 +567,23 @@ impl DerivationRunner {
             Some(inputs) => off_worker(|| derivation.compute(key, inputs, env)),
             None => sinex_derivations::Computed::default(),
         };
-        let position = derivations::head(&mut snapshot).await?;
-        provenance::stamp(
-            &mut snapshot,
-            self.keyed[index].as_ref(),
-            key,
-            position,
-            &mut computed,
-        )
-        .await?;
         if let Some(error) = &computed.error {
             return Err(Error::internal(error));
+        }
+        let output_read = Instant::now();
+        let stored = derivations::key_output_values(&mut snapshot, name, key).await?;
+        let output_read = output_read.elapsed();
+        if provenance::stamps(name) && !computed.outputs.is_empty() {
+            let position = derivations::head(&mut snapshot).await?;
+            provenance::stamp(&mut snapshot, &stored, position, &mut computed.outputs).await?;
         }
         let compute = t.elapsed();
         let t = Instant::now();
         let dirty = sinex_store::query::key_dirty(&mut snapshot, name, key).await?;
-        let stored = derivations::outputs(&mut snapshot, name, key).await?;
         snapshot.commit().await?;
         let c = self.counts.entry(name.to_owned()).or_default();
-        c.read += read + t.elapsed();
-        c.compute += compute;
+        c.read += read + output_read + t.elapsed();
+        c.compute += compute - output_read;
         c.inputs += inputs.map_or(0, |inputs| inputs.len());
         Ok((computed.outputs, stored, dirty))
     }
@@ -1138,7 +1135,19 @@ impl DerivationRunner {
         for key in keys {
             let (computed, stored, dirty) = self.compare_key(index, &key, &env).await?;
             cmp.behind += usize::from(dirty);
-            compare_outputs(&mut cmp, &key, &stored, &computed, examples);
+            compare_outputs(
+                &mut cmp,
+                &key,
+                stored.iter().map(|e| {
+                    (
+                        e.event_type.as_str(),
+                        e.equivalence_key.as_deref(),
+                        &e.payload,
+                    )
+                }),
+                &computed,
+                examples,
+            );
         }
         let through = derivations::head(&mut self.read).await?;
         let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
@@ -1355,7 +1364,13 @@ impl DerivationRunner {
                 compare_outputs(
                     &mut cmp,
                     &serde_json::json!({"input": row.event.id}),
-                    &old,
+                    old.iter().map(|e| {
+                        (
+                            e.event_type.as_str(),
+                            e.equivalence_key.as_ref().map(|k| k.0.as_str()),
+                            &e.payload,
+                        )
+                    }),
                     &new,
                     examples,
                 );
@@ -1375,40 +1390,55 @@ impl DerivationRunner {
     }
 }
 
-fn compare_outputs(
+fn compare_outputs<'a>(
     cmp: &mut Comparison,
     key: &Value,
-    old: &[Event],
+    old: impl Iterator<Item = (&'a str, Option<&'a str>, &'a Value)>,
     new: &[Event],
     examples: usize,
 ) {
-    let by_key = |events: &[Event]| -> BTreeMap<String, Event> {
-        events
-            .iter()
-            .enumerate()
-            .map(|(index, event)| {
-                (
-                    event
-                        .equivalence_key
-                        .as_ref()
-                        .map(|key| key.0.clone())
-                        .unwrap_or_else(|| format!("{}:{index}", event.event_type)),
-                    event.clone(),
-                )
-            })
-            .collect()
+    fn output_key<'a>(
+        event_type: &str,
+        key: Option<&'a str>,
+        index: usize,
+    ) -> std::borrow::Cow<'a, str> {
+        key.map_or_else(|| format!("{event_type}:{index}").into(), Into::into)
+    }
+    let old: BTreeMap<_, _> = old
+        .enumerate()
+        .map(|(i, (kind, key, payload))| (output_key(kind, key, i), payload))
+        .collect();
+    let new: BTreeMap<_, _> = new
+        .iter()
+        .enumerate()
+        .map(|(i, event)| {
+            (
+                output_key(
+                    &event.event_type,
+                    event.equivalence_key.as_ref().map(|k| k.0.as_str()),
+                    i,
+                ),
+                event,
+            )
+        })
+        .collect();
+    let note = |cmp: &mut Comparison, change, old: Option<&Value>, new| {
+        let index = cmp.examples.len();
+        cmp.note(change, key, None, new, examples);
+        if let Some(example) = cmp.examples.get_mut(index) {
+            example.2 = old.cloned();
+        }
     };
-    let (old, new) = (by_key(old), by_key(new));
     for (key_id, event) in &new {
         match old.get(key_id) {
-            None => cmp.note(Change::Added, key, None, Some(event), examples),
-            Some(previous) if previous.payload == event.payload => cmp.same += 1,
-            Some(previous) => cmp.note(Change::Changed, key, Some(previous), Some(event), examples),
+            None => note(cmp, Change::Added, None, Some(*event)),
+            Some(previous) if **previous == event.payload => cmp.same += 1,
+            Some(previous) => note(cmp, Change::Changed, Some(previous), Some(*event)),
         }
     }
     for (key_id, event) in &old {
         if !new.contains_key(key_id) {
-            cmp.note(Change::Removed, key, Some(event), None, examples);
+            note(cmp, Change::Removed, Some(event), None);
         }
     }
 }
@@ -2044,10 +2074,10 @@ async fn compute_one(
         Some(inputs) => off_worker(|| derivation.compute(key, inputs, env)),
         None => sinex_derivations::Computed::default(),
     };
-    provenance::stamp(&mut *conn, derivation, key, segment.position, &mut computed).await?;
-    counts.compute += t.elapsed();
-    counts.inputs += input_count;
+    drop(inputs);
     if let Some(error) = &computed.error {
+        counts.compute += t.elapsed();
+        counts.inputs += input_count;
         segment.computed.push(index);
         segment.refused.push(RefusedWork {
             input: RefusedInput::Key(key.clone()),
@@ -2056,6 +2086,12 @@ async fn compute_one(
         });
         return Ok(());
     }
+    if provenance::stamps(derivation.name()) && !computed.outputs.is_empty() {
+        let prior = derivations::key_output_values(conn, derivation.name(), key).await?;
+        provenance::stamp(conn, &prior, segment.position, &mut computed.outputs).await?;
+    }
+    counts.compute += t.elapsed();
+    counts.inputs += input_count;
     segment.outputs += computed.outputs.len();
     segment.bytes += computed
         .outputs

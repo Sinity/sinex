@@ -563,8 +563,10 @@ impl ValueGroup {
         let mut done = Vec::new();
         for value in complete {
             let rows = self.rows.remove(&value).unwrap_or_default();
-            for index in self.open.remove(&value).expect("open value") {
-                done.push((index, rows.clone()));
+            let indices = self.open.remove(&value).expect("open value");
+            if let Some((&last, shared)) = indices.split_last() {
+                done.extend(shared.iter().map(|&index| (index, rows.clone())));
+                done.push((last, rows));
             }
         }
         Ok(done)
@@ -1084,6 +1086,88 @@ pub async fn outputs(conn: &mut PgConnection, derivation: &str, key: &Value) -> 
     Ok(out)
 }
 
+/// A stored output's value and the identity needed to compare it or retain
+/// its read context. Reading this projection does not visit its lineage.
+#[derive(Debug)]
+pub struct OutputValue {
+    pub id: EventId,
+    pub event_type: String,
+    pub equivalence_key: Option<String>,
+    pub class: sinex_model::Class,
+    pub payload: Value,
+}
+
+pub async fn key_output_values(
+    conn: &mut PgConnection,
+    derivation: &str,
+    key: &Value,
+) -> Result<Vec<OutputValue>> {
+    sqlx::query!(
+        r#"WITH live AS MATERIALIZED (
+             SELECT o.event_id FROM derivation.outputs o
+             WHERE o.derivation = $1 AND o.key = $2 AND o.selected IS NOT FALSE
+               AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = o.event_id)
+           )
+           SELECT e.id, e.event_type, e.equivalence_key, e.class, e.payload
+           FROM core.events e
+           WHERE e.source = $1
+             AND e.id >= (SELECT event_id FROM live ORDER BY event_id LIMIT 1)
+             AND e.id <= (SELECT event_id FROM live ORDER BY event_id DESC LIMIT 1)
+             AND e.id = ANY(ARRAY(SELECT event_id FROM live))
+           ORDER BY e.ts_orig, e.commit_seq"#,
+        derivation,
+        key,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|row| {
+        Ok(OutputValue {
+            id: EventId(row.id),
+            event_type: row.event_type,
+            equivalence_key: row.equivalence_key,
+            class: crate::event_row::stored(&row.class, "class")?,
+            payload: row.payload,
+        })
+    })
+    .collect()
+}
+
+/// Which of the given outputs cite the same direct parents. Block order and
+/// duplicate occurrences matter to citations, but not to this set test.
+pub async fn same_parent_membership(
+    conn: &mut PgConnection,
+    outputs: &[EventId],
+    parents: &[EventId],
+) -> Result<HashSet<EventId>> {
+    let outputs: Vec<_> = outputs.iter().map(|id| id.0).collect();
+    let parents: Vec<_> = parents.iter().map(|id| id.0).collect();
+    Ok(sqlx::query_scalar!(
+        r#"WITH roots AS MATERIALIZED (SELECT DISTINCT unnest($2::uuid[]) AS id),
+           block_sets AS (
+             SELECT child, array_agg(DISTINCT block ORDER BY block) AS blocks
+             FROM core.event_parent_block WHERE child = ANY($1::uuid[]) GROUP BY child
+           ), candidates AS (
+             SELECT array_agg(child) AS children, blocks FROM block_sets GROUP BY blocks
+           )
+           SELECT unnest(c.children) AS "id!" FROM candidates c
+           WHERE NOT EXISTS (
+             SELECT 1 FROM roots r FULL JOIN (
+               SELECT DISTINCT unnest(b.members) AS id
+               FROM core.parent_block b WHERE b.id = ANY(c.blocks)
+             ) p USING (id)
+             WHERE r.id IS NULL OR p.id IS NULL
+           )"#,
+        &outputs,
+        &parents,
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(EventId)
+    .collect())
+}
+
 /// The current outputs citing one per-event input.
 pub async fn children_outputs(
     conn: &mut PgConnection,
@@ -1114,9 +1198,20 @@ pub async fn producer_versions(
 ) -> Result<Value> {
     let ids: Vec<uuid::Uuid> = inputs.iter().map(|input| input.0).collect();
     let rows = sqlx::query!(
-        r#"WITH RECURSIVE selected(id) AS (
-               SELECT unnest($1::uuid[])
-               UNION SELECT links.parent FROM selected s CROSS JOIN LATERAL core.event_parents_of(s.id) links
+        // Visit each shared block once across the selected ancestry. Every
+        // event in the closure contributes once, regardless of repetitions.
+        r#"WITH RECURSIVE visited(event_id, block_id) AS (
+               SELECT unnest($1::uuid[]), NULL::bigint
+               UNION SELECT p.event_id, p.block_id
+               FROM visited v CROSS JOIN LATERAL (
+                 SELECT NULL::uuid AS event_id, l.block AS block_id
+                 FROM core.event_parent_block l WHERE l.child = v.event_id
+                 UNION ALL
+                 SELECT unnest(b.members), NULL::bigint
+                 FROM core.parent_block b WHERE b.id = v.block_id
+               ) p
+           ), selected AS (
+               SELECT event_id AS id FROM visited WHERE event_id IS NOT NULL
            )
            SELECT e.source AS producer,m.name AS "manifest?",m.version AS "version?",
                   m.build AS "build?",material.parser AS "parser?",
@@ -1131,7 +1226,9 @@ pub async fn producer_versions(
            GROUP BY e.source,m.name,m.version,m.build,material.parser,material.parser_version
            ORDER BY e.source,m.name,m.version,m.build,material.parser,material.parser_version"#,
         &ids
-    ).fetch_all(conn).await?;
+    )
+    .fetch_all(conn)
+    .await?;
     Ok(serde_json::json!(
         rows.into_iter()
             .map(
