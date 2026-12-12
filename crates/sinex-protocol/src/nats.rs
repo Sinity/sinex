@@ -1007,5 +1007,14 @@ pub enum ConfirmedConsumerReply {
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ReplayScopePage {
     pub sequences: Vec<ReplaySelection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<ReplayScopeRefusal>,
     pub next: Option<MaterialId>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ReplayScopeRefusal {
+    /// The group's root, or the requested ID when it has no registration.
+    pub target: MaterialId,
+    pub reason: String,
 }

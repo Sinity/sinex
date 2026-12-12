@@ -12,6 +12,7 @@ mod reclaim;
 pub use database::commit_pending_extents;
 pub(crate) use database::register;
 pub use hashed_blobs::DEFAULT_FRAME as BLOB_FRAME_BYTES;
+pub(crate) use located::committed_lengths;
 pub use located::{ChunkBytes, Located};
 pub use reclaim::delete_unreferenced_extents;
 pub(crate) use reclaim::{finish_deleting_extents, mark_detached_extents};
