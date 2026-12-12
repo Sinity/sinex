@@ -807,9 +807,7 @@ mod depth {
         let context = ctx();
         QueryCatalog::bundled();
         small_stack(move || {
-            // The pinned shared binder still constructs lineage at each
-            // arithmetic subtree. Keep this trial small enough for that pin.
-            let depth = 300;
+            let depth = 1_000;
             let arithmetic = format!(
                 "commands | fields {}exit_code as total",
                 "exit_code + ".repeat(depth)
