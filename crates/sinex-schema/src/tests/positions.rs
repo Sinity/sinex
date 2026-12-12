@@ -1,19 +1,6 @@
 use super::*;
 use sqlx::Executor;
 
-/// The shape before every reader's position shared one table: the search
-/// position and the derivation positions in tables of their own, a change
-/// position beside each consumer's commit position, and a durable mark of the
-/// operation holding a dirty key.
-pub(super) async fn positions_in_three_tables(conn: &mut PgConnection) {
-    super::lifecycle::before_lifecycle_state(conn).await;
-    conn.execute(include_str!(
-        "../../tests/fixtures/positions-in-three-tables.sql"
-    ))
-    .await
-    .unwrap();
-}
-
 /// Every reader resumes at its saved position from the one table, a
 /// derivation keeps its largest output order, and a key an operation held
 /// when the daemon stopped is an ordinary dirty key.

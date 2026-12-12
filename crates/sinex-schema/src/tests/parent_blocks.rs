@@ -2,12 +2,6 @@ use super::*;
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 
-pub(super) async fn before_parent_blocks(conn: &mut PgConnection) {
-    conn.execute(include_str!("../../tests/fixtures/lineage-v68.sql"))
-        .await
-        .unwrap();
-}
-
 const FIRST: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000001);
 const SECOND: Uuid = Uuid::from_u128(0x01801000_0000_7000_8000_0000_00000002);
 const MATERIAL: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000003);

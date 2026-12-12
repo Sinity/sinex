@@ -37,6 +37,8 @@ pub mod kinds;
 mod sparse_indexes;
 mod status_readings;
 mod tables;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 mod tombstone_history;
 mod upgrades;
 mod vectors;

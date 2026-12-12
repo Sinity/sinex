@@ -1858,24 +1858,11 @@ async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declaration
         .unwrap();
     let kinds = sinex_schema::kinds::all(&mut connection).await.unwrap();
     let current_catalog = sinex_schema::catalog(&mut connection).await.unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../sinex-schema/tests/fixtures/lineage-v68.sql"
-    ))
-    .execute(&mut connection)
-    .await
-    .unwrap();
-    sqlx::raw_sql(
-        "DROP VIEW event_types.clipboard_copied;
-         ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
-         DROP TABLE sinex_schema.applied;
-         CREATE TABLE sinex_schema.applied (
-           version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()
-         );
-         INSERT INTO sinex_schema.applied (version) VALUES (64)",
-    )
-    .execute(&mut connection)
-    .await
-    .unwrap();
+    sinex_schema::test_support::ledger_before_declaration_identity(&mut connection).await;
+    sqlx::query("DROP VIEW event_types.clipboard_copied")
+        .execute(&mut connection)
+        .await
+        .unwrap();
 
     let output = schema_admin("schema", &target.url).output().unwrap();
     assert!(!output.status.success());

@@ -4,14 +4,6 @@ use sqlx::Executor;
 use sqlx::types::Uuid;
 use std::collections::BTreeSet;
 
-/// The schema before output ranges were kept.
-pub(super) async fn outputs_before_ranges(conn: &mut PgConnection) {
-    super::status_readings::before_status_readings(conn).await;
-    conn.execute("DROP TABLE derivation.output_ranges")
-        .await
-        .unwrap();
-}
-
 /// 2026-01-01T00:00:00Z in microseconds.
 const START: i64 = 1_767_225_600_000_000;
 const MINUTE: i64 = 60_000_000;
@@ -74,7 +66,7 @@ async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
     event_layout_before_time_check(&mut conn).await;
-    super::status_readings::restore_fusion_liveness_column(&mut conn).await;
+    restore_fusion_liveness_column(&mut conn).await;
     // Dropping only the column would leave a reserved physical column
     // number. Build the predecessor's table before seeding its rows.
     conn.execute(

@@ -1,5 +1,6 @@
 use super::*;
 use crate::kinds::KindPrefixes;
+use crate::test_support::*;
 
 /// A payload field named like one of the view's event columns makes the
 /// kind's view, and so the whole schema, fail to apply.
@@ -57,13 +58,6 @@ async fn applied_version(conn: &mut PgConnection) -> Option<i32> {
         .fetch_one(conn)
         .await
         .unwrap()
-}
-
-pub(crate) async fn event_layout_before_time_check(conn: &mut PgConnection) {
-    parent_blocks::before_parent_blocks(conn).await;
-    conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time")
-        .await
-        .unwrap();
 }
 
 /// A database at a version this build has no steps from, newer or older, is
@@ -229,41 +223,6 @@ async fn a_forward_step_runs_from_its_version_and_records_the_next(db: devkit::p
         .unwrap();
 }
 
-/// The table that recorded each event's confirmed-stream copies, as it stood
-/// before the stream carried references.
-/// The waiting table before a key could name what wakes it, and no stored
-/// inputs.
-async fn waiting_before_wakers(conn: &mut PgConnection) {
-    live_intervals::events_before_live_intervals(&mut *conn).await;
-    conn.execute(
-        "DROP TABLE derivation.inputs; DROP TABLE derivation.waiting;
-         CREATE TABLE derivation.waiting (
-           derivation text NOT NULL,
-           key jsonb NOT NULL,
-           since timestamptz NOT NULL DEFAULT now(),
-           refresh_at timestamptz,
-           PRIMARY KEY (derivation, key)
-         )",
-    )
-    .await
-    .unwrap();
-}
-
-pub(super) async fn published_before_references(conn: &mut PgConnection) {
-    waiting_before_wakers(&mut *conn).await;
-    sqlx::query(
-        "CREATE TABLE core.published (
-  event_id uuid NOT NULL,
-  stream_seq bigint NOT NULL,
-  stream_instance text NOT NULL DEFAULT '',
-  CONSTRAINT published_pairs_pkey PRIMARY KEY (event_id, stream_seq, stream_instance)
-)",
-    )
-    .execute(conn)
-    .await
-    .unwrap();
-}
-
 async fn requests_before_outcomes(conn: &mut PgConnection) {
     reading_orders::positions_without_reading_orders(conn).await;
     sqlx::query("DROP TABLE core.operation_rows")
@@ -401,20 +360,6 @@ async fn equivalence_key_encoding_round_trips_and_keeps_keys_distinct(
     .await
     .unwrap();
     assert_eq!((changed, merged), (0, 0));
-}
-
-async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
-    event_layout_before_time_check(conn).await;
-    conn.execute(
-        "DROP TABLE sinex_schema.applied;
-         CREATE TABLE sinex_schema.applied (
-           version integer PRIMARY KEY,
-           applied_at timestamptz NOT NULL DEFAULT now()
-         );
-         INSERT INTO sinex_schema.applied (version) VALUES (64)",
-    )
-    .await
-    .unwrap();
 }
 
 #[devkit::test]
@@ -728,7 +673,7 @@ async fn shown_value_table_drop_runs_twice(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     for _ in 0..2 {
-        lifecycle::before_lifecycle_state(&mut conn).await;
+        before_lifecycle_state(&mut conn).await;
         sqlx::query("DELETE FROM sinex_schema.applied")
             .execute(&mut conn)
             .await

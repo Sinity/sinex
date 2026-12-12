@@ -5,17 +5,6 @@ use sqlx::Executor;
 use sqlx::types::Uuid;
 use std::collections::BTreeSet;
 
-/// The schema before live intervals were kept.
-pub(super) async fn events_before_live_intervals(conn: &mut PgConnection) {
-    selection::derivations_with_selected_build(&mut *conn).await;
-    conn.execute(
-        "DROP TABLE core.live_intervals;
-         DROP FUNCTION core.interval_end(text, timestamptz, jsonb)",
-    )
-    .await
-    .unwrap();
-}
-
 /// 2026-01-01T00:00:00Z in microseconds.
 const START: i64 = 1_767_225_600_000_000;
 const MINUTE: i64 = 60_000_000;

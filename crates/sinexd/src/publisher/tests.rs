@@ -517,50 +517,10 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     assert_eq!(saved, 1);
     // An upgrade runs with no writer holding the database.
     drop(conn);
-    // The shape before the step that drops the table of published copies
-    // (version 47), without what the later steps add.
-    sqlx::raw_sql(include_str!(
-        "../../../sinex-schema/tests/fixtures/lifecycle-v60.sql"
-    ))
-    .execute(&mut publisher_conn)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../sinex-schema/tests/fixtures/positions-in-three-tables.sql"
-    ))
-    .execute(&mut publisher_conn)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../sinex-schema/tests/fixtures/search-before-pieces.sql"
-    ))
-    .execute(&mut publisher_conn)
-    .await
-    .unwrap();
-    sqlx::raw_sql(include_str!(
-        "../../../sinex-schema/src/tests/before_status_readings.sql"
-    ))
-    .execute(&mut publisher_conn)
-    .await
-    .unwrap();
+    let current = sinex_schema::catalog(&mut publisher_conn).await.unwrap();
+    sinex_schema::test_support::published_before_references(&mut publisher_conn).await;
     sqlx::raw_sql(
-        "CREATE TABLE core.published (
-           event_id uuid NOT NULL,
-           stream_seq bigint NOT NULL,
-           stream_instance text NOT NULL DEFAULT '',
-           CONSTRAINT published_pairs_pkey PRIMARY KEY (event_id, stream_seq, stream_instance));
-         INSERT INTO core.published SELECT id, 1, '' FROM core.events;
-         DROP TABLE derivation.inputs;
-         ALTER TABLE derivation.waiting DROP COLUMN woken_by;
-         DROP TABLE core.live_intervals;
-         DROP TABLE derivation.outputs;
-         CREATE TABLE derivation.outputs (
-           derivation text NOT NULL, key jsonb NOT NULL, event_id uuid NOT NULL,
-           PRIMARY KEY (derivation, key, event_id));
-         CREATE INDEX outputs_event ON derivation.outputs (event_id);
-         DROP FUNCTION core.interval_end(text, timestamptz, jsonb);
-         ALTER TABLE registry.derivations ADD COLUMN build text NOT NULL DEFAULT '';
-         ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
+        "INSERT INTO core.published SELECT id, 1, '' FROM core.events;
          UPDATE sinex_schema.applied SET version = 47",
     )
     .execute(&mut publisher_conn)
@@ -568,12 +528,15 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
     .unwrap();
     assert!(matches!(
         sinex_schema::apply(&mut publisher_conn).await.unwrap(),
-        sinex_schema::Applied::Upgraded { .. }
+        sinex_schema::Applied::Upgraded {
+            from: 47,
+            to: sinex_schema::VERSION
+        }
     ));
-    sqlx::query("DROP VIEW audit.archived_v61")
-        .execute(&mut publisher_conn)
-        .await
-        .unwrap();
+    assert_eq!(
+        sinex_schema::catalog(&mut publisher_conn).await.unwrap(),
+        current
+    );
     let table: Option<String> = sqlx::query_scalar("SELECT to_regclass('core.published')::text")
         .fetch_one(&mut publisher_conn)
         .await

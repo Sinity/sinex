@@ -2,15 +2,6 @@ use super::*;
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 
-pub(super) async fn search_before_pieces(conn: &mut PgConnection) {
-    super::positions::positions_in_three_tables(conn).await;
-    conn.execute(include_str!(
-        "../../tests/fixtures/search-before-pieces.sql"
-    ))
-    .await
-    .unwrap();
-}
-
 async fn store(
     conn: &mut PgConnection,
     event_type: &str,

@@ -63,7 +63,7 @@ async fn current_refuses_private_grants_and_numbered_upgrade_revokes_them(
         crate::apply(&mut conn).await,
         Err(Error::UnsafeReadBoundary)
     ));
-    crate::tests::event_layout_before_time_check(&mut conn).await;
+    crate::test_support::event_layout_before_time_check(&mut conn).await;
     conn.execute("UPDATE sinex_schema.applied SET version=64")
         .await
         .unwrap();

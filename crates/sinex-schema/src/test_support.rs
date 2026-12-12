@@ -1,0 +1,160 @@
+//! Predecessor layouts for real PostgreSQL upgrade tests.
+//! Start with a fresh template. Each older layout removes the newer
+//! changes in reverse order so schema and daemon tests cannot drift.
+
+use sqlx::{Executor, PgConnection};
+
+pub(crate) async fn before_parent_blocks(conn: &mut PgConnection) {
+    conn.execute(include_str!("../tests/fixtures/lineage-v68.sql"))
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn event_layout_before_time_check(conn: &mut PgConnection) {
+    before_parent_blocks(conn).await;
+    conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time")
+        .await
+        .unwrap();
+}
+
+/// Layout at version 64, before the ledger identified its declarations.
+pub async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
+    event_layout_before_time_check(conn).await;
+    conn.execute(
+        "DROP TABLE sinex_schema.applied;
+         CREATE TABLE sinex_schema.applied (
+           version integer PRIMARY KEY,
+           applied_at timestamptz NOT NULL DEFAULT now()
+         );
+         INSERT INTO sinex_schema.applied (version) VALUES (64)",
+    )
+    .await
+    .unwrap();
+}
+
+/// The fusion projection stored liveness from schema 54 through 63.
+pub(crate) async fn restore_fusion_liveness_column(conn: &mut PgConnection) {
+    conn.execute("ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL")
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn before_lifecycle_state(conn: &mut PgConnection) {
+    event_layout_before_time_check(conn).await;
+    restore_fusion_liveness_column(conn).await;
+    conn.execute(include_str!("../tests/fixtures/lifecycle-v60.sql"))
+        .await
+        .unwrap();
+    for view in crate::description::Description::current().views {
+        conn.execute(
+            view.statement
+                .replacen("CREATE VIEW", "CREATE OR REPLACE VIEW", 1)
+                .as_str(),
+        )
+        .await
+        .unwrap();
+    }
+    conn.execute("DROP VIEW audit.archived_v61").await.unwrap();
+    conn.execute(
+        "DROP TABLE derivation.outputs;
+         CREATE TABLE derivation.outputs (
+           derivation text NOT NULL, key jsonb NOT NULL, event_id uuid NOT NULL,
+           PRIMARY KEY (derivation, key, event_id)
+         );
+         CREATE INDEX outputs_event ON derivation.outputs (event_id)",
+    )
+    .await
+    .unwrap();
+    conn.execute(crate::output_ranges::TABLE).await.unwrap();
+    for index in crate::output_ranges::INDEXES {
+        conn.execute(*index).await.unwrap();
+    }
+}
+
+/// The shape before every reader's position shared one table: the search
+/// position and the derivation positions in tables of their own, a change
+/// position beside each consumer's commit position, and a durable mark of the
+/// operation holding a dirty key.
+pub(crate) async fn positions_in_three_tables(conn: &mut PgConnection) {
+    before_lifecycle_state(conn).await;
+    conn.execute(include_str!(
+        "../tests/fixtures/positions-in-three-tables.sql"
+    ))
+    .await
+    .unwrap();
+}
+
+pub(crate) async fn search_before_pieces(conn: &mut PgConnection) {
+    positions_in_three_tables(conn).await;
+    conn.execute(include_str!("../tests/fixtures/search-before-pieces.sql"))
+        .await
+        .unwrap();
+}
+
+pub(crate) async fn before_status_readings(conn: &mut PgConnection) {
+    search_before_pieces(conn).await;
+    conn.execute(include_str!("../tests/fixtures/before_status_readings.sql"))
+        .await
+        .unwrap();
+}
+
+/// The schema before output ranges were kept.
+pub(crate) async fn outputs_before_ranges(conn: &mut PgConnection) {
+    before_status_readings(conn).await;
+    conn.execute("DROP TABLE derivation.output_ranges")
+        .await
+        .unwrap();
+}
+
+/// The registry while a selection also named the build that made it.
+pub(crate) async fn derivations_with_selected_build(conn: &mut PgConnection) {
+    outputs_before_ranges(conn).await;
+    conn.execute("ALTER TABLE registry.derivations ADD COLUMN build text NOT NULL DEFAULT ''")
+        .await
+        .unwrap();
+}
+
+/// The schema before live intervals were kept.
+pub(crate) async fn events_before_live_intervals(conn: &mut PgConnection) {
+    derivations_with_selected_build(conn).await;
+    conn.execute(
+        "DROP TABLE core.live_intervals;
+         DROP FUNCTION core.interval_end(text, timestamptz, jsonb)",
+    )
+    .await
+    .unwrap();
+}
+
+/// The waiting table before a key could name what wakes it, and no stored
+/// inputs.
+pub(crate) async fn waiting_before_wakers(conn: &mut PgConnection) {
+    events_before_live_intervals(conn).await;
+    conn.execute(
+        "DROP TABLE derivation.inputs; DROP TABLE derivation.waiting;
+         CREATE TABLE derivation.waiting (
+           derivation text NOT NULL,
+           key jsonb NOT NULL,
+           since timestamptz NOT NULL DEFAULT now(),
+           refresh_at timestamptz,
+           PRIMARY KEY (derivation, key)
+         )",
+    )
+    .await
+    .unwrap();
+}
+
+/// Layout at version 47, with each event's confirmed stream copies.
+pub async fn published_before_references(conn: &mut PgConnection) {
+    waiting_before_wakers(conn).await;
+    sqlx::query(
+        "CREATE TABLE core.published (
+  event_id uuid NOT NULL,
+  stream_seq bigint NOT NULL,
+  stream_instance text NOT NULL DEFAULT '',
+  CONSTRAINT published_pairs_pkey PRIMARY KEY (event_id, stream_seq, stream_instance)
+)",
+    )
+    .execute(conn)
+    .await
+    .unwrap();
+}

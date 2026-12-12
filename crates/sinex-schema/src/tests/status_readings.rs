@@ -2,20 +2,6 @@ use super::*;
 use serde_json::json;
 use sqlx::Executor;
 
-pub(super) async fn before_status_readings(conn: &mut PgConnection) {
-    super::search_text::search_before_pieces(conn).await;
-    conn.execute(include_str!("before_status_readings.sql"))
-        .await
-        .unwrap();
-}
-
-/// The fusion projection stored liveness from schema 54 through 63.
-pub(super) async fn restore_fusion_liveness_column(conn: &mut PgConnection) {
-    conn.execute("ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL")
-        .await
-        .unwrap();
-}
-
 #[devkit::test]
 async fn fusion_status_upgrade_preserves_figures_and_class_counts(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
