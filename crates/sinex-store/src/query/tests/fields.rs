@@ -664,3 +664,50 @@ async fn temporal_filters_and_picks_use_the_candidates_logical_day(db: devkit::p
         );
     }
 }
+
+#[devkit::test]
+fn deep_boolean_and_numeric_expressions_lower_on_a_small_stack() {
+    let context = ctx();
+    sinex_query::QueryCatalog::bundled();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let render = |text: &str| {
+                let plan = bind(text, &context).unwrap();
+                let compiled = compile::Compiler::new(&context, 1).compile(&plan).unwrap();
+                compiled.answer.render()
+            };
+            const DEPTH: usize = 1_000;
+            let negated = format!("events where {}source = synthetic", "NOT ".repeat(DEPTH));
+            assert_eq!(render(&negated), render("events where source = synthetic"));
+
+            let nested = format!(
+                "events where {}source = synthetic{}",
+                "(source = other OR (source = other AND ".repeat(DEPTH),
+                "))".repeat(DEPTH)
+            );
+            let (_, parameters) = render(&nested);
+            let literals = |value: &str| {
+                parameters
+                    .iter()
+                    .filter(|p| matches!(p, sql::Param::Text(Some(s)) if s == value))
+                    .count()
+            };
+            assert_eq!(literals("other"), 2 * DEPTH);
+            assert_eq!(literals("synthetic"), 1);
+
+            let sum = format!(
+                "commands | fields {}exit_code as total",
+                "exit_code + ".repeat(DEPTH)
+            );
+            let (sql, _) = render(&sum);
+            let (base, _) = render("commands | fields exit_code as total");
+            assert_eq!(
+                sql.matches(" + ").count(),
+                base.matches(" + ").count() + DEPTH
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
