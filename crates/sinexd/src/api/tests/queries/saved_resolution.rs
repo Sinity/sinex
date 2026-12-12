@@ -59,10 +59,19 @@ async fn nested_temporal_conditions_resolve_during_authoring_and_reading(
     let middle = command("synthetic middle", 1);
     let last = command("synthetic last", 2);
     let expected = json!([{"id":first.id}, {"id":last.id}]);
+    let matched = json!([{"id": middle.id, "matched": middle.id}]);
     admit_events(&w, vec![first, middle, last]).await;
     let target = format!("{EVENTS} AND payload.command = \"synthetic middle\"");
     save_question(&w, "target", &target, &[]).await.unwrap();
     save_question(&w, "outer", EVENTS, &[]).await.unwrap();
+
+    let projection =
+        format!("{EVENTS} AND near (query:target) within 0s | fields id, match.id as matched");
+    assert_eq!(rows(&w, OPERATOR, &projection).await, matched);
+    save_question(&w, "projected", &projection, &[])
+        .await
+        .unwrap();
+    assert_eq!(rows(&w, OPERATOR, "query:projected").await, matched);
 
     let tail = "| sort by when | fields id";
     let inline =

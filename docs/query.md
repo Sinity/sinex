@@ -378,9 +378,9 @@ sinex saved
   sides. Recursion through definition bodies is refused, including through a join
   or temporal condition.
 - Invocation conditions and transforms operate on the definition's result, including
-  grouped rows. The shared parser currently requires known match columns when the
-  outer unit is inline, so it can refuse a `match.FIELD` projection from a named inner
-  relation before expansion.
+  grouped rows. In a join or temporal condition, `match.FIELD` refers to the inner
+  question's output. A projection inside that question determines which fields
+  the caller can use.
 - Interactive continuation checks only the definitions that the question used.
   Archived definitions are unavailable. Rebinding a used definition requires a new
   read. Stored selections retain the used definitions and the expanded template.
