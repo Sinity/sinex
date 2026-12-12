@@ -27,6 +27,32 @@ fn artifact_roots_are_private_before_producers_write() {
     assert!(create(&artifact).is_err());
 }
 
+// Replace only this devkit-owned fixture, like a logical restore into a
+// newly created database on the same cluster.
+async fn recreate_restore_target(db: &devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut admin_url = url::Url::parse(&url).unwrap();
+    admin_url.set_path("/postgres");
+    let mut admin = PgConnection::connect(admin_url.as_str()).await.unwrap();
+    let name = format!("\"{}\"", db.name.replace('"', "\"\""));
+    sqlx::query(&format!("DROP DATABASE {name}"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+    admin.close().await.unwrap();
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let role: String = sqlx::query_scalar("SELECT current_user")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    sinex_schema::prepare(&mut conn, &role).await.unwrap();
+    conn.close().await.unwrap();
+}
+
 async fn key(conn: &mut PgConnection, name: &str, bytes: &[u8]) {
     sqlx::query("INSERT INTO privacy.data_keys(material_id,key_ref,class,wrapped_key) VALUES($1,$2,'sealed',$3)")
         .bind(uuid::Uuid::now_v7()).bind(name).bind(bytes).execute(conn).await.unwrap();
@@ -453,6 +479,144 @@ fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
 }
 
 #[devkit::test]
+async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg::TestDatabase) {
+    use sinex_store::commit_log::StreamStart;
+    use sinex_store::query::{Page, run};
+
+    async fn admit(url: &str, blobs: &sinex_store::Blobs, command: &str) {
+        let mut writer = sinex_store::AdmissionContext::connect(url)
+            .await
+            .unwrap()
+            .with_blobs(Some(blobs.clone()));
+        let mut tx = writer.begin().await.unwrap();
+        let outcome = tx
+            .admit(&live_batch(blobs, command), &sinex_store::NoDerivations)
+            .await
+            .unwrap();
+        assert_eq!(outcome.admitted, 1);
+        tx.commit().await.unwrap();
+        writer.close().await.unwrap();
+    }
+
+    let url = db.url(None);
+    let source = tempfile::tempdir().unwrap();
+    let output = tempfile::tempdir().unwrap();
+    let artifact = output.path().join("artifact");
+    create(&artifact).unwrap();
+    let blobs = sinex_store::Blobs::open(source.path()).unwrap();
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    blobs.load(&mut conn).await.unwrap();
+    admit(&url, &blobs, "a common command").await;
+    key(&mut conn, "original-key", b"original wrapped key").await;
+    let (hold, _) = backup::hold(&mut conn, OperationId::new(), "operator")
+        .await
+        .unwrap();
+    let identity = StreamStart::establish(&mut conn).await.unwrap();
+    let snapshot = Snapshot::export(
+        PgConnection::connect(&url).await.unwrap(),
+        hold,
+        url.clone(),
+    )
+    .await
+    .unwrap();
+
+    // Reproduce the previous artifact with its cursor key row still present.
+    let main = artifact.join("main/sinex.dump");
+    let status = pg_command("pg_dump", &url)
+        .unwrap()
+        .args([
+            "--no-password",
+            "--format=custom",
+            "--exclude-table-data=privacy.data_keys",
+            "--exclude-table-data=core.search_text",
+        ])
+        .arg(format!("--snapshot={}", snapshot.exported))
+        .arg("--file")
+        .arg(&main)
+        .status()
+        .await
+        .unwrap();
+    assert!(status.success());
+    let (_sender, stop) = watch::channel(false);
+    dump(&snapshot, &artifact, true, stop).await.unwrap();
+    snapshot.close().await.unwrap();
+    let copied_store = tempfile::tempdir().unwrap();
+    sinex_transport::backup::capture_tree(
+        &source.path().join("segments"),
+        &copied_store.path().join("segments"),
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap();
+
+    admit(&url, &blobs, "z original branch").await;
+    let context = sinex_query::Context::utc("2026-01-01T00:00:00Z".parse().unwrap());
+    let selection = "commands | sort by command | fields id,command";
+    let first = Page {
+        size: Some(1),
+        cursor: None,
+    };
+    let before = run(&mut conn, selection, None, &context, &first)
+        .await
+        .unwrap();
+    let old_next = Page {
+        cursor: before.page.cursor.clone(),
+        ..first.clone()
+    };
+    assert!(old_next.cursor.is_some());
+    let original_next = run(&mut conn, selection, None, &context, &old_next)
+        .await
+        .unwrap();
+    assert_eq!(original_next.rows[0]["command"], "z original branch");
+    assert!(
+        sinex_store::writer_lock::try_claim(&mut conn)
+            .await
+            .unwrap()
+    );
+    let busy = restore_database(&url, &artifact).await.unwrap_err();
+    assert!(busy.to_string().contains("stop the Sinex writer"), "{busy}");
+    conn.close().await.unwrap();
+
+    let populated = restore_database(&url, &artifact).await.unwrap_err();
+    assert!(
+        populated.to_string().contains("newly created database"),
+        "{populated}"
+    );
+    recreate_restore_target(&db).await;
+    restore_database(&url, &artifact).await.unwrap();
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    assert_eq!(StreamStart::establish(&mut conn).await.unwrap(), identity);
+    let wrapped: Vec<u8> = sqlx::query_scalar(
+        "SELECT wrapped_key FROM privacy.data_keys WHERE key_ref='original-key'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(wrapped, b"original wrapped key");
+
+    let blobs = sinex_store::Blobs::open(copied_store.path()).unwrap();
+    blobs.load(&mut conn).await.unwrap();
+    admit(&url, &blobs, "z restored branch").await;
+    let after = run(&mut conn, selection, None, &context, &first)
+        .await
+        .unwrap();
+    assert_eq!(before.resolved.commit_seq, after.resolved.commit_seq);
+    assert_eq!(before.rows, after.rows);
+    assert!(matches!(
+        run(&mut conn, selection, None, &context, &old_next).await,
+        Err(sinex_store::Error::Invalid(_) | sinex_store::Error::StaleCursor)
+    ));
+    let new_next = Page {
+        cursor: after.page.cursor,
+        ..first
+    };
+    assert!(new_next.cursor.is_some());
+    let restored_next = run(&mut conn, selection, None, &context, &new_next)
+        .await
+        .unwrap();
+    assert_eq!(restored_next.rows[0]["command"], "z restored branch");
+}
+
+#[devkit::test]
 async fn exporter_loss_between_dumps_refuses_second_dump(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
     let mut conn = PgConnection::connect(&url).await.unwrap();
@@ -701,53 +865,8 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
     drop(next);
     drop(sink);
     context.close().await.unwrap();
-    // Restore into an empty database, as the restore procedure does.
-    // pg_restore --clean cannot drop constraints on existing hypertables.
-    // The slot remains owned by this fixture throughout replacement.
-    let mut admin_url = url::Url::parse(&url).unwrap();
-    admin_url.set_path("/postgres");
-    let mut admin = PgConnection::connect(admin_url.as_str()).await.unwrap();
-    let name = format!("\"{}\"", db.name.replace('"', "\"\""));
-    sqlx::query(&format!("DROP DATABASE {name}"))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-    admin.close().await.unwrap();
-    let mut restored = PgConnection::connect(&url).await.unwrap();
-    let role: String = sqlx::query_scalar("SELECT current_user")
-        .fetch_one(&mut restored)
-        .await
-        .unwrap();
-    sinex_schema::prepare(&mut restored, &role).await.unwrap();
-    sqlx::query("SELECT timescaledb_pre_restore()")
-        .execute(&mut restored)
-        .await
-        .unwrap();
-    let status = pg_command("pg_restore", &url)
-        .unwrap()
-        .args(["--no-password", "--no-owner", "--exit-on-error"])
-        .arg(artifact.join("main/sinex.dump"))
-        .status()
-        .await
-        .unwrap();
-    assert!(status.success());
-    let status = pg_command("pg_restore", &url)
-        .unwrap()
-        .args(["--no-password", "--data-only", "--exit-on-error"])
-        .arg(artifact.join("keys/data-keys.dump"))
-        .status()
-        .await
-        .unwrap();
-    assert!(status.success());
-    sqlx::query("SELECT timescaledb_post_restore()")
-        .execute(&mut restored)
-        .await
-        .unwrap();
-    restored.close().await.unwrap();
+    recreate_restore_target(&db).await;
+    restore_database(&url, &artifact).await.unwrap();
     std::fs::remove_dir_all(&spool).unwrap();
     capture_tree(
         &artifact.join("main/local-sources/spool/0"),
@@ -1090,42 +1209,15 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
         "the real dump must compress the synthetic byte payload, not stage its dense COPY text"
     );
 
-    // Restore into an empty database, as the restore procedure does.
-    let mut admin_url = url::Url::parse(&url).unwrap();
-    admin_url.set_path("/postgres");
-    let mut admin = PgConnection::connect(admin_url.as_str()).await.unwrap();
-    let name = format!("\"{}\"", db.name.replace('"', "\"\""));
-    sqlx::query(&format!("DROP DATABASE {name}"))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CREATE DATABASE {name} TEMPLATE template0"))
-        .execute(&mut admin)
-        .await
-        .unwrap();
-    admin.close().await.unwrap();
+    assert!(!listing.contains("TABLE DATA core query_cursor_key"));
+    recreate_restore_target(&db).await;
+    restore_database(&url, &artifact).await.unwrap();
     let mut restored = PgConnection::connect(&url).await.unwrap();
-    let role: String = sqlx::query_scalar("SELECT current_user")
-        .fetch_one(&mut restored)
-        .await
-        .unwrap();
-    sinex_schema::prepare(&mut restored, &role).await.unwrap();
-    sqlx::query("SELECT timescaledb_pre_restore()")
-        .execute(&mut restored)
-        .await
-        .unwrap();
-    let status = pg_command("pg_restore", &url)
-        .unwrap()
-        .args(["--no-password", "--no-owner", "--exit-on-error"])
-        .arg(artifact.join("main/sinex.dump"))
-        .status()
-        .await
-        .unwrap();
-    assert!(status.success());
-    sqlx::query("SELECT timescaledb_post_restore()")
-        .execute(&mut restored)
-        .await
-        .unwrap();
+    assert!(
+        sinex_store::query::continuation::seal_key(&mut restored)
+            .await
+            .is_ok()
+    );
     let restored_bytes: Vec<u8> =
         sqlx::query_scalar("SELECT payload FROM public.backup_payload WHERE id=1")
             .fetch_one(&mut restored)

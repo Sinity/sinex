@@ -32,8 +32,8 @@ pub(super) fn query_input(
         return Ok((operation, identity));
     }
     let catalog = sinex_query::syntax::catalog(ctx);
-    let parsed = sinex_query::syntax::parse_in(text, &catalog)?;
-    let identity = query_language::identity::normal_form(&parsed, &catalog)
+    let parsed = sinex_query::syntax::parse_in(text, catalog)?;
+    let identity = query_language::identity::normal_form(&parsed, catalog)
         .map_err(|e| Error::Invalid(e.to_string()))?;
     Ok((Template::query(parsed), identity))
 }

@@ -13,12 +13,17 @@ pub fn read_as(q: &Plan, zone: &TimeZone) -> String {
     }
     let mut as_of = false;
     for stage in &q.stages {
+        // An empty projection only preserves an earlier limit or order.
+        if matches!(stage, Stage::Fields(fields) if fields.is_empty()) {
+            continue;
+        }
         out.push_str(", ");
         match stage {
             Stage::Where(e) => {
                 out.push_str("keeping those where ");
                 out.push_str(&expr(e, zone));
             }
+            Stage::Match(j) => out.push_str(&format!("optionally {}", join(j, zone))),
             Stage::Join(j) => out.push_str(&join(j, zone)),
             Stage::AsOf(AsOf::Time(t)) => {
                 as_of = true;

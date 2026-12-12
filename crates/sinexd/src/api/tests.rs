@@ -86,6 +86,10 @@ async fn admit(w: &World, texts: &[&str], from: i64) {
 }
 
 async fn submit_events(w: &World, events: Vec<Event>) -> i64 {
+    submit_for_run(w, events, None).await
+}
+
+async fn submit_for_run(w: &World, events: Vec<Event>, run: Option<RunId>) -> i64 {
     crate::fixture_materials::register(&mut w.reads.acquire().await.unwrap(), &events)
         .await
         .unwrap();
@@ -105,7 +109,7 @@ async fn submit_events(w: &World, events: Vec<Event>) -> i64 {
             .submit(
                 writer::Priority::Live,
                 Batch {
-                    run: RunId::new(),
+                    run: run.unwrap_or_else(RunId::new),
                     kind: BatchKind::Api {
                         actor: "test".into(),
                     },

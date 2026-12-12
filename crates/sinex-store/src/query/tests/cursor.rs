@@ -526,3 +526,420 @@ async fn sql_matches_shared_unknown_and_wildcard_predicates(db: devkit::pg::Test
         assert_eq!(answer.total, total, "{text}");
     }
 }
+
+async fn first_row(conn: &mut PgConnection, text: &str, total: i64) -> Page {
+    let first = ask_page(conn, text, Page::first(1)).await;
+    assert_eq!(first.total, total, "{text}");
+    assert_eq!(first.rows.len(), 1);
+    Page::after(&first)
+}
+
+#[devkit::test]
+async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(
+        &mut conn,
+        &[
+            ("needle one", "/"),
+            ("needle two", "/"),
+            ("needle three", "/"),
+        ],
+    )
+    .await;
+    // The three observations precede the three fused commands in the log.
+    let mut tx = conn.begin().await.unwrap();
+    let prefix = crate::commit_log::after(&mut tx, 0, 5, i64::MAX)
+        .await
+        .unwrap();
+    crate::read_models::apply_search_text(&mut tx, &prefix.events)
+        .await
+        .unwrap();
+    crate::commit_log::set_consumer_position(
+        &mut tx,
+        crate::read_models::SEARCH_TEXT,
+        prefix.up_to.unwrap(),
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let search = "commands where needle | sort by when | fields id";
+    let nested = "commands | join (commands where needle) on id = id | sort by when | fields id";
+    let projected = "commands | sort by when | fields id, text";
+    let plain = "commands | sort by when | fields id, command as text";
+    let mut pages = Vec::new();
+    let hidden = "commands | join (commands) on id = id | fields id, match.text";
+    let disjunction =
+        r#"commands where needle OR command = "needle three" | sort by when | fields id"#;
+    let negation = "commands where NOT absent | fields id";
+    for (text, total) in [
+        (search, 2),
+        (nested, 2),
+        (projected, 3),
+        (hidden, 3),
+        (disjunction, 3),
+        (negation, 3),
+    ] {
+        pages.push((text, first_row(&mut conn, text, total).await));
+    }
+    let discarded = "commands | sort by when | fields id, text | fields id";
+    let overwritten = first_row(&mut conn, discarded, 3).await;
+    let inner =
+        "commands | join (commands | fields id, text) on id = id | sort by when | fields id";
+    let inner_page = first_row(&mut conn, inner, 3).await;
+    let counted = ask(
+        &mut conn,
+        "commands | sort by when | limit 2 | fields text | count",
+    )
+    .await;
+    assert!(!counted.read_as.contains("showing"));
+    assert_eq!(counted.rows, [json!({"count": 2})]);
+    let unaffected = first_row(&mut conn, plain, 3).await;
+    let before = ask(&mut conn, search).await;
+    assert_eq!(column(&before, "id"), [json!(ids[0].0), json!(ids[1].0)]);
+    let all = ids.iter().map(|(id, _)| json!(id)).collect::<Vec<_>>();
+    assert_eq!(column(&ask(&mut conn, disjunction).await, "id"), all);
+    assert!(ask(&mut conn, projected).await.rows[2]["text"].is_null());
+    let head = current_seq(&mut conn).await.unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), head);
+    assert_eq!(column(&ask(&mut conn, search).await, "id"), all);
+    assert!(
+        ask(&mut conn, projected).await.rows[2]["text"]
+            .as_str()
+            .unwrap()
+            .contains("needle")
+    );
+    for (text, page) in [(discarded, overwritten), (inner, inner_page)] {
+        let reduced = ask_page(&mut conn, text, page).await;
+        assert_eq!(column(&reduced, "id"), [json!(ids[1].0), json!(ids[2].0)]);
+    }
+    let rest = ask_page(&mut conn, plain, unaffected).await;
+    assert_eq!(rest.total, 3);
+    assert_eq!(column(&rest, "id"), [json!(ids[1].0), json!(ids[2].0)]);
+    for (text, page) in pages {
+        let next = ask_at(&mut conn, text, &ctx(), page).await;
+        assert!(
+            matches!(next, Err(Error::StaleCursor)),
+            "{text} continued with {:?}",
+            next.map(|page| (page.total, page.rows))
+        );
+    }
+}
+
+#[devkit::test]
+async fn continuation_tracks_runs_in_pairs_and_predicates(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(&mut conn, &[("first", "/"), ("second", "/")]).await;
+    let run = runs(&mut conn).await[0];
+    sqlx::query("UPDATE core.runs SET started_at = '2026-09-14T07:00Z' WHERE id = $1")
+        .bind(run.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let pair =
+        "commands | join during (runs where status = running AND producer = cursor-a) | fields id";
+    let predicate =
+        "commands where during (runs where status = running AND producer = cursor-a) | fields id";
+    let plain = "commands | sort by when | fields id";
+    let negated = "commands | where NOT (near (runs where status = finished AND producer = cursor-a) within 2h OR command = missing) | fields id";
+    let pair_page = first_row(&mut conn, pair, 2).await;
+    let predicate_page = first_row(&mut conn, predicate, 2).await;
+    let negated_page = first_row(&mut conn, negated, 2).await;
+    let unaffected = first_row(&mut conn, plain, 2).await;
+    let head = current_seq(&mut conn).await.unwrap();
+    crate::runs::end(&mut conn, run).await.unwrap();
+    assert_eq!(current_seq(&mut conn).await.unwrap(), head);
+    let next = ask_page(&mut conn, plain, unaffected).await;
+    assert_eq!(next.rows, [json!({"id":ids[1].0})]);
+    assert_eq!(next.total, 2);
+    for (text, page) in [
+        (pair, pair_page),
+        (predicate, predicate_page),
+        (negated, negated_page),
+    ] {
+        assert_eq!(ask(&mut conn, text).await.total, 0);
+        let next = ask_at(&mut conn, text, &ctx(), page).await;
+        assert!(
+            matches!(next, Err(Error::StaleCursor)),
+            "{text} continued with {:?}",
+            next.map(|page| (page.total, page.rows))
+        );
+    }
+}
+
+#[devkit::test]
+async fn continuation_distinguishes_later_text_from_a_rebuilt_index(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(&mut conn, &[("needle one", "/"), ("needle two", "/")]).await;
+    let cut = catch_up_search_text(&mut conn).await.unwrap();
+    let text = "commands where needle | sort by when | fields id";
+    let page = first_row(&mut conn, text, 2).await;
+    admit_commands(&mut conn, &[("needle later", "/")]).await;
+    let head = catch_up_search_text(&mut conn).await.unwrap();
+    assert!(head > cut);
+    let next = ask_page(&mut conn, text, page.clone()).await;
+    assert_eq!(next.resolved.commit_seq, cut);
+    assert_eq!(next.total, 2);
+    assert_eq!(next.rows, [json!({"id":ids[1].0})]);
+
+    // A restored dump initially retains the position but omits all text.
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        ask_at(&mut conn, text, &ctx(), page.clone()).await,
+        Err(Error::StaleCursor)
+    ));
+    crate::read_models::start_empty_search_from_the_beginning(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), head);
+    assert!(matches!(
+        ask_at(&mut conn, text, &ctx(), page).await,
+        Err(Error::StaleCursor)
+    ));
+}
+
+#[devkit::test]
+async fn continuation_of_retained_runs_checks_displayed_status(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = runs(&mut conn).await;
+    let text = "runs where status = running | sort by producer | fields id,status";
+    let question = accept(&mut conn, "runs", text).await;
+    let first = question
+        .read(&mut conn, &Page::first(1))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(first.rows, [json!({"id":ids[0].0,"status":"running"})]);
+    let next = Page::after(&first);
+    // A new run and an update to an unselected field change the global
+    // metadata epoch without changing either accepted row.
+    runs(&mut conn).await;
+    sqlx::query("UPDATE core.runs SET host='moved' WHERE id=$1")
+        .bind(ids[1].0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let unchanged = question.read(&mut conn, &next).await.unwrap().answer;
+    assert_eq!(unchanged.rows, [json!({"id":ids[1].0,"status":"running"})]);
+    crate::runs::end(&mut conn, ids[1]).await.unwrap();
+    assert!(matches!(
+        question.read(&mut conn, &next).await,
+        Err(Error::StaleCursor)
+    ));
+    let retry = question
+        .read(&mut conn, &Page::default())
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(retry.total, 2);
+    assert_eq!(retry.rows[1], json!({"id":ids[1].0,"status":"finished"}));
+}
+
+pub(super) async fn accept(conn: &mut PgConnection, id: &str, text: &str) -> Question {
+    let accepted = crate::requests::begin(
+        conn,
+        &crate::requests::Request {
+            caller: "operator",
+            id,
+            actor: "operator",
+            arguments: &json!({"operation":"rows","arguments":{"selection":text}}),
+        },
+    )
+    .await
+    .unwrap();
+    crate::requests::accept_question(conn, accepted.operation, text, &ctx(), false)
+        .await
+        .unwrap()
+}
+
+#[devkit::test]
+async fn continuation_cannot_switch_retained_populations_at_the_same_cut(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let text = "operations | fields id";
+    accept(&mut conn, "first", text).await;
+    let left = accept(&mut conn, "second", text).await;
+    let right = accept(&mut conn, "third", text).await;
+    assert_eq!(left.position, right.position);
+    let first = left.read(&mut conn, &Page::first(1)).await.unwrap().answer;
+    assert_eq!(first.total, 2);
+    assert_eq!(
+        right
+            .read(&mut conn, &Page::default())
+            .await
+            .unwrap()
+            .answer
+            .total,
+        3
+    );
+    let next = Page::after(&first);
+    assert!(
+        matches!(right.read(&mut conn, &next).await, Err(Error::Invalid(message)) if message.contains("different question"))
+    );
+    assert_eq!(
+        left.read(&mut conn, &next).await.unwrap().answer.rows.len(),
+        1
+    );
+}
+
+#[devkit::test]
+async fn retained_groups_keep_order_and_membership_but_read_current_aggregates(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let first = runs(&mut conn).await;
+    let second = runs(&mut conn).await;
+    let third = runs(&mut conn).await;
+    crate::runs::end(&mut conn, third[1]).await.unwrap();
+    let text = "runs where status = running | group by producer | count \
+                | where count >= 2 | sort by count desc | limit 2";
+    let question = accept(&mut conn, "groups", text).await;
+    assert!(question.retains_unit_subjects());
+    let expected = [
+        json!({"producer":"cursor-a","count":3}),
+        json!({"producer":"cursor-b","count":2}),
+    ];
+    let direct = ask(&mut conn, text).await;
+    assert_eq!(direct.rows, expected);
+    let page = question.read(&mut conn, &Page::first(1)).await.unwrap();
+    assert_eq!(page.answer.read_as, direct.read_as);
+    assert_eq!(page.event_ids, [None]);
+    assert_eq!(page.answer.total, 2);
+    assert_eq!(page.answer.rows, expected[..1]);
+    let next = question
+        .read(&mut conn, &Page::after(&page.answer))
+        .await
+        .unwrap();
+    assert_eq!(next.answer.total, 2);
+    assert_eq!(next.answer.rows, expected[1..]);
+    assert!(next.answer.page.cursor.is_none());
+
+    // Both accepted groups survive even when their projected counts become equal.
+    let tied = accept(
+        &mut conn,
+        "ties",
+        "runs where status = running | group by producer | count \
+         | group by count | first 1 | fields count",
+    )
+    .await;
+    crate::runs::end(&mut conn, first[0]).await.unwrap();
+    assert!(matches!(
+        question.read(&mut conn, &Page::after(&page.answer)).await,
+        Err(Error::StaleCursor)
+    ));
+    let ties = tied.read(&mut conn, &Page::default()).await.unwrap();
+    assert_eq!(ties.answer.rows, [json!({"count":2}), json!({"count":2})]);
+
+    // A fresh query now excludes a and admits c. A retry keeps a before b.
+    crate::runs::end(&mut conn, second[0]).await.unwrap();
+    for _ in 0..3 {
+        calendar::point(&mut conn, "cursor-c", "2026-09-14T00:00:00Z").await;
+    }
+    assert_eq!(
+        column(&ask(&mut conn, text).await, "producer"),
+        ["cursor-c", "cursor-b"]
+    );
+    let retry = accept(&mut conn, "groups", text).await;
+    let answer = retry
+        .read(&mut conn, &Page::default())
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(
+        answer.rows,
+        [
+            json!({"producer":"cursor-a","count":1}),
+            expected[1].clone()
+        ]
+    );
+
+    // The accepted key no longer exists in the filtered relation.
+    crate::runs::end(&mut conn, third[0]).await.unwrap();
+    assert!(matches!(
+        retry.read(&mut conn, &Page::first(1)).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[devkit::test]
+async fn retained_aggregates_apply_all_stages_up_to_the_last_reduction(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    runs(&mut conn).await;
+    let ids = runs(&mut conn).await;
+    crate::runs::end(&mut conn, ids[1]).await.unwrap();
+    for (text, count) in [
+        ("runs where status = finished | count", 1),
+        ("runs | where status = running | count", 3),
+        (
+            "runs | sort by status desc | limit 1 | where status = running | count",
+            1,
+        ),
+        ("runs | group by producer | first 1 | count", 2),
+        (
+            "runs | group by status | count | where count > 1 | count",
+            1,
+        ),
+        ("runs where producer = missing | count", 0),
+    ] {
+        let question = accept(&mut conn, text, text).await;
+        let page = question
+            .read(&mut conn, &Page::default())
+            .await
+            .unwrap()
+            .answer;
+        assert_eq!(page.total, 1, "{text}");
+        assert_eq!(page.rows, [json!({"count":count})], "{text}");
+    }
+    let empty = accept(
+        &mut conn,
+        "empty",
+        "runs where producer = missing | group by status | count",
+    )
+    .await;
+    let page = empty.read(&mut conn, &Page::first(1)).await.unwrap().answer;
+    assert_eq!(page.total, 0);
+    assert!(page.rows.is_empty());
+    assert!(page.page.cursor.is_none());
+}
+
+#[devkit::test]
+async fn retained_pages_read_one_registry_snapshot_and_seal_compact_cursors(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let ids = runs(&mut conn).await;
+    let text = "runs | sort by producer | fields id,status";
+    let before = declaration_reads(&mut conn).await;
+    let question = accept(&mut conn, "runs", text).await;
+    assert_eq!(declaration_reads(&mut conn).await - before, 1);
+    let first = question
+        .read(&mut conn, &Page::first(1))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(declaration_reads(&mut conn).await - before, 2);
+    assert_eq!(first.rows, [json!({"id":ids[0].0,"status":"running"})]);
+    // Even just the binary definition hashes would exceed this wire size.
+    assert!(first.page.cursor.as_ref().unwrap().len() < 32 * sinex_model::event_types::ALL.len());
+    let next = question
+        .read(&mut conn, &Page::after(&first))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(declaration_reads(&mut conn).await - before, 3);
+    assert_eq!(next.rows, [json!({"id":ids[1].0,"status":"running"})]);
+}

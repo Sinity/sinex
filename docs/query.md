@@ -52,10 +52,21 @@ sinex 'shell-sessions where cwds ^ /src/tide | sort by start desc'
 sinex 'rate limit'
 ```
 
-The bundled declaration snapshot is immutable for one executable, so its query
-field descriptions and definition hashes are prepared once and reused. Queries
-with a supplied declaration snapshot use that snapshot, including later changes
-to registered kinds, without copying or replacing it with the bundled catalog.
+A page reads its registry definitions once in the same database snapshot as
+the answer. Each body must match its stored hash. An exact match with the
+executable's declarations shares the prepared query vocabulary and payload
+types. Additional kinds extend those types, including when several versions
+declare the same path. A partial or different registry supplies its own
+vocabulary. An explicitly supplied first-page catalog stands on its own.
+
+A sealed query cursor carries a digest of the ordered definition hashes and
+the kind versions added to or omitted from the executable's set. The reader
+authenticates this selection before parsing the question, reopens just those
+versions, and checks the digest. A later registration cannot change the types
+of an earlier page. If a different executable cannot reconstruct that set,
+restart the query. Accepted questions store their full version and hash list
+with the expanded template, so they can reopen it independently of the
+current executable's set.
 
 The search worker maintains the word and trigram indexes and its checkpoint in
 one transaction. Its foreground GIN cleanup uses the session's maintenance
@@ -303,7 +314,8 @@ keep their original position.
   definition, grant or incompatible change refuses with `stale_cursor` and says how to
   restart. Totals count rows after semantic stages. A first page fetches one extra row
   to detect continuation. When that page contains the whole answer, its row count
-  is the exact total; otherwise a separate count runs in the same snapshot.
+  is the exact total. Otherwise the reader obtains it from the retained
+  population, an ordered comparison or a count in the same snapshot.
   Continued pages retain the sealed total.
 - SQL continuations seek after the last row's typed sort values and stable identity;
   grouped results retain their complete group identity even when fields hide a key.
@@ -317,9 +329,30 @@ keep their original position.
   at a different version. An unrelated change leaves the cursor usable.
   A tombstone or a grant change can invalidate a cursor even at a fixed
   event position. Stored recall continuations cite one immutable pack and a
-  row coordinate. The current event cursor pins the event position and
-  checks tombstones, but does not yet cover every projection and joined
-  metadata dependency.
+  row coordinate.
+- The bound plan identifies reads of search text, supplied vectors and
+  mutable metadata throughout the expanded question. Text and vector
+  positions are independent and stop at the pinned event cut. Indexing
+  later events leaves a complete cut usable. Catch-up within it or a rebuild
+  of a used index requires a fresh query. Ordinary event fields still see
+  the full event cut during indexing, including under `OR` and `NOT`.
+- Mutable relations share a write epoch, so a write to another relation
+  in that epoch can require a restart. Failure attribution also depends on
+  binding ownership. Current source health uses the coverage declaration
+  and the original query clock, including for `failed_24h`. Explicit historical
+  source reads use recorded evidence independently of current policy.
+  Retained subjects fix membership and order. For a grouped result, Sinex
+  keeps the final group keys and their order. It recomputes aggregate values
+  from the original input stages, including filters, limits and per-group
+  `first` before the last aggregation. Later filters and limits have already
+  selected the retained groups. A missing group is reported as unavailable.
+- A mixed request's own save can advance the shared epoch. For a paged
+  selection that reads mutable metadata, the reader seals a digest of the
+  ordered answer, including the hidden keys used to find the next page.
+  This covers retained subjects, projected event fields and joined rows.
+  When metadata inputs change the reader recomputes the digest at the
+  original event position. A changed visible status or seek key requires
+  a fresh read. An unrelated update leaves the cursor usable.
 
 - **Four budgets stay apart:**
 

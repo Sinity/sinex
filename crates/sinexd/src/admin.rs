@@ -47,6 +47,14 @@ pub(crate) enum Admin {
     /// standard input; print the manifest. `sinexctl backup prepare` runs it
     /// while it holds the daemon's snapshot open.
     BackupCopy,
+    /// Restore a verified backup pair's database archives into a fresh,
+    /// prepared database as the PostgreSQL superuser, with sinexd stopped.
+    RestoreDatabase {
+        #[arg(long)]
+        database: String,
+        #[arg(long)]
+        from: PathBuf,
+    },
     /// Print the NATS server `authorization` block: the daemon user with full
     /// access and one user per producer limited to its own subjects. Passwords
     /// are read from files, so they never pass through the Nix store, and the
@@ -155,6 +163,9 @@ pub(crate) async fn run(
                     Err(failure.into())
                 }
             }
+        }
+        Admin::RestoreDatabase { database, from } => {
+            crate::backup::restore_database(&database, &from).await
         }
         Admin::NatsAuthorization {
             producer_grants,

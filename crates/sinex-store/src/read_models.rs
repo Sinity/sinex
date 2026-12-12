@@ -46,16 +46,68 @@ pub(crate) async fn try_lock_for_tombstone(conn: &mut PgConnection) -> Result<bo
     }
 }
 
+/// A consumer can reach the same position again after a rebuild. Version
+/// each replacement atomically with its rows, separately from normal progress.
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ProjectionPosition {
+    through: i64,
+    generation: i64,
+}
+
+pub(crate) async fn begin_rebuild(conn: &mut PgConnection, consumer: &str) -> Result<()> {
+    sqlx::query!(
+        "INSERT INTO core.counters AS c (name,value) VALUES ($1,1)
+        ON CONFLICT (name) DO UPDATE SET value=c.value+1",
+        consumer
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+async fn search_empty(conn: &mut PgConnection) -> Result<bool> {
+    Ok(
+        !sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.search_text) AS "indexed!""#)
+            .fetch_one(conn)
+            .await?,
+    )
+}
+
+pub(crate) async fn projection_position(
+    conn: &mut PgConnection,
+    consumer: &str,
+    cut: i64,
+) -> Result<ProjectionPosition> {
+    let generation = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name=$1", consumer)
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(0);
+    // A restored backup can be queried before the search worker starts.
+    let through = if consumer == SEARCH_TEXT && search_empty(conn).await? {
+        0
+    } else {
+        crate::commit_log::consumer_position(conn, consumer)
+            .await?
+            .min(cut)
+    };
+    Ok(ProjectionPosition {
+        through,
+        generation,
+    })
+}
+
 /// An index with no rows has indexed nothing. Backups leave the index rows
 /// out and keep the position, so a restored copy starts here with a position
 /// and an empty index; the search reader calls this once at its start and
 /// then reads from the beginning.
 pub async fn start_empty_search_from_the_beginning(conn: &mut PgConnection) -> Result<()> {
-    if !sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.search_text) AS "indexed!""#)
-        .fetch_one(&mut *conn)
-        .await?
+    if search_empty(conn).await?
+        && crate::commit_log::consumer_position(conn, SEARCH_TEXT).await? > 0
     {
-        crate::commit_log::rewind_consumer_position(conn, SEARCH_TEXT, 0).await?;
+        let mut tx = conn.begin().await?;
+        begin_rebuild(&mut tx, SEARCH_TEXT).await?;
+        crate::commit_log::rewind_consumer_position(&mut tx, SEARCH_TEXT, 0).await?;
+        tx.commit().await?;
     }
     Ok(())
 }

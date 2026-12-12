@@ -34,7 +34,9 @@ pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
-use sinex_query::{AsOf, Context, Expr, FieldRef, Operand, Plan, Source, Stage, Table, read_as};
+use sinex_query::{
+    AsOf, Context, Expr, FieldRef, Operand, Plan, ReadDependencies, Source, Stage, Table, read_as,
+};
 use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
@@ -165,10 +167,8 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
         .await?;
     let seq = current_seq(&mut tx).await?;
     let compiled = compile::Compiler::for_head(ctx, seq).compile(&query)?;
-    let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.json_object()));
-    let order = compiled.order_by();
-    rows.append(compiled.answer)
-        .push(format!(") q ORDER BY {order}"));
+    let select = format!("SELECT {}", compiled.json_object());
+    let rows = compiled.project(select);
     let (sql, values) = rows.render();
     let rows = sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *tx)
@@ -176,6 +176,25 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
         .map_err(expression_error)?;
     tx.commit().await?;
     Ok(rows)
+}
+
+async fn catalog(
+    conn: &mut PgConnection,
+    refs: Option<&[sinex_model::KindRef]>,
+) -> Result<sinex_query::QueryCatalog> {
+    Ok(sinex_query::QueryCatalog::from_definitions(
+        sinex_schema::kinds::definitions(conn, refs).await?,
+    ))
+}
+
+async fn current_catalog(
+    conn: &mut PgConnection,
+    ctx: &Context,
+) -> Result<sinex_query::QueryCatalog> {
+    match &ctx.catalog {
+        Some(catalog) => Ok(catalog.clone()),
+        None => catalog(conn, None).await,
+    }
 }
 
 /// Bind the authored or structured question against this transaction's declarations.
@@ -289,18 +308,38 @@ pub struct QueryRead {
     pub event_ids: Vec<Option<uuid::Uuid>>,
 }
 
-/// Once identities are accepted, mutable predicates and display limits no
-/// longer choose membership. Values retain the ordinary visibility boundary.
+/// The accepted identities and ordinals select and order the final rows.
+/// A group identity contains its keys, not its contributors. Recompute its
+/// values with the complete input to the last aggregation (including count
+/// without keys). Per-group first selects rows without changing their identity.
 fn accepted_subjects(query: &Plan) -> Plan {
-    let mut subjects = query.clone();
-    subjects.filter = None;
-    subjects.stages.retain(|stage| {
-        !matches!(
-            stage,
-            Stage::Where(_) | Stage::Limit(_) | Stage::GroupFirst { .. }
-        )
-    });
-    subjects
+    let output = query
+        .stages
+        .iter()
+        .rposition(|s| matches!(s, Stage::Group(_)))
+        .map_or(0, |i| i + 1);
+    let (input, tail) = query.stages.split_at(output);
+    let mut stages = input.to_vec();
+    // Keep the inner relation and choice at their original scope. The outer
+    // predicate already selected these subjects, even if the match is gone.
+    let matched = |e: &Expr| e.exposed_order().cloned().map(Stage::Match);
+    let filter = if input.is_empty() {
+        stages.extend(query.filter.as_ref().and_then(matched));
+        None
+    } else {
+        query.filter.clone()
+    };
+    stages.extend(tail.iter().filter_map(|stage| match stage {
+        Stage::Where(e) => matched(e),
+        Stage::Sort(_) | Stage::Limit(_) | Stage::GroupFirst { .. } => None,
+        _ => Some(stage.clone()),
+    }));
+    Plan {
+        source: query.source.clone(),
+        filter,
+        stages,
+        ranked: query.ranked,
+    }
 }
 
 pub async fn read_page(
@@ -354,7 +393,7 @@ async fn run_inner(
     recall_only: bool,
     position: Option<i64>,
     operation: Option<&sinex_model::query_definition::Template>,
-    population: Option<(sinex_model::OperationId, i64)>,
+    accepted: Option<&Question>,
 ) -> Result<selected::SelectedPage> {
     initialize_calendar(conn).await?;
     let mut tx = conn.begin().await?;
@@ -368,7 +407,7 @@ async fn run_inner(
         recall_only,
         position,
         operation,
-        population,
+        accepted,
     )
     .await?;
     tx.commit().await?;
@@ -385,19 +424,32 @@ async fn run_in_snapshot(
     recall_only: bool,
     position: Option<i64>,
     operation: Option<&sinex_model::query_definition::Template>,
-    population: Option<(sinex_model::OperationId, i64)>,
+    accepted: Option<&Question>,
 ) -> Result<selected::SelectedPage> {
     let size = page.size.unwrap_or(DEFAULT_PAGE).max(1);
     if size > i64::MAX as u64 {
         return Err(Error::Invalid("page size is out of range".into()));
     }
+    let seal = continuation::seal_key(tx).await?;
+    let pending = page
+        .cursor
+        .as_deref()
+        .map(|raw| cursor::Pending::authenticate(&seal, raw))
+        .transpose()?;
     let mut ctx = ctx.clone();
-    let current_catalog_loaded = ctx.catalog.is_none();
-    if current_catalog_loaded {
-        ctx.catalog = Some(sinex_query::QueryCatalog::new(
-            sinex_schema::kinds::all(tx).await?.into_values(),
-        ));
+    let population = accepted.and_then(|question| question.population);
+    let pinned = pending.as_ref().map(cursor::Pending::declarations);
+    let snapshot = if let Some(question) = accepted {
+        question.catalog(tx).await?
+    } else if let Some(declarations) = pinned {
+        catalog(tx, Some(&declarations.references())).await?
+    } else {
+        current_catalog(tx, &ctx).await?
+    };
+    if let Some(pinned) = pinned {
+        pinned.check(&snapshot)?;
     }
+    ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
     let (input, question_form, text) = match read_input {
         ReadInput::Text(text) => {
@@ -421,20 +473,9 @@ async fn run_in_snapshot(
     };
     let text = text.as_ref();
     let query_id = continuation::identity("query", &question_form, &grants)?;
-    let seal = continuation::seal_key(tx).await?;
-    let pinned = if let Some(raw) = page.cursor.as_deref() {
-        let authenticated = continuation::authenticate(&seal, raw)?;
-        Some(cursor::Cursor::decode_authenticated(
-            authenticated,
-            query_id,
-            &ctx,
-        )?)
-    } else {
-        None
-    };
-    if let Some(pinned) = &pinned {
-        ctx.now = pinned.ctx.now;
-    }
+    let prior = pending
+        .map(|cursor| cursor.bind(query_id, &mut ctx))
+        .transpose()?;
     ctx.clock()?;
     sqlx::query(&format!(
         "SET LOCAL TimeZone = '{}'",
@@ -442,34 +483,14 @@ async fn run_in_snapshot(
     ))
     .execute(&mut *tx)
     .await?;
-    let declarations = match &pinned {
-        Some(cursor) => {
-            let refs: Vec<_> = cursor.declarations.iter().map(|d| d.0.clone()).collect();
-            let declarations = sinex_schema::kinds::load(tx, &refs).await?;
-            if cursor.declarations.iter().any(|(r, h)| {
-                declarations
-                    .get(r)
-                    .is_none_or(|d| d.definition_hash() != *h)
-            }) {
-                return Err(Error::Invalid(
-                    "query declaration snapshot is unavailable".into(),
-                ));
-            }
-            Some(declarations)
-        }
-        // A supplied context already owns its immutable declaration snapshot.
-        // A new context loaded this transaction's catalog above.
-        None => None,
-    };
-    if let Some(declarations) = declarations {
-        ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
-    }
     let mut programmatic = None;
-    if let (Some(operation), Some(input)) = (operation, input.as_ref())
-        && position.is_none()
-    {
+    if let (Some(operation), Some(input)) = (operation, input.as_ref()) {
         let explicit = sinex_query::template::identity(operation)?;
-        if explicit != sinex_query::template::identity(input)? {
+        if let Some((id, _)) = population {
+            // Different accepted requests can retain different ordered identities
+            // at the same event cut, even when their authored text is identical.
+            programmatic = Some(serde_json::json!([id, explicit]).to_string());
+        } else if explicit != sinex_query::template::identity(input)? {
             programmatic = Some(explicit.to_string());
         }
     }
@@ -546,7 +567,6 @@ async fn run_in_snapshot(
         &scope,
     )?;
     let current = current_seq(tx).await?;
-    let prior = pinned;
     let mut seq = match &prior {
         Some(cursor) => {
             cursor.check_question(&question)?;
@@ -583,9 +603,6 @@ async fn run_in_snapshot(
             "as-of position is outside the known archive".into(),
         ));
     }
-    if let Some(reference) = query.similar_reference()? {
-        crate::vectors::validate_reference(tx, reference, seq).await?;
-    }
     if matches!(query.source, Source::Walk { .. })
         && (query.filter.is_some() || !query.stages.is_empty())
     {
@@ -593,13 +610,12 @@ async fn run_in_snapshot(
             "provenance walks do not support query stages; use a separate event query".into(),
         ));
     }
-    let mut availability = availability(tx, query).await?;
-    if population.is_some() {
-        availability
-            .as_object_mut()
-            .expect("availability object")
-            .remove("metadata");
-    }
+    let subjects = population.map(|_| accepted_subjects(query));
+    let dependencies = match &subjects {
+        Some(subjects) => subjects.retained_dependencies(seq == current),
+        None => query.read_dependencies(seq == current),
+    };
+    let availability = availability(tx, &dependencies, seq, current).await?;
     let mut read = ReadPage {
         question,
         ctx,
@@ -609,6 +625,8 @@ async fn run_in_snapshot(
         seal,
         query_id,
         availability,
+        dependencies,
+        accepted: accepted.is_some(),
         accepted_count: population.map(|(_, count)| count),
     };
     let table = match &query.source {
@@ -622,7 +640,7 @@ async fn run_in_snapshot(
     let mut captured = None;
     let mut selected_parents = Vec::new();
     let mut selected_class = sinex_model::Class::Open;
-    let (mut answer, event_ids) = match &query.source {
+    let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
             let rows = match read_input {
                 ReadInput::Trace {
@@ -631,9 +649,8 @@ async fn run_in_snapshot(
                 } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
                 _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
             };
-            read.availability["graph"] =
-                serde_json::json!(cursor::digest(&serde_json::json!(rows))?);
-            read.check_availability()?;
+            read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
+            read.validate(tx).await?;
             let total = rows.len() as i64;
             let columns = rows
                 .first()
@@ -710,20 +727,14 @@ async fn run_in_snapshot(
             )
         }
         Source::Table { .. } => {
-            read.check_availability()?;
-            let compiled = if let Some((operation, _)) = population {
-                let subjects = accepted_subjects(query);
-                compile_query(tx, &read.ctx, read.seq, &subjects)
-                    .await?
-                    .accepted_population(operation)
-            } else {
-                compile_query(tx, &read.ctx, read.seq, query).await?
-            };
-            let rendered = render_page(compiled, &read)?;
-            page_of(tx, rendered, table, text, query, &read, None).await?
+            let executed = subjects.as_ref().unwrap_or(query);
+            let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
+            if let Some((operation, _)) = population {
+                compiled = compiled.accepted_population(operation, executed);
+            }
+            page_of(tx, compiled, table, text, query, read, None).await?
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
-            read.check_availability()?;
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq).await?;
             let as_events = Plan {
                 source: Source::Table {
@@ -739,10 +750,7 @@ async fn run_in_snapshot(
                 stages: query.stages.clone(),
                 ranked: query.ranked,
             };
-            let rendered = render_page(
-                compile_query(tx, &read.ctx, read.seq, &as_events).await?,
-                &read,
-            )?;
+            let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
             let account = selection
                 .account(tx, read.seq, &as_events, &read.ctx)
                 .await?;
@@ -768,10 +776,9 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, rendered, table, text, query, &read, Some(account)).await?
+            page_of(tx, compiled, table, text, query, read, Some(account)).await?
         }
     };
-    answer.read_as = read_as(query, &read.ctx.zone);
     Ok(selected::SelectedPage {
         answer,
         event_ids,
@@ -781,15 +788,84 @@ async fn run_in_snapshot(
     })
 }
 
-/// Mutable metadata has one atomic write epoch; event rows use their commit
-/// position and only tombstoning invalidates their continuations.
-async fn availability(conn: &mut PgConnection, query: &Plan) -> Result<Json> {
-    let mut policy:Json=sqlx::query_scalar("SELECT jsonb_build_object('tombstoned',coalesce((SELECT value FROM core.counters WHERE name='tombstoned'),0))").fetch_one(&mut *conn).await?;
-    if matches!(query.source,Source::Table{table,..} if !table.is_events()) {
-        let metadata:Json=sqlx::query_scalar("SELECT jsonb_build_object('epoch',(SELECT value FROM core.counters WHERE name='query_metadata'),'head',(SELECT value FROM core.counters WHERE name='commit_seq'))").fetch_one(conn).await?;
-        policy["metadata"] = metadata;
+async fn validate_references(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+    seq: i64,
+) -> Result<()> {
+    for reference in &reads.embeddings {
+        crate::vectors::validate_reference(conn, *reference, seq).await?;
     }
-    Ok(policy)
+    Ok(())
+}
+
+/// Consumer writes and positions commit together. Once indexed through the
+/// event cut, later progress cannot add text or rank to a visible reading.
+async fn availability(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+    seq: i64,
+    head: i64,
+) -> Result<cursor::Availability> {
+    use crate::read_models::projection_position;
+    use sinex_model::{EventPayload, event_types::coverage::SourceCoverage};
+    let tombstoned = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='tombstoned'")
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(0);
+    let metadata = if reads.metadata {
+        let epoch =
+            sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='query_metadata'")
+                .fetch_one(&mut *conn)
+                .await?;
+        // Neither the small binding directory nor kind declarations are
+        // covered by query_metadata. Only their queried values matter.
+        let binding_sources = if reads.binding_sources {
+            let sources = sqlx::query_scalar!(r#"SELECT coalesce(jsonb_object_agg(binding, source), '{}'::jsonb) AS "sources!" FROM raw.bindings"#)
+                .fetch_one(&mut *conn).await?;
+            Some(cursor::digest(&sources)?)
+        } else {
+            None
+        };
+        let coverage_version = if reads.coverage_version {
+            sqlx::query_scalar!(
+                "SELECT max(version) FROM registry.event_types WHERE name=$1",
+                SourceCoverage::EVENT_TYPE
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        } else {
+            None
+        };
+        Some(cursor::MetadataPosition {
+            version: cursor::MetadataVersion {
+                epoch,
+                head,
+                binding_sources,
+                coverage_version,
+            },
+            answer: None,
+        })
+    } else {
+        None
+    };
+    let search_text = if reads.search_text {
+        Some(projection_position(conn, crate::read_models::SEARCH_TEXT, seq).await?)
+    } else {
+        None
+    };
+    let embeddings = if reads.embeddings.is_empty() {
+        None
+    } else {
+        Some(projection_position(conn, crate::vectors::CONSUMER, seq).await?)
+    };
+    Ok(cursor::Availability {
+        tombstoned,
+        metadata,
+        search_text,
+        embeddings,
+        graph: None,
+    })
 }
 
 /// One authenticated question and immutable read position.
@@ -801,11 +877,44 @@ struct ReadPage {
     seq: i64,
     size: u64,
     prior: Option<cursor::Cursor>,
-    availability: Json,
+    availability: cursor::Availability,
+    dependencies: ReadDependencies,
+    accepted: bool,
     accepted_count: Option<i64>,
 }
 impl ReadPage {
-    fn check_availability(&self) -> Result<()> {
+    /// A mixed request may advance its own metadata epoch and event head
+    /// after rendering a page. Compare what the caller can actually read,
+    /// including the hidden seek keys. Reuse that proof for unchanged inputs.
+    async fn bind_answer(
+        &mut self,
+        tx: &mut PgConnection,
+        compiled: &Compiled,
+        recall: Option<&Json>,
+    ) -> Result<Option<i64>> {
+        let Some(metadata) = self
+            .availability
+            .metadata
+            .as_mut()
+            .filter(|_| self.accepted)
+        else {
+            return Ok(None);
+        };
+        if let Some(cached) = self
+            .prior
+            .as_ref()
+            .and_then(|prior| prior.availability.metadata.as_ref())
+            .filter(|old| old.version == metadata.version)
+            .and_then(|old| old.answer.as_ref())
+        {
+            metadata.answer = Some(cached.clone());
+            return Ok(None);
+        }
+        let (hash, count) = compiled.answer_digest(tx, recall).await?;
+        metadata.answer = Some(hash);
+        Ok(Some(count))
+    }
+    async fn validate(&self, tx: &mut PgConnection) -> Result<()> {
         if self
             .prior
             .as_ref()
@@ -813,7 +922,7 @@ impl ReadPage {
         {
             return Err(Error::StaleCursor);
         }
-        Ok(())
+        validate_references(tx, &self.dependencies, self.seq).await
     }
     fn resolved(&self) -> ResolvedRead {
         ResolvedRead {
@@ -852,11 +961,6 @@ impl ReadPage {
         })
     }
 }
-struct Rendered {
-    total: Option<(String, Vec<sql::Param>)>,
-    rows: (String, Vec<sql::Param>),
-    columns: Vec<String>,
-}
 fn typed_boundary(value: &Json, ty: &str) -> Result<SqlFragment> {
     let cast = match ty {
         "smallint"
@@ -871,38 +975,28 @@ fn typed_boundary(value: &Json, ty: &str) -> Result<SqlFragment> {
         | "timestamp without time zone"
         | "date"
         | "text"
-        | "character varying" => ty,
+        | "character varying"
+        | "jsonb"
+        | "text[]"
+        | "uuid[]" => ty,
         _ => {
-            return Err(Error::Invalid(format!(
-                "{ty} cannot be used as a scalar page key"
-            )));
+            return Err(Error::Invalid(format!("{ty} cannot be used as a page key")));
         }
     };
-    let mut f = SqlFragment::text("(");
-    f.param(value.to_string())
-        .push("::jsonb #>> '{}')::")
-        .push(cast);
+    let text = match value {
+        Json::Null => None,
+        Json::String(text) => Some(text.clone()),
+        Json::Bool(_) | Json::Number(_) => Some(value.to_string()),
+        _ => return Err(Error::Invalid("invalid page key encoding".into())),
+    };
+    let mut f = SqlFragment::new();
+    f.param(sql::Param::Text(text)).push("::").push(cast);
     Ok(f)
 }
-fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
-    let object = compiled.json_object();
-    let values = compiled
-        .keys
-        .iter()
-        .map(|(name, _)| {
-            let key = format!("q.\"{name}\"");
-            // The cursor's JSON number reader can round a decimal before
-            // PostgreSQL sees it again. Carry the exact SQL text for numeric keys.
-            format!("CASE WHEN pg_typeof({key}) = 'numeric'::regtype THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
-        })
-        .collect::<Vec<_>>();
+fn render_page(compiled: &Compiled, read: &ReadPage) -> Result<SqlFragment> {
     let order = compiled.order_by();
-    let total = read.prior.is_none().then(|| compiled.count.render());
-    let mut rows = SqlFragment::text(format!(
-        "SELECT jsonb_build_object('row',({object}),'keys',jsonb_build_array({}),'types',q.\"_key_types\",'id',q.\"_row_identity\",'event_id',q.\"_event_id\") FROM (",
-        values.join(", ")
-    ));
-    rows.append(compiled.answer).push(") q");
+    let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.page_record()));
+    rows.append(compiled.answer.clone()).push(") q");
     if let Some(prior) = &read.prior {
         if prior.after.values.len() != compiled.keys.len()
             || prior.key_types.len() != compiled.keys.len()
@@ -911,22 +1005,26 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
         }
         let mut disjunction = Vec::new();
         let mut equals = Vec::new();
-        for (i, ((name, desc), value)) in compiled.keys.iter().zip(&prior.after.values).enumerate()
+        for (((name, desc), value), ty) in compiled
+            .keys
+            .iter()
+            .zip(&prior.after.values)
+            .zip(&prior.key_types)
         {
             let key = format!("q.\"{name}\"");
+            let boundary = typed_boundary(value, ty)?;
             if !value.is_null() {
                 let mut next = SqlFragment::text(format!(
                     "({key} IS NULL OR {key} {} ",
                     if *desc { "<" } else { ">" }
                 ));
-                next.append(typed_boundary(value, &prior.key_types[i])?)
-                    .push(")");
+                next.append(boundary.clone()).push(")");
                 let mut chain = equals.clone();
                 chain.push(next);
                 disjunction.push(SqlFragment::join(chain, " AND "));
             }
             let mut equal = SqlFragment::text(format!("{key} IS NOT DISTINCT FROM "));
-            equal.append(typed_boundary(value, &prior.key_types[i])?);
+            equal.append(boundary);
             equals.push(equal);
         }
         rows.push(" WHERE (")
@@ -945,11 +1043,7 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
         )
         .map_err(|_| Error::Invalid("page size overflow".into()))?,
     );
-    Ok(Rendered {
-        total,
-        rows: rows.render(),
-        columns: compiled.columns,
-    })
+    Ok(rows)
 }
 fn expression_error(error: sqlx::Error) -> Error {
     if let sqlx::Error::Database(database) = &error {
@@ -962,14 +1056,18 @@ fn expression_error(error: sqlx::Error) -> Error {
 
 async fn page_of(
     tx: &mut PgConnection,
-    rendered: Rendered,
+    compiled: Compiled,
     table: String,
     text: &str,
     query: &Plan,
-    read: &ReadPage,
+    mut read: ReadPage,
     recall: Option<Json>,
 ) -> Result<(QueryPage, Vec<Option<uuid::Uuid>>)> {
-    let (sql, values) = rendered.rows;
+    if read.prior.is_some() {
+        read.bind_answer(tx, &compiled, recall.as_ref()).await?;
+    }
+    read.validate(tx).await?;
+    let (sql, values) = render_page(&compiled, &read)?.render();
     let mut selected: Vec<Json> = sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *tx)
         .await
@@ -999,7 +1097,12 @@ async fn page_of(
     if more {
         selected.pop();
     }
-    let total = if let Some(count) = read.accepted_count {
+    let measured = if more && read.prior.is_none() {
+        read.bind_answer(tx, &compiled, recall.as_ref()).await?
+    } else {
+        None
+    };
+    let total = if let Some(count) = read.accepted_count.or(measured) {
         count
     } else {
         match &read.prior {
@@ -1012,7 +1115,7 @@ async fn page_of(
                 {
                     total
                 } else {
-                    let (sql, values) = rendered.total.expect("first page has a total query");
+                    let (sql, values) = compiled.count.render();
                     sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
                         .fetch_one(&mut *tx)
                         .await
@@ -1023,16 +1126,20 @@ async fn page_of(
     };
     let last = selected
         .last()
+        .filter(|_| more)
         .map(|row| -> Result<_> {
             let values = row["keys"]
                 .as_array()
                 .ok_or_else(|| Error::Invalid("missing page keys".into()))?
                 .clone();
-            if values.iter().any(|v| v.is_array() || v.is_object()) {
-                return Err(Error::Invalid("page keys must be scalar".into()));
-            }
-            let types = serde_json::from_value(row["types"].clone())
+            let types: Vec<String> = serde_json::from_value(row["types"].clone())
                 .map_err(|e| Error::Invalid(e.to_string()))?;
+            if types.len() != values.len() {
+                return Err(Error::Invalid("missing page key types".into()));
+            }
+            for (value, ty) in values.iter().zip(&types) {
+                typed_boundary(value, ty)?;
+            }
             let identity = row["id"]
                 .as_str()
                 .ok_or_else(|| Error::Invalid("missing row identity".into()))?
@@ -1061,7 +1168,7 @@ async fn page_of(
             query: text.into(),
             read_as: read_as(query, &read.ctx.zone),
             resolved: read.resolved(),
-            columns: rendered.columns,
+            columns: compiled.columns,
             rows: selected
                 .into_iter()
                 .map(|mut row| row["row"].take())

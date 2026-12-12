@@ -173,7 +173,7 @@ fn needs_calendar(q: &Plan) -> bool {
             || q.stages.iter().any(|stage| {
                 !stage_operands(stage).is_empty()
                     || match stage {
-                        Stage::Join(join) => nested(join),
+                        Stage::Join(join) | Stage::Match(join) => nested(join),
                         Stage::Where(filter) => order_queries(filter).into_iter().any(nested),
                         _ => false,
                     }
@@ -206,10 +206,8 @@ pub(in crate::query) async fn compile_native(
     ctx: &Context,
     seq: i64,
     q: &Plan,
-    order: bool,
 ) -> Result<Compiled> {
     let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q).await?;
-    compiler.order_answer = order;
     compiler.native_output = true;
     compiler.compile(q)
 }
@@ -583,7 +581,7 @@ impl Preparation<'_> {
             prefix.filter = q.filter.clone();
             for stage in &q.stages {
                 match stage {
-                    Stage::Join(join) => self.join(conn, join).await?,
+                    Stage::Join(join) | Stage::Match(join) => self.join(conn, join).await?,
                     Stage::Where(filter) => {
                         for join in order_queries(filter) {
                             self.join(conn, join).await?;

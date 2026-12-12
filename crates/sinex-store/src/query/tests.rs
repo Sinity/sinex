@@ -145,6 +145,22 @@ fn ctx() -> Context {
     Context::utc("2026-09-15T00:00:00Z".parse().unwrap())
 }
 
+impl Page {
+    pub(crate) fn first(size: u64) -> Self {
+        Self {
+            size: Some(size),
+            cursor: None,
+        }
+    }
+
+    pub(crate) fn after(first: &QueryPage) -> Self {
+        Self {
+            size: None,
+            cursor: Some(first.page.cursor.clone().expect("another page")),
+        }
+    }
+}
+
 async fn ask(conn: &mut PgConnection, text: &str) -> QueryPage {
     ask_page(conn, text, Page::default()).await
 }
@@ -250,26 +266,37 @@ async fn a_written_minute_selects_exactly_its_events(db: devkit::pg::TestDatabas
     }
 }
 
-/// A first page reads its declaration snapshot once, even though both the
-/// question identity and the bound query need that snapshot.
+/// Count executions on this connection, including both unrestricted and
+/// version-selected registry reads. An extra directory scan counts too.
+async fn declaration_reads(conn: &mut PgConnection) -> i64 {
+    sqlx::query_scalar(
+        "SELECT coalesce(sum(generic_plans + custom_plans), 0)::bigint
+         FROM pg_prepared_statements WHERE statement LIKE $1",
+    )
+    .bind("SELECT %FROM registry.event_types%")
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
 #[devkit::test]
-async fn a_first_page_loads_the_current_declarations_once(db: devkit::pg::TestDatabase) {
-    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    async fn loads(conn: &mut PgConnection) -> i64 {
-        sqlx::query_scalar::<_, i64>(
-            "SELECT coalesce(sum(generic_plans + custom_plans), 0)::bigint FROM pg_prepared_statements WHERE statement = $1",
-        )
-        .bind("SELECT name, version FROM registry.event_types ORDER BY name, version")
-        .fetch_one(conn)
-        .await
-        .unwrap()
-    }
-    let before = loads(&mut conn).await;
-    let answer = run(&mut conn, "events", None, &ctx(), &Page::default())
+async fn one_declaration_read_per_page(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    assert_eq!(answer.total, 0);
-    assert_eq!(loads(&mut conn).await - before, 1);
+    let ids = world(&mut conn).await;
+    for text in [
+        "events",
+        "recall 2026-09-14T08:02:00Z ±90s",
+        &format!("trace sinex:ev/{}", ids[0].0),
+    ] {
+        let before = declaration_reads(&mut conn).await;
+        let first = ask_page(&mut conn, text, Page::first(1)).await;
+        assert_eq!(declaration_reads(&mut conn).await - before, 1, "{text}");
+        let next = ask_page(&mut conn, text, Page::after(&first)).await;
+        assert_eq!(declaration_reads(&mut conn).await - before, 2, "{text}");
+        assert_eq!(next.rows.len() as i64, first.total - 1);
+    }
 }
 
 #[devkit::test]
@@ -906,6 +933,7 @@ async fn read_only_sql_reads_and_cannot_write(db: devkit::pg::TestDatabase) {
 
 mod cursor;
 mod event_labels;
+mod retained_matches;
 
 /// Admit derived events built from `payloads`, each with one fused command as
 /// its parent.

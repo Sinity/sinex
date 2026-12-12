@@ -10,7 +10,9 @@ use std::path::{Component, Path};
 use tokio::sync::watch;
 
 pub(crate) use sinex_store::backup::policy;
+mod restore;
 mod segment_copy;
+pub(crate) use restore::restore_database;
 
 fn file(path: &Path) -> Result<File> {
     OpenOptions::new()
@@ -160,6 +162,7 @@ fn pg_command(program: &str, database: &str) -> Result<tokio::process::Command> 
 /// The search index: its rows are left out of the main dump's data and
 /// rebuilt from the events after a restore.
 const SEARCH_INDEX: &str = "core.search_text";
+const QUERY_CURSOR_KEY: &str = "core.query_cursor_key";
 
 async fn dump(
     snapshot: &Snapshot,
@@ -193,7 +196,9 @@ async fn dump(
     if keys {
         command.arg("--data-only").arg("--table=privacy.data_keys");
     } else {
-        command.arg("--exclude-table-data=privacy.data_keys");
+        command
+            .arg("--exclude-table-data=privacy.data_keys")
+            .arg(format!("--exclude-table-data={QUERY_CURSOR_KEY}"));
         // The search index is rebuilt from the events: a restored copy has
         // none of its rows, and the search reader starts an empty index from
         // the beginning.

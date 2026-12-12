@@ -35,9 +35,7 @@ pub async fn standing_query(
     own_source: &str,
 ) -> Result<SignalAnswer> {
     let mut ctx = ctx.clone();
-    ctx.catalog = Some(sinex_query::QueryCatalog::new(
-        sinex_schema::kinds::all(conn).await?.into_values(),
-    ));
+    ctx.catalog = Some(catalog(conn, None).await?);
     let input = sinex_query::template::parse(text, &ctx)?;
     let mut bound = saved::resolve(conn, input).await?.bind(&ctx)?;
     let mut seq = seq;
@@ -54,9 +52,7 @@ pub async fn standing_query(
             "signal query position is outside the archive".into(),
         ));
     }
-    if let Some(reference) = bound.similar_reference()? {
-        crate::vectors::validate_reference(conn, reference, seq).await?;
-    }
+    validate_references(conn, &bound.read_dependencies(seq == head), seq).await?;
     let live = bound
         .source
         .alias()
@@ -97,12 +93,11 @@ pub async fn standing_query(
         _ => {
             let (sql, params) = {
                 let compiled = super::compile_query(conn, &ctx, seq, &bound).await?;
-                let mut sql = SqlFragment::text(format!(
-                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'parents',q.\"_parents\",'row',{}) FROM (",
+                let select = format!(
+                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'parents',q.\"_parents\",'row',{})",
                     compiled.json_object()
-                ));
-                sql.append(compiled.answer).push(") q");
-                sql.render()
+                );
+                compiled.project(select).render()
             };
             sql::bind_scalar(sqlx::query_scalar(&sql), params)
                 .fetch_all(&mut *conn)

@@ -8,8 +8,8 @@ use super::sql::{Param, SqlFragment};
 use crate::{Error, Result};
 use sinex_query::text::{like_escape, regex_escape};
 use sinex_query::{
-    AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, JoinOn, Op,
-    Operand, OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
+    AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, Op, Operand,
+    OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ mod join;
 
 /// A compiled answer with hidden typed sort keys and a stable row identity.
 pub(crate) struct Compiled {
-    /// The complete ordered relation, including its hidden keyset columns.
+    /// The complete relation, including its hidden keyset columns.
     pub answer: SqlFragment,
     /// The number of rows, without ordering or numbering them.
     pub count: SqlFragment,
@@ -57,9 +57,24 @@ impl Compiled {
             .join(", ")
     }
 
+    /// The consumer that exposes rows owns the final ordering. Intermediate
+    /// relations need only the order that decides membership (a limit).
+    pub(super) fn project(self, select: impl Into<String>) -> SqlFragment {
+        let order = self.order_by();
+        let mut rows = SqlFragment::text(select);
+        rows.push(" FROM (")
+            .append(self.answer)
+            .push(format!(") q ORDER BY {order}"));
+        rows
+    }
+
     /// Membership and order come from accepted subject identities, not a new
     /// evaluation of the original predicate. Values still pass the normal reader.
-    pub(crate) fn accepted_population(mut self, operation: sinex_model::OperationId) -> Self {
+    pub(crate) fn accepted_population(
+        mut self,
+        operation: sinex_model::OperationId,
+        plan: &Plan,
+    ) -> Self {
         let mut columns: Vec<_> = self
             .columns
             .iter()
@@ -74,17 +89,84 @@ impl Compiled {
             "SELECT {}, s.identity AS \"_row_identity\", s.ordinal AS \"_accepted_order\", '[\"bigint\"]'::jsonb AS \"_key_types\" FROM core.operation_rows s JOIN (",
             columns.join(", ")
         ));
+        // Cast the retained value, never the table's primary key. An indexed
+        // point lookup then suffices for an ordinary subject. A pair or a
+        // group has a compound identity.
+        let membership = if plan
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Join(_) | Stage::Group(_)))
+        {
+            identity::retained_membership(plan)
+        } else {
+            match plan.source.table() {
+                Table::Sources => r#"q."_id" = s.identity"#,
+                Table::Failures => r#"q."_id" = s.identity::bigint"#,
+                Table::Events
+                | Table::Archive
+                | Table::Drift
+                | Table::Gaps
+                | Table::Materials
+                | Table::Runs
+                | Table::Operations => r#"q."_id" = s.identity::uuid"#,
+            }
+            .to_owned()
+        };
         answer
             .append(self.answer)
-            .push(") q ON q.\"_row_identity\"=s.identity WHERE s.operation_id=")
-            .param(operation.0)
-            .push(" ORDER BY s.ordinal");
+            .push(format!(") q ON {membership} WHERE s.operation_id="))
+            .param(operation.0);
         let mut count = SqlFragment::text("SELECT count(*) FROM (");
         count.append(answer.clone()).push(") accepted");
         self.answer = answer;
         self.count = count;
         self.keys = vec![("_accepted_order".into(), false)];
         self
+    }
+
+    /// The visible row and the exact coordinates used for the next seek.
+    pub(super) fn page_record(&self) -> String {
+        let keys = self.keys.iter().map(|(name, _)| {
+            let key = format!("q.\"{name}\"");
+            // Preserve decimal precision, bounds and JSON null versus SQL NULL.
+            format!("CASE WHEN pg_typeof({key}) IN ('numeric'::regtype, 'jsonb'::regtype, 'text[]'::regtype, 'uuid[]'::regtype) THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
+        }).collect::<Vec<_>>().join(", ");
+        format!(
+            r#"jsonb_build_object('row',({}),'keys',jsonb_build_array({keys}),'types',q."_key_types",'id',q."_row_identity",'event_id',q."_event_id")"#,
+            self.json_object()
+        )
+    }
+
+    /// Hash fixed-size row digests in display order. This pass also gives
+    /// the exact total, including duplicates, without storing a second result.
+    pub(super) async fn answer_digest(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        recall: Option<&serde_json::Value>,
+    ) -> Result<(String, i64)> {
+        use super::sql;
+        use futures::TryStreamExt;
+
+        let mut statement = SqlFragment::text(format!(
+            "SELECT sha256(convert_to({}::text, 'UTF8')) FROM (",
+            self.page_record()
+        ));
+        statement
+            .append(self.answer.clone())
+            .push(format!(") q ORDER BY {}", self.order_by()));
+        let (text, params) = statement.render();
+        let mut hashes =
+            sql::bind_scalar(sqlx::query_scalar::<_, Vec<u8>>(&text), params).fetch(conn);
+        let mut result = blake3::Hasher::new();
+        if let Some(account) = recall {
+            result.update(super::cursor::digest(account)?.as_bytes());
+        }
+        let mut count = 0i64;
+        while let Some(hash) = hashes.try_next().await.map_err(super::expression_error)? {
+            result.update(&hash);
+            count += 1;
+        }
+        Ok((result.finalize().to_hex().to_string(), count))
     }
 
     /// SQL identifier of an output value in the private answer relation.
@@ -153,7 +235,6 @@ pub(crate) struct Compiler<'c> {
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
-    order_answer: bool,
     native_output: bool,
 }
 
@@ -208,7 +289,6 @@ struct CompileState {
     sort: Option<Vec<sinex_query::SortKey>>,
     limit: Option<u64>,
     internal: Vec<String>,
-    join_count: usize,
 }
 
 impl CompileState {
@@ -384,29 +464,6 @@ fn op_sql(op: Op) -> &'static str {
 }
 
 /// Every row field an expression names (not inside joins).
-fn expr_fields(e: &Expr, out: &mut Vec<FieldRef>) {
-    query_language::depth::deeper(|| match e {
-        Expr::Truth { operand, .. } | Expr::FieldWords { operand, .. } => {
-            operand_fields(operand, out)
-        }
-        Expr::And(items) | Expr::Or(items) => {
-            for item in items {
-                expr_fields(item, out);
-            }
-        }
-        Expr::Not(a) => expr_fields(a, out),
-        Expr::Order(join) => join_fields(join, out),
-        Expr::Compare { lhs, rhs, .. } => {
-            operand_fields(lhs, out);
-            if let Value::Operand(rhs) = rhs {
-                operand_fields(rhs, out);
-            }
-        }
-        Expr::Exists(lhs) | Expr::Within { lhs, .. } => operand_fields(lhs, out),
-        Expr::Words(_) | Expr::Overlaps { .. } | Expr::Similar { .. } => {}
-    })
-}
-
 fn operand_fields(operand: &Operand, out: &mut Vec<FieldRef>) {
     operand.visit_fields(&mut |field| out.push(field.clone()));
 }
@@ -417,12 +474,6 @@ fn exposes_matched_row(expression: &Expr) -> bool {
         Expr::And(items) | Expr::Or(items) => items.iter().any(exposes_matched_row),
         _ => false,
     })
-}
-
-fn join_fields(join: &Join, out: &mut Vec<FieldRef>) {
-    if let JoinOn::Key { left, .. } = &join.on {
-        out.push(left.clone());
-    }
 }
 
 fn column_name(f: &FieldRef) -> String {
@@ -439,7 +490,6 @@ impl<'c> Compiler<'c> {
             next: 0,
             calendar: None,
             indexed_words: false,
-            order_answer: true,
             native_output: false,
         }
     }
@@ -499,7 +549,7 @@ impl<'c> Compiler<'c> {
     /// Compile a whole query into its numbered answer.
     pub(crate) fn compile(&mut self, q: &Plan) -> Result<Compiled> {
         let inherited = self.source_history;
-        self.source_history |= q.stages.iter().any(|stage| matches!(stage, Stage::AsOf(_)));
+        self.source_history |= q.has_as_of();
         let result = self.compile_query(q);
         self.source_history = inherited;
         result
@@ -574,7 +624,8 @@ impl<'c> Compiler<'c> {
                     self.group_first_stage(&mut state, keys, count)?
                 }
                 Stage::Group(g) => self.group_stage(&mut state, g)?,
-                Stage::Join(join) => self.join_stage(&mut state, join)?,
+                Stage::Join(join) => self.join_stage(&mut state, join, false)?,
+                Stage::Match(join) => self.join_stage(&mut state, join, true)?,
                 Stage::Fields(operands) => self.fields_stage(&mut state, operands)?,
                 Stage::AsOf(_) => {
                     self.alias("r");
@@ -679,43 +730,7 @@ impl<'c> Compiler<'c> {
             .flat_map(|a| a.fields.iter().map(|f| f.name.to_owned()))
             .collect();
         let mut needed = output.clone();
-        if let Some(filter) = &q.filter {
-            expr_fields(filter, &mut needed);
-        }
-        for s in &q.stages {
-            match s {
-                Stage::Where(e) => expr_fields(e, &mut needed),
-                Stage::Join(join) => join_fields(join, &mut needed),
-                Stage::Fields(operands) => {
-                    for operand in operands {
-                        operand_fields(operand, &mut needed);
-                    }
-                }
-                Stage::Sort(keys) => {
-                    for k in keys {
-                        if let SortBy::Operand(o) = &k.key {
-                            operand_fields(o, &mut needed);
-                        }
-                    }
-                }
-                Stage::GroupFirst { keys, .. } => {
-                    for key in keys {
-                        operand_fields(key, &mut needed);
-                    }
-                }
-                Stage::Group(g) => {
-                    for k in &g.keys {
-                        operand_fields(k, &mut needed);
-                    }
-                    for agg in &g.aggregates {
-                        if let Some(argument) = &agg.argument {
-                            operand_fields(argument, &mut needed);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        q.visit_fields(&mut |field| needed.push(field.clone()));
         let snippet_requested = needed
             .iter()
             .any(|field| matches!(field, FieldRef::BuiltIn(BuiltInField::Snippet)));
@@ -800,7 +815,6 @@ impl<'c> Compiler<'c> {
             sort,
             limit,
             internal,
-            join_count: 0,
         })
     }
 
@@ -1138,7 +1152,7 @@ impl<'c> Compiler<'c> {
             exact_times: state.exact_times.clone(),
             ordinal: state.ordinal.clone(),
         };
-        let mut keys = Vec::new();
+        let mut identity_keys = Vec::new();
         let mut select = Vec::new();
         let mut names = Vec::new();
         let mut group_names = BTreeMap::new();
@@ -1148,11 +1162,11 @@ impl<'c> Compiler<'c> {
             if kind.is_exact_time() {
                 exact_times.insert(k.column());
             }
-            keys.push(sql.clone());
             let mut c = sql;
             let alias = self.alias("c");
             group_names.insert(k.column(), alias.clone());
             c.push(format!(" AS {}", quote(&alias)));
+            identity_keys.push((alias, kind));
             select.push(c);
             names.push(k.column());
         }
@@ -1177,8 +1191,8 @@ impl<'c> Compiler<'c> {
             .push(format!(") {gr}"));
         // By position: a key's parameters (zone, day start) are
         // separate placeholders each time they are written.
-        if !keys.is_empty() {
-            let positions: Vec<String> = (1..=keys.len()).map(|i| i.to_string()).collect();
+        if !identity_keys.is_empty() {
+            let positions: Vec<String> = (1..=identity_keys.len()).map(|i| i.to_string()).collect();
             f.push(" GROUP BY ").push(positions.join(", "));
         }
         if let Some(fill) = &g.fill {
@@ -1186,22 +1200,9 @@ impl<'c> Compiler<'c> {
             group_names.insert("coverage".into(), "coverage".into());
             names.push("coverage".into());
         }
-        let identity_keys = g
-            .keys
-            .iter()
-            .map(|key| {
-                let name = key.column();
-                let value = format!("g_identity.{}", quote(&group_names[&name]));
-                if exact_times.contains(&name) {
-                    time_text(&value)
-                } else {
-                    value
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let identity = identity::group(&identity_keys);
         let mut identified = SqlFragment::text(format!(
-            "SELECT g_identity.*, jsonb_build_array({identity_keys})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\", false AS \"_reach_unindexed\" FROM ("
+            "SELECT g_identity.*, ({identity})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\", false AS \"_reach_unindexed\" FROM ("
         ));
         identified.append(f).push(") g_identity");
         state.rel = identified;
@@ -1226,7 +1227,7 @@ impl<'c> Compiler<'c> {
         Ok(())
     }
 
-    fn join_stage(&mut self, state: &mut CompileState, join: &Join) -> Result<()> {
+    fn join_stage(&mut self, state: &mut CompileState, join: &Join, nearest: bool) -> Result<()> {
         let r = self.alias("r");
         let cols = state.cols(&r);
 
@@ -1255,8 +1256,7 @@ impl<'c> Compiler<'c> {
         }
         state.ordinal = Some(next_ordinal.clone());
         state.sort = None;
-        let joined = self.join(&cols, join, state.join_count)?;
-        state.join_count += 1;
+        let joined = self.join_lateral(&cols, join, nearest)?;
         let mut kept: Vec<String> = state.renamed.values().cloned().collect();
         kept.extend(
             state
@@ -1274,10 +1274,18 @@ impl<'c> Compiler<'c> {
             .collect();
         let identity = joined.identity.unwrap_or_else(|| format!("{r}.\"_id\""));
         select.push(SqlFragment::text(format!("{identity} AS \"_id\"")));
-        let parents = joined
-            .parents
-            .unwrap_or_else(|| format!("{r}.\"_parents\""));
-        select.push(SqlFragment::text(format!("{parents} AS \"_parents\"")));
+        let mut parents = if let Some(pair) = joined.parents {
+            SqlFragment::text(pair)
+        } else {
+            // A positive order predicate cites all matching inputs, even when
+            // only one candidate supplies the displayed fields.
+            let mut parents =
+                SqlFragment::text(format!("ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || "));
+            parents.append(self.order_parents(&cols, join)?).push("))");
+            parents
+        };
+        parents.push(" AS \"_parents\"");
+        select.push(parents);
         if let Some(child_ordinal) = joined.ordinal {
             let pair_ordinal = self.alias("o");
             select.push(SqlFragment::text(format!(
@@ -1320,19 +1328,25 @@ impl<'c> Compiler<'c> {
         let r = self.alias("r");
         let cols = state.cols(&r);
 
-        let order = self.order(
-            &cols,
-            state.sort.as_deref(),
-            state.is_grouped,
-            state.ranked,
-            &state.group_order,
-        )?;
         let mut selected_fields = SqlFragment::text(format!("SELECT {r}.*"));
-        let next_ordinal = self.alias("o");
-        selected_fields
-            .push(", row_number() OVER (ORDER BY ")
-            .append(order)
-            .push(format!(") AS {}", quote(&next_ordinal)));
+        // Projection preserves the hidden time, identity and any earlier
+        // ordinal. Only materialize an order that projection can hide or
+        // change, such as explicit sort keys or a group's original columns.
+        if state.sort.is_some() || (state.ordinal.is_none() && (state.is_grouped || state.ranked)) {
+            let order = self.order(
+                &cols,
+                state.sort.as_deref(),
+                state.is_grouped,
+                state.ranked,
+                &state.group_order,
+            )?;
+            let next_ordinal = self.alias("o");
+            selected_fields
+                .push(", row_number() OVER (ORDER BY ")
+                .append(order)
+                .push(format!(") AS {}", quote(&next_ordinal)));
+            state.ordinal = Some(next_ordinal);
+        }
         let mut selected_names = BTreeMap::new();
         let mut exact_times = BTreeSet::new();
         for operand in operands {
@@ -1380,7 +1394,6 @@ impl<'c> Compiler<'c> {
         state.columns = operands.iter().map(Operand::column).collect();
         state.renamed = selected_names;
         state.exact_times = exact_times;
-        state.ordinal = Some(next_ordinal);
         state.sort = None;
         Ok(())
     }
@@ -1500,10 +1513,8 @@ impl<'c> Compiler<'c> {
             .push(" FROM (")
             .append(std::mem::take(&mut state.rel))
             .push(format!(") {r}"));
-        if self.order_answer || state.limit.is_some() {
-            answer.push(" ORDER BY ").append(order);
-        }
         if let Some(n) = state.limit {
+            answer.push(" ORDER BY ").append(order);
             answer.push(" LIMIT ").param(n as i64);
         }
         Ok(Compiled {
@@ -1628,3 +1639,5 @@ impl<'c> Compiler<'c> {
         Ok(parts)
     }
 }
+
+mod identity;

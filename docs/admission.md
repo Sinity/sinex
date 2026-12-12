@@ -129,6 +129,12 @@ PostgreSQL with TimescaleDB is the one transactional store.
 
 Every read model is declared, rebuilt from events, and kept current through its own consumer position, following every lifecycle change (archive, restore, replay, tombstone).
 
+Search and embedding consumers each keep a rebuild generation in
+`core.counters` under their consumer name, initially zero. Resetting an empty
+search index with saved progress or replacing the vector index advances its
+generation in the same transaction. This distinguishes [query continuations](query.md#read-context-paging-and-budgets)
+across rebuilds that reach the same commit position.
+
 - **Search.** Bundled kinds opt in to the running index. It covers shell commands, screen text, documents, mail, chat, and journal messages and their system or user units. Other readings stay available through field queries. An outside kind's registered declaration opts into words or words and trigrams. Search policy for bundled kinds is part of the read model, so it can change without changing a source or kind version.
   Searchable readings keep one normalized copy of their text in `core.search_text`, in numbered pieces when it is long. Word, phrase and prefix queries use the word index. Kinds that request trigrams share the text column through a partial trigram index. Results refer to the event once even when several pieces match. Class grants apply to all text reads, and sealed readings are never indexed. Backups leave the index rows out. An index with no rows has indexed nothing: the search reader checks this once at its start and reads from the beginning when it is so, which is how a restored copy rebuilds from the events.
   The updater uses committed payloads it has already read. It serializes with tombstone deletion and skips tombstoned event IDs, so a delayed page cannot restore deleted text. A tombstone batch takes the search and embedding index locks without waiting. If an index is busy, the lifecycle request retries outside the writer and ordinary writes can proceed. An index write failure rolls back the page and leaves its position unchanged for retry.

@@ -77,6 +77,36 @@ async fn fields_preserve_order_when_replacing_the_sort_column(db: devkit::pg::Te
 }
 
 #[devkit::test]
+async fn projected_values_cannot_replace_the_hidden_order_in_later_pages(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = fixture(&db).await;
+    for (stages, expected) in [
+        ("", [1, 4, 2]),
+        ("| sort by command", [1, 4, 2]),
+        ("| sort by command desc", [2, 4, 1]),
+    ] {
+        let query =
+            format!("commands {stages} | fields len(command) as _t, cwd as _id | fields _t as n");
+        let mut cursor = None;
+        for (i, n) in expected.into_iter().enumerate() {
+            let page = ask_page(
+                &mut conn,
+                &query,
+                Page {
+                    size: Some(1),
+                    cursor,
+                },
+            )
+            .await;
+            assert_eq!(page.rows, [json!({"n": n})], "{query}");
+            cursor = page.page.cursor;
+            assert_eq!(cursor.is_some(), i != 2, "{query}");
+        }
+    }
+}
+
+#[devkit::test]
 async fn sorting_after_a_limit_sorts_the_selected_rows(db: devkit::pg::TestDatabase) {
     let mut conn = fixture(&db).await;
     let limited_first = ask(

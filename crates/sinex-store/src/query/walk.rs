@@ -416,8 +416,7 @@ pub(crate) async fn recall_summary(
     ctx: &sinex_query::Context,
 ) -> Result<Json> {
     let selector = recall_rows(rows);
-    let compiled =
-        super::compile::calendar::compile_native(conn, ctx, seq, &selector, false).await?;
+    let compiled = super::compile::calendar::compile_native(conn, ctx, seq, &selector).await?;
     let source = compiled.output_column("source")?;
     let when = compiled.output_column("when")?;
     let id = compiled.output_column("id")?;
@@ -468,8 +467,7 @@ pub(crate) async fn recall_summary(
             filter: None,
             ..selector
         };
-        let events =
-            super::compile::calendar::compile_native(conn, ctx, seq, &lookup, false).await?;
+        let events = super::compile::calendar::compile_native(conn, ctx, seq, &lookup).await?;
         let id = events.output_column("id")?;
         let row = events.json_object();
         latest = super::SqlFragment::text(format!(

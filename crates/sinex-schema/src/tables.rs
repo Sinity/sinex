@@ -146,7 +146,6 @@ const QUERY_CURSOR_KEY: &str = "CREATE TABLE core.query_cursor_key (
   id boolean PRIMARY KEY CHECK (id),
   secret bytea NOT NULL CHECK (length(secret) = 32)
 )";
-const QUERY_CURSOR_KEY_INIT: &str = "INSERT INTO core.query_cursor_key (id, secret) VALUES (true, decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex'))";
 
 /// One edge per parent. Chain walks do not scan compressed payloads.
 const EVENT_CHILDREN: &str = "CREATE TABLE core.event_children (
@@ -320,7 +319,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         "CREATE TABLE core.counters (name text PRIMARY KEY, value bigint NOT NULL)".into(),
         "INSERT INTO core.counters (name, value) VALUES ('commit_seq', 0), ('tombstoned', 0)".into(),
         QUERY_CURSOR_KEY.into(),
-        QUERY_CURSOR_KEY_INIT.into(),
+        crate::query_cursors::KEY_INIT.into(),
         crate::query_cursors::INIT.into(),
         SOURCE_COUNTS.into(),
         CONSUMER_POSITIONS.into(),

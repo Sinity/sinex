@@ -1,4 +1,16 @@
 //! Availability of mutable query relations, changed atomically with their rows.
+pub(crate) const KEY_INIT: &str = "INSERT INTO core.query_cursor_key (id, secret) VALUES (true, decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex'))";
+
+/// A logical restore can diverge from the original database at the same
+/// event position. Never authenticate continuations from that history.
+pub async fn renew_query_cursor_key(
+    connection: &mut sqlx::PgConnection,
+) -> Result<(), sqlx::Error> {
+    let statement = format!("{KEY_INIT} ON CONFLICT (id) DO UPDATE SET secret = excluded.secret");
+    sqlx::query(&statement).execute(connection).await?;
+    Ok(())
+}
+
 pub(crate) const INIT: &str = "INSERT INTO core.counters (name,value) VALUES ('query_metadata',0)";
 pub(crate) const RELATIONS: &[&str] = &[
     "core.runs",

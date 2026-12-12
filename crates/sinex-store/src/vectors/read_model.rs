@@ -115,6 +115,7 @@ pub async fn rebuild(conn: &mut PgConnection) -> Result<()> {
     let head = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='commit_seq'")
         .fetch_one(&mut *tx)
         .await?;
+    crate::read_models::begin_rebuild(&mut tx, CONSUMER).await?;
     sqlx::query("DELETE FROM core.embedding_vectors")
         .execute(&mut *tx)
         .await?;

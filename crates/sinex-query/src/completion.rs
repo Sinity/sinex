@@ -18,7 +18,7 @@ pub fn complete(text: &str) -> Vec<Completion> {
         alias.map(|a| a.kinds.iter().map(|s| (*s).into()).collect());
     let ctx = Context::utc(jiff::Timestamp::UNIX_EPOCH);
     let shared_catalog = super::syntax::catalog(&ctx);
-    let offered = query_language::complete::complete(text, text.len(), &shared_catalog);
+    let offered = query_language::complete::complete(text, text.len(), shared_catalog);
     let field_names: BTreeSet<String> = offered
         .iter()
         .filter(|c| c.kind == query_language::complete::CompletionKind::Field)
@@ -106,8 +106,10 @@ pub fn complete(text: &str) -> Vec<Completion> {
         );
     }
     if table.is_events() {
-        for field in crate::refinement::bundled_fields()
-            .iter()
+        for field in QueryCatalog::bundled()
+            .fields
+            .values()
+            .flat_map(|path| &path.alternatives)
             .filter(|f| kinds.as_ref().is_none_or(|ks| ks.contains(&f.event_type)))
         {
             let name = format!("payload.{}", field.path.join("."));

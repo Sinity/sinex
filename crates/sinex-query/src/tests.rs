@@ -120,7 +120,7 @@ fn projected_sets_require_matching_types_in_the_product_catalog() {
         // `union` and `diff` operands need the same names and declared types.
         if matches!(operator, "intersect" | "except") {
             let parsed = syntax::parse(&incompatible, &context).unwrap();
-            query_language::bind::bind(&parsed, &catalog).unwrap();
+            query_language::bind::bind(&parsed, catalog).unwrap();
             continue;
         }
         let error = syntax::parse(&incompatible, &context).unwrap_err();
@@ -128,7 +128,7 @@ fn projected_sets_require_matching_types_in_the_product_catalog() {
         let compatible =
             format!("events | fields text(id) as id | {operator} (events | fields text(id) as id)");
         let parsed = syntax::parse(&compatible, &context).unwrap();
-        query_language::bind::bind(&parsed, &catalog).unwrap();
+        query_language::bind::bind(&parsed, catalog).unwrap();
     }
 }
 
@@ -779,6 +779,7 @@ fn curation_fields_bind_without_shadowing_core_fields() {
 }
 
 mod expressions;
+mod requirements;
 
 mod depth {
     use super::*;

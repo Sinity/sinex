@@ -195,9 +195,8 @@ async fn latest(
     };
     let (text, values) = {
         let compiled = super::compile_query(conn, ctx, seq, &selector).await?;
-        let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.json_object()));
-        rows.append(compiled.answer).push(") q");
-        rows.render()
+        let select = format!("SELECT {}", compiled.json_object());
+        compiled.project(select).render()
     };
     Ok(sql::bind_scalar(sqlx::query_scalar(&text), values)
         .fetch_optional(conn)
@@ -274,9 +273,8 @@ async fn mark_links(
         let query = sinex_query::bind(&text, &ctx).map_err(|e| Error::Invalid(e.message))?;
         let (text, values) = {
             let compiled = super::compile_query(conn, &ctx, seq, &query).await?;
-            let mut sql = SqlFragment::text(format!("SELECT {} FROM (", compiled.json_object()));
-            sql.append(compiled.answer).push(") q");
-            sql.render()
+            let select = format!("SELECT {}", compiled.json_object());
+            compiled.project(select).render()
         };
         let mut rows: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&text), values)
             .fetch_all(&mut *conn)
