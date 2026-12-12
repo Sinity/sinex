@@ -396,9 +396,17 @@ impl Reader for Appended {
         crate::drivers::cursor_material(cursor).map(|(material, _)| material)
     }
 
-    fn restore(&mut self, _cursor: &Value, material: StoredMaterial) -> Result<bool, DriverError> {
+    fn restore(&mut self, cursor: &Value, material: StoredMaterial) -> Result<bool, DriverError> {
         if !material.same_revision {
             return Ok(false);
+        }
+        if crate::drivers::cursor_material(cursor)
+            .is_some_and(|(id, _)| id == material.reference.id)
+        {
+            // A failed walk can be retried on the same reader from its
+            // committed material. Discard any incomplete tail from that walk.
+            self.tail = None;
+            self.newer_part_begins = None;
         }
         let (begins, more) = self.driver.restore_part(
             &material,

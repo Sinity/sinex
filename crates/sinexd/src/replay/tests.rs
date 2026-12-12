@@ -623,14 +623,23 @@ async fn append_restart_refuses_a_rewrite_that_omits_the_kept_witness(
     ingest(&mut f.ctx, &path, &mut state).await;
     std::fs::write(&path, ": 2:0;kept\n: 3:0;new\n").unwrap();
     ingest(&mut f.ctx, &path, &mut state).await;
+    // This later part restores successfully before the rewrite is reached.
+    std::fs::write(&path, ": 2:0;kept\n: 3:0;new\n: 4:0;later\n").unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
     let before = positions::load(&mut f.ctx.read_conn, "zsh@h")
         .await
         .unwrap();
     let ids = live_ids(&mut f.ctx.read_conn).await;
-    let (id, manifest): (Uuid, Value) = sqlx::query_as(
+    let (id, original): (Uuid, Value) =
+        sqlx::query_as("SELECT id, manifest FROM raw.materials WHERE part_index = 1")
+            .fetch_one(&mut f.ctx.read_conn)
+            .await
+            .unwrap();
+    let manifest: Value = sqlx::query_scalar(
         "UPDATE raw.materials SET manifest = manifest - 'kept'
-         WHERE part_index = 1 AND manifest ? 'kept' RETURNING id, manifest",
+         WHERE id = $1 AND manifest ? 'kept' RETURNING manifest",
     )
+    .bind(id)
     .fetch_one(&mut f.ctx.read_conn)
     .await
     .unwrap();
@@ -669,6 +678,29 @@ async fn append_restart_refuses_a_rewrite_that_omits_the_kept_witness(
         .await
         .unwrap();
     assert_eq!(after, manifest);
+
+    sqlx::query("UPDATE raw.materials SET manifest = $2 WHERE id = $1")
+        .bind(id)
+        .bind(original)
+        .execute(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+    crate::binding_reader::restore_reader(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        reader.as_mut(),
+        "zsh@h",
+        None,
+        &stop,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        positions::load(&mut f.ctx.read_conn, "zsh@h")
+            .await
+            .unwrap(),
+        before
+    );
 }
 
 #[devkit::test]
