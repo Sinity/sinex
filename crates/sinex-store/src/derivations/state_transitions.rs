@@ -1,14 +1,14 @@
-//! Read only the prior boundaries and the forward transitions a state day
-//! needs. A transition that names no scope opens no interval, so it selects
-//! no scope here: it has no prior state and no closer to look for.
+//! PostgreSQL supplies compact candidates in complete timestamp batches.
+//! Only evidence for runs opened on this day is loaded as full events.
 use super::*;
 use futures::TryStreamExt;
-use sinex_model::state_transition::{self, SubjectField};
-use std::collections::{HashMap, HashSet};
+use sinex_model::state_transition::{self, Fold, Order, RecordOrder, Step, Transitions};
+use sinex_model::{MaterialId, ReadingOrder, RecordLocation};
 
 // Probe disjoint ranges close to the day first. In particular a UUID chunk
 // can hold imports from many dates. The open last range is essential.
 const NEAR: time::Duration = time::Duration::hours(1);
+const MAX_PAGE: i64 = 4096;
 
 struct Row {
     id: Uuid,
@@ -20,56 +20,59 @@ struct Row {
     at: OffsetDateTime,
     reading_order: i64,
     equivalence_key: Option<String>,
+    record_hash: Vec<u8>,
     payload: Value,
 }
 impl Row {
-    fn stable(&self) -> Result<String> {
+    fn order(&self) -> Result<Order> {
         let location = match (self.material_id, self.record_offset) {
             (Some(material), Some(offset)) => Some((
-                material.to_string(),
-                u64::try_from(offset)
-                    .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                RecordLocation {
+                    material: MaterialId(material),
+                    record_offset: u64::try_from(offset)
+                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                },
                 u64::try_from(self.output_index)
                     .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
             )),
             _ => None,
         };
-        Ok(sinex_model::record::stable_from_parts(
-            &self.event_type,
-            &self.source,
-            &self.payload,
-            location,
-            self.equivalence_key.as_deref(),
-            &self.id.to_string(),
-        ))
-    }
-    fn scope(&self) -> Option<String> {
-        state_transition::scope(&self.payload)
+        Ok(Order {
+            at: Timestamp(self.at),
+            reading: ReadingOrder(self.reading_order),
+            record: RecordOrder::of(
+                &self.event_type,
+                &self.source,
+                &self.payload,
+                location,
+                self.equivalence_key.as_deref(),
+                self.record_hash
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| crate::Error::Invalid("invalid record hash size".into()))?,
+            )
+            .ok_or_else(|| {
+                crate::Error::Invalid("state transition has no record identity".into())
+            })?,
+        })
     }
 }
 
 #[derive(Default)]
-struct Scope {
-    previous: Option<OffsetDateTime>,
-    prior: Vec<Uuid>,
-    latest: Option<Observation>,
-    closer: Option<OffsetDateTime>,
-    refresh: Option<OffsetDateTime>,
-    field_values: HashMap<&'static str, HashSet<String>>,
-}
-struct Observation {
-    order: (OffsetDateTime, i64, String),
-    subject: Option<String>,
-    stop: bool,
-}
-
-pub(super) struct Boundaries {
-    #[cfg(test)]
-    pub from: OffsetDateTime,
-    pub until: OffsetDateTime,
-    pub prior: Vec<Uuid>,
+pub(super) struct Selection {
+    pub ids: Vec<Uuid>,
     #[cfg(test)]
     pub visited: usize,
+}
+
+impl Selection {
+    fn candidate(&mut self, rule: &Transitions, row: &Row) -> Result<Option<Step<Uuid>>> {
+        #[cfg(test)]
+        {
+            self.visited += 1;
+        }
+        Ok(rule.step(row.order()?, row.id, &row.event_type, &row.payload))
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -99,11 +102,9 @@ fn rows<'a>(
     .fetch(conn)
 }
 
-fn candidates(scopes: &HashMap<String, Scope>, wanted: impl Fn(&Scope) -> bool) -> Vec<Value> {
-    scopes
-        .iter()
-        .filter(|(_, scope)| wanted(scope))
-        .flat_map(|(name, _)| {
+fn candidates<'a>(names: impl Iterator<Item = &'a str>) -> Vec<Value> {
+    names
+        .flat_map(|name| {
             state_transition::SCOPE_FIELDS
                 .iter()
                 .map(move |field| serde_json::json!({(*field): name}))
@@ -111,156 +112,71 @@ fn candidates(scopes: &HashMap<String, Scope>, wanted: impl Fn(&Scope) -> bool) 
         .collect()
 }
 
-fn remember(scope: &mut Scope, payload: &Value, fields: &[&'static str]) {
-    for field in fields {
-        if let Some(value) = payload.get(*field).and_then(Value::as_str) {
-            scope
-                .field_values
-                .entry(*field)
-                .or_default()
-                .insert(value.to_owned());
-        }
-    }
-}
-fn observe(
-    scope: &mut Scope,
-    row: &Row,
-    stable: &str,
-    stop: bool,
-    start: OffsetDateTime,
-    end: OffsetDateTime,
-    subjects: &[SubjectField],
-) {
-    if row.at < start && scope.previous.is_none_or(|prior| row.at >= prior) {
-        if scope.previous != Some(row.at) {
-            scope.prior.clear();
-        }
-        scope.previous = Some(row.at);
-        scope.prior.push(row.id);
-    }
-    if row.at < end {
-        let order = (row.at, row.reading_order, stable.to_owned());
-        if scope.latest.as_ref().is_none_or(|last| order >= last.order) {
-            scope.latest = Some(Observation {
-                order,
-                subject: state_transition::subject(subjects, &row.payload),
-                stop,
-            });
-        }
-    } else if scope.closer.is_none()
-        && let Some(last) = &scope.latest
-        && !last.stop
-    {
-        let subject = state_transition::subject(subjects, &row.payload);
-        if stop || last.subject.is_none() || last.subject != subject {
-            scope.closer = Some(row.at);
-        } else {
-            scope.refresh = Some(row.at);
-        }
-    }
-}
-
 pub(super) async fn resolve(
     conn: &mut PgConnection,
-    kinds: &[Kind],
+    rule: &Transitions,
     start: OffsetDateTime,
     end: OffsetDateTime,
-    subjects: &[SubjectField],
-    interruptions: &[Neighbour],
-) -> Result<Boundaries> {
-    let mut fields: Vec<String> = state_transition::payload_fields(subjects)
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-    let interruption_fields: Vec<_> = interruptions.iter().filter_map(|n| n.per).collect();
-    let mut selected = kinds.to_vec();
-    selected.extend(interruptions.iter().flat_map(|n| n.kinds.iter().cloned()));
-    for field in &interruption_fields {
-        if !fields.iter().any(|selected| selected == *field) {
-            fields.push((*field).into());
-        }
-    }
-    for kind in &selected {
-        for (field, _) in &kind.equal {
-            if !fields.contains(field) {
-                fields.push(field.clone());
-            }
-        }
-    }
-    let mut scopes: HashMap<String, Scope> = HashMap::new();
-    #[cfg(test)]
-    let mut visited = 0;
+) -> Result<Selection> {
+    let fields = rule.fields();
+    let selected = rule.inputs();
+    let mut result = Selection::default();
+    let mut day = Vec::new();
+    let mut prior = HashMap::<String, Option<Step<Uuid>>>::new();
     {
-        // Every touched scope has a day observation later than any prior.
-        // Keep its latest reading now, before considering interruptions.
-        let mut day = rows(conn, kinds, &fields, start, Some(end), None, &[], &[]);
-        while let Some(row) = day.try_next().await? {
-            #[cfg(test)]
-            {
-                visited += 1;
-            }
-            if kinds
-                .iter()
-                .any(|kind| kind.admits(&row.event_type, &row.payload))
-                && let Some(name) = row.scope()
-            {
-                let scope = scopes.entry(name).or_default();
-                remember(scope, &row.payload, &interruption_fields);
-                observe(scope, &row, &row.stable()?, false, start, end, subjects);
+        let mut stream = rows(conn, &selected, &fields, start, Some(end), None, &[], &[]);
+        while let Some(row) = stream.try_next().await? {
+            if let Some(step) = result.candidate(rule, &row)? {
+                if let Some(name) = step.observed_scope() {
+                    prior.entry(name.to_owned()).or_default();
+                }
+                day.push(step);
             }
         }
     }
 
-    let (types, contains) = kind_arrays(kinds);
+    // The predecessor is the greatest observation before the day. All
+    // earlier observations are superseded for the purpose of day ownership.
+    let (types, contains) = kind_arrays(&rule.kinds);
     let mut before = start;
     let mut lower = start.checked_sub(NEAR);
     let mut take = 1_i64;
     loop {
-        // Do not keep walking a busy scope while looking for a missing one.
-        // Containment is only a candidate filter (e.g. scope shadows bucket).
-        let candidates = candidates(&scopes, |scope| scope.previous.is_none());
-        if candidates.is_empty() {
+        let missing = candidates(
+            prior
+                .iter()
+                .filter(|(_, step)| step.is_none())
+                .map(|(name, _)| name.as_str()),
+        );
+        if missing.is_empty() {
             break;
         }
-        let mut prior = sqlx::query_file!(
+        let mut stream = sqlx::query_file_as!(
+            Row,
             "src/derivations/sql/state_transition_prior.sql",
             &types,
             &contains,
             lower,
             before,
             &fields,
-            &candidates,
+            &missing,
             take,
         )
         .fetch(&mut *conn);
-        let mut found = None;
         let mut count = 0;
-        while let Some(row) = prior.try_next().await? {
-            #[cfg(test)]
-            {
-                visited += 1;
-            }
-            found = Some(row.at);
+        while let Some(row) = stream.try_next().await? {
+            before = row.at;
             count += 1;
-            if kinds
-                .iter()
-                .any(|kind| kind.admits(&row.event_type, &row.payload))
-                && let Some(scope) =
-                    state_transition::scope(&row.payload).and_then(|n| scopes.get_mut(&n))
-                && scope.previous.is_none_or(|at| at == row.at)
+            // Containment can also find a bucket shadowed by another scope.
+            if let Some(step) = result.candidate(rule, &row)?
+                && let Some(slot) = step.observed_scope().and_then(|name| prior.get_mut(name))
+                && slot.as_ref().is_none_or(|old| step.order > old.order)
             {
-                remember(scope, &row.payload, &interruption_fields);
-                scope.previous = Some(row.at);
-                scope.prior.push(row.id);
+                *slot = Some(step);
             }
         }
-        if let Some(at) = found
-            && count >= take
-        {
-            before = at;
-            // A long run of shadowed buckets or containment false positives
-            // should not need a new plan for each distinct timestamp.
-            take = take.saturating_mul(2);
+        if count >= take {
+            take = (take * 2).min(MAX_PAGE);
         } else if let Some(edge) = lower.take() {
             before = edge;
             take = 1;
@@ -269,51 +185,61 @@ pub(super) async fn resolve(
         }
     }
 
-    // A stop can match fields from any of the day's states or their priors.
-    // Fold these only after all such fields are known.
-    let stop_kinds: Vec<_> = interruptions
+    let mut fold = Fold::new(Timestamp(start)..Timestamp(end));
+    let mut prior: Vec<_> = prior.into_values().flatten().collect();
+    let stops: Vec<_> = rule
+        .interruptions
         .iter()
-        .flat_map(|n| n.kinds.iter().cloned())
+        .map(|stop| stop.kind().clone())
         .collect();
-    if !scopes.is_empty() && !stop_kinds.is_empty() {
-        let from = scopes
-            .values()
-            .filter_map(|s| s.previous)
-            .min()
-            .unwrap_or(start);
-        let mut stops = rows(conn, &stop_kinds, &fields, from, Some(end), None, &[], &[]);
-        while let Some(row) = stops.try_next().await? {
-            #[cfg(test)]
-            {
-                visited += 1;
+    // Merge the sparse predecessor observations with the intervening
+    // interruptions. Never materialize a potentially long gap.
+    prior.sort_unstable_by_key(|step| std::cmp::Reverse(step.order.at));
+    if let Some(first) = prior.last()
+        && !stops.is_empty()
+    {
+        let mut stream = rows(
+            conn,
+            &stops,
+            &fields,
+            first.order.at.0,
+            Some(start),
+            None,
+            &[],
+            &[],
+        );
+        let mut page = Vec::new();
+        let mut last = None;
+        while let Some(row) = stream.try_next().await? {
+            if last != Some(row.at) {
+                fold.advance(&mut page);
+                while let Some(step) = prior.pop_if(|step| step.order.at.0 <= row.at) {
+                    page.push(step);
+                }
+                last = Some(row.at);
             }
-            apply(
-                &mut scopes,
-                &row,
-                kinds,
-                subjects,
-                interruptions,
-                &interruption_fields,
-                start,
-                end,
-            )?;
+            if let Some(step) = result.candidate(rule, &row)? {
+                page.push(step);
+            }
         }
+        fold.advance(&mut page);
     }
+    day.extend(prior);
+    fold.advance(&mut day);
+    drop(day);
 
-    // An interruption may name a host learned from a future refresh, so
-    // restrict only state records to scopes that still need a closer.
-    let stop_types: Vec<_> = stop_kinds.into_iter().map(|k| k.event_type).collect();
+    // A refresh can introduce a host inside this very page. Keep all
+    // interruption kinds eligible until no owned scope needs another row.
+    let stop_types: Vec<_> = stops.into_iter().map(|k| k.event_type).collect();
     let mut after = end;
     let mut upper = end.checked_add(NEAR);
     let mut take = 256_i64;
     loop {
-        let pending = candidates(&scopes, |scope| {
-            scope.closer.is_none() && scope.latest.as_ref().is_some_and(|last| !last.stop)
-        });
+        let pending = candidates(fold.pending());
         if pending.is_empty() {
             break;
         }
-        let mut future = rows(
+        let mut stream = rows(
             conn,
             &selected,
             &fields,
@@ -325,138 +251,33 @@ pub(super) async fn resolve(
         );
         let mut count = 0;
         let mut last = after;
-        while let Some(row) = future.try_next().await? {
-            #[cfg(test)]
-            {
-                visited += 1;
-            }
+        let mut page = Vec::new();
+        while let Some(row) = stream.try_next().await? {
             count += 1;
             last = row.at;
-            apply(
-                &mut scopes,
-                &row,
-                kinds,
-                subjects,
-                interruptions,
-                &interruption_fields,
-                start,
-                end,
-            )?;
+            if let Some(step) = result.candidate(rule, &row)? {
+                page.push(step);
+            }
         }
+        fold.advance(&mut page);
         if count >= take {
-            // WITH TIES exhausted this timestamp, including all host changes.
             let Some(next) = last.checked_add(time::Duration::MICROSECOND) else {
                 break;
             };
             after = next;
-            take = take.saturating_mul(2);
+            take = (take * 2).min(MAX_PAGE);
         } else if let Some(edge) = upper.take() {
             after = edge;
         } else {
             break;
         }
     }
-    #[cfg(test)]
-    let from = scopes
-        .values()
-        .filter_map(|scope| scope.previous)
-        .min()
-        .map_or(start, |at| start.min(at));
-    let until = scopes
-        .values()
-        .filter_map(|scope| scope.closer.or(scope.refresh))
-        .max()
-        .map_or(end, |at| end.max(at));
-    let until = Timestamp::from_unix_ns(Timestamp(until).unix_ns() + 1_000)
-        .map_err(|error| crate::Error::Invalid(error.to_string()))?
-        .0;
-    Ok(Boundaries {
-        #[cfg(test)]
-        from,
-        until,
-        prior: scopes.into_values().flat_map(|scope| scope.prior).collect(),
-        #[cfg(test)]
-        visited,
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
-fn apply(
-    scopes: &mut HashMap<String, Scope>,
-    row: &Row,
-    kinds: &[Kind],
-    subjects: &[SubjectField],
-    interruptions: &[Neighbour],
-    fields: &[&'static str],
-    start: OffsetDateTime,
-    end: OffsetDateTime,
-) -> Result<()> {
-    let stops: Vec<_> = interruptions
-        .iter()
-        .filter(|n| {
-            n.kinds
-                .iter()
-                .any(|kind| kind.admits(&row.event_type, &row.payload))
-        })
-        .collect();
-    let state = kinds
-        .iter()
-        .any(|kind| kind.admits(&row.event_type, &row.payload));
-    if !state && stops.is_empty() {
-        return Ok(());
+    for run in fold.finish() {
+        result.ids.push(run.start);
+        result.ids.extend(run.refreshes);
+        result.ids.extend(run.closer);
     }
-    let name = row.scope();
-    let stable = row.stable()?;
-    if stops.is_empty() {
-        if let Some(scope) = name.and_then(|name| scopes.get_mut(&name)) {
-            remember(scope, &row.payload, fields);
-            observe(scope, row, &stable, false, start, end, subjects);
-        }
-        return Ok(());
-    }
-    if state && let Some(scope) = name.as_ref().and_then(|name| scopes.get_mut(name)) {
-        remember(scope, &row.payload, fields);
-    }
-    for (scope_name, scope) in scopes {
-        let matching = stops.iter().any(|n| {
-            n.per.is_some_and(|field| {
-                row.payload
-                    .get(field)
-                    .and_then(Value::as_str)
-                    .is_some_and(|value| {
-                        scope
-                            .field_values
-                            .get(field)
-                            .is_some_and(|values| values.contains(value))
-                    })
-            })
-        });
-        if name.as_ref() == Some(scope_name) || matching {
-            observe(
-                scope,
-                row,
-                &stable,
-                !stops.is_empty() && !state,
-                start,
-                end,
-                subjects,
-            );
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-async fn bounds(
-    conn: &mut PgConnection,
-    kinds: &[Kind],
-    start: OffsetDateTime,
-    end: OffsetDateTime,
-    subjects: &[SubjectField],
-    interruptions: &[Neighbour],
-) -> Result<(OffsetDateTime, OffsetDateTime)> {
-    let result = resolve(conn, kinds, start, end, subjects, interruptions).await?;
-    Ok((result.from, result.until))
+    Ok(result)
 }
 
 #[cfg(test)]

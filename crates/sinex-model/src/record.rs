@@ -1,5 +1,5 @@
 //! Stable record citations shared by derivations and their input readers.
-use crate::{Event, Origin};
+use crate::{Event, EventId, RecordLocation};
 use serde_json::Value;
 
 pub const NATIVE_ID: &str = "native_id";
@@ -11,85 +11,74 @@ pub const NATIVE_ID: &str = "native_id";
 /// `<type>:<equivalence key>` for a derived event, whose ID changes with
 /// every recompute. It survives a replay, unlike the event ID.
 pub fn identity(event: &Event) -> String {
-    let location = match &event.origin {
-        Origin::Record {
-            location,
-            output_index,
-        } => Some((
-            location.material.to_string(),
-            location.record_offset,
-            *output_index,
-        )),
-        Origin::Derived { .. } => None,
-    };
     citation(
         &event.event_type,
         &event.source,
         &event.payload,
-        location,
+        event.location(),
         event.equivalence_key.as_ref().map(|key| key.0.as_str()),
-        &event.id.to_string(),
+        Some(event.id),
     )
+    .expect("every event has a reading ID")
 }
 
 fn citation(
     event_type: &str,
     source: &str,
     payload: &Value,
-    location: Option<(String, u64, u64)>,
+    location: Option<(RecordLocation, u64)>,
     equivalence_key: Option<&str>,
-    id: &str,
-) -> String {
+    fallback: Option<EventId>,
+) -> Option<String> {
     if let Some(native) = payload.get(NATIVE_ID).and_then(Value::as_str) {
-        return format!("{event_type}:{native}");
+        return Some(format!("{event_type}:{native}"));
     }
-    match (location, equivalence_key) {
+    Some(match (location, equivalence_key) {
         (Some(_), Some(key)) => format!("{source}:{event_type}:{key}"),
-        (Some((material, record_offset, output_index)), None) => {
-            format!("{material}:{record_offset}:{output_index}")
-        }
+        (Some((location, output_index)), None) => coordinates(location, output_index),
         (None, Some(key)) => format!("{event_type}:{key}"),
-        (None, None) => id.to_owned(),
-    }
+        (None, None) => fallback?.to_string(),
+    })
 }
 
 /// The captured record key used for grouping observations and stable ties.
 pub fn stable(event: &Event) -> String {
-    let location = match &event.origin {
-        Origin::Record {
-            location,
-            output_index,
-        } => Some((
-            location.material.to_string(),
-            location.record_offset,
-            *output_index,
-        )),
-        Origin::Derived { .. } => None,
-    };
     stable_from_parts(
         &event.event_type,
         &event.source,
         &event.payload,
-        location,
+        event.location(),
         event.equivalence_key.as_ref().map(|key| key.0.as_str()),
-        &event.id.to_string(),
+        Some(event.id),
+    )
+    .expect("every event has a reading ID")
+}
+
+fn coordinates(location: RecordLocation, output_index: u64) -> String {
+    format!(
+        "{}:{}:{output_index}",
+        location.material, location.record_offset
     )
 }
 
-/// The same key for a narrow database observation, without constructing a
-/// partial Event or changing the source record's citation.
-pub fn stable_from_parts(
+/// The admission namespace is part of a field key's identity.
+pub fn scoped_key(source: &str, event_type: &str, key: &str) -> String {
+    serde_json::to_string(&(source, event_type, key)).expect("record identity serializes")
+}
+
+pub(crate) fn stable_from_parts(
     event_type: &str,
     source: &str,
     payload: &Value,
-    location: Option<(String, u64, u64)>,
+    location: Option<(RecordLocation, u64)>,
     equivalence_key: Option<&str>,
-    id: &str,
-) -> String {
-    let key = equivalence_key
-        .map(str::to_owned)
-        .unwrap_or_else(|| citation(event_type, source, payload, location, None, id));
-    serde_json::to_string(&(source, event_type, key)).expect("record identity serializes")
+    fallback: Option<EventId>,
+) -> Option<String> {
+    if let Some(key) = equivalence_key {
+        return Some(scoped_key(source, event_type, key));
+    }
+    let key = citation(event_type, source, payload, location, None, fallback)?;
+    Some(scoped_key(source, event_type, &key))
 }
 
 #[cfg(test)]
