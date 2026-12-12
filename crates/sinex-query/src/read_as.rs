@@ -23,6 +23,7 @@ pub fn read_as(q: &Plan, zone: &TimeZone) -> String {
                 out.push_str("keeping those where ");
                 out.push_str(&expr(e, zone));
             }
+            Stage::Match(j) => out.push_str(&format!("optionally {}", join(j, zone))),
             Stage::Join(j) => out.push_str(&join(j, zone)),
             Stage::AsOf(AsOf::Time(t)) => {
                 as_of = true;
