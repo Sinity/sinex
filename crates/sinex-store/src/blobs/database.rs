@@ -77,19 +77,7 @@ impl Blobs {
         // Admission already owns the single database writer. Resolve only this
         // admission's representation before appending, never from a reader snapshot.
         let mut known = super::located::catalog_extents(conn, names, true).await?;
-        let rows = sqlx::query!(
-            "SELECT blob,chunk FROM core.blob_chunks WHERE blob=ANY($1) ORDER BY blob,ordinal",
-            names,
-        )
-        .fetch_all(&mut *conn)
-        .await?;
-        let mut recorded_lists: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
-        for row in rows {
-            recorded_lists
-                .entry(parse(&row.blob)?)
-                .or_default()
-                .push(parse(&row.chunk)?);
-        }
+        let recorded_lists = super::located::chunk_lists(conn, names).await?;
         let pending_lists: Vec<(Hash, Vec<Hash>)> = {
             let state = self.state()?;
             state

@@ -6,7 +6,10 @@ use sinex_protocol::{
     ProducerReplay, ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplayScopeRefusal,
     ReplaySelection,
 };
-use sinex_store::{producer_reads::ReplayCustody, replay::ProducerPartGroup};
+use sinex_store::{
+    producer_reads::{ReplayCustody, replay_custody},
+    replay::ProducerPartGroup,
+};
 use sqlx::Connection;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,22 +28,6 @@ fn unavailable(error: impl std::fmt::Display) -> Check {
     Check::Unavailable(error.to_string())
 }
 
-async fn custody(
-    conn: &mut PgConnection,
-    producer: &str,
-    family: &str,
-    ids: &[Uuid],
-) -> Result<BTreeMap<Uuid, ReplayCustody>, Check> {
-    Ok(
-        sinex_store::producer_reads::replay_custody(conn, ids, producer, family)
-            .await
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|material| (material.id, material))
-            .collect(),
-    )
-}
-
 fn resolve(
     group: &ProducerPartGroup,
     custody: &BTreeMap<Uuid, ReplayCustody>,
@@ -51,32 +38,24 @@ fn resolve(
     group
         .parts
         .iter()
-        .map(|&id| {
-            let missing_extent = || unavailable(format!("material {id} has no committed extent"));
-            let material = custody.get(&id).ok_or_else(missing_extent)?;
-            match material.status.as_str() {
-                "tombstoned" => return Err(Check::Refused(format!("material {id} is tombstoned"))),
-                "archived" => {
-                    return Err(Check::Refused(format!(
-                        "material {id} is archived; restore it before replay"
-                    )));
-                }
-                _ => {}
-            }
-            if material.unknown_family {
-                return Err(Check::Refused(
-                    "historical material from an unknown family requires an explicit mapping"
-                        .into(),
-                ));
-            }
-            if !material.available {
-                return Err(missing_extent());
-            }
-            Ok(ReplayMaterial {
+        .map(|&id| match custody.get(&id) {
+            Some(ReplayCustody::Held { blob, length }) => Ok(ReplayMaterial {
                 id: MaterialId(id),
-                blob: material.blob.clone(),
-                length: u64::try_from(material.length).map_err(unavailable)?,
-            })
+                blob: blob.clone(),
+                length: *length,
+            }),
+            Some(ReplayCustody::Archived) => Err(Check::Refused(format!(
+                "material {id} is archived; restore it before replay"
+            ))),
+            Some(ReplayCustody::Tombstoned) => {
+                Err(Check::Refused(format!("material {id} is tombstoned")))
+            }
+            Some(ReplayCustody::UnknownFamily) => Err(Check::Refused(
+                "historical material from an unknown family requires an explicit mapping".into(),
+            )),
+            Some(ReplayCustody::Missing) | None => Err(unavailable(format!(
+                "material {id} has no committed extent"
+            ))),
         })
         .collect()
 }
@@ -111,7 +90,9 @@ pub(super) async fn select_page(
         .iter()
         .flat_map(|group| group.parts.iter().copied())
         .collect::<Vec<_>>();
-    let custody = custody(&mut tx, producer, family, &ids).await?;
+    let custody = replay_custody(&mut tx, &ids, producer, family)
+        .await
+        .map_err(unavailable)?;
     for group in groups {
         let root = MaterialId(group.root);
         match resolve(&group, &custody) {
@@ -238,7 +219,9 @@ pub(crate) async fn check_scope(
     {
         return Err(incomplete());
     }
-    let custody = custody(conn, &request.producer, &request.family, &group.parts).await?;
+    let custody = replay_custody(conn, &group.parts, &request.producer, &request.family)
+        .await
+        .map_err(unavailable)?;
     if resolve(group, &custody)? != sequence.materials {
         return Err(incomplete());
     }

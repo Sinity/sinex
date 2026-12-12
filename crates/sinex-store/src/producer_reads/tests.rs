@@ -37,14 +37,12 @@ async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
             "{producer} {family} {source:?}"
         );
     }
-    let mut unknown = replay_custody(conn, ids, "p", "family-a")
+    let unknown = replay_custody(conn, ids, "p", "family-a")
         .await
         .unwrap()
         .into_iter()
-        .filter(|material| material.unknown_family)
-        .map(|material| material.id)
+        .filter_map(|(id, state)| matches!(state, ReplayCustody::UnknownFamily).then_some(id))
         .collect::<Vec<_>>();
-    unknown.sort_unstable();
     let origin = material_origin(conn, ids[0]).await.unwrap().map(|origin| {
         serde_json::json!({
             "family": origin.family,

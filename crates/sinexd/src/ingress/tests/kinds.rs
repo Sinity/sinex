@@ -461,48 +461,68 @@ async fn producer_replay_keeps_sequence_order_and_refuses_each_unavailable_targe
         );
         assert_eq!(h.send("example", &frame).await, ack);
     }
-    // Exercise the same accepted plan when its bytes move to another extent.
+    // A catalog row alone is insufficient. The ordinary reader cannot use
+    // a descriptor outside the store's committed segment either.
+    let name = &replacement.materials[1].blob;
     let old_descriptor: Vec<u8> =
         sqlx::query_scalar("SELECT descriptor FROM core.blob_extents WHERE hash=$1")
-            .bind(&replacement.materials[1].blob)
+            .bind(name)
             .fetch_one(&mut conn)
             .await
             .unwrap();
     let mut extent = hashed_blobs::Extent::decode(&old_descriptor).unwrap();
-    let segment = std::fs::read(h.store_dir.join(&extent.segment)).unwrap();
-    let encoded = &segment[extent.offset as usize..extent.end() as usize];
-    extent.segment = "segments/relocated.hb".into();
-    extent.offset = 0;
-    std::fs::write(h.store_dir.join(&extent.segment), encoded).unwrap();
-    assert_eq!(
-        hashed_blobs::Reader::new(&h.store_dir)
-            .read(&[extent.clone()], None)
-            .unwrap(),
-        b"tail\n",
-    );
-    sqlx::query("INSERT INTO core.blob_segments(segment, committed_end) VALUES ($1, $2)")
-        .bind(&extent.segment)
-        .bind(extent.len as i64)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE core.blob_extents SET descriptor=$2, deleting=true WHERE hash=$1")
-        .bind(&replacement.materials[1].blob)
+    extent.segment = "segments/foreign.hb".into();
+    sqlx::query("UPDATE core.blob_extents SET descriptor=$2 WHERE hash=$1")
+        .bind(name)
         .bind(extent.encode())
         .execute(&mut conn)
         .await
         .unwrap();
-    assert!(
-        replay_scope_reply(&h, query(vec![child], None))
-            .await
-            .unwrap_err()
-            .contains("has no committed extent")
+    let mixed = replay_scope_reply(&h, query(vec![child, roots[1].0], None))
+        .await
+        .unwrap();
+    assert_eq!(mixed.sequences, first.sequences[1..2]);
+    assert_eq!(
+        mixed.refusals,
+        [sinex_protocol::ReplayScopeRefusal {
+            target: *root,
+            reason: format!("material {child} has no committed extent"),
+        }]
     );
-    sqlx::query("UPDATE core.blob_extents SET deleting=false WHERE hash=$1")
-        .bind(&replacement.materials[1].blob)
+    assert!(h.blobs.locate(&mut conn, name).await.is_err());
+
+    // Move the same bytes into two valid, independently committed extents.
+    // The plan identifies the decoded material, never its physical layout.
+    sqlx::query("UPDATE core.blob_extents SET descriptor=$2 WHERE hash=$1")
+        .bind(name)
+        .bind(old_descriptor)
         .execute(&mut conn)
         .await
         .unwrap();
+    let mut parts = Vec::new();
+    for (key, bytes) in [
+        ("first-chunk", b"ta".as_slice()),
+        ("last-chunk", b"il\n".as_slice()),
+    ] {
+        let (part_id, frame) = h.material_for("example", key, bytes);
+        assert_eq!(material(&h.send("example", &frame).await), Some(part_id));
+        parts.push(format!("blake3:{}", blake3::hash(bytes).to_hex()));
+    }
+    let mut tx = sqlx::Connection::begin(&mut conn).await.unwrap();
+    sqlx::query("DELETE FROM core.blob_extents WHERE hash=$1")
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.blob_chunks(blob,ordinal,chunk) VALUES ($1,0,$2),($1,1,$3)")
+        .bind(name)
+        .bind(&parts[0])
+        .bind(&parts[1])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(h.stored(child).await, b"tail\n");
     assert_eq!(scope(&h, child).await.materials, replacement.materials);
 
     let frame = Ingress::ReplaySequence {
