@@ -26,7 +26,10 @@ pub(crate) async fn upgrade(conn: &mut PgConnection) -> Result<(), crate::Error>
          SELECT e.source,e.event_type,e.equivalence_key,e.material_id,
                 e.record_offset,e.output_index,e.reading_order
          FROM core.events e JOIN audit.archived a ON a.event_id=e.id
-         WHERE EXISTS (SELECT 1 FROM audit.archive_changes WHERE archived)",
+         -- A historical derived event with parents alone is not a producer
+         -- subject. Do not invent an order key or refuse its upgrade.
+         WHERE (e.equivalence_key IS NOT NULL OR e.material_id IS NOT NULL)
+           AND EXISTS (SELECT 1 FROM audit.archive_changes WHERE archived)",
     )
     .await?;
     let mut changed = 0;

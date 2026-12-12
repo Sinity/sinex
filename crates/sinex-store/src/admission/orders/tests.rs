@@ -90,6 +90,12 @@ async fn upgrade_and_assignment_cover_archived_keys_and_locations(db: devkit::pg
       INSERT INTO core.live_equivalence
         SELECT source,event_type,core.encode_equivalence_key(equivalence_key),id,reading_order,record_hash
         FROM core.events WHERE commit_seq BETWEEN 18193 AND 34576 OR commit_seq > 42768;
+      WITH historical AS (
+        INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,reading_order,record_hash,class)
+        VALUES (uuidv7(),'synthetic.derived','synthetic.legacy',uuidv7(),ARRAY[uuidv7()],'unknown',60001,'{}',1,decode(repeat('03',32),'hex'),'open')
+        RETURNING id)
+      INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
+        SELECT id,60002,true,'archive' FROM historical;
       ANALYZE audit.archive_changes; ANALYZE core.events; ANALYZE core.live_equivalence").await.unwrap();
 
     for compressed in [false, true] {
@@ -133,7 +139,11 @@ async fn upgrade_and_assignment_cover_archived_keys_and_locations(db: devkit::pg
             .fetch_one(&mut conn)
             .await
             .unwrap();
-        assert_eq!(count, 16384 + 130, "no counter per unrelated live event");
+        assert_eq!(
+            count,
+            16384 + 130,
+            "no counter per unrelated live event or keyless derived event"
+        );
         assert_eq!(
             frame(&mut conn, &[(0, true, Some(2)), (0, false, Some(1))])
                 .await
