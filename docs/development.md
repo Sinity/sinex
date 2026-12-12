@@ -110,10 +110,12 @@ The first build can take longer and use several more GiB in the checkout's
 target. Subsequent edits can reuse the compiler state. Changed test binaries
 still link. This flag leaves xtask and schema setup on their usual profiles.
 
-For a focused run, name the packages with `-p`. xtask reads their Cargo
-dependency tree, including build and development dependencies, before
-starting fixtures. The parser example above skips the schema tool,
-PostgreSQL and NATS. Store tests still compile against the current schema.
+For a focused run, name the packages with `-p`. xtask reads Cargo's resolved
+dependency tree for those packages and features, including build and
+development dependencies, before starting fixtures. `--build-jobs` and
+`--test-threads` change scheduling without changing fixture selection. The
+parser example above skips the schema tool, PostgreSQL and NATS. Store tests
+still compile against the current schema.
 Transport tests share a NATS server. A mixed selection gets the union, even
 if a nextest filter runs tests from only one package. Plain affected runs
 reuse the tree already checked for local features.
