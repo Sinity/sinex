@@ -25,7 +25,7 @@ impl Restore {
             ));
         }
         sqlx::query!("SELECT public.timescaledb_pre_restore()")
-            .execute(&mut conn)
+            .fetch_one(&mut conn)
             .await?;
         Ok(Self(conn))
     }
@@ -35,7 +35,7 @@ impl Restore {
         // cases the restored history must authenticate its own cursors.
         sinex_schema::renew_query_cursor_key(&mut self.0).await?;
         sqlx::query!("SELECT public.timescaledb_post_restore()")
-            .execute(&mut self.0)
+            .fetch_one(&mut self.0)
             .await?;
         self.0.close().await?;
         Ok(())
