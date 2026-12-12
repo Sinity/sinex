@@ -24,6 +24,7 @@ mod output_ranges;
 mod producer_orders;
 pub use producer_orders::producer_order_hash;
 mod query_cursors;
+pub use query_cursors::renew_query_cursor_key;
 mod read_boundary;
 mod search_text;
 mod source_declarations;

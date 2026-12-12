@@ -28,13 +28,7 @@ pub(crate) async fn restore_database(database: &str, from: &Path) -> Result<()> 
     restore_archive(database, main, "main/sinex.dump", false).await?;
     // Older archives contain a key. Replace it before proceeding to the keys
     // archive. New archives have the table definition and no key row.
-    sqlx::query(
-        "INSERT INTO core.query_cursor_key (id, secret)
-         VALUES (true, decode(replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''), 'hex'))
-         ON CONFLICT (id) DO UPDATE SET secret = excluded.secret",
-    )
-    .execute(&mut conn)
-    .await?;
+    sinex_schema::renew_query_cursor_key(&mut conn).await?;
     restore_archive(database, keys, "keys/data-keys.dump", true).await?;
     sqlx::query("SELECT public.timescaledb_post_restore()")
         .execute(&mut conn)
