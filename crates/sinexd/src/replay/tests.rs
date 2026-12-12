@@ -577,7 +577,7 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
              JOIN core.events e ON e.id = l.event_id
              WHERE e.payload->>'command' = 'third' ORDER BY e.payload->>'n'",
         )
-        .fetch_one(&mut f.ctx.read_conn)
+        .fetch_all(&mut f.ctx.read_conn)
         .await
         .unwrap();
         assert_eq!(
