@@ -27,19 +27,13 @@ pub struct Connection {
 }
 
 impl Connection {
-    async fn connect<'a>(
-        &self,
-        sources: impl IntoIterator<Item = &'a dyn Source>,
-        context: &DiscoveryContext,
-        store: &Store,
-    ) -> Result<Producer, Error> {
-        let hello = declaration(sources, context);
+    async fn connect(&self, hello: &ProducerHello, store: &Store) -> Result<Producer, Error> {
         let producer = Producer::connect(
             &self.url,
             self.password_file.as_deref(),
             self.subjects.clone(),
             &self.producer,
-            &hello,
+            hello,
         )
         .await?;
         Ok(if self.upload {
@@ -453,14 +447,8 @@ where
             continue;
         }
         if producer.is_none() {
-            match connection
-                .connect(
-                    lives.iter().map(|live| live.source.as_ref()),
-                    context,
-                    store,
-                )
-                .await
-            {
+            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context);
+            match connection.connect(&hello, store).await {
                 Ok(connected) => {
                     let state = positions.to_owned();
                     let bindings = backup_bindings.clone();
@@ -642,8 +630,9 @@ pub async fn drain(
         .iter()
         .map(|(format, binding)| sources::source_in_format(format, binding))
         .collect::<Result<Vec<_>, _>>()?;
+    let hello = declaration(sources.iter().map(Box::as_ref), context);
     let mut producer = connection
-        .connect(sources.iter().map(Box::as_ref), context, store)
+        .connect(&hello, store)
         .await
         .map_err(|e| e.to_string())?;
     let publication = producer.publication();
