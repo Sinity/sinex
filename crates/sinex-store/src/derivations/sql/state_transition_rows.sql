@@ -1,5 +1,5 @@
 SELECT e.id AS "id!", e.event_type AS "event_type!", e.source AS "source!", e.material_id, e.record_offset, e.output_index AS "output_index!",
-       e.ts_orig AS "at!", e.reading_order AS "reading_order!", e.equivalence_key,
+       e.ts_orig AS "at!", e.reading_order AS "reading_order!", e.equivalence_key, e.record_hash AS "record_hash!",
        coalesce((SELECT jsonb_object_agg(field, e.payload->field)
                  FROM unnest($5::text[]) field WHERE e.payload ? field), '{}'::jsonb) AS "payload!"
 FROM (
@@ -15,4 +15,4 @@ FROM (
     ORDER BY e.ts_orig
     FETCH FIRST $6 ROWS WITH TIES
 ) e
-ORDER BY e.ts_orig, e.commit_seq
+ORDER BY e.ts_orig

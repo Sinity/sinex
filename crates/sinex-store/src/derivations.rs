@@ -250,24 +250,14 @@ async fn resolve_range(
             .await?;
             None
         }
-        InputRange::StateTransitions {
-            start,
-            end,
-            kinds,
-            subjects,
-            interruptions,
-        } => {
+        InputRange::StateTransitions { start, end, rule } => {
             let (Some(start), Some(end)) = (ceiling(*start), ceiling(*end)) else {
                 return Ok((None, ids));
             };
-            let boundaries =
-                state_transitions::resolve(conn, kinds, start, end, subjects, interruptions)
-                    .await?;
-            ids = boundaries.prior;
-            Some(Bounds {
-                start: Some(start),
-                end: Some(boundaries.until),
-            })
+            ids = state_transitions::resolve(conn, rule, start, end)
+                .await?
+                .ids;
+            None
         }
         InputRange::UntilNext {
             start,
@@ -340,16 +330,21 @@ async fn read_range(
 /// Live inputs, including neighbours and selected boundaries, sorted by
 /// original time and commit order.
 pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Vec<Committed>> {
-    let (bounds, ids) = resolve_range(conn, w).await?;
+    let (bounds, mut ids) = resolve_range(conn, w).await?;
     let mut out = match bounds {
         Some(bounds) => read_range(conn, w, bounds).await?,
         None => Vec::new(),
     };
-    if !ids.is_empty() {
+    // Exact membership alone cannot prune compressed groups. Keep the ID
+    // bounds close together and constrain the segment kinds as well.
+    ids.sort_unstable();
+    ids.dedup();
+    for batch in ids.chunks(1024) {
         let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
            FROM core.events e WHERE e.id = ANY($1)
+             AND e.id >= $2 AND e.id <= $3 AND e.event_type = ANY($4)
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-        &ids,
+        batch, batch[0], batch[batch.len()-1], &w.event_types(),
     ).fetch_all(&mut *conn).await?;
         for row in rows {
             out.push(Committed::try_from(row)?);

@@ -49,6 +49,12 @@ fn test_source(producer: &str) -> sinex_model::SourceRef {
         version: 1,
     }
 }
+
+fn imported_kind() -> sinex_model::KindDeclaration {
+    use sinex_model::EventPayload;
+    sinex_model::event_types::CommandImported::declaration().clone()
+}
+
 fn test_write(
     producer: &str,
     kinds: Vec<sinex_model::KindDeclaration>,
@@ -191,9 +197,7 @@ impl Harness {
                 .entry(producer.into())
                 .or_default()
                 .write
-                .get_or_insert_with(|| {
-                    test_write(producer, sinex_model::event_types::declarations().to_vec())
-                });
+                .get_or_insert_with(|| test_write(producer, vec![imported_kind()]));
         }
         let grants = Arc::new(grants);
         let nats = devkit::nats::test_nats().unwrap();
@@ -1617,7 +1621,7 @@ async fn storage_faults_stay_unavailable_and_invalid_bytes_are_refused(
     let root = tempfile::tempdir().unwrap();
     let blobs = Blobs::open(root.path()).unwrap();
     let (writer, _queues) = writer::channels();
-    let write = test_write("node", sinex_model::event_types::declarations().to_vec());
+    let write = test_write("node", vec![imported_kind()]);
     let mut catalog = PgConnection::connect(&db.url(None)).await.unwrap();
     sinex_store::source_declarations::register(&mut catalog, &write.source_declarations)
         .await
@@ -2539,7 +2543,7 @@ async fn append_integrity_failure_keeps_ingress_unacknowledged_and_spooled(
     corruptor.read_exact_at(&mut first, 0).unwrap();
     corruptor.write_all_at(&[first[0] ^ 1], 0).unwrap();
     let url = db.url(None);
-    let write = test_write("node", sinex_model::event_types::declarations().to_vec());
+    let write = test_write("node", vec![imported_kind()]);
     let mut catalog = PgConnection::connect(&url).await.unwrap();
     sinex_store::source_declarations::register(&mut catalog, &write.source_declarations)
         .await

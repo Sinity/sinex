@@ -27,11 +27,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 # Master and pull requests restore the latest build for this toolchain and
-# flake. Check and test keep separate caches; only master publishes them.
-# Cargo decides freshness by file times, and a fresh checkout makes every
-# source newer than the saved build, so unchanged sources are dated before
-# that build and differing files are dated now. Cargo rebuilds their packages
-# and dependents while reusing the rest.
+# flake. Check and test keep separate caches. Only master publishes a build,
+# after its Cargo command succeeds. The restored cache key names its source.
 #
 # A pull request runs only the `check` job, reported as `quick`: formatting,
 # Clippy and the compile-time query checks. The full test suite runs on the
@@ -91,49 +88,68 @@ jobs:
           ref: ${{ inputs.rev || '' }}
       # A dispatch checks the tip of the branch it names, never another
       # commit (a pull request's head run from master tests neither).
-      - name: Verify the dispatched commit
+      - &verify-dispatch
+        name: Verify the dispatched commit
         if: github.event_name == 'workflow_dispatch'
         run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "rev is not the tip of $GITHUB_REF_NAME; dispatch with --ref <its branch>" >&2; exit 1; }
-      - name: Free disk space for the build
+      - &free-disk
+        name: Free disk space for the build
         run: |
           sudo rm -rf /usr/share/dotnet /opt/ghc
           sudo nohup rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
-      - uses: cachix/install-nix-action@v31
-      - uses: DeterminateSystems/magic-nix-cache-action@v8
-      - name: Restore master's build
+      - &install-nix
+        uses: cachix/install-nix-action@v31
+      - &nix-cache
+        uses: DeterminateSystems/magic-nix-cache-action@v8
+      - &restore-build
+        name: Restore master's build
+        id: restore
         uses: actions/cache/restore@v4
         with:
-          path: |
+          path: &build-paths |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: check-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
-          restore-keys: check-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
-      - name: Date sources against the restored build
+          # Earlier caches were saved even after incomplete builds.
+          key: cargo-v2-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
+          restore-keys: cargo-v2-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
+      - &date-sources
+        name: Date sources against the restored build
+        shell: bash
+        env:
+          RESTORED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
         run: |
-          built=$(cat target/source-commit 2>/dev/null) || exit 0
-          git fetch --no-tags --depth=1 origin "$built" || exit 0
-          git ls-files -z | xargs -0 touch -h -d '2000-01-01 00:00:00 UTC'
-          git diff --no-renames --name-only -z "$built" HEAD | xargs -0 -r touch -h -c
-          echo "restored build of $built; $(git diff --no-renames --name-only "$built" HEAD | wc -l) files differ"
+          if [[ -z "$RESTORED_KEY" ]]; then
+            # A failed extraction can look like a miss and leave part of target.
+            test ! -e target || { echo "Restored target has no cache key" >&2; exit 1; }
+            exit 0
+          fi
+          built=${RESTORED_KEY##*-}
+          [[ "$built" =~ ^[0-9a-f]{40}$ ]]
+          git fetch --no-tags --depth=1 origin "$built"
+          changed=$(mktemp)
+          trap 'rm -f "$changed"' EXIT
+          # Finish the comparison before backdating anything. Cargo uses mtimes.
+          git diff --no-renames --name-only --diff-filter=d -z "$built" HEAD -- > "$changed"
+          git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC' --
+          xargs -0 -r touch -h -- < "$changed"
+          echo "Dated sources against build of $built"
       - name: cargo xtask check
         run: nix develop --command cargo xtask check
+      - &save-build
+        name: Save master's build
+        if: >-
+          github.ref == 'refs/heads/master'
+          && steps.restore.outputs.cache-primary-key != ''
+          && steps.restore.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: *build-paths
+          key: ${{ steps.restore.outputs.cache-primary-key }}
       - name: PostgreSQL array receive memory and roundtrips
         run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-array-receive
       - name: PostgreSQL compression batch memory and exact reads
         run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-compression
-      # A failed test leaves a valid build, so it is saved too.
-      - name: Save master's build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        run: git rev-parse HEAD > target/source-commit
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: check-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
   test:
     needs: verified
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
@@ -144,35 +160,15 @@ jobs:
         with:
           ref: ${{ inputs.rev || '' }}
           fetch-depth: 2
-      # A dispatch checks the tip of the branch it names, never another
-      # commit (a pull request's head run from master tests neither).
-      - name: Verify the dispatched commit
-        if: github.event_name == 'workflow_dispatch'
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "rev is not the tip of $GITHUB_REF_NAME; dispatch with --ref <its branch>" >&2; exit 1; }
-      - name: Free disk space for the test build
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc
-          sudo nohup rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
-      - uses: cachix/install-nix-action@v31
-      - uses: DeterminateSystems/magic-nix-cache-action@v8
-      - name: Restore master's build
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: test-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
-          restore-keys: test-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
-      - name: Date sources against the restored build
-        run: |
-          built=$(cat target/source-commit 2>/dev/null) || exit 0
-          git fetch --no-tags --depth=1 origin "$built" || exit 0
-          git ls-files -z | xargs -0 touch -h -d '2000-01-01 00:00:00 UTC'
-          git diff --no-renames --name-only -z "$built" HEAD | xargs -0 -r touch -h -c
-          echo "restored build of $built; $(git diff --no-renames --name-only "$built" HEAD | wc -l) files differ"
+      - *verify-dispatch
+      - *free-disk
+      - *install-nix
+      - *nix-cache
+      - *restore-build
+      - *date-sources
       - name: cargo xtask test
         run: nix develop --command cargo xtask test ${{ needs.verified.outputs.run && '--no-run' || format('--junit {0}/junit.xml', runner.temp) }}
+      - *save-build
       # The report names every test's outcome and duration; the landing
       # queue reads the failed ones into its send-back comment.
       - if: ${{ !cancelled() && !needs.verified.outputs.run }}
@@ -182,18 +178,6 @@ jobs:
           path: ${{ runner.temp }}/junit.xml
           if-no-files-found: ignore
           overwrite: true
-      # A failed test leaves a valid build, so it is saved too.
-      - name: Save master's build
-        if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        run: git rev-parse HEAD > target/source-commit
-      - if: ${{ !cancelled() && github.ref == 'refs/heads/master' }}
-        uses: actions/cache/save@v4
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: test-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
 
   mark:
     needs: [check, test]
