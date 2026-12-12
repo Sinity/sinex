@@ -31,8 +31,7 @@ impl Keyed for ExactTargets {
         labels.sort();
         Computed {
             error: None,
-            waiting: false,
-            woken_by: None,
+            wait: None,
             outputs: vec![
                 sinex_derivations::derived_event::derived(
                     &CommandFused {

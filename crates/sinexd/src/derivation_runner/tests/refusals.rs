@@ -62,7 +62,7 @@ impl<const V: u32, const KEEP: bool> Keyed for Refusing<V, KEEP> {
                 event
             },
         );
-        Computed::from_outputs([output], false)
+        Computed::from_outputs([output], None)
     }
 }
 

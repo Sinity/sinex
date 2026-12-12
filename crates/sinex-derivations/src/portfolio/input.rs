@@ -237,6 +237,6 @@ impl Keyed for InputWorkloads {
             Self::NAME,
             parents,
         ));
-        Computed::from_outputs(outputs, end > env.now)
+        Computed::from_outputs(outputs, (end > env.now).then(crate::Wait::default))
     }
 }

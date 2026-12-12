@@ -87,9 +87,8 @@ impl<const V: u32> Keyed for Days<V> {
             outputs: vec![
                 sinex_derivations::derived_event::derived(&payload, "test.days", inputs).unwrap(),
             ],
-            waiting: false,
+            wait: None,
             error: None,
-            woken_by: None,
         }
     }
 }

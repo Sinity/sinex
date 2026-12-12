@@ -95,7 +95,7 @@ fn a_boot_or_sleep_that_names_no_host_has_no_key_and_opens_no_interval() {
             assert!(Keyed::inputs(&StateIntervals, &stored, &env).is_none());
             let computed = StateIntervals.compute(&stored, std::slice::from_ref(&record), &env);
             assert!(computed.outputs.is_empty(), "{kind} {state}");
-            assert!(!computed.waiting);
+            assert!(computed.wait.is_none());
         }
     }
 }

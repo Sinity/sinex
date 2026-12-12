@@ -17,17 +17,6 @@ impl Keyed for ActivityWindows {
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         inputs(key, env)
     }
-    fn refresh_at(&self, _: &[Event], outputs: &[Event], _: &Env) -> Option<Timestamp> {
-        outputs
-            .iter()
-            .filter(|event| event.payload["provisional"] == true)
-            .filter_map(|event| {
-                let end: Timestamp =
-                    serde_json::from_value(event.payload.get("ended_at")?.clone()).ok()?;
-                Timestamp::from_unix_ns(end.unix_ns() + i128::from(300) * SECOND).ok()
-            })
-            .min()
-    }
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
         key_state(key, env)
     }
@@ -81,7 +70,7 @@ impl Keyed for ActivityWindows {
         // A command record a fused command joins counts through the fused one.
         let joined = crate::fusion::commands().joined(inputs);
         let mut outputs = Vec::new();
-        let mut waiting = false;
+        let mut wait = None;
         for (scope, mut active) in by_scope {
             active.sort_by_cached_key(|piece| (piece.start, piece.end, stable(piece.event)));
             let mut groups: Vec<Vec<Piece<'_>>> = Vec::new();
@@ -123,7 +112,12 @@ impl Keyed for ActivityWindows {
                 let continues_after =
                     end > until || (end == until && group.iter().any(|piece| piece.start == until));
                 let provisional = reason.is_none() && !continues_after;
-                waiting |= provisional;
+                if provisional {
+                    let pending = wait.get_or_insert_with(crate::Wait::default);
+                    if let Ok(deadline) = Timestamp::from_unix_ns(clipped_end + GAP_NS) {
+                        pending.schedule(deadline);
+                    }
+                }
                 let context: Vec<_> = inputs
                     .iter()
                     .filter(|event| {
@@ -208,6 +202,6 @@ impl Keyed for ActivityWindows {
                 outputs.push(derived(&window, Self::NAME, parents));
             }
         }
-        Computed::from_outputs(outputs, waiting)
+        Computed::from_outputs(outputs, wait)
     }
 }

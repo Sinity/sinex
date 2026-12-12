@@ -49,7 +49,15 @@ maxima once, including archived and replaced outputs.
 - A dirty key recomputes at most once per writer group, however many inputs in the group dirtied it.
 - A key whose time window is still open (an hour or day in progress) is **provisional**. Its value is held as one current row per key in the derivation's provisional table, overwritten at each recompute, and readable and citable as provisional. It is admitted as an event only at window close, and again whenever a later input dirties the closed key. Superseded provisional values are not kept (default; open operator question).
 - Keys dirtied by a lifecycle operation in progress recompute after its last batch.
-- A key that waits for evidence outside its inputs (an interval still open, a span whose end has not come) is a **waiting key**. A waiting key that names another key of its derivation as what wakes it recomputes when that key is dirty; the named key's mark clears only after the keys it woke were computed, so a stop in between wakes them again. A waiting key that names nothing recomputes whenever its derivation has a dirty key. Either recomputes once its refresh time has passed. A derivation with one waiting key per open run names what wakes them, because every pass would otherwise recompute every open run.
+- A computation returns its outputs and, if still pending, what wakes the
+  key. It can wait on any dirty key of its derivation, one specific key, or
+  its own mark when admission already knows what can change it. An open
+  unit run names the boots key of its host. A key that wakes other keys
+  clears its mark after they compute, so a stop in between wakes them again.
+- The computation can also supply a deadline. The earliest pending deadline
+  wakes the key even without input. It rounds up to a stored microsecond so
+  a pass cannot wake early and schedule the same deadline again. A provisional
+  daily brief wakes at the configured end of its day.
 
 The current in-daemon `analysis.products` derivation reads admitted
 `analysis.request` questions,
@@ -93,7 +101,13 @@ Registration is validated at start. Unknown types, dependency cycles and unimple
 A keyed derivation reads outward until its semantic stop: a genuine gap, a matching closing transition, or the end of stored evidence.
 
 - It records the ranges it read for each key, empty ranges included: scope, kinds and the commit-position interval read. These ranges are also how a keyed aggregate cites its parents ([payload](#the-common-payload-contract)). Any later insertion, change of time or scope, replacement or lifecycle transition intersecting those ranges marks the key dirty.
-- Before clearing a key, the runner checks for changes since the read in the key's newly computed ranges, not only its former ones. A dirty mark raised during a computation survives that computation's commit.
+- When a computation replaces output coverage, admission checks inputs
+  committed, archived or restored between its snapshot and the writer lock
+  against the newly selected coverage. The same overlap rules apply as at
+  input admission. Only the keys being replaced can gain a mark this way.
+  If concurrent inputs exceed a page, the whole submitted group stays dirty.
+  A newer mark survives the computation's commit.
+
 - There is no fixed lookback, neighbour count, day edge, event count or maximum duration. A polling horizon may stop periodic refresh, but it never makes a later closer irrelevant: a closer arriving a month late still changes the key.
 
 The derivation, admission and the runner share one input request. A request
@@ -354,7 +368,14 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - Equal-time transitions order by recorded sequence, then stable record identity.
 - The `intervals` and `now` query aliases show an open end as unknown and the evidence's age separately.
 - Every presence span updates the presence intervals for its starting day. An AFK report also searches for earlier focus and workspace intervals it may close in the same scope.
-- A presence span with an observed end after the computation time ends at that current time. Its key stays waiting and schedules a refresh at the observed end, so the final span reaches its recorded end even without another input.
+- Open desktop intervals and boots wait on their own marks. Coverage selects
+  earlier days, so an unrelated state change need not recompute them. Open
+  suspends still wake on any dirty state key because the input clock can
+  reveal a previously stored resume.
+- A presence span with an observed end after the computation time ends at
+  that current time, or at its start if later. Its day waits on its own mark
+  and the earliest pending observed end. Each refresh restores the boundary
+  evidence for completed spans and schedules the next deadline.
 - ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
 The first observation of a later day may be only a refresh and have no

@@ -4,7 +4,7 @@ use serde_json::json;
 #[devkit::test]
 fn computed_outputs_require_the_read_mark() {
     for mut scope in [
-        json!({"keys": {"keys": [], "read": {"changes": 0, "tombstoned": 0}}}),
+        json!({"keys": {"position": 0, "keys": [], "read": {"changes": 0, "tombstoned": 0}}}),
         json!({"position": {"inputs": [], "position": 0, "read": {"changes": 0, "tombstoned": 0}}}),
     ] {
         let parsed: DerivedScope = serde_json::from_value(scope.clone()).unwrap();

@@ -40,7 +40,7 @@ pub(crate) fn kind_arrays(kinds: &[Kind]) -> (Vec<String>, Vec<Value>) {
 
 /// PostgreSQL event times lie on microseconds. Both inclusive lower and
 /// exclusive upper bounds round up, including before the Unix epoch.
-fn ceiling(bound: Timestamp) -> Option<OffsetDateTime> {
+pub(crate) fn ceiling(bound: Timestamp) -> Option<OffsetDateTime> {
     let fractional = i64::from(bound.0.nanosecond() % 1_000);
     bound
         .0
@@ -977,15 +977,15 @@ pub async fn waiting(
     dirty: &[Value],
     now: time::OffsetDateTime,
 ) -> Result<Vec<Waiting>> {
-    // Three indexed reads, so keys waiting on a named key cost nothing while
-    // that key is clean.
+    // A key waiting for its own mark is already in the dirty work. Only
+    // other keys it wakes need to run ahead of it.
     Ok(sqlx::query!(
         r#"SELECT w.key AS "key!", w.since AS "since!", w.woken_by FROM (
              SELECT key, since, woken_by FROM derivation.waiting
              WHERE derivation = $1 AND woken_by IS NULL AND ($2 OR refresh_at <= $4)
              UNION
              SELECT key, since, woken_by FROM derivation.waiting
-             WHERE derivation = $1 AND woken_by = ANY($3::jsonb[])
+             WHERE derivation = $1 AND woken_by = ANY($3::jsonb[]) AND woken_by <> key
              UNION
              SELECT key, since, woken_by FROM derivation.waiting
              WHERE derivation = $1 AND woken_by IS NOT NULL AND refresh_at <= $4

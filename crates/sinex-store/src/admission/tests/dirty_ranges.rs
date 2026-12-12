@@ -80,9 +80,7 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>)>) -> Batch {
                 ComputedKey {
                     key,
                     dirty_seq: 0,
-                    waiting: false,
-                    refresh_at: None,
-                    woken_by: None,
+                    wait: None,
                 },
                 RecordOutcome::Events {
                     location: None,
@@ -96,6 +94,7 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>)>) -> Batch {
         kind: BatchKind::Derived {
             derivation: derivation.into(),
             scope: DerivedScope::Keys {
+                position: 0,
                 keys: scopes,
                 read: ReadMark::default(),
                 replaces_at_most: None,

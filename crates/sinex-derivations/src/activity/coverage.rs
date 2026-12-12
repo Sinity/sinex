@@ -90,6 +90,6 @@ impl Keyed for InputCoverage {
                 _ => {}
             }
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }

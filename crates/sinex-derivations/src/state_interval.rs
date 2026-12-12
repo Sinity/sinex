@@ -19,10 +19,8 @@
 //!
 //! The key is the rule and the logical day. A key emits the intervals that
 //! start inside its day; it reads the earliest transitions after the day to end
-//! them. An interval still open at the end of the inputs has no end yet and
-//! the key is recomputed whenever the derivation runs again. An interval is
-//! identified by its starting reading's record location: its end moves as
-//! later readings arrive, its start does not.
+//! them. Admission marks an open interval's key through its coverage.
+//! Its starting reading's record location identifies it even as its end moves.
 use crate::derived_event::derived;
 use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind, Neighbour};
 use serde_json::Value;
@@ -569,65 +567,27 @@ impl Keyed for StateIntervals {
         };
         let mut events: Vec<&Event> = inputs.iter().filter(|e| e.ts_orig.at.is_some()).collect();
         events.sort_by_key(|e| e.ts_orig.at);
-        let mut waiting = false;
+        let mut wait = None;
         let outputs: Vec<_> = fold(r, &events)
             .into_iter()
             .filter(|l| l.open.at >= start && l.open.at < end)
             .map(|mut interval| {
-                if matches!(r.shape, Shape::Span { .. }) {
-                    waiting |= interval.end.is_some_and(|(end, _)| end > env.now);
-                    if interval.end.is_some_and(|(end, _)| end > env.now) {
-                        interval.end_evidence = None;
-                    }
-                    interval.end = interval
-                        .end
-                        .map(|(end, kind)| (end.min(env.now).max(interval.open.at), kind));
+                if matches!(r.shape, Shape::Span { .. })
+                    && let Some((end, kind)) = interval.end
+                    && end > env.now
+                {
+                    wait.get_or_insert_with(|| crate::Wait::on(key))
+                        .schedule(end);
+                    interval.end_evidence = None;
+                    interval.end = Some((env.now.max(interval.open.at), kind));
                 }
-                waiting |= interval.end.is_none();
+                if interval.end.is_none() {
+                    wait.get_or_insert_with(|| crate::Wait::on(key));
+                }
                 to_event(r, interval)
             })
             .collect();
-        Computed::from_outputs(outputs, waiting)
-    }
-
-    fn refresh_at(&self, inputs: &[Event], outputs: &[Event], env: &Env) -> Option<Timestamp> {
-        let by_id: std::collections::HashMap<_, _> =
-            inputs.iter().map(|input| (input.id, input)).collect();
-        let mut next = None;
-        for output in outputs {
-            let Some(interval) = output.payload_as::<StateInterval>() else {
-                continue;
-            };
-            if interval.ended_at != Some(env.now.max(interval.started_at)) {
-                continue;
-            }
-            let Some(rule) = rule(&interval.state_kind) else {
-                continue;
-            };
-            let Shape::Span { end } = rule.shape else {
-                continue;
-            };
-            let Origin::Derived { parents } = &output.origin else {
-                continue;
-            };
-            for parent in parents {
-                let Some(input) = by_id.get(parent) else {
-                    continue;
-                };
-                if !rule.event_types.contains(&input.event_type.as_str()) {
-                    continue;
-                }
-                let observed = input
-                    .payload
-                    .get(end)
-                    .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok());
-                if let Some(observed) = observed.filter(|observed| *observed > env.now) {
-                    next =
-                        Some(next.map_or(observed, |previous: Timestamp| previous.min(observed)));
-                }
-            }
-        }
-        next
+        Computed::from_outputs(outputs, wait)
     }
 
     fn nearby_inputs(&self, input: &KeyView<'_>, env: &Env) -> Option<InputQuery> {

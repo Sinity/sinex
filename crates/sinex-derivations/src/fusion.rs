@@ -1302,7 +1302,7 @@ impl AnyKeyed for Fusion {
                 vec![seen[c.a].event, seen[c.b].event],
             ));
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Value, env: &Env) -> KeyState {

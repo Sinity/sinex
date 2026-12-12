@@ -28,10 +28,10 @@ fn a_native_derived_nul_is_a_typed_failure_and_discards_the_complete_key() {
         pointer: "/cwds/1".into(),
     };
     assert_eq!(second, Err(expected.clone()));
-    let result = Computed::from_outputs([first, second], true);
+    let result = Computed::from_outputs([first, second], Some(Default::default()));
     assert_eq!(result.error, Some(expected));
     assert!(result.outputs.is_empty());
-    assert!(!result.waiting);
+    assert!(result.wait.is_none());
 }
 
 #[devkit::test]
@@ -42,7 +42,7 @@ fn complete_native_outputs_keep_their_order_and_waiting_state() {
             derived(&session("first"), "synthetic.sessions", [&parent]),
             derived(&session("second"), "synthetic.sessions", [&parent]),
         ],
-        true,
+        Some(Default::default()),
     );
     assert!(result.error.is_none());
     assert_eq!(
@@ -53,7 +53,7 @@ fn complete_native_outputs_keep_their_order_and_waiting_state() {
             .collect::<Vec<_>>(),
         vec!["first", "second"]
     );
-    assert!(result.waiting);
+    assert!(result.wait.is_some());
     assert_eq!(
         derived(&session("unparented"), "synthetic.sessions", []),
         Err(BuildError::NoParents)

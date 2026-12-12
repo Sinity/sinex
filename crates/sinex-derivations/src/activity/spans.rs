@@ -238,6 +238,6 @@ impl Keyed for ActivitySpans {
                 outputs.push(derived(&span, Self::NAME, parents));
             }
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }

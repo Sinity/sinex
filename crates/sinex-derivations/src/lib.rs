@@ -14,6 +14,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sinex_model::clock::IntervalKind;
+pub use sinex_model::derivation::Wait;
 use sinex_model::derivation::{
     AffectedRange, InputQuery, InputRange, Kind, Neighbour, OutputRange,
 };
@@ -94,28 +95,21 @@ impl Env {
 pub struct Computed {
     pub error: Option<sinex_model::BuildError>,
     pub outputs: Vec<Event>,
-    /// Some output still waits for input that may arrive later and outside
-    /// the key's window (an interval still open, a session still growing).
-    /// The driver recomputes such keys whenever the derivation runs again.
-    pub waiting: bool,
-    /// While waiting: the key of this derivation whose dirty mark recomputes
-    /// this one. A waiting key that names none recomputes whenever the
-    /// derivation has dirty keys.
-    pub woken_by: Option<Value>,
+    /// Computed alongside the outputs, before their boundaries are clipped.
+    pub wait: Option<Wait>,
 }
 
 impl Computed {
     /// One key publishes its complete output set or its first typed failure.
     pub fn from_outputs(
         outputs: impl IntoIterator<Item = Result<Event, sinex_model::BuildError>>,
-        waiting: bool,
+        wait: Option<Wait>,
     ) -> Self {
         match outputs.into_iter().collect::<Result<Vec<_>, _>>() {
             Ok(outputs) => Self {
                 outputs,
-                waiting,
+                wait,
                 error: None,
-                woken_by: None,
             },
             Err(error) => Self {
                 error: Some(error),
@@ -170,9 +164,6 @@ pub trait Keyed: Send + Sync {
         Vec::new()
     }
     fn nearby_inputs(&self, _: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        None
-    }
-    fn refresh_at(&self, _: &[Event], _: &[Event], _: &Env) -> Option<Timestamp> {
         None
     }
 
@@ -316,9 +307,6 @@ pub trait AnyKeyed: Send + Sync {
     fn nearby_inputs(&self, _: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
         None
     }
-    fn refresh_at(&self, _: &[Event], _: &[Event], _: &Env) -> Option<Timestamp> {
-        None
-    }
     fn compute(&self, key: &Value, inputs: &[Event], env: &Env) -> Computed;
     fn key_state(&self, key: &Value, env: &Env) -> KeyState;
 }
@@ -379,9 +367,6 @@ impl<K: Keyed> AnyKeyed for K {
     }
     fn nearby_inputs(&self, input: &KeyView<'_>, env: &Env) -> Option<InputQuery> {
         Keyed::nearby_inputs(self, input, env)
-    }
-    fn refresh_at(&self, inputs: &[Event], outputs: &[Event], env: &Env) -> Option<Timestamp> {
-        Keyed::refresh_at(self, inputs, outputs, env)
     }
     fn compute(&self, key: &Value, inputs: &[Event], env: &Env) -> Computed {
         match serde_json::from_value::<K::Key>(key.clone()) {

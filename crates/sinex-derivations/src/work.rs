@@ -117,6 +117,8 @@ fn absence_states() -> impl Iterator<Item = Kind> {
         .map(|state| Kind::only("state.interval", &[("state_kind", state)]))
 }
 
+const DORMANCY_NS: i128 = 14 * 86_400 * SECOND;
+
 pub struct WorkEpisodes;
 impl Keyed for WorkEpisodes {
     type Key = EpisodeKey;
@@ -163,7 +165,7 @@ impl Keyed for WorkEpisodes {
                 vec![AffectedRange {
                     key_field: None,
                     output_type: "work.episode",
-                    start: Timestamp::from_unix_ns(at.unix_ns() - 14 * 86_400 * SECOND)
+                    start: Timestamp::from_unix_ns(at.unix_ns() - DORMANCY_NS)
                         .unwrap_or(Timestamp(time::PrimitiveDateTime::MIN.assume_utc())),
                     end: input
                         .payload
@@ -219,16 +221,6 @@ impl Keyed for WorkEpisodes {
         query.intervals.extend(REST.intervals());
         Some(query)
     }
-    fn refresh_at(&self, _: &[Event], outputs: &[Event], _: &Env) -> Option<Timestamp> {
-        outputs
-            .iter()
-            .filter_map(|event| event.payload_as::<WorkEpisode>())
-            .filter(|episode| episode.state != "dormant")
-            .filter_map(|episode| {
-                Timestamp::from_unix_ns(episode.last_activity.unix_ns() + 14 * 86_400 * SECOND).ok()
-            })
-            .min()
-    }
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {
         KeyState::Open
     }
@@ -253,6 +245,8 @@ impl Keyed for WorkEpisodes {
             .map(|(_, act)| act.ended_at.unwrap_or(act.at))
             .max()
             .unwrap();
+        let dormant_at = Timestamp::from_unix_ns(last_activity.unix_ns() + DORMANCY_NS).ok();
+        let dormant = dormant_at.is_some_and(|until| env.now >= until);
         let mut parents: Vec<_> = group.iter().map(|(event, _)| *event).collect();
         let mut outputs = Vec::new();
         let mut suspensions = Vec::new();
@@ -267,11 +261,7 @@ impl Keyed for WorkEpisodes {
         for (index, (before_event, before)) in operator.iter().enumerate() {
             let after = operator.get(index + 1).copied();
             let until = after.map_or_else(
-                || {
-                    Timestamp::from_unix_ns(last_activity.unix_ns() + 14 * 86_400 * SECOND)
-                        .unwrap_or(env.now)
-                        .min(env.now)
-                },
+                || dormant_at.unwrap_or(env.now).min(env.now),
                 |(_, act)| act.at,
             );
             let between: Vec<_> = acts
@@ -391,7 +381,7 @@ impl Keyed for WorkEpisodes {
                 objective: first.objective.clone().expect("objective key"),
                 label: first.label.clone().expect("objective label"),
                 label_source: first.label_source.clone(),
-                state: if env.now.unix_ns() - last_activity.unix_ns() >= 14 * 86_400 * SECOND {
+                state: if dormant {
                     "dormant"
                 } else if pending {
                     "suspended"
@@ -417,10 +407,11 @@ impl Keyed for WorkEpisodes {
             Self::NAME,
             parents,
         ));
-        Computed::from_outputs(
-            outputs,
-            env.now.unix_ns() - last_activity.unix_ns() < 14 * 86_400 * SECOND,
-        )
+        let wait = (!dormant).then(|| crate::Wait {
+            refresh_at: dormant_at,
+            woken_by: None,
+        });
+        Computed::from_outputs(outputs, wait)
     }
 }
 
@@ -518,7 +509,7 @@ impl Keyed for ContextPacks {
                     .into_iter()
                     .chain(acts.iter().map(|(event, _)| *event)),
             )],
-            false,
+            None,
         )
     }
 }
@@ -709,7 +700,7 @@ impl Keyed for ActivityDays {
             ));
         }
         let waiting = !outputs.is_empty() && !wakes.iter().any(|(at, _)| *at > start_key);
-        Computed::from_outputs(outputs, waiting)
+        Computed::from_outputs(outputs, waiting.then(crate::Wait::default))
     }
 }
 

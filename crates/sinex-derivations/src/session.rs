@@ -146,7 +146,7 @@ impl Keyed for ShellSessions {
                 derived(&payload, Self::NAME, g.iter().map(|(e, _)| *e))
             })
             .collect();
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {

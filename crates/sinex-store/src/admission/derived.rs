@@ -15,6 +15,8 @@ pub enum DerivedScope {
     /// longer produces are archived; each dirty mark clears unless the key
     /// was dirtied again since.
     Keys {
+        /// The input snapshot, shared across every piece of a split batch.
+        position: i64,
         keys: Vec<ComputedKey>,
         /// How far archiving and tombstoning had gone when the inputs were read.
         read: ReadMark,
@@ -154,14 +156,7 @@ pub struct ComputedKey {
     pub key: Value,
     /// The dirty mark the computation saw; a later mark survives.
     pub dirty_seq: i64,
-    /// Some output still waits for inputs outside the key's window.
-    pub waiting: bool,
-    /// A time-dependent output may refresh without another input.
-    pub refresh_at: Option<sinex_model::Timestamp>,
-    /// While waiting: the key of the same derivation whose dirty mark
-    /// recomputes this one; none recomputes it whenever the derivation runs.
-    #[serde(default)]
-    pub woken_by: Option<Value>,
+    pub wait: Option<sinex_model::derivation::Wait>,
 }
 
 impl DerivedScope {
@@ -182,12 +177,11 @@ pub(super) fn batch_scope(batch: &Batch) -> Result<Option<(&str, DerivedScope)>>
             (
                 r.derivation.as_str(),
                 DerivedScope::Keys {
+                    position: r.position,
                     keys: vec![ComputedKey {
                         key: r.key.clone(),
                         dirty_seq: r.position,
-                        waiting: false,
-                        refresh_at: None,
-                        woken_by: None,
+                        wait: None,
                     }],
                     read: ReadMark::default(),
                     replaces_at_most: Some(crate::ARCHIVED_PER_TRANSACTION),
@@ -207,7 +201,7 @@ pub(super) async fn apply_derived(
     scope: DerivedScope,
     batch: &Batch,
     resolved: &[Option<Uuid>],
-    admitted_reading_order: Option<i64>,
+    (admitted_reading_order, head): (Option<i64>, i64),
     keys: &dyn DirtyKeys,
 ) -> Result<Applied> {
     let mut hold_change = None;
@@ -444,6 +438,7 @@ pub(super) async fn apply_derived(
             Ok(dirty)
         }
         DerivedScope::Keys {
+            position,
             keys: scoped,
             replaces_at_most,
             ..
@@ -503,6 +498,15 @@ pub(super) async fn apply_derived(
                 )
                 .await?;
             }
+            // An input arriving after the snapshot saw the old coverage.
+            // Check it against the replacement before retiring dirty marks.
+            if position < head && !out_ids.is_empty() && !keys.output_ranges(derivation).is_empty()
+            {
+                dirty += crate::output_ranges::mark_concurrent_changes(
+                    conn, keys, derivation, &all_keys, position, head,
+                )
+                .await?;
+            }
             let seqs: Vec<i64> = scoped.iter().map(|s| s.dirty_seq).collect();
             sqlx::query!(
                 r#"DELETE FROM derivation.dirty d USING unnest($2::jsonb[], $3::bigint[]) AS s(k, seq)
@@ -513,15 +517,21 @@ pub(super) async fn apply_derived(
             )
             .execute(&mut *conn)
             .await?;
-            let (waiting, done): (Vec<&ComputedKey>, Vec<&ComputedKey>) =
-                scoped.iter().partition(|s| s.waiting);
-            let refresh: Vec<_> = waiting
-                .iter()
-                .map(|scope| scope.refresh_at.map(|at| at.0))
-                .collect();
-            let woken_by: Vec<_> = waiting.iter().map(|scope| scope.woken_by.clone()).collect();
-            let waiting: Vec<Value> = waiting.into_iter().map(|s| s.key.clone()).collect();
-            let done: Vec<Value> = done.into_iter().map(|s| s.key.clone()).collect();
+            let mut waiting = Vec::new();
+            let mut refresh = Vec::new();
+            let mut woken_by = Vec::new();
+            let mut done = Vec::new();
+            for scope in scoped {
+                if let Some(wait) = scope.wait {
+                    waiting.push(scope.key);
+                    // Rounding down would wake a nanosecond deadline while
+                    // the result is still provisional, repeatedly at one clock.
+                    refresh.push(wait.refresh_at.and_then(crate::derivations::ceiling));
+                    woken_by.push(wait.woken_by);
+                } else {
+                    done.push(scope.key);
+                }
+            }
             sqlx::query!(
                 r#"INSERT INTO derivation.waiting (derivation, key, refresh_at, woken_by)
                    SELECT $1, k, t, w FROM unnest($2::jsonb[], $3::timestamptz[], $4::jsonb[]) AS w(k,t,w)
@@ -613,6 +623,7 @@ pub(super) async fn without_superseded_inputs(
     let mut dropped = 0usize;
     match scope {
         DerivedScope::Keys {
+            position,
             keys: scoped,
             read,
             replaces_at_most,
@@ -650,6 +661,7 @@ pub(super) async fn without_superseded_inputs(
             kept.kind = BatchKind::Derived {
                 derivation: derivation.clone(),
                 scope: DerivedScope::Keys {
+                    position,
                     keys: kept_keys,
                     read,
                     replaces_at_most,
@@ -712,7 +724,7 @@ pub(crate) async fn mark_dirty(
     sqlx::query!(
         r#"INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
            SELECT DISTINCT d, k, $3::bigint, $3::bigint FROM unnest($1::text[], $2::jsonb[]) AS u(d, k)
-           ON CONFLICT (derivation, key) DO UPDATE SET last_dirty_seq = EXCLUDED.last_dirty_seq"#,
+           ON CONFLICT (derivation, key) DO UPDATE SET last_dirty_seq = greatest(derivation.dirty.last_dirty_seq, EXCLUDED.last_dirty_seq)"#,
         &names,
         &keys,
         seq,
@@ -865,7 +877,7 @@ pub(super) fn computed_keys(
 /// How many selected events one payload read covers. A compressed batch
 /// holds a thousand rows, so a group this size reads about as many rows as
 /// it returns when its events were stored together.
-const KEY_INPUTS_PER_READ: usize = 4096;
+pub(crate) const KEY_INPUTS_PER_READ: usize = 4096;
 
 /// Mark the keys that read the `selected` events, each named with its event
 /// type, and the keys they are outputs of. The types say which events any

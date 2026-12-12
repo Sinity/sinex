@@ -96,15 +96,14 @@ fn boot_fences_unknown_unit_end_without_inventing_continuous_uptime() {
     let start = unit("unit.started", 0, "boot-a", "run-a");
     let boot = journal_event("boot.started", 3 * 86400, json!({"boot_id":"boot-b"}));
     let open = computed(std::slice::from_ref(&start));
-    assert!(open.waiting);
+    assert!(open.wait.is_some());
     assert_eq!(
-        open.woken_by,
+        open.wait.unwrap().woken_by,
         Some(key_of(&boot)),
         "an open run names the key its host's boots dirty"
     );
     let fenced = computed(&[start, boot]);
-    assert!(!fenced.waiting, "a fenced run waits for nothing");
-    assert_eq!(fenced.woken_by, None);
+    assert!(fenced.wait.is_none(), "a fenced run waits for nothing");
     let result: Vec<StateInterval> = fenced
         .outputs
         .iter()

@@ -170,6 +170,6 @@ impl Keyed for Windows {
                 group.iter().map(|(parent, _)| *parent),
             ));
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }

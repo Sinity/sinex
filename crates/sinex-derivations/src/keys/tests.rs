@@ -93,5 +93,5 @@ fn an_undecodable_key_reports_the_stored_key_error() {
         Some(sinex_model::BuildError::Key(_))
     ));
     assert!(result.outputs.is_empty());
-    assert!(!result.waiting);
+    assert!(result.wait.is_none());
 }

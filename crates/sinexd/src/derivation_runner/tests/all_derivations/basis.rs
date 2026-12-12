@@ -127,7 +127,7 @@ pub(super) async fn validate(w: &World) {
             );
         }
         let computed = AnyKeyed::compute(&ContextPacks, &key, &inputs, &env);
-        assert!(computed.error.is_none() && !computed.waiting);
+        assert!(computed.error.is_none() && computed.wait.is_none());
         assert_eq!(computed.outputs.len(), 1);
         let mut rebuilt = computed.outputs.into_iter().next().unwrap();
         let Origin::Derived {
