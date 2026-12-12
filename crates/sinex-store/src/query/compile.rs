@@ -468,14 +468,6 @@ fn operand_fields(operand: &Operand, out: &mut Vec<FieldRef>) {
     operand.visit_fields(&mut |field| out.push(field.clone()));
 }
 
-fn exposes_matched_row(expression: &Expr) -> bool {
-    query_language::depth::deeper(|| match expression {
-        Expr::Order(_) => true,
-        Expr::And(items) | Expr::Or(items) => items.iter().any(exposes_matched_row),
-        _ => false,
-    })
-}
-
 fn column_name(f: &FieldRef) -> String {
     f.name()
 }
@@ -559,8 +551,8 @@ impl<'c> Compiler<'c> {
         self.at_head && !self.source_history
     }
 
-    fn compile_query(&mut self, q: &Plan) -> Result<Compiled> {
-        let order_candidates = q.ranked
+    fn order_candidates(q: &Plan) -> bool {
+        q.ranked
             && matches!(
                 &q.source,
                 Source::Table {
@@ -573,7 +565,11 @@ impl<'c> Compiler<'c> {
                 .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix))
             && q.stages
                 .iter()
-                .all(|stage| matches!(stage, Stage::Fields(_)));
+                .all(|stage| matches!(stage, Stage::Fields(_)))
+    }
+
+    fn compile_query(&mut self, q: &Plan) -> Result<Compiled> {
+        let order_candidates = Self::order_candidates(q);
         let mut compiled = self.compile_relation(q, order_candidates)?;
         if order_candidates {
             // A count visits the whole selected relation and needs no rank sort.
@@ -582,13 +578,18 @@ impl<'c> Compiler<'c> {
         Ok(compiled)
     }
 
-    fn compile_relation(&mut self, q: &Plan, order_candidates: bool) -> Result<Compiled> {
+    fn start_relation(
+        &mut self,
+        q: &Plan,
+        order_candidates: bool,
+        required: &[&Operand],
+    ) -> Result<CompileState> {
         let (table, alias, similar) = self.check_source(q)?;
         let t = self.alias("t");
         let a = self.alias("a");
         let base = Cols::Base { table, alias, t, a };
         let (search, words) = self.word_search(q, table);
-        let needed = self.needed_columns(q, table, alias);
+        let needed = self.needed_columns(q, table, alias, required);
         let search = SearchColumns {
             indexed: search,
             order_candidates,
@@ -597,7 +598,33 @@ impl<'c> Compiler<'c> {
             similar,
             snippet_requested: needed.snippet_requested,
         };
-        let mut state = self.base_relation(&base, needed, &search)?;
+        self.base_relation(&base, needed, &search)
+    }
+
+    fn stages(&mut self, q: &Plan, state: &mut CompileState) -> Result<()> {
+        if let Some(expression) = &q.filter {
+            self.where_stage(state, expression)?;
+        }
+        for stage in &q.stages {
+            match stage {
+                Stage::Where(e) => self.where_stage(state, e)?,
+                Stage::Sort(keys) => self.sort_stage(state, keys)?,
+                Stage::Limit(n) => self.limit_stage(state, n)?,
+                Stage::GroupFirst { keys, count } => self.group_first_stage(state, keys, count)?,
+                Stage::Group(g) => self.group_stage(state, g)?,
+                Stage::Join(join) => self.join_stage(state, join, join::Rows::Pairs)?,
+                Stage::Match(join) => self.join_stage(state, join, join::Rows::Optional)?,
+                Stage::Fields(operands) => self.fields_stage(state, operands)?,
+                Stage::AsOf(_) => {
+                    self.alias("r");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn compile_relation(&mut self, q: &Plan, order_candidates: bool) -> Result<Compiled> {
+        let mut state = self.start_relation(q, order_candidates, &[])?;
         // A recall account displays native rows even when its selection
         // filters or orders by an intermediate user projection.
         let native = self.native_output.then(|| {
@@ -612,26 +639,7 @@ impl<'c> Compiler<'c> {
             state.internal.extend(names.values().cloned());
             (state.columns.clone(), state.withheld_columns.clone(), names)
         });
-        if let Some(expression) = &q.filter {
-            self.where_stage(&mut state, expression)?;
-        }
-        for stage in &q.stages {
-            match stage {
-                Stage::Where(e) => self.where_stage(&mut state, e)?,
-                Stage::Sort(keys) => self.sort_stage(&mut state, keys)?,
-                Stage::Limit(n) => self.limit_stage(&mut state, n)?,
-                Stage::GroupFirst { keys, count } => {
-                    self.group_first_stage(&mut state, keys, count)?
-                }
-                Stage::Group(g) => self.group_stage(&mut state, g)?,
-                Stage::Join(join) => self.join_stage(&mut state, join, false)?,
-                Stage::Match(join) => self.join_stage(&mut state, join, true)?,
-                Stage::Fields(operands) => self.fields_stage(&mut state, operands)?,
-                Stage::AsOf(_) => {
-                    self.alias("r");
-                }
-            }
-        }
+        self.stages(q, &mut state)?;
         let native = native.map(|(columns, withheld, names)| {
             state
                 .internal
@@ -712,6 +720,7 @@ impl<'c> Compiler<'c> {
         q: &Plan,
         table: Table,
         alias: Option<&'static Alias>,
+        required: &[&Operand],
     ) -> NeededColumns {
         let mut output: Vec<FieldRef> = Vec::new();
         for name in table.default_fields() {
@@ -731,6 +740,9 @@ impl<'c> Compiler<'c> {
             .collect();
         let mut needed = output.clone();
         q.visit_fields(&mut |field| needed.push(field.clone()));
+        for operand in required {
+            operand.visit_fields(&mut |field| needed.push(field.clone()));
+        }
         let snippet_requested = needed
             .iter()
             .any(|field| matches!(field, FieldRef::BuiltIn(BuiltInField::Snippet)));
@@ -961,101 +973,6 @@ impl<'c> Compiler<'c> {
         from
     }
 
-    fn where_stage(&mut self, state: &mut CompileState, e: &Expr) -> Result<()> {
-        let r = self.alias("r");
-        let cols = state.cols(&r);
-
-        if matches!(e, Expr::Similar { .. }) {
-            return Ok(());
-        }
-        state.rel = self.wrap(state, &r, &cols, false)?;
-        let matched = self.matched_rows(&cols, e)?;
-        let condition_cols = cols.clone();
-        if !matched.is_empty() {
-            let order = self.order(
-                &cols,
-                state.sort.as_deref(),
-                state.is_grouped,
-                state.ranked,
-                &state.group_order,
-            )?;
-            let next_ordinal = self.alias("o");
-            let mut ordered =
-                SqlFragment::text(format!("SELECT {r}.*, row_number() OVER (ORDER BY "));
-            ordered
-                .append(order)
-                .push(format!(") AS {} FROM (", quote(&next_ordinal)))
-                .append(std::mem::take(&mut state.rel))
-                .push(format!(") {r}"));
-            state.rel = ordered;
-            state.ordinal = Some(next_ordinal);
-            state.sort = None;
-        }
-        for row in matched {
-            let mut select = vec![SqlFragment::text(format!("{r}.*"))];
-            for (visible, (name, value, exact_time)) in row
-                .columns
-                .into_iter()
-                .map(|column| (true, column))
-                .chain(row.hidden_columns.into_iter().map(|column| (false, column)))
-            {
-                let alias = self.alias("c");
-                select.push(SqlFragment::text(format!("{value} AS {}", quote(&alias))));
-                if visible && !state.columns.contains(&name) {
-                    state.columns.push(name.clone());
-                }
-                state.set_column(name, alias, exact_time);
-            }
-            let mut with_matched = SqlFragment::text("SELECT ");
-            with_matched
-                .append(SqlFragment::join(select, ", "))
-                .push(" FROM (")
-                .append(std::mem::take(&mut state.rel))
-                .push(format!(") {r} "))
-                .append(row.lateral);
-            state.rel = with_matched;
-        }
-        let cond = self.expr(&condition_cols, e)?;
-        let mut f = if exposes_matched_row(e) {
-            let match_parents = self.predicate_parents(&condition_cols, e)?;
-            let mut kept: Vec<_> = state
-                .renamed
-                .values()
-                .cloned()
-                .chain(
-                    state
-                        .internal
-                        .iter()
-                        .filter(|name| name.as_str() != "_parents")
-                        .cloned(),
-                )
-                .chain(state.ordinal.iter().cloned())
-                .collect();
-            kept.sort();
-            kept.dedup();
-            let mut out = SqlFragment::text("SELECT ");
-            out.push(
-                kept.iter()
-                    .map(|name| format!("{r}.{}", quote(name)))
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            )
-            .push(format!(
-                ", ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || "
-            ))
-            .append(match_parents)
-            .push(")) AS \"_parents\" FROM (");
-            out
-        } else {
-            SqlFragment::text("SELECT * FROM (")
-        };
-        f.append(std::mem::take(&mut state.rel))
-            .push(format!(") {r} WHERE "))
-            .append(cond);
-        state.rel = f;
-        Ok(())
-    }
-
     fn sort_stage(
         &mut self,
         state: &mut CompileState,
@@ -1227,100 +1144,143 @@ impl<'c> Compiler<'c> {
         Ok(())
     }
 
-    fn join_stage(&mut self, state: &mut CompileState, join: &Join, nearest: bool) -> Result<()> {
+    fn where_stage(&mut self, state: &mut CompileState, e: &Expr) -> Result<()> {
+        if matches!(e, Expr::Similar { .. }) {
+            return Ok(());
+        }
         let r = self.alias("r");
         let cols = state.cols(&r);
+        let filter = self.filter(&cols, e)?;
+        self.apply_filter(state, &r, &cols, filter)
+    }
 
-        // Materialize the outer order before a match can replace
-        // names used by a preceding sort or fields stage.
+    fn join_stage(
+        &mut self,
+        state: &mut CompileState,
+        join: &Join,
+        rows: join::Rows,
+    ) -> Result<()> {
+        let r = self.alias("r");
+        let cols = state.cols(&r);
+        let mut filter = expr::Filter::default();
+        self.project_join(&cols, join, rows, &mut filter)?;
+        self.apply_filter(state, &r, &cols, filter)
+    }
+
+    /// Apply a pending limit before matching. Only order that survives
+    /// as part of a pair or a displayed row needs an ordinal.
+    fn match_input(
+        &mut self,
+        state: &mut CompileState,
+        r: &str,
+        cols: &Cols,
+        ordinal: Option<String>,
+    ) -> Result<SqlFragment> {
+        let input = self.wrap(state, r, cols, false)?;
+        let Some(ordinal) = ordinal else {
+            return Ok(input);
+        };
         let order = self.order(
-            &cols,
+            cols,
             state.sort.as_deref(),
             state.is_grouped,
             state.ranked,
             &state.group_order,
         )?;
-        let next_ordinal = self.alias("o");
         let mut ordered = SqlFragment::text(format!("SELECT {r}.*, row_number() OVER (ORDER BY "));
         ordered
-            .append(order.clone())
-            .push(format!(") AS {} FROM (", quote(&next_ordinal)))
-            .append(std::mem::take(&mut state.rel))
+            .append(order)
+            .push(format!(") AS {} FROM (", quote(&ordinal)))
+            .append(input)
             .push(format!(") {r}"));
-        if let Some(n) = state.limit.take() {
-            ordered
-                .push(" ORDER BY ")
-                .append(order)
-                .push(" LIMIT ")
-                .param(n as i64);
-        }
-        state.ordinal = Some(next_ordinal.clone());
+        state.ordinal = Some(ordinal);
         state.sort = None;
-        let joined = self.join_lateral(&cols, join, nearest)?;
-        let mut kept: Vec<String> = state.renamed.values().cloned().collect();
-        kept.extend(
-            state
-                .internal
-                .iter()
-                .filter(|name| !matches!(name.as_str(), "_id" | "_parents"))
-                .cloned(),
-        );
-        kept.push(next_ordinal.clone());
-        kept.sort();
-        kept.dedup();
-        let mut select: Vec<_> = kept
-            .iter()
-            .map(|name| SqlFragment::text(format!("{r}.{}", quote(name))))
-            .collect();
-        let identity = joined.identity.unwrap_or_else(|| format!("{r}.\"_id\""));
-        select.push(SqlFragment::text(format!("{identity} AS \"_id\"")));
-        let mut parents = if let Some(pair) = joined.parents {
-            SqlFragment::text(pair)
+        Ok(ordered)
+    }
+
+    /// Predicates, order and citations all read the incoming names. Only
+    /// the projection can replace a previous match or create a pair.
+    fn apply_filter(
+        &mut self,
+        state: &mut CompileState,
+        r: &str,
+        cols: &Cols,
+        filter: expr::Filter,
+    ) -> Result<()> {
+        let expr::Filter {
+            inputs,
+            chosen,
+            condition,
+            parents,
+        } = filter;
+        let mut sql = SqlFragment::new();
+        if !inputs.is_empty() {
+            sql.push("WITH ")
+                .append(SqlFragment::join(inputs, ", "))
+                .push(" ");
+        }
+        let ordinal = chosen.as_ref().map(|_| self.alias("o"));
+        let outer = self.match_input(state, r, cols, ordinal)?;
+        if parents.is_empty() {
+            sql.push("SELECT *");
         } else {
-            // A positive order predicate cites all matching inputs, even when
-            // only one candidate supplies the displayed fields.
-            let mut parents =
-                SqlFragment::text(format!("ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || "));
-            parents.append(self.order_parents(&cols, join)?).push("))");
-            parents
-        };
-        parents.push(" AS \"_parents\"");
-        select.push(parents);
-        if let Some(child_ordinal) = joined.ordinal {
-            let pair_ordinal = self.alias("o");
-            select.push(SqlFragment::text(format!(
-                "row_number() OVER (ORDER BY {r}.{}, {child_ordinal}) AS {}",
-                quote(&next_ordinal),
-                quote(&pair_ordinal)
-            )));
-            state.ordinal = Some(pair_ordinal);
-        }
-        for (visible, (name, value, exact_time)) in joined
-            .columns
-            .into_iter()
-            .map(|column| (true, column))
-            .chain(
-                joined
-                    .hidden_columns
-                    .into_iter()
-                    .map(|column| (false, column)),
-            )
-        {
-            let alias = self.alias("c");
-            select.push(SqlFragment::text(format!("{value} AS {}", quote(&alias))));
-            if visible && !state.columns.contains(&name) {
-                state.columns.push(name.clone());
+            let kept = state
+                .renamed
+                .values()
+                .chain(
+                    state
+                        .internal
+                        .iter()
+                        .filter(|name| !matches!(name.as_str(), "_id" | "_parents")),
+                )
+                .chain(state.ordinal.iter())
+                .collect::<BTreeSet<_>>();
+            let mut select: Vec<_> = kept
+                .into_iter()
+                .map(|name| SqlFragment::text(format!("{r}.{}", quote(name))))
+                .collect();
+            if let Some(i) = chosen.as_ref().and_then(|j| j.pair.as_ref()) {
+                let pair_ordinal = self.alias("o");
+                select.push(SqlFragment::text(format!(
+                    "jsonb_build_array({r}.\"_id\", {i}.\"_id\")::text AS \"_id\", row_number() OVER (ORDER BY {r}.{}, {i}.\"_ordinal\") AS {}",
+                    quote(state.ordinal.as_deref().expect("ordered outer relation")),
+                    quote(&pair_ordinal)
+                )));
+                state.ordinal = Some(pair_ordinal);
+            } else {
+                select.push(SqlFragment::text(format!("{r}.\"_id\"")));
             }
-            state.set_column(name, alias, exact_time);
+            let mut cited =
+                SqlFragment::text(format!("ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || "));
+            cited
+                .append(SqlFragment::join(parents, " || "))
+                .push(")) AS \"_parents\"");
+            select.push(cited);
+            if let Some(joined) = &chosen {
+                for (visible, (name, value, exact_time)) in joined
+                    .columns
+                    .iter()
+                    .map(|column| (true, column))
+                    .chain(joined.hidden_columns.iter().map(|column| (false, column)))
+                {
+                    let alias = self.alias("c");
+                    select.push(SqlFragment::text(format!("{value} AS {}", quote(&alias))));
+                    if visible && !state.columns.contains(name) {
+                        state.columns.push(name.clone());
+                    }
+                    state.set_column(name.clone(), alias, *exact_time);
+                }
+            }
+            sql.push("SELECT ").append(SqlFragment::join(select, ", "));
         }
-        let mut combined = SqlFragment::text("SELECT ");
-        combined
-            .append(SqlFragment::join(select, ", "))
-            .push(" FROM (")
-            .append(ordered)
-            .push(format!(") {r} "))
-            .append(joined.lateral);
-        state.rel = combined;
+        sql.push(" FROM (").append(outer).push(format!(") {r}"));
+        if let Some(row) = chosen {
+            sql.push(" ").append(row.lateral);
+        }
+        if !condition.is_empty() {
+            sql.push(" WHERE ").append(condition);
+        }
+        state.rel = sql;
         Ok(())
     }
 

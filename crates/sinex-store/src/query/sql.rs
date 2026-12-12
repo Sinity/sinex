@@ -23,6 +23,10 @@ impl SqlFragment {
         Self::default()
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.pieces.is_empty()
+    }
+
     pub(crate) fn text(s: impl Into<String>) -> Self {
         let mut f = Self::new();
         f.push(s);

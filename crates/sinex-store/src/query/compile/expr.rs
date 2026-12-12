@@ -1,5 +1,6 @@
 //! Fields, operands, comparisons, search words and the conditions every base
 //! relation carries, as SQL fragments.
+use super::join::Joined;
 use super::*;
 
 impl Compiler<'_> {
@@ -779,26 +780,74 @@ impl Compiler<'_> {
         }
         out
     }
+}
 
-    pub(super) fn expr(&self, cols: &Cols, e: &Expr) -> Result<SqlFragment> {
-        let mut sql = SqlFragment::new();
-        self.write_expr(cols, e, &mut sql)?;
-        Ok(sql)
+/// Each positive temporal predicate can supply the filter, the source
+/// references and the chosen row. Name its input once in this SQL scope.
+#[derive(Default)]
+pub(super) struct Filter {
+    pub inputs: Vec<SqlFragment>,
+    pub chosen: Option<Joined>,
+    pub condition: SqlFragment,
+    pub parents: Vec<SqlFragment>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum MatchUse {
+    Test,
+    Cite,
+    Show,
+}
+
+impl Compiler<'_> {
+    pub(super) fn filter(&mut self, cols: &Cols, e: &Expr) -> Result<Filter> {
+        let mut filter = Filter::default();
+        let usage = if e.exposed_order().is_some() {
+            MatchUse::Show
+        } else {
+            MatchUse::Cite
+        };
+        self.write_expr(cols, e, usage, &mut filter)?;
+        Ok(filter)
     }
 
-    fn write_expr(&self, cols: &Cols, e: &Expr, sql: &mut SqlFragment) -> Result<()> {
+    fn write_expr(
+        &mut self,
+        cols: &Cols,
+        e: &Expr,
+        usage: MatchUse,
+        out: &mut Filter,
+    ) -> Result<()> {
         query_language::depth::deeper(|| {
             match e {
                 Expr::And(items) | Expr::Or(items) => {
                     let and = matches!(e, Expr::And(_));
-                    sql.push("(");
+                    out.condition.push("(");
                     for (index, item) in items.iter().enumerate() {
                         if index > 0 {
-                            sql.push(if and { " AND " } else { " OR " });
+                            out.condition.push(if and { " AND " } else { " OR " });
                         }
-                        self.write_expr(cols, item, sql)?;
+                        if and || usage == MatchUse::Test {
+                            self.write_expr(cols, item, usage, out)?;
+                        } else {
+                            // A false disjunct can still contain a successful
+                            // match. Only a true branch contributes evidence.
+                            let mut branch = Filter::default();
+                            self.write_expr(cols, item, MatchUse::Cite, &mut branch)?;
+                            out.inputs.extend(branch.inputs);
+                            if !branch.parents.is_empty() {
+                                let mut cited = SqlFragment::text("(CASE WHEN ");
+                                cited
+                                    .append(branch.condition.clone())
+                                    .push(" IS TRUE THEN ")
+                                    .append(SqlFragment::join(branch.parents, " || "))
+                                    .push(" ELSE ARRAY[]::uuid[] END)");
+                                out.parents.push(cited);
+                            }
+                            out.condition.append(branch.condition);
+                        }
                     }
-                    sql.push(")");
+                    out.condition.push(")");
                 }
                 Expr::Not(inner) => {
                     let mut positive = false;
@@ -808,15 +857,30 @@ impl Compiler<'_> {
                         inner = next;
                     }
                     if !positive {
-                        sql.push("(NOT ");
+                        out.condition.push("(NOT ");
                     }
-                    self.write_expr(cols, inner, sql)?;
+                    self.write_expr(cols, inner, MatchUse::Test, out)?;
                     if !positive {
-                        sql.push(")");
+                        out.condition.push(")");
                     }
                 }
+                Expr::Order(join) if usage == MatchUse::Show => {
+                    // This predicate is required by a positive conjunction.
+                    // The lateral join already rejects absent and unknown rows.
+                    self.project_join(cols, join, join::Rows::Required, out)?;
+                    out.condition.push("true");
+                }
+                Expr::Order(join) => {
+                    let (mut inner, _) = self.compile_inner(join, false)?;
+                    if usage != MatchUse::Test {
+                        out.inputs.push(self.name_candidates(&mut inner));
+                        out.parents.push(self.order_parents(cols, join, &inner)?);
+                    }
+                    out.condition
+                        .append(self.order_predicate(cols, join, &inner)?);
+                }
                 _ => {
-                    sql.append(self.atom(cols, e)?);
+                    out.condition.append(self.atom(cols, e)?);
                 }
             }
             Ok(())
@@ -825,8 +889,7 @@ impl Compiler<'_> {
 
     fn atom(&self, cols: &Cols, e: &Expr) -> Result<SqlFragment> {
         Ok(match e {
-            Expr::Order(join) => self.order_predicate(cols, join)?,
-            Expr::And(_) | Expr::Or(_) | Expr::Not(_) => {
+            Expr::Order(_) | Expr::And(_) | Expr::Or(_) | Expr::Not(_) => {
                 unreachable!("boolean expression is emitted in place")
             }
             Expr::Truth { value, operand } => {
