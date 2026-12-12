@@ -239,7 +239,10 @@ struct FocusedTests {
     cargo: CargoSelection,
     #[arg(short = 'E', long = "filterset")]
     filters: Vec<String>,
-    #[arg(long)]
+    // Scheduling changes neither the packages nor their resolved features.
+    #[arg(long, allow_negative_numbers = true)]
+    build_jobs: Option<String>,
+    #[arg(short = 'j', long, alias = "jobs", allow_negative_numbers = true)]
     test_threads: Option<String>,
     names: Vec<String>,
 }
