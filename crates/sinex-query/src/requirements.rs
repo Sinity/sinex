@@ -60,7 +60,7 @@ impl Stage {
     fn visit_inputs(&self, visit: &mut impl FnMut(Input<'_>)) {
         match self {
             Stage::Where(e) => e.visit_inputs(visit),
-            Stage::Join(join) => join_inputs(join, visit),
+            Stage::Join(join) | Stage::Match(join) => join_inputs(join, visit),
             Stage::GroupFirst { keys, .. } | Stage::Fields(keys) => {
                 for key in keys {
                     operand(key, visit);
@@ -264,6 +264,10 @@ fn requirements(query: &mut Plan, extra: &[String]) {
             Stage::Where(value) => condition(value, &mut names),
             Stage::Join(join) => {
                 assign(join, &mut names, true);
+                inner(join);
+            }
+            Stage::Match(join) => {
+                assign(join, &mut names, false);
                 inner(join);
             }
             _ => {}

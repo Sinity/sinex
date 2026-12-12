@@ -799,6 +799,9 @@ pub enum Stage {
     /// A filter on the rows of the stage before it (after a grouping, on the
     /// groups).
     Where(Expr),
+    /// Read the chosen row of an already accepted order predicate. An absent
+    /// match leaves the outer subject in place with unknown matched fields.
+    Match(Join),
     Join(Join),
     AsOf(AsOf),
     Group(Group),

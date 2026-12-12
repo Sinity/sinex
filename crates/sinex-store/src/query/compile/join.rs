@@ -265,22 +265,23 @@ impl Compiler<'_> {
         Ok(sql)
     }
 
+    pub(super) fn order_parents(&self, outer: &Cols, join: &Join) -> Result<SqlFragment> {
+        let (inner, _display) = self.compile_inner(join)?;
+        let condition = self.join_condition(outer, &join.on, &inner, "matched_inner")?;
+        let mut out =
+            SqlFragment::text("ARRAY(SELECT DISTINCT unnest(matched_inner.\"_parents\") FROM (");
+        out.append(inner.answer)
+            .push(") matched_inner WHERE ")
+            .append(condition)
+            .push(")");
+        Ok(out)
+    }
+
     /// Event contributors of successful positive order predicates. Other
     /// predicates add none; negation never invents a positive match.
     pub(super) fn predicate_parents(&self, outer: &Cols, expression: &Expr) -> Result<SqlFragment> {
         query_language::depth::deeper(|| match expression {
-            Expr::Order(join) => {
-                let (inner, _display) = self.compile_inner(join)?;
-                let condition = self.join_condition(outer, &join.on, &inner, "matched_inner")?;
-                let mut out = SqlFragment::text(
-                    "ARRAY(SELECT DISTINCT unnest(matched_inner.\"_parents\") FROM (",
-                );
-                out.append(inner.answer)
-                    .push(") matched_inner WHERE ")
-                    .append(condition)
-                    .push(")");
-                Ok(out)
-            }
+            Expr::Order(join) => self.order_parents(outer, join),
             Expr::And(items) | Expr::Or(items) => {
                 let contributions = items
                     .iter()
@@ -324,11 +325,12 @@ impl Compiler<'_> {
         Ok(Some(out))
     }
 
-    pub(super) fn join(&mut self, outer: &Cols, join: &Join, _n: usize) -> Result<Joined> {
-        self.join_lateral(outer, join, false)
-    }
-
-    fn join_lateral(&mut self, outer: &Cols, join: &Join, nearest: bool) -> Result<Joined> {
+    pub(super) fn join_lateral(
+        &mut self,
+        outer: &Cols,
+        join: &Join,
+        nearest: bool,
+    ) -> Result<Joined> {
         let (inner, display) = self.compile_inner(join)?;
         let i = self.alias("joined");
         let condition = self.join_condition(outer, &join.on, &inner, &i)?;

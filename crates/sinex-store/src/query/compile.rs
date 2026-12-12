@@ -266,7 +266,6 @@ struct CompileState {
     sort: Option<Vec<sinex_query::SortKey>>,
     limit: Option<u64>,
     internal: Vec<String>,
-    join_count: usize,
 }
 
 impl CompileState {
@@ -602,7 +601,8 @@ impl<'c> Compiler<'c> {
                     self.group_first_stage(&mut state, keys, count)?
                 }
                 Stage::Group(g) => self.group_stage(&mut state, g)?,
-                Stage::Join(join) => self.join_stage(&mut state, join)?,
+                Stage::Join(join) => self.join_stage(&mut state, join, false)?,
+                Stage::Match(join) => self.join_stage(&mut state, join, true)?,
                 Stage::Fields(operands) => self.fields_stage(&mut state, operands)?,
                 Stage::AsOf(_) => {
                     self.alias("r");
@@ -792,7 +792,6 @@ impl<'c> Compiler<'c> {
             sort,
             limit,
             internal,
-            join_count: 0,
         })
     }
 
@@ -1218,7 +1217,7 @@ impl<'c> Compiler<'c> {
         Ok(())
     }
 
-    fn join_stage(&mut self, state: &mut CompileState, join: &Join) -> Result<()> {
+    fn join_stage(&mut self, state: &mut CompileState, join: &Join, nearest: bool) -> Result<()> {
         let r = self.alias("r");
         let cols = state.cols(&r);
 
@@ -1247,8 +1246,7 @@ impl<'c> Compiler<'c> {
         }
         state.ordinal = Some(next_ordinal.clone());
         state.sort = None;
-        let joined = self.join(&cols, join, state.join_count)?;
-        state.join_count += 1;
+        let joined = self.join_lateral(&cols, join, nearest)?;
         let mut kept: Vec<String> = state.renamed.values().cloned().collect();
         kept.extend(
             state
@@ -1266,10 +1264,18 @@ impl<'c> Compiler<'c> {
             .collect();
         let identity = joined.identity.unwrap_or_else(|| format!("{r}.\"_id\""));
         select.push(SqlFragment::text(format!("{identity} AS \"_id\"")));
-        let parents = joined
-            .parents
-            .unwrap_or_else(|| format!("{r}.\"_parents\""));
-        select.push(SqlFragment::text(format!("{parents} AS \"_parents\"")));
+        let mut parents = if let Some(pair) = joined.parents {
+            SqlFragment::text(pair)
+        } else {
+            // A positive order predicate cites all matching inputs, even when
+            // only one candidate supplies the displayed fields.
+            let mut parents =
+                SqlFragment::text(format!("ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || "));
+            parents.append(self.order_parents(&cols, join)?).push("))");
+            parents
+        };
+        parents.push(" AS \"_parents\"");
+        select.push(parents);
         if let Some(child_ordinal) = joined.ordinal {
             let pair_ordinal = self.alias("o");
             select.push(SqlFragment::text(format!(

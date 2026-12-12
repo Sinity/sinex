@@ -313,25 +313,33 @@ pub struct QueryRead {
 /// values with the complete input to the last aggregation (including count
 /// without keys). Per-group first selects rows without changing their identity.
 fn accepted_subjects(query: &Plan) -> Plan {
-    let mut subjects = query.clone();
-    let output = subjects
+    let output = query
         .stages
         .iter()
         .rposition(|s| matches!(s, Stage::Group(_)))
         .map_or(0, |i| i + 1);
-    if output == 0 {
-        subjects.filter = None;
+    let (input, tail) = query.stages.split_at(output);
+    let mut stages = input.to_vec();
+    // Keep the inner relation and choice at their original scope. The outer
+    // predicate already selected these subjects, even if the match is gone.
+    let matched = |e: &Expr| e.exposed_order().cloned().map(Stage::Match);
+    let filter = if input.is_empty() {
+        stages.extend(query.filter.as_ref().and_then(matched));
+        None
+    } else {
+        query.filter.clone()
+    };
+    stages.extend(tail.iter().filter_map(|stage| match stage {
+        Stage::Where(e) => matched(e),
+        Stage::Sort(_) | Stage::Limit(_) | Stage::GroupFirst { .. } => None,
+        _ => Some(stage.clone()),
+    }));
+    Plan {
+        source: query.source.clone(),
+        filter,
+        stages,
+        ranked: query.ranked,
     }
-    subjects
-        .stages
-        .extract_if(output.., |stage| {
-            matches!(
-                stage,
-                Stage::Where(_) | Stage::Sort(_) | Stage::Limit(_) | Stage::GroupFirst { .. }
-            )
-        })
-        .for_each(drop);
-    subjects
 }
 
 pub async fn read_page(
