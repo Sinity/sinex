@@ -1,5 +1,5 @@
 //! The interpretation shared by a state fold and its bounded input reader.
-use crate::{Event, ReadingOrder, Timestamp};
+use crate::{Event, ReadingOrder, RecordLocation, Timestamp};
 use serde_json::Value;
 
 pub const SCOPE_FIELDS: &[&str] = &["scope", "bucket"];
@@ -60,12 +60,12 @@ fn scope_name(payload: &Value) -> Option<&str> {
         .find_map(|field| payload.get(*field).and_then(Value::as_str))
 }
 
-/// At one instant the source order wins, then the stable record key.
+/// At one instant the recorded sequence wins, then the record evidence.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Order {
     pub at: Timestamp,
     pub reading: ReadingOrder,
-    pub stable: String,
+    pub record: RecordOrder,
 }
 
 impl Order {
@@ -73,7 +73,54 @@ impl Order {
         Some(Self {
             at: event.ts_orig.at?,
             reading: event.reading_order,
-            stable: crate::record::stable(event),
+            record: RecordOrder::of(
+                &event.event_type,
+                &event.source,
+                &event.payload,
+                event.location(),
+                event.equivalence_key.as_ref().map(|key| key.0.as_str()),
+                event.record_hash,
+            )?,
+        })
+    }
+}
+
+/// Grouping keys can coincide for distinct live records, for example when a
+/// keyless source reuses a native ID. Preserve the existing order of distinct
+/// keys and resolve equal keys by the source fingerprint and record location.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct RecordOrder {
+    key: String,
+    evidence: Option<([u8; 32], RecordLocation, u64)>,
+    // A field key and a keyless citation can have the same serialized key.
+    keyed: bool,
+}
+
+impl RecordOrder {
+    pub fn of(
+        event_type: &str,
+        source: &str,
+        payload: &Value,
+        location: Option<(RecordLocation, u64)>,
+        equivalence_key: Option<&str>,
+        record_hash: [u8; 32],
+    ) -> Option<Self> {
+        // Derived inputs must have a field key. Its live reading is unique
+        // in the key's namespace, and its hash can include reading IDs.
+        if location.is_none() && equivalence_key.is_none() {
+            return None;
+        }
+        Some(Self {
+            key: crate::record::stable_from_parts(
+                event_type,
+                source,
+                payload,
+                location,
+                equivalence_key,
+                None,
+            )?,
+            evidence: location.map(|(location, index)| (record_hash, location, index)),
+            keyed: equivalence_key.is_some(),
         })
     }
 }

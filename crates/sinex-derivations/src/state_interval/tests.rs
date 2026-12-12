@@ -6,8 +6,8 @@ use super::*;
 use crate::AnyKeyed as Keyed;
 use serde_json::json;
 use sinex_model::{
-    Class, EquivalenceKey, MaterialId, ReadingOrder, RecordLocation, ReplaceRule, TimeQuality,
-    TsOrig,
+    Class, EquivalenceKey, MaterialId, Origin, ReadingOrder, RecordLocation, ReplaceRule,
+    TimeQuality, TsOrig,
 };
 
 const T: i64 = 1_718_438_400; // 2024-06-15 10:00 CEST

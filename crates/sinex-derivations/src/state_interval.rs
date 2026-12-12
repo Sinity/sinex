@@ -20,14 +20,14 @@
 //! The key is the rule and the logical day. A key emits the intervals that
 //! start inside its day; it reads the earliest transitions after the day to end
 //! them. Admission marks an open interval's key through its coverage.
-//! Its starting reading's record location identifies it even as its end moves.
+//! Its starting record identifies it even as its end moves.
 use crate::derived_event::derived;
 use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind, Neighbour};
 use serde_json::Value;
 use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, StateInterval};
 use sinex_model::state_transition::{self, Order, SubjectField, Target};
-use sinex_model::{Event, EventPayload, Origin, Timestamp};
+use sinex_model::{Event, EventPayload, Timestamp};
 use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
@@ -261,17 +261,19 @@ pub(crate) fn time_evidence(event: &Event, boundary: IntervalTimeBoundary) -> In
 }
 
 fn interval_id(state_kind: &str, open: &Open<'_>) -> String {
-    let subject = open.subject.as_deref().unwrap_or("unknown-subject");
-    match &open.start.origin {
-        Origin::Record {
-            location,
-            output_index,
-        } => format!(
-            "{state_kind}:{subject}:{}:{}:{output_index}",
-            location.material, location.record_offset
-        ),
-        Origin::Derived { .. } => format!("{state_kind}:{subject}:ts:{}", open.at.unix_ns()),
+    let start = open.start;
+    if let Some(key) = &start.equivalence_key {
+        let key = sinex_model::record::scoped_key(&start.source, &start.event_type, &key.0);
+        return format!("{state_kind}:key:{key}");
     }
+    let subject = open.subject.as_deref().unwrap_or("unknown-subject");
+    let (location, output_index) = start
+        .location()
+        .expect("a keyless interval start comes from a record location");
+    format!(
+        "{state_kind}:{subject}:{}:{}:{output_index}",
+        location.material, location.record_offset
+    )
 }
 
 fn to_event(rule: &IntervalRule, l: PendingInterval<'_>) -> Result<Event, sinex_model::BuildError> {
@@ -408,10 +410,13 @@ fn scope_key(rule: &IntervalRule, event: &Event) -> Option<String> {
 fn fold<'a>(rule: &IntervalRule, events: &'a [Event]) -> Vec<PendingInterval<'a>> {
     // Route each interruption at its position in the stream. A refresh
     // supplies the current host even when it changes no displayed label.
-    let mut ordered: Vec<_> = events.iter().filter(|e| e.ts_orig.at.is_some()).collect();
-    ordered.sort_by_cached_key(|e| Order::of(e));
+    let mut ordered: Vec<_> = events
+        .iter()
+        .filter_map(|event| Some((Order::of(event)?, event)))
+        .collect();
+    ordered.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
     let mut scopes = BTreeMap::<String, Vec<&Event>>::new();
-    for event in ordered {
+    for (_, event) in ordered {
         if rule.event_types.contains(&event.event_type.as_str()) {
             if let Some(name) = scope_key(rule, event) {
                 scopes.entry(name).or_default().push(event);

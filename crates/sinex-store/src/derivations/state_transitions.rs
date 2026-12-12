@@ -3,7 +3,8 @@
 //! no scope here: it has no prior state and no closer to look for.
 use super::*;
 use futures::TryStreamExt;
-use sinex_model::state_transition::{self, Order, SubjectField, Target};
+use sinex_model::state_transition::{self, Order, RecordOrder, SubjectField, Target};
+use sinex_model::{MaterialId, ReadingOrder, RecordLocation};
 use std::collections::HashMap;
 
 // Probe disjoint ranges close to the day first. In particular a UUID chunk
@@ -20,15 +21,18 @@ struct Row {
     at: OffsetDateTime,
     reading_order: i64,
     equivalence_key: Option<String>,
+    record_hash: Vec<u8>,
     payload: Value,
 }
 impl Row {
     fn order(&self) -> Result<Order> {
         let location = match (self.material_id, self.record_offset) {
             (Some(material), Some(offset)) => Some((
-                material.to_string(),
-                u64::try_from(offset)
-                    .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                RecordLocation {
+                    material: MaterialId(material),
+                    record_offset: u64::try_from(offset)
+                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                },
                 u64::try_from(self.output_index)
                     .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
             )),
@@ -36,15 +40,21 @@ impl Row {
         };
         Ok(Order {
             at: Timestamp(self.at),
-            reading: sinex_model::ReadingOrder(self.reading_order),
-            stable: sinex_model::record::stable_from_parts(
+            reading: ReadingOrder(self.reading_order),
+            record: RecordOrder::of(
                 &self.event_type,
                 &self.source,
                 &self.payload,
                 location,
                 self.equivalence_key.as_deref(),
-                &self.id.to_string(),
-            ),
+                self.record_hash
+                    .as_slice()
+                    .try_into()
+                    .map_err(|_| crate::Error::Invalid("invalid record hash size".into()))?,
+            )
+            .ok_or_else(|| {
+                crate::Error::Invalid("state transition has no record identity".into())
+            })?,
         })
     }
     fn scope(&self) -> Option<String> {
@@ -134,8 +144,8 @@ fn targets<'a>(row: &'a Row, interruptions: &'a [Neighbour]) -> impl Iterator<It
         .filter_map(move |n| Target::new(&row.payload, n.per))
 }
 
-// SQL pages end on complete timestamps, but commit order inside a tie
-// need not be the source's order. Buffer only that timestamp.
+// SQL pages end on complete timestamps. Buffer only one timestamp to put
+// ties in the same order as the fold.
 fn advance(
     scopes: &mut HashMap<String, Scope>,
     tied: &mut Vec<(Order, Row)>,
@@ -143,7 +153,7 @@ fn advance(
     subjects: &[SubjectField],
     interruptions: &[Neighbour],
 ) {
-    tied.sort_by(|a, b| a.0.cmp(&b.0));
+    tied.sort_unstable_by(|a, b| a.0.cmp(&b.0));
     for (order, row) in tied.drain(..) {
         if kinds
             .iter()

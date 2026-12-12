@@ -171,6 +171,188 @@ async fn older_format_row(
     id
 }
 
+fn older_focus_tie(scope: &str, seconds: i64) -> [Event; 2] {
+    let material = MaterialId::new();
+    let mut pair = [("a", "h"), ("b", "j")].map(|(window, host)| {
+        let mut event = desktop(scope, window, seconds, Some(host));
+        event.payload["native_id"] = json!("shared");
+        event.record_hash = *blake3::hash(event.payload.to_string().as_bytes()).as_bytes();
+        event
+    });
+    pair.sort_by_key(|event| event.record_hash);
+    // Physical order opposes the order of the source fingerprints.
+    for (event, offset) in pair.iter_mut().zip([256, 0]) {
+        event.origin = Origin::Record {
+            location: RecordLocation {
+                material,
+                record_offset: offset,
+            },
+            output_index: 0,
+        };
+    }
+    pair
+}
+
+async fn admit_focus_tie(w: &World, pair: &[Event; 2], reverse: bool) -> [sinex_model::EventId; 2] {
+    let mut offered = pair.clone();
+    if reverse {
+        offered.reverse();
+    }
+    let ids = [offered[0].id, offered[1].id];
+    w.admit(Vec::from(offered)).await;
+    ids
+}
+
+#[devkit::test]
+async fn older_focus_tie_keeps_the_distant_closer_in_both_insert_orders(
+    db: devkit::pg::TestDatabase,
+) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(75 * DAY));
+    for (day, reverse) in [(0, false), (40, true)] {
+        let start = day * DAY;
+        let scope = format!("forward-{day}");
+        let pair = older_focus_tie(&scope, start);
+        let [first, second] = admit_focus_tie(&w, &pair, reverse).await;
+        let winner = &pair[1];
+        let subject = winner.payload["window"].as_str().unwrap();
+        let mut refresh = desktop(
+            &scope,
+            subject,
+            start + 2 * DAY,
+            winner.payload["host"].as_str(),
+        );
+        refresh.payload["title"] = json!("refreshed");
+        refresh.record_hash = *blake3::hash(refresh.payload.to_string().as_bytes()).as_bytes();
+        let close = desktop(&scope, "close", start + 30 * DAY, None);
+        w.admit(vec![refresh.clone(), close.clone()]).await;
+
+        let env = runner.env();
+        let target =
+            json!({"state":"desktop.focus","day":env.time_settings.day(at(start)).unwrap()});
+        let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
+        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        assert_eq!(
+            selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+            [first, second, refresh.id, close.id],
+            "reverse={reverse}"
+        );
+        compare_day(&mut conn, "desktop.focus", day).await;
+        runner.catch_up().await.unwrap();
+        let stored = derivations::outputs(&mut conn, "state.intervals", &target)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].origin,
+            Origin::Derived {
+                parents: vec![winner.id, refresh.id, close.id]
+            }
+        );
+        let value = stored[0].payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.started_at_evidence.unwrap().parent, winner.id);
+        assert_eq!(value.ended_at, close.ts_orig.at);
+        assert_eq!(value.ended_at_evidence.unwrap().parent, close.id);
+    }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn older_focus_tie_routes_the_prior_suspend_in_both_insert_orders(
+    db: devkit::pg::TestDatabase,
+) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(15 * DAY));
+    for (day, reverse) in [(0, false), (10, true)] {
+        let start = day * DAY;
+        let scope = format!("prior-{day}");
+        let pair = older_focus_tie(&scope, start);
+        admit_focus_tie(&w, &pair, reverse).await;
+        let winner = &pair[1];
+        let host = winner.payload["host"].as_str().unwrap();
+        let stop = suspend(start + DAY, host);
+        let renew = desktop(
+            &scope,
+            winner.payload["window"].as_str().unwrap(),
+            start + 2 * DAY,
+            Some(host),
+        );
+        let close = desktop(&scope, "close", start + 3 * DAY, None);
+        w.admit(vec![stop.clone(), renew.clone(), close.clone()])
+            .await;
+
+        let env = runner.env();
+        let target = json!({"state":"desktop.focus","day":env.time_settings.day(at(start + 2 * DAY)).unwrap()});
+        let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
+        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        assert_eq!(
+            selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+            [stop.id, renew.id, close.id],
+            "reverse={reverse}"
+        );
+        compare_day(&mut conn, "desktop.focus", day + 2).await;
+        runner.catch_up().await.unwrap();
+        let stored = derivations::outputs(&mut conn, "state.intervals", &target)
+            .await
+            .unwrap();
+        assert_eq!(stored.len(), 1);
+        assert_eq!(
+            stored[0].origin,
+            Origin::Derived {
+                parents: vec![renew.id, close.id]
+            }
+        );
+        let value = stored[0].payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.started_at_evidence.unwrap().parent, renew.id);
+        assert_eq!(value.ended_at_evidence.unwrap().parent, close.id);
+    }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn distinct_presence_keys_at_one_location_keep_both_intervals(db: devkit::pg::TestDatabase) {
+    let w = World::with_keys(db, state_keys()).await;
+    let first = presence_span(0, 30, "afk");
+    let mut second = presence_span(1, 31, "afk");
+    second.origin = first.origin.clone();
+    w.admit(vec![first.clone(), second.clone()]).await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(60));
+    runner.catch_up().await.unwrap();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let target = key("desktop.activitywatch.afk", &runner.env());
+    let stored = derivations::outputs(&mut conn, "state.intervals", &target)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), 2);
+    assert_ne!(
+        stored[0].payload["interval_id"],
+        stored[1].payload["interval_id"]
+    );
+    for span in [first, second] {
+        let event = stored
+            .iter()
+            .find(|event| has_parent(event, span.id))
+            .unwrap();
+        assert_eq!(
+            event.origin,
+            Origin::Derived {
+                parents: vec![span.id]
+            }
+        );
+        let value = event.payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.started_at_evidence.unwrap().parent, span.id);
+        assert_eq!(value.ended_at_evidence.unwrap().parent, span.id);
+    }
+    runner.end_runs().await.unwrap();
+}
+
 #[devkit::test]
 async fn scalar_bounds_keep_older_keys_unknown_times_and_afk(db: devkit::pg::TestDatabase) {
     let w = World::with_keys(db, state_keys()).await;
