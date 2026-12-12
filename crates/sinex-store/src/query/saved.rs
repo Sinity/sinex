@@ -1,7 +1,8 @@
 //! Saved question resolution shared by query authoring and stored selections.
 use super::*;
 use sinex_model::event_types::query::Saved;
-use sinex_model::query_definition::SavedQuery;
+use sinex_model::query_definition::{SavedQuery, Template};
+use sinex_query::saved::{Definitions, NamedDefinition, Resolved};
 use std::collections::BTreeMap;
 
 pub async fn saved_records(conn: &mut PgConnection) -> Result<Vec<Saved>> {
@@ -27,49 +28,101 @@ pub async fn saved_records(conn: &mut PgConnection) -> Result<Vec<Saved>> {
     Ok(records)
 }
 
-pub async fn saved_definitions(
+pub(super) async fn resolve(conn: &mut PgConnection, input: Template) -> Result<Resolved> {
+    sinex_query::saved::resolve(input, &mut VisibleDefinitions::new(conn, None)).await
+}
+
+pub async fn validate_saved(
     conn: &mut PgConnection,
-    requested: &str,
-) -> Result<BTreeMap<String, SavedQuery>> {
-    let mut all: BTreeMap<String, Vec<(String, SavedQuery)>> = BTreeMap::new();
-    for record in saved_records(conn).await? {
-        all.entry(record.name.clone()).or_default().push((
-            record.by,
-            SavedQuery {
-                name: record.name,
-                query: record.query,
-                template: record.template,
-                parameters: record.parameters,
-            },
-        ));
+    definition: &SavedQuery,
+    author: &str,
+    ctx: &Context,
+) -> Result<()> {
+    sinex_query::saved::validate_definition(
+        definition,
+        ctx,
+        &mut VisibleDefinitions::new(conn, Some((definition, author))),
+    )
+    .await
+}
+
+struct VisibleDefinitions<'a> {
+    conn: &'a mut PgConnection,
+    draft: Option<(&'a SavedQuery, &'a str)>,
+    records: Option<BTreeMap<String, Vec<NamedDefinition>>>,
+}
+
+impl<'a> VisibleDefinitions<'a> {
+    fn new(conn: &'a mut PgConnection, draft: Option<(&'a SavedQuery, &'a str)>) -> Self {
+        Self {
+            conn,
+            draft,
+            records: None,
+        }
     }
-    let mut out = BTreeMap::new();
-    let mut next = Some(requested.to_owned());
-    while let Some(name) = next {
-        if out.contains_key(&name) {
-            break;
+}
+
+impl Definitions for VisibleDefinitions<'_> {
+    type Error = Error;
+
+    async fn lookup(&mut self, name: &str) -> Result<NamedDefinition> {
+        if self.records.is_none() {
+            // Inline reads pay no definition lookup. All invocations in this
+            // expansion see the same set of caller-visible authored records.
+            let mut records = BTreeMap::<_, Vec<_>>::new();
+            for record in saved_records(self.conn).await? {
+                if self
+                    .draft
+                    .is_some_and(|(draft, author)| record.name == draft.name && record.by == author)
+                {
+                    continue;
+                }
+                records
+                    .entry(record.name.clone())
+                    .or_default()
+                    .push(NamedDefinition {
+                        author: record.by,
+                        definition: SavedQuery {
+                            name: record.name,
+                            query: record.query,
+                            template: record.template,
+                            parameters: record.parameters,
+                        },
+                    });
+            }
+            if let Some((draft, author)) = self.draft {
+                records
+                    .entry(draft.name.clone())
+                    .or_default()
+                    .push(NamedDefinition {
+                        author: author.into(),
+                        definition: draft.clone(),
+                    });
+            }
+            self.records = Some(records);
         }
         let (query_name, author) = name
             .split_once('@')
-            .map_or((name.as_str(), None), |(name, author)| (name, Some(author)));
-        let Some(definitions) = all.get(query_name) else {
-            break;
+            .map_or((name, None), |(name, author)| (name, Some(author)));
+        let records = self.records.as_ref().expect("loaded saved definitions");
+        let mut candidates = records
+            .get(query_name)
+            .into_iter()
+            .flatten()
+            .filter(|entry| author.is_none_or(|author| entry.author == author));
+        let Some(entry) = candidates.next() else {
+            return Err(
+                sinex_query::QueryError::new(format!("no saved query named {name}")).into(),
+            );
         };
-        let matches: Vec<_> = definitions
-            .iter()
-            .filter(|(by, _)| author.is_none_or(|author| by == author))
-            .collect();
-        let [(_, definition)] = matches.as_slice() else {
-            return Err(Error::Invalid(if matches.is_empty() {
-                format!("no saved query named {name}")
-            } else {
-                format!(
-                    "several authors have saved query {name}; invoke query:{query_name}@AUTHOR using the by value from query-list"
-                )
-            }));
-        };
-        next = definition.reference_name();
-        out.insert(name, (*definition).clone());
+        if candidates.next().is_some() {
+            return Err(Error::Invalid(format!(
+                "several authors have saved query {name}; invoke query:{query_name}@AUTHOR using the by value from query-list"
+            )));
+        }
+        Ok(NamedDefinition {
+            author: entry.author.clone(),
+            definition: entry.definition.clone(),
+        })
     }
-    Ok(out)
 }

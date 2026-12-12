@@ -663,3 +663,5 @@ async fn moment_note_retry_preserves_original_context_and_committed_identity(
     let (_, conflict) = surface::rows_as(&w, OPERATOR, changed).await;
     assert_eq!(conflict["error"]["kind"], "conflict", "{conflict}");
 }
+
+mod saved_resolution;

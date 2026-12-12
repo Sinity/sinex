@@ -19,7 +19,7 @@ pub use products::{
     current_grants, event_payload, guarded_payload_matches, key_dirty, live_payload,
     source_excluded,
 };
-pub use saved::{saved_definitions, saved_records};
+pub use saved::{saved_records, validate_saved};
 pub use selected::{RecallRead, read_recall};
 mod source_views;
 pub(crate) mod sql;
@@ -415,18 +415,22 @@ async fn run_inner(
     if let Some(range) = follow {
         programmatic = Some(serde_json::json!([range.after, range.through]).to_string());
     }
-    let mut saved_context = None;
-    let expanded;
-    let execution = if let Some(operation) = operation {
-        Some(operation)
-    } else if let Some(name) = sinex_query::saved::reference_name(text) {
-        let definitions = saved::saved_definitions(&mut tx, &name).await?;
-        expanded = sinex_query::saved::template_saved(text, &ctx, &definitions)?;
-        saved_context = Some(definitions);
-        Some(&expanded)
-    } else {
-        input.as_ref()
+    // A supplied template at a retained position already belongs to the
+    // accepted question, including expansions made when it was accepted.
+    let resolved = match (operation, position, input) {
+        (Some(_), Some(_), _) => None,
+        (Some(template), None, _) => Some(saved::resolve(&mut tx, template.clone()).await?),
+        (None, _, Some(template)) => Some(saved::resolve(&mut tx, template).await?),
+        (None, _, None) => None,
     };
+    let execution = resolved
+        .as_ref()
+        .map(|resolved| &resolved.template)
+        .or(operation);
+    let saved_context = resolved
+        .as_ref()
+        .map(|resolved| &resolved.definitions)
+        .filter(|definitions| !definitions.is_empty());
     let mut bound = match question {
         ReadInput::Trace(event) => Plan {
             source: Source::Walk {
@@ -437,20 +441,12 @@ async fn run_inner(
             stages: Vec::new(),
             ranked: false,
         },
-        ReadInput::Text(_) => sinex_query::template::bind(
-            execution.expect("text query has an execution template"),
-            &ctx,
-        )
-        .map_err(|mut error| {
-            // Expanded definition spans belong to stored text, not the invocation.
-            if saved_context
-                .as_ref()
-                .is_some_and(|definitions| !definitions.is_empty())
-            {
-                error.at = None;
+        ReadInput::Text(_) => match &resolved {
+            Some(resolved) => resolved.bind(&ctx)?,
+            None => {
+                sinex_query::template::bind(execution.expect("retained question template"), &ctx)?
             }
-            error
-        })?,
+        },
     };
     if let Some(range) = follow {
         range.apply(&mut bound)?;
@@ -478,7 +474,6 @@ async fn run_inner(
     .await?;
     let scope = (scope.user, scope.grants);
     let saved_definitions = saved_context
-        .as_ref()
         .map(serde_json::to_value)
         .transpose()
         .map_err(|error| Error::Invalid(error.to_string()))?;
@@ -699,10 +694,8 @@ async fn run_inner(
                 )
                 .await?;
                 let mut context = context;
-                if let Some(definitions) = &saved_context {
+                if let Some(definitions) = saved_context {
                     context.definitions = definitions.clone();
-                    context.selected["_saved"] = serde_json::to_value(definitions)
-                        .map_err(|error| Error::Invalid(error.to_string()))?;
                 }
                 captured = Some(context);
                 selected_parents = parents;

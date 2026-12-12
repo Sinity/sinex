@@ -1,7 +1,10 @@
-//! Saved definitions expand scalar nodes of the shared syntax tree.
+//! Saved definitions expand typed query relations before semantic binding.
 use super::*;
-use query_language::ast as syntax;
+use query_language::{ast as syntax, depth::deeper};
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::pin::Pin;
+use std::task::{Context as TaskContext, Poll, Waker};
 
 pub(crate) use sinex_model::query_definition::{Parameter, ParameterType, SavedQuery};
 
@@ -97,17 +100,22 @@ pub fn validate_with(
     ctx: &Context,
     definitions: &BTreeMap<String, SavedQuery>,
 ) -> Result<(), QueryError> {
-    let input = validation_ast(saved)?;
-    let input = expand(
-        input,
-        ctx,
-        definitions,
-        &mut BTreeSet::new(),
-        &mut false,
-        true,
-    )?;
-    template::validate(&input, ctx).map(|_| ())
+    ready(validate_definition(saved, ctx, &mut Available(definitions)))
 }
+
+pub async fn validate_definition<D: Definitions>(
+    saved: &SavedQuery,
+    ctx: &Context,
+    definitions: &mut D,
+) -> Result<(), D::Error> {
+    let input = validation_ast(saved)?;
+    let expanded = Expansion::new(definitions, true).resolve(input).await?;
+    expanded
+        .bind_mode(ctx, true)
+        .map(|_| ())
+        .map_err(Into::into)
+}
+
 pub fn validate_parameters(saved: &SavedQuery) -> Result<(), QueryError> {
     validation_ast(saved).map(|_| ())
 }
@@ -226,138 +234,324 @@ fn replace_parameters(
     }
     Ok(())
 }
-pub fn reference_name(text: &str) -> Option<String> {
-    let ctx = Context::utc(jiff::Timestamp::UNIX_EPOCH);
-    match super::syntax::parse(text, &ctx).ok()?.source {
-        syntax::Source::Saved { name, .. } => Some(name),
-        _ => None,
+/// Recognizes a named argument to the recall command.
+pub fn is_invocation(text: &str, ctx: &Context) -> bool {
+    matches!(
+        super::syntax::parse(text, ctx).map(|relation| relation.source),
+        Ok(syntax::Source::Saved { .. })
+    )
+}
+
+pub struct NamedDefinition {
+    pub author: String,
+    pub definition: SavedQuery,
+}
+
+/// A caller's view of the names available for expansion.
+pub trait Definitions: Send {
+    type Error: From<QueryError>;
+
+    fn lookup(
+        &mut self,
+        name: &str,
+    ) -> impl Future<Output = Result<NamedDefinition, Self::Error>> + Send;
+}
+
+pub struct Resolved {
+    pub template: template::Template,
+    pub definitions: BTreeMap<String, SavedQuery>,
+}
+
+impl Resolved {
+    pub fn bind(&self, ctx: &Context) -> Result<Plan, QueryError> {
+        self.bind_mode(ctx, false)
+    }
+
+    fn bind_mode(&self, ctx: &Context, validating: bool) -> Result<Plan, QueryError> {
+        let plan = if validating {
+            template::validate(&self.template, ctx)
+        } else {
+            template::bind(&self.template, ctx)
+        };
+        plan.map_err(|mut error| {
+            // Definition spans belong to the stored text.
+            if !self.definitions.is_empty() {
+                error.at = None;
+            }
+            error
+        })
     }
 }
-pub fn template_saved(
-    text: &str,
-    ctx: &Context,
-    saved: &BTreeMap<String, SavedQuery>,
-) -> Result<template::Template, QueryError> {
-    resolve_template(template::parse(text, ctx)?, ctx, saved)
+
+pub async fn resolve<D: Definitions>(
+    input: template::Template,
+    definitions: &mut D,
+) -> Result<Resolved, D::Error> {
+    Expansion::new(definitions, false).resolve(input).await
 }
 
-pub fn resolve_template(
-    input: template::Template,
-    ctx: &Context,
-    saved: &BTreeMap<String, SavedQuery>,
-) -> Result<template::Template, QueryError> {
-    with_resolved(input, ctx, saved, Ok)
-}
-
-fn with_resolved<T>(
-    input: template::Template,
-    ctx: &Context,
-    saved: &BTreeMap<String, SavedQuery>,
-    finish: impl FnOnce(template::Template) -> Result<T, QueryError>,
-) -> Result<T, QueryError> {
-    let mut expanded_definition = false;
-    let result = expand(
-        input,
-        ctx,
-        saved,
-        &mut BTreeSet::new(),
-        &mut expanded_definition,
-        false,
-    )
-    .and_then(finish);
-    result.map_err(|mut error| {
-        // Definition spans belong to the stored question, not its invocation.
-        if expanded_definition {
-            error.at = None;
-        }
-        error
-    })
-}
 pub fn bind_saved(
     text: &str,
     ctx: &Context,
     saved: &BTreeMap<String, SavedQuery>,
 ) -> Result<Plan, QueryError> {
-    with_resolved(template::parse(text, ctx)?, ctx, saved, |template| {
-        template::bind(&template, ctx)
-    })
+    ready(resolve(template::parse(text, ctx)?, &mut Available(saved)))?.bind(ctx)
 }
 
-fn expand(
-    mut input: template::Template,
-    ctx: &Context,
-    saved: &BTreeMap<String, SavedQuery>,
-    seen: &mut BTreeSet<String>,
-    expanded_definition: &mut bool,
-    validating: bool,
-) -> Result<template::Template, QueryError> {
-    if let syntax::Source::Saved {
-        name,
-        arguments,
-        condition,
-        ..
-    } = input.relation.source.clone()
-    {
-        *expanded_definition = true;
-        if !seen.insert(name.clone()) {
-            return Err(QueryError::new(format!("saved query cycle at {name}")));
-        }
-        let definition = saved
-            .get(&name)
+struct Available<'a>(&'a BTreeMap<String, SavedQuery>);
+
+impl Definitions for Available<'_> {
+    type Error = QueryError;
+
+    async fn lookup(&mut self, name: &str) -> Result<NamedDefinition, QueryError> {
+        let definition = self
+            .0
+            .get(name)
             .ok_or_else(|| QueryError::new(format!("no saved query named {name}")))?;
+        Ok(NamedDefinition {
+            author: name.split_once('@').map_or("", |(_, author)| author).into(),
+            definition: definition.clone(),
+        })
+    }
+}
+
+fn ready<T>(future: impl Future<Output = T>) -> T {
+    // The in-memory definition reader never suspends.
+    match std::pin::pin!(future).poll(&mut TaskContext::from_waker(Waker::noop())) {
+        Poll::Ready(result) => result,
+        Poll::Pending => unreachable!("in-memory saved definitions are ready"),
+    }
+}
+
+type VisitFuture<'a, E> = Pin<Box<dyn Future<Output = Result<(), E>> + Send + 'a>>;
+
+struct Visit<'a, E>(Option<VisitFuture<'a, E>>);
+
+impl<'a, E> Visit<'a, E> {
+    fn new(visit: impl Future<Output = Result<(), E>> + Send + 'a) -> Self {
+        Self(Some(Box::pin(visit)))
+    }
+}
+
+// Parsed conditions can be deeply nested. Grow the stack during traversal
+// and when cancelling a traversal suspended at a lookup.
+impl<E> Future for Visit<'_, E> {
+    type Output = Result<(), E>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<Self::Output> {
+        deeper(|| self.0.as_mut().expect("active visit").as_mut().poll(cx))
+    }
+}
+
+impl<E> Drop for Visit<'_, E> {
+    fn drop(&mut self) {
+        deeper(|| drop(self.0.take()));
+    }
+}
+
+struct Expansion<'a, D> {
+    available: &'a mut D,
+    active: BTreeSet<(String, String)>,
+    used: BTreeMap<String, NamedDefinition>,
+    validating: bool,
+}
+
+impl<'a, D: Definitions> Expansion<'a, D> {
+    fn new(available: &'a mut D, validating: bool) -> Self {
+        Self {
+            available,
+            active: BTreeSet::new(),
+            used: BTreeMap::new(),
+            validating,
+        }
+    }
+
+    async fn resolve(mut self, mut input: template::Template) -> Result<Resolved, D::Error> {
+        self.template(&mut input).await?;
+        Ok(Resolved {
+            template: input,
+            definitions: self
+                .used
+                .into_iter()
+                .map(|(name, entry)| (name, entry.definition))
+                .collect(),
+        })
+    }
+
+    async fn template(&mut self, input: &mut template::Template) -> Result<(), D::Error> {
+        if let Some(template::Operation::Recall {
+            subject: template::Subject::Last { selector },
+        }) = &mut input.operation
+        {
+            self.relation(selector, None).await?;
+        }
+        self.relation(&mut input.relation, Some(&mut input.operation))
+            .await
+    }
+
+    fn relation<'q>(
+        &'q mut self,
+        query: &'q mut syntax::Query,
+        operation: Option<&'q mut Option<template::Operation>>,
+    ) -> Visit<'q, D::Error> {
+        Visit::new(async move {
+            use syntax::{Source, TransformKind, Window};
+
+            let expanded = match &query.source {
+                Source::Saved {
+                    name, arguments, ..
+                } => Some(self.definition(name, arguments).await?),
+                Source::Unit { .. } | Source::Result { .. } => None,
+            };
+            let condition = match &mut query.source {
+                Source::Unit { condition, .. }
+                | Source::Result { condition, .. }
+                | Source::Saved { condition, .. } => condition,
+            };
+            // Visit invocation clauses once the definition has left the stack.
+            if let Some(condition) = condition {
+                self.condition(condition).await?;
+            }
+            for attachment in &mut query.attach {
+                for window in &mut attachment.windows {
+                    if let Window::Where(condition) = window {
+                        self.condition(condition).await?;
+                    }
+                }
+            }
+            for transform in &mut query.transforms {
+                match &mut transform.kind {
+                    TransformKind::Where { condition } => self.condition(condition).await?,
+                    TransformKind::Scope { condition, .. } => {
+                        if let Some(condition) = condition {
+                            self.condition(condition).await?;
+                        }
+                    }
+                    TransformKind::Combine { query, .. }
+                    | TransformKind::Join { query, .. }
+                    | TransformKind::Diff { query } => self.relation(query, None).await?,
+                    TransformKind::Extension { arguments, .. } => self.arguments(arguments).await?,
+                    TransformKind::Sort { .. }
+                    | TransformKind::Group { .. }
+                    | TransformKind::Aggregate { .. }
+                    | TransformKind::Limit { .. }
+                    | TransformKind::Offset { .. }
+                    | TransformKind::First { .. }
+                    | TransformKind::Distinct
+                    | TransformKind::Matches
+                    | TransformKind::Fill
+                    | TransformKind::Fields { .. }
+                    | TransformKind::AsOf { .. } => {}
+                }
+            }
+            if let Some(mut expanded) = expanded {
+                if let Some(nested) = expanded.operation {
+                    let Some(operation) = operation else {
+                        return Err(QueryError::new(
+                            "product commands cannot be nested as query relations",
+                        )
+                        .into());
+                    };
+                    *operation = Some(nested);
+                }
+                if let Some(condition) = condition.take() {
+                    expanded.relation.transforms.push(syntax::Transform {
+                        span: condition.span,
+                        kind: TransformKind::Where { condition },
+                    });
+                }
+                expanded.relation.transforms.append(&mut query.transforms);
+                expanded.relation.attach.append(&mut query.attach);
+                *query = expanded.relation;
+            }
+            Ok(())
+        })
+    }
+
+    async fn definition(
+        &mut self,
+        name: &str,
+        arguments: &[syntax::Argument],
+    ) -> Result<template::Template, D::Error> {
+        if !self.used.contains_key(name) {
+            self.used
+                .insert(name.into(), self.available.lookup(name).await?);
+        }
+        let entry = &self.used[name];
+        let key = (entry.definition.name.clone(), entry.author.clone());
+        if !self.active.insert(key.clone()) {
+            return Err(QueryError::new(format!("saved query cycle at {name}")).into());
+        }
         let mut args = BTreeMap::new();
-        for a in &arguments {
-            if args.insert(a.parameter.clone(), a.value.clone()).is_some() {
+        for argument in arguments {
+            if args
+                .insert(argument.parameter.clone(), argument.value.clone())
+                .is_some()
+            {
                 return Err(QueryError::new(format!(
                     "parameter {} was given twice",
-                    a.parameter
-                )));
+                    argument.parameter
+                ))
+                .into());
             }
         }
-        let definition = substitute(definition, &args, validating)?;
-        let mut expanded = expand(
-            definition,
-            ctx,
-            saved,
-            seen,
-            expanded_definition,
-            validating,
-        )?;
-        if let Some(condition) = condition {
-            expanded.relation.transforms.push(syntax::Transform {
-                span: condition.span,
-                kind: syntax::TransformKind::Where { condition },
-            });
-        }
-        expanded
-            .relation
-            .transforms
-            .append(&mut input.relation.transforms);
-        expanded.relation.attach.append(&mut input.relation.attach);
-        let out = expand(expanded, ctx, saved, seen, expanded_definition, validating);
-        seen.remove(&name);
-        return out;
+        let mut expanded = substitute(&entry.definition, &args, self.validating)?;
+        self.template(&mut expanded).await?;
+        self.active.remove(&key);
+        Ok(expanded)
     }
-    for transform in &mut input.relation.transforms {
-        if let syntax::TransformKind::Combine { query, .. }
-        | syntax::TransformKind::Join { query, .. }
-        | syntax::TransformKind::Diff { query, .. } = &mut transform.kind
-        {
-            let inner = expand(
-                template::Template::query((**query).clone()),
-                ctx,
-                saved,
-                seen,
-                expanded_definition,
-                validating,
-            )?;
-            if inner.operation.is_some() {
-                return Err(QueryError::new(
-                    "product commands cannot be nested as query relations",
-                ));
+
+    fn condition<'q>(&'q mut self, condition: &'q mut syntax::Condition) -> Visit<'q, D::Error> {
+        Visit::new(async move {
+            use syntax::ConditionKind::*;
+            match &mut condition.kind {
+                And { conditions }
+                | Or { conditions }
+                | Sequence {
+                    steps: conditions, ..
+                } => {
+                    for condition in conditions {
+                        self.condition(condition).await?;
+                    }
+                }
+                Not { condition } => self.condition(condition).await?,
+                Exists { condition, .. } | Count { condition, .. } => {
+                    if let Some(condition) = condition {
+                        self.condition(condition).await?;
+                    }
+                }
+                In { query, .. } | Order { query, .. } => self.relation(query, None).await?,
+                Extension { arguments, .. } => self.arguments(arguments).await?,
+                Match { .. }
+                | Compare { .. }
+                | Since { .. }
+                | Until { .. }
+                | Between { .. }
+                | TimeRange { .. }
+                | Text { .. }
+                | Reference { .. }
+                | Rank { .. }
+                | Saved { .. } => {}
             }
-            **query = inner.relation;
-        }
+            Ok(())
+        })
     }
-    Ok(input)
+
+    fn arguments<'q>(
+        &'q mut self,
+        arguments: &'q mut [syntax::ExtensionArgument],
+    ) -> Visit<'q, D::Error> {
+        Visit::new(async move {
+            use syntax::ExtensionArgument::*;
+            for argument in arguments {
+                match argument {
+                    Condition(condition) => self.condition(condition).await?,
+                    Query(query) => self.relation(query, None).await?,
+                    Optional(arguments) | List(arguments) => self.arguments(arguments).await?,
+                    Value(_) | Name(_) | Field(_) | Unit(_) | Keyword(_) | Expression(_) => {}
+                }
+            }
+            Ok(())
+        })
+    }
 }

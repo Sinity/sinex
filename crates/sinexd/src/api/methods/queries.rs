@@ -5,14 +5,6 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::query::{Mark, QueryRecord, Saved};
 use sinex_model::query_definition::SavedQuery;
 use sinex_query::saved::parameter;
-use std::collections::BTreeMap;
-
-pub(super) async fn definitions(
-    conn: &mut sqlx::PgConnection,
-    requested: &str,
-) -> Result<BTreeMap<String, SavedQuery>> {
-    Ok(sinex_store::query::saved_definitions(conn, requested).await?)
-}
 
 impl Api {
     pub(super) async fn query_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
@@ -127,11 +119,6 @@ impl Api {
             .iter()
             .map(|value| parameter(value))
             .collect::<Result<Vec<_>, _>>()?;
-        let mut definitions = if let Some(reference) = query::saved::reference_name(query) {
-            definitions(&mut conn, &reference).await?
-        } else {
-            BTreeMap::new()
-        };
         let context = self.context();
         let definition = SavedQuery {
             name: save.name.clone(),
@@ -140,13 +127,9 @@ impl Api {
                 .map_err(|error| error.failure(query))?,
             parameters: parameters.clone(),
         };
-        definitions.insert(save.name.clone(), definition.clone());
-        definitions.insert(
-            format!("{}@{}", save.name, caller.actor),
-            definition.clone(),
-        );
-        query::saved::validate_with(&definition, &context, &definitions)
-            .map_err(|error| error.failure(query))?;
+        sinex_store::query::validate_saved(&mut conn, &definition, caller.actor, &context)
+            .await
+            .map_err(|error| Error::from(error).in_query(query))?;
         let record = QueryRecord::Saved(Saved {
             template: definition.template,
             name: save.name.clone(),

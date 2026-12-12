@@ -17,7 +17,9 @@ impl Api {
         };
         let around = around.as_deref().map(str::trim);
         // A saved recall question is recalled by its name.
-        if let Some(saved) = around.filter(|text| query::saved::reference_name(text).is_some()) {
+        if let Some(saved) =
+            around.filter(|text| query::saved::is_invocation(text, &self.context()))
+        {
             if cwd.is_some() {
                 return Err(Error::bad_request(
                     "cwd applies only to recall last; a saved question holds its own filters",

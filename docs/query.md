@@ -372,12 +372,20 @@ sinex saved
   event type leaves the schema unknown at save time, so payload fields whose types differ
   across schemas need a fixed event-type selection.
 - Relative times resolve at invocation and stay fixed for the continuation.
-- Saved request material carries the typed template beside the authored text. Stored selections keep the saved definitions they used, as they were when the question was asked.
-
-- Later stages operate on the saved question's result, including grouped rows. Nested
-  references record composition edges, which take part in version checks and completion.
-- An archived definition is unavailable, and a changed definition invalidates the
-  continuation of the previous question.
+- Saved request material carries the typed template beside the authored text. Reads,
+  authoring and standing queries resolve references throughout the template using
+  definitions visible to the caller. A join can invoke the same definition on both
+  sides. Recursion through definition bodies is refused, including through a join
+  or temporal condition.
+- Invocation conditions and transforms operate on the definition's result, including
+  grouped rows. The shared parser currently requires known match columns when the
+  outer unit is inline, so it can refuse a `match.FIELD` projection from a named inner
+  relation before expansion.
+- Interactive continuation checks only the definitions that the question used.
+  Archived definitions are unavailable. Rebinding a used definition requires a new
+  read. Stored selections retain the used definitions and the expanded template.
+  Accepted requests continue using that template after a name is rebound. Earlier
+  stored templates remain readable.
 
 ### Shipped saved questions
 

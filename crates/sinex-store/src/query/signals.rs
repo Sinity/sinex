@@ -38,12 +38,8 @@ pub async fn standing_query(
     ctx.catalog = Some(sinex_query::QueryCatalog::new(
         sinex_schema::kinds::all(conn).await?.into_values(),
     ));
-    let mut bound = if let Some(name) = sinex_query::saved::reference_name(text) {
-        let definitions = saved::saved_definitions(conn, &name).await?;
-        sinex_query::saved::bind_saved(text, &ctx, &definitions)?
-    } else {
-        sinex_query::template::bind(&sinex_query::template::parse(text, &ctx)?, &ctx)?
-    };
+    let input = sinex_query::template::parse(text, &ctx)?;
+    let mut bound = saved::resolve(conn, input).await?.bind(&ctx)?;
     let mut seq = seq;
     for stage in &bound.stages {
         match stage {

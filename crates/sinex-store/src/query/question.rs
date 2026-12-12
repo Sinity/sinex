@@ -14,6 +14,8 @@ pub enum LifecycleUnits {
 pub struct Question {
     pub text: String,
     template: sinex_model::query_definition::Template,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    definitions: std::collections::BTreeMap<String, sinex_model::query_definition::SavedQuery>,
     now: String,
     zone: String,
     day_start: String,
@@ -225,14 +227,10 @@ impl Question {
             }
         };
         context.catalog = Some(catalog.clone());
-        let template = if let Some(name) = sinex_query::saved::reference_name(text) {
-            let definitions = saved_definitions(conn, &name).await?;
-            sinex_query::saved::template_saved(text, &context, &definitions)?
-        } else {
-            sinex_query::template::parse(text, &context)?
-        };
+        let input = sinex_query::template::parse(text, &context)?;
+        let resolved = saved::resolve(conn, input).await?;
         let mut position = current_seq(conn).await?;
-        let query = sinex_query::template::bind(&template, &context)?;
+        let query = resolved.bind(&context)?;
         for stage in &query.stages {
             match stage {
                 Stage::AsOf(AsOf::Seq(seq)) => position = *seq,
@@ -242,7 +240,8 @@ impl Question {
         }
         let question = Self {
             text: text.into(),
-            template,
+            template: resolved.template,
+            definitions: resolved.definitions,
             now: context.now.to_string(),
             zone: context.zone_name(),
             day_start: context.day_start.to_string(),

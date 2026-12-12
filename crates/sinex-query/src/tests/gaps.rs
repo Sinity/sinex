@@ -330,15 +330,12 @@ fn saved_query_names_use_the_same_tokens_as_the_query_parser() {
         "QUERY:by-directory(root=x)",
         "query :by-directory(root=x)",
     ] {
-        assert_eq!(
-            crate::saved::reference_name(text),
-            Some("by-directory".into())
-        );
+        assert!(crate::saved::is_invocation(text, &ctx()));
     }
-    assert_eq!(
-        crate::saved::reference_name("events where source = synthetic"),
-        None
-    );
+    assert!(!crate::saved::is_invocation(
+        "events where source = synthetic",
+        &ctx()
+    ));
 }
 
 #[devkit::test]
@@ -419,10 +416,7 @@ fn saved_queries_can_invoke_an_author_qualified_definition() {
     )
     .unwrap();
     assert!(crate::saved::validate_with(&indirect, &ctx(), &definitions).is_err());
-    assert_eq!(
-        crate::saved::reference_name("query:shared@operator"),
-        Some("shared@operator".into())
-    );
+    assert!(crate::saved::is_invocation("query:shared@operator", &ctx()));
 }
 
 #[devkit::test]
