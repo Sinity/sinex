@@ -32,23 +32,18 @@ pub async fn load(
         .map(|reference| reference.database_version())
         .collect::<Result<_, _>>()
         .map_err(invalid)?;
-    let rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('kind', jsonb_build_object('name', e.name, 'version', e.version),
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT e.definition_hash, jsonb_build_object('kind', jsonb_build_object('name', e.name, 'version', e.version),
           'declaring_producer', e.declaring_producer, 'payload_schema', e.payload_schema,
           'normalization', e.normalization, 'key_rule', e.key_rule, 'replace_rule', e.replace_rule,
           'time_rule', e.time_rule, 'field_hints', e.field_hints, 'removed_rule', e.removed_rule,
-          'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search, '_definition_hash', e.definition_hash)
+          'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search)::text
          FROM registry.event_types e JOIN unnest($1::text[], $2::bigint[]) r(name, version)
            ON e.name=r.name AND e.version=r.version")
         .bind(&names).bind(&versions).fetch_all(conn).await?;
     rows.into_iter()
-        .map(|mut v| {
-            let saved_hash = v
-                .as_object_mut()
-                .and_then(|o| o.remove("_definition_hash"))
-                .and_then(|v| v.as_str().map(String::from))
-                .ok_or_else(|| invalid("stored declaration has no hash"))?;
-            let d: KindDeclaration = serde_json::from_value(v)
+        .map(|(saved_hash, definition)| {
+            let d: KindDeclaration = serde_json::from_str(&definition)
                 .map_err(|e| invalid(format!("stored declaration: {e}")))?;
             if saved_hash != d.definition_hash() {
                 return Err(invalid(format!(

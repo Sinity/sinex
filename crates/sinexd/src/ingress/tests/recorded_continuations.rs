@@ -11,7 +11,8 @@ async fn prepared(
     Acknowledgment,
     RecordedContinuationRequest,
 ) {
-    let mut write = test_write("kitty", sinex_model::event_types::declarations().to_vec());
+    let kind = imported_kind();
+    let mut write = test_write("kitty", vec![kind.clone()]);
     write.source_declarations[0].source.version = 3;
     let h = Harness::start_with_grants(
         db,
@@ -29,11 +30,6 @@ async fn prepared(
         unreachable!()
     };
     material.source.version = 3;
-    let kind = sinex_model::event_types::declarations()
-        .iter()
-        .find(|kind| kind.kind.name == "command.imported" && kind.kind.version == 2)
-        .unwrap()
-        .clone();
     let asked = RecordedContinuationRequest {
         frame: frame.frame().into(),
         frame_content_hash: sinex_transport::producer::content_hash(&frame).unwrap(),
