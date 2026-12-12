@@ -174,7 +174,7 @@ impl Planner<'_> {
         let source = source.unwrap_or(Source::Table { table, alias });
         let mut facts = Conditions::default();
         if let Some(condition) = condition {
-            facts.gather(condition, self.ctx, None);
+            facts.gather(condition, &self.payloads, None);
         }
         for (transform, scopes) in input.transforms.iter().zip(&scope.transforms) {
             if let T::Where { condition } = &transform.kind
@@ -182,7 +182,7 @@ impl Planner<'_> {
                     matches!(&info.origin, Origin::Catalog { field, .. } if field == "event_type")
                 })
             {
-                facts.gather(condition, self.ctx, None);
+                facts.gather(condition, &self.payloads, None);
             }
         }
         if self.validating && self.ctx.catalog.is_none() && facts.parameter {
@@ -193,11 +193,11 @@ impl Planner<'_> {
                 let kind_argument = Some(kind.event_type);
                 let mut facts = Conditions::default();
                 if let Some(condition) = condition {
-                    facts.gather(condition, self.ctx, kind_argument);
+                    facts.gather(condition, &self.payloads, kind_argument);
                 }
                 for transform in &input.transforms {
                     if let T::Where { condition } = &transform.kind {
-                        facts.gather(condition, self.ctx, kind_argument);
+                        facts.gather(condition, &self.payloads, kind_argument);
                     }
                 }
                 match self.relation(input, path, source.clone(), nested, facts, kind_argument) {

@@ -61,7 +61,7 @@ pub fn complete(text: &str) -> Vec<Completion> {
                         ] = arguments.as_slice()
                         {
                             if name == "event_type" {
-                                out.extend(pattern_kinds(pattern, None));
+                                out.extend(pattern_kinds(pattern));
                             }
                         }
                     }

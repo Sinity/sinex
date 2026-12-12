@@ -1,6 +1,36 @@
 //! Physical columns and operand types.
 use super::*;
 
+/// Propagate the result of type-preserving functions during construction.
+/// The execution tree keeps its ordinary operands for SQL and readback.
+pub(super) struct CheckedOperand {
+    pub(super) operand: Operand,
+    inherited: Option<(FieldType, FieldKind)>,
+}
+
+impl From<Operand> for CheckedOperand {
+    fn from(operand: Operand) -> Self {
+        Self {
+            operand,
+            inherited: None,
+        }
+    }
+}
+
+impl CheckedOperand {
+    pub(super) fn kind(&self) -> FieldKind {
+        self.inherited
+            .as_ref()
+            .map_or_else(|| self.operand.kind(), |(_, kind)| kind.clone())
+    }
+
+    pub(super) fn field_type(&self) -> Result<FieldType, QueryError> {
+        self.inherited
+            .as_ref()
+            .map_or_else(|| self.operand.field_type(), |(ty, _)| Ok(*ty))
+    }
+}
+
 impl Planner<'_> {
     fn field(&self, info: &FieldInfo, rows: &Rows<'_>, at: usize) -> Result<FieldRef, QueryError> {
         let name = &info.field.name;
@@ -128,17 +158,27 @@ impl Planner<'_> {
         rows: &Rows<'_>,
         at: usize,
     ) -> Result<Operand, QueryError> {
+        self.checked_operand(syntax, rows, at)
+            .map(|checked| checked.operand)
+    }
+
+    pub(super) fn checked_operand(
+        &self,
+        syntax: &syntax::Expression,
+        rows: &Rows<'_>,
+        at: usize,
+    ) -> Result<CheckedOperand, QueryError> {
         use syntax::Expression as E;
         query_language::depth::deeper(|| match syntax {
-            E::Field { name } => Ok(Operand::Field(self.resolve(name, rows, at)?)),
-            E::Value { value } => self.literal(value, at),
+            E::Field { name } => Ok(Operand::Field(self.resolve(name, rows, at)?).into()),
+            E::Value { value } => self.literal(value, at).map(Into::into),
             E::Arithmetic {
                 operator,
                 left,
                 right,
             } => {
-                let left = Box::new(self.operand(left, rows, at)?);
-                let right = Box::new(self.operand(right, rows, at)?);
+                let left = self.checked_operand(left, rows, at)?;
+                let right = self.checked_operand(right, rows, at)?;
                 // Shared arithmetic dimensions apply after the physical schema
                 // replaces a catalog JSON kind with a concrete scalar.
                 let kind =
@@ -151,10 +191,11 @@ impl Planner<'_> {
                         })?;
                 Ok(Operand::Arithmetic {
                     operator: *operator,
-                    left,
-                    right,
+                    left: Box::new(left.operand),
+                    right: Box::new(right.operand),
                     kind,
-                })
+                }
+                .into())
             }
             E::Function { name, arguments } => self.function(name, arguments, rows, at),
         })
@@ -166,9 +207,11 @@ impl Planner<'_> {
         arguments: &[syntax::Expression],
         rows: &Rows<'_>,
         at: usize,
-    ) -> Result<Operand, QueryError> {
+    ) -> Result<CheckedOperand, QueryError> {
         use FieldType as F;
-        let mut args = arguments.iter().map(|arg| self.operand(arg, rows, at));
+        let mut args = arguments
+            .iter()
+            .map(|arg| self.checked_operand(arg, rows, at));
         let mut next = || {
             args.next()
                 .ok_or_else(|| QueryError::at(at, "missing function argument"))?
@@ -182,24 +225,27 @@ impl Planner<'_> {
                 ) {
                     return Err(QueryError::at(at, "text requires text or an identifier"));
                 }
-                Operand::Text(Box::new(arg))
+                Operand::Text(Box::new(arg.operand))
             }
             "abs" => {
                 let arg = next()?;
-                if !matches!(
-                    &arg,
+                let ty = match &arg.operand {
                     Operand::Literal {
                         value: Value::Unknown,
                         ..
-                    }
-                ) && !matches!(arg.field_type()?, F::Integer | F::Number)
-                {
+                    } => F::Number,
+                    _ => arg.field_type()?,
+                };
+                if !matches!(ty, F::Integer | F::Number) {
                     return Err(QueryError::at(
                         at,
                         "abs requires a number, money or duration",
                     ));
                 }
-                Operand::Absolute(Box::new(arg))
+                return Ok(CheckedOperand {
+                    inherited: Some((ty, arg.kind())),
+                    operand: Operand::Absolute(Box::new(arg.operand)),
+                });
             }
             "len" => {
                 let arg = next()?;
@@ -215,7 +261,7 @@ impl Planner<'_> {
                 ) {
                     return Err(QueryError::at(at, "len requires text or a list"));
                 }
-                Operand::Length(Box::new(arg))
+                Operand::Length(Box::new(arg.operand))
             }
             "glob" => {
                 let left = next()?;
@@ -229,14 +275,17 @@ impl Planner<'_> {
                     }
                 }
                 Operand::Glob {
-                    left: Box::new(left),
-                    right: Box::new(right),
+                    left: Box::new(left.operand),
+                    right: Box::new(right.operand),
                 }
             }
             "case_eq" => {
-                let left = next()?;
-                let right = match arguments.get(1) {
-                    Some(syntax::Expression::Value { value }) => {
+                let [left, right, value] = arguments else {
+                    return Err(QueryError::at(at, "case_eq needs three arguments"));
+                };
+                let left = self.checked_operand(left, rows, at)?;
+                let right = match right {
+                    syntax::Expression::Value { value } => {
                         let kind = left.kind();
                         let value = self.value(&left, Op::Eq, value, at, None, rows.kinds)?;
                         let value = match value {
@@ -251,27 +300,24 @@ impl Planner<'_> {
                         };
                         Operand::Literal { value, kind }
                     }
-                    _ => next()?,
+                    expression => self.operand(expression, rows, at)?,
                 };
-                if matches!(arguments.get(1), Some(syntax::Expression::Value { .. })) {
-                    // The literal above was encoded against the first argument.
-                    args.next();
-                }
-                let value = args
-                    .next()
-                    .ok_or_else(|| QueryError::at(at, "missing function argument"))??;
-                Operand::CaseEqual {
-                    left: Box::new(left),
-                    right: Box::new(right),
-                    value: Box::new(value),
-                }
+                let value = self.checked_operand(value, rows, at)?;
+                return Ok(CheckedOperand {
+                    inherited: Some((value.field_type()?, value.kind())),
+                    operand: Operand::CaseEqual {
+                        left: Box::new(left.operand),
+                        right: Box::new(right),
+                        value: Box::new(value.operand),
+                    },
+                });
             }
             _ => {
                 let func = TimeFn::from_name(name)
                     .ok_or_else(|| QueryError::not_built(at, format!("{name}() is not built")))?;
                 // Operand is a physical SQL field reference for calendar preparation.
                 let argument = next()?;
-                let Operand::Field(field) = &argument else {
+                let Operand::Field(field) = &argument.operand else {
                     return Err(QueryError::at(at, "time functions take one time field"));
                 };
                 let mut field = field.clone();
@@ -279,7 +325,7 @@ impl Planner<'_> {
                 Operand::TimeFn(func, field)
             }
         };
-        Ok(operand)
+        Ok(operand.into())
     }
 
     pub(super) fn time_input(&self, field: &mut FieldRef, at: usize) -> Result<(), QueryError> {

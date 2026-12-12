@@ -112,7 +112,7 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Pla
 pub fn identity(template: &Template) -> Result<serde_json::Value, QueryError> {
     let mut value = serde_json::to_value(template).map_err(|e| QueryError::new(e.to_string()))?;
     fn strip(value: &mut serde_json::Value) {
-        match value {
+        query_language::depth::deeper(|| match value {
             serde_json::Value::Object(fields) => {
                 fields.remove("span");
                 for value in fields.values_mut() {
@@ -125,7 +125,7 @@ pub fn identity(template: &Template) -> Result<serde_json::Value, QueryError> {
                 }
             }
             _ => {}
-        }
+        });
     }
     strip(&mut value);
     Ok(value)

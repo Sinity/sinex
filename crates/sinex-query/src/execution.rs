@@ -527,77 +527,131 @@ impl Operand {
         })
     }
     pub fn name(&self) -> String {
+        let mut out = String::new();
+        self.write_name(&mut out);
+        out
+    }
+
+    fn write_name(&self, out: &mut String) {
+        use std::fmt::Write;
         query_language::depth::deeper(|| match self {
-            Operand::Field(f) => f.name(),
-            Operand::TimeFn(func, f) => format!("{}({})", func.name(), f.name()),
-            Operand::Literal { value, .. } => format!("{value:?}"),
+            Operand::Field(f) => out.push_str(&f.name()),
+            Operand::TimeFn(func, f) => {
+                let _ = write!(out, "{}({})", func.name(), f.name());
+            }
+            Operand::Literal { value, .. } => {
+                let _ = write!(out, "{value:?}");
+            }
             Operand::Arithmetic {
                 operator,
                 left,
                 right,
                 ..
-            } => format!("({} {} {})", left.name(), operator.symbol(), right.name()),
-            Operand::Length(value) => format!("len({})", value.name()),
-            Operand::Absolute(value) => format!("abs({})", value.name()),
-            Operand::Text(value) => format!("text({})", value.name()),
-            Operand::Glob { left, right } => format!("glob({}, {})", left.name(), right.name()),
-            Operand::CaseEqual { left, right, value } => format!(
-                "case_eq({}, {}, {})",
-                left.name(),
-                right.name(),
-                value.name()
-            ),
-            Operand::Named { name, .. } => name.clone(),
-        })
+            } => {
+                out.push('(');
+                left.write_name(out);
+                out.push(' ');
+                out.push_str(operator.symbol());
+                out.push(' ');
+                right.write_name(out);
+                out.push(')');
+            }
+            Operand::Length(value) | Operand::Absolute(value) | Operand::Text(value) => {
+                out.push_str(match self {
+                    Operand::Length(_) => "len(",
+                    Operand::Absolute(_) => "abs(",
+                    _ => "text(",
+                });
+                value.write_name(out);
+                out.push(')');
+            }
+            Operand::Glob { left, right } | Operand::CaseEqual { left, right, .. } => {
+                out.push_str(if matches!(self, Operand::Glob { .. }) {
+                    "glob("
+                } else {
+                    "case_eq("
+                });
+                left.write_name(out);
+                out.push_str(", ");
+                right.write_name(out);
+                if let Operand::CaseEqual { value, .. } = self {
+                    out.push_str(", ");
+                    value.write_name(out);
+                }
+                out.push(')');
+            }
+            Operand::Named { name, .. } => out.push_str(name),
+        });
     }
 
     /// The shared semantic kind, before physical payload narrowing.
     pub fn kind(&self) -> query_language::catalog::FieldKind {
         use query_language::catalog::FieldKind as K;
-        match self {
-            Self::Field(FieldRef::BuiltIn(field)) => super::syntax::field_kind(field.field_type()),
-            Self::Field(FieldRef::Field(field)) => super::syntax::field_kind(field.ty),
-            Self::Field(FieldRef::Payload { ty, .. }) => super::syntax::field_kind(*ty),
-            Self::Field(FieldRef::Output(column)) => column.kind.clone(),
-            Self::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Self::Length(_) => K::Integer,
-            Self::TimeFn(TimeFn::Day | TimeFn::Week | TimeFn::Month, _) => K::Time,
-            Self::TimeFn(_, _) => K::Text,
-            Self::Literal { kind, .. } | Self::Arithmetic { kind, .. } => kind.clone(),
-            Self::CaseEqual { value, .. } => value.kind(),
-            Self::Absolute(value) => value.kind(),
-            Self::Text(_) => K::Text,
-            Self::Glob { .. } => K::Bool,
-            Self::Named { operand, .. } => operand.kind(),
+        let mut operand = self;
+        loop {
+            return match operand {
+                Self::Field(FieldRef::BuiltIn(field)) => {
+                    super::syntax::field_kind(field.field_type())
+                }
+                Self::Field(FieldRef::Field(field)) => super::syntax::field_kind(field.ty),
+                Self::Field(FieldRef::Payload { ty, .. }) => super::syntax::field_kind(*ty),
+                Self::Field(FieldRef::Output(column)) => column.kind.clone(),
+                Self::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Self::Length(_) => K::Integer,
+                Self::TimeFn(TimeFn::Day | TimeFn::Week | TimeFn::Month, _) => K::Time,
+                Self::TimeFn(_, _) => K::Text,
+                Self::Literal { kind, .. } | Self::Arithmetic { kind, .. } => kind.clone(),
+                Self::CaseEqual { value, .. }
+                | Self::Absolute(value)
+                | Self::Named { operand: value, .. } => {
+                    operand = value;
+                    continue;
+                }
+                Self::Text(_) => K::Text,
+                Self::Glob { .. } => K::Bool,
+            };
         }
     }
     pub fn field_type(&self) -> Result<super::FieldType, super::QueryError> {
         super::plan::operand_type(self)
     }
     pub fn unnamed(&self) -> &Self {
-        match self {
-            Self::Named { operand, .. } => operand.unnamed(),
-            other => other,
+        let mut value = self;
+        while let Self::Named { operand, .. } = value {
+            value = operand;
         }
+        value
     }
     /// The column name a grouped stage gives this key.
     pub fn column(&self) -> String {
+        let mut out = String::new();
+        self.write_column(&mut out);
+        out
+    }
+
+    fn write_column(&self, out: &mut String) {
         query_language::depth::deeper(|| match self {
-            Operand::Field(f) => f.name(),
-            Operand::TimeFn(func, _) => func.name().to_string(),
-            Operand::Literal { .. } => "value".into(),
+            Operand::Field(f) => out.push_str(&f.name()),
+            Operand::TimeFn(func, _) => out.push_str(func.name()),
+            Operand::Literal { .. } => out.push_str("value"),
             Operand::Arithmetic {
                 operator,
                 left,
                 right,
                 ..
-            } => format!("{}_{}_{}", left.column(), operator.word(), right.column()),
-            Operand::Length(_) => "len".into(),
-            Operand::Absolute(_) => "abs".into(),
-            Operand::Text(_) => "text".into(),
-            Operand::CaseEqual { .. } => "case_eq".into(),
-            Operand::Glob { .. } => "glob".into(),
-            Operand::Named { name, .. } => name.clone(),
-        })
+            } => {
+                left.write_column(out);
+                out.push('_');
+                out.push_str(operator.word());
+                out.push('_');
+                right.write_column(out);
+            }
+            Operand::Length(_) => out.push_str("len"),
+            Operand::Absolute(_) => out.push_str("abs"),
+            Operand::Text(_) => out.push_str("text"),
+            Operand::CaseEqual { .. } => out.push_str("case_eq"),
+            Operand::Glob { .. } => out.push_str("glob"),
+            Operand::Named { name, .. } => out.push_str(name),
+        });
     }
 }
 

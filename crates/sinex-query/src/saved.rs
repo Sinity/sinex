@@ -135,6 +135,8 @@ fn validation_ast(saved: &SavedQuery) -> Result<template::Template, QueryError> 
     }
     substitute(saved, &args, true)
 }
+mod substitution;
+
 fn substitute(
     saved: &SavedQuery,
     args: &BTreeMap<String, syntax::Value>,
@@ -160,79 +162,16 @@ fn substitute(
         }
         arguments.insert(p.name.clone(), value);
     }
-    let mut wire =
-        serde_json::to_value(&saved.template).map_err(|e| QueryError::new(e.to_string()))?;
-    let mut used = BTreeSet::new();
-    replace_parameters(&mut wire, &arguments, &mut used, validating, false)?;
+    // Work on the syntax directly. A JSON round trip recursively buffers each
+    // internally tagged subtree during deserialization.
+    let mut template = saved.template.clone();
+    let used = substitution::replace(&mut template, &arguments, validating)?;
     for p in &saved.parameters {
         if !used.contains(&p.name) {
             return Err(QueryError::new(format!("parameter {} is unused", p.name)));
         }
     }
-    serde_json::from_value(wire).map_err(|e| QueryError::new(e.to_string()))
-}
-fn replace_parameters(
-    value: &mut serde_json::Value,
-    args: &BTreeMap<String, syntax::Value>,
-    used: &mut BTreeSet<String>,
-    validating: bool,
-    upper: bool,
-) -> Result<(), QueryError> {
-    if value.get("kind").and_then(serde_json::Value::as_str) == Some("parameter") {
-        let name = value["name"]
-            .as_str()
-            .ok_or_else(|| QueryError::new("invalid scalar parameter"))?
-            .to_owned();
-        let replacement = args
-            .get(&name)
-            .ok_or_else(|| QueryError::new(format!("undeclared parameter {name}")))?;
-        used.insert(name);
-        let mut replacement = replacement.clone();
-        if validating
-            && upper
-            && matches!(&replacement,syntax::Value::Scalar{text,..} if text=="2000-01-01T00:00:00Z")
-        {
-            replacement = syntax::Value::scalar("2000-01-02T00:00:00Z");
-        }
-        *value = serde_json::to_value(replacement).map_err(|e| QueryError::new(e.to_string()))?;
-        return Ok(());
-    }
-    match value {
-        serde_json::Value::Array(values) => {
-            for v in values {
-                replace_parameters(v, args, used, validating, upper)?;
-            }
-        }
-        serde_json::Value::Object(fields) => {
-            let upper = upper
-                || matches!(
-                    fields.get("op").and_then(serde_json::Value::as_str),
-                    Some("lt" | "le")
-                );
-            let overlap = fields.get("kind").and_then(serde_json::Value::as_str)
-                == Some("extension")
-                && fields.get("name").and_then(serde_json::Value::as_str) == Some("overlaps");
-            for (name, v) in fields {
-                if overlap && name == "arguments" {
-                    if let serde_json::Value::Array(arguments) = v {
-                        for (index, argument) in arguments.iter_mut().enumerate() {
-                            replace_parameters(
-                                argument,
-                                args,
-                                used,
-                                validating,
-                                upper || index == 1,
-                            )?;
-                        }
-                    }
-                } else {
-                    replace_parameters(v, args, used, validating, upper || name == "to")?;
-                }
-            }
-        }
-        _ => {}
-    }
-    Ok(())
+    Ok(template)
 }
 /// Recognizes a named argument to the recall command.
 pub fn is_invocation(text: &str, ctx: &Context) -> bool {
