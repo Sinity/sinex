@@ -503,7 +503,7 @@ pub(super) async fn apply_derived(
             if position < head && !out_ids.is_empty() && !keys.output_ranges(derivation).is_empty()
             {
                 dirty += crate::output_ranges::mark_concurrent_changes(
-                    conn, keys, derivation, &all_keys, position, head,
+                    conn, keys, derivation, &out_keys, position, head,
                 )
                 .await?;
             }

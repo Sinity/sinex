@@ -152,7 +152,7 @@ pub(crate) async fn mark_concurrent_changes(
     conn: &mut PgConnection,
     keys: &dyn DirtyKeys,
     derivation: &str,
-    computed: &[Value],
+    output_keys: &[Value],
     position: i64,
     head: i64,
 ) -> Result<usize> {
@@ -165,12 +165,15 @@ pub(crate) async fn mark_concurrent_changes(
     if types.is_empty() {
         return Ok(0);
     }
+    let computed: HashSet<_> = output_keys.iter().collect();
     // A busy writer should not have to buffer a long import to finish one
-    // segment. If the changes exceed one page, keep all its keys dirty.
+    // segment. Keep just the offered output keys dirty on overflow, or if
+    // an input archived since the snapshot has already lost its payload.
+    // Its skeleton retains its type but cannot supply the range predicate.
     let mut ranges = Vec::new();
     let mut bytes = 0;
     let mut changes = sqlx::query!(
-        r#"SELECT id AS "id!", event_type AS "event_type!", ts_orig, payload AS "payload!"
+        r#"SELECT id AS "id!", event_type AS "event_type!", ts_orig, payload AS "payload?"
            FROM core.events
            WHERE commit_seq > $1 AND commit_seq <= $2 AND event_type = ANY($3)
            UNION ALL
@@ -181,6 +184,13 @@ pub(crate) async fn mark_concurrent_changes(
                WHERE id = c.event_id AND event_type = ANY($3) OFFSET 0
            ) e
            WHERE c.commit_seq > $1 AND c.commit_seq <= $2
+           UNION ALL
+           SELECT t.event_id, t.event_type, t.ts_orig, NULL::jsonb
+           FROM core.event_tombstones t
+           WHERE t.commit_seq > $1 AND t.commit_seq <= $2 AND t.event_type = ANY($3)
+             AND t.original_commit_seq <= $1
+             AND EXISTS (SELECT FROM audit.archive_changes c
+                         WHERE c.event_id = t.event_id AND c.archived AND c.commit_seq > $1)
            LIMIT $4"#,
         position,
         head,
@@ -190,21 +200,24 @@ pub(crate) async fn mark_concurrent_changes(
     .fetch(&mut *conn);
     let mut count = 0;
     while let Some(row) = changes.try_next().await? {
-        if count == crate::admission::KEY_INPUTS_PER_READ || bytes >= crate::PAGE_BYTES {
+        let Some(payload) = row
+            .payload
+            .filter(|_| count < crate::admission::KEY_INPUTS_PER_READ && bytes < crate::PAGE_BYTES)
+        else {
             drop(changes);
             let dirty = computed
-                .iter()
+                .into_iter()
                 .map(|key| (derivation.to_owned(), key.clone()))
                 .collect();
             return crate::admission::mark_dirty(conn, dirty, head).await;
-        }
+        };
         count += 1;
-        bytes += crate::payload_bytes(&row.payload);
+        bytes += crate::payload_bytes(&payload);
         let input = crate::KeyInput {
             id: row.id,
             event_type: &row.event_type,
             ts_orig: row.ts_orig,
-            payload: &row.payload,
+            payload: &payload,
         };
         ranges.extend(
             keys.affected_ranges(&input)

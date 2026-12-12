@@ -17,6 +17,9 @@ fn at(second: i64) -> Timestamp {
 /// `open` is true; an input asks about 12 to 15, twice.
 struct Ranges;
 impl DirtyKeys for Ranges {
+    fn input_types(&self, _: &str) -> &'static [&'static str] {
+        &["synthetic.other_interval"]
+    }
     fn keys(&self, _: &KeyInput<'_>) -> Vec<(String, Value)> {
         vec![]
     }
@@ -630,4 +633,51 @@ async fn the_lookup_reads_what_overlaps_however_much_is_stored(db: devkit::pg::T
     // the keys of outputs 99 and 101, which cover 990 to 1000 and 1010 to 1020.
     assert_eq!(dirty, 8 + 2);
     tx.rollback().await.unwrap();
+}
+
+/// An interval predicate can depend on a reading without citing it, e.g.
+/// evidence that disqualifies a candidate. Its range cannot be recovered
+/// from a skeleton. Retain only the offered keys that acquired coverage.
+#[devkit::test]
+async fn a_concurrent_tombstone_cannot_hide_a_range_change(db: devkit::pg::TestDatabase) {
+    use sinex_model::lifecycle::Act;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    declare_kinds(&mut conn).await;
+    let input = event("synthetic.other_interval", json!({"asked":[12,15]}));
+    let position = admit_one(&mut conn, &batch(vec![input.clone()]))
+        .await
+        .commit_seq
+        .unwrap()
+        .1;
+    for act in [Act::Archive, Act::Tombstone] {
+        assert!(matches!(
+            crate::lifecycle::move_events(&mut conn, act, vec![input.id], &NoDerivations).await,
+            crate::lifecycle::Ended::Ok { .. }
+        ));
+    }
+    let head = crate::query::current_seq(&mut conn).await.unwrap();
+    let mut offer = computed(
+        NAME,
+        vec![
+            (
+                json!("new"),
+                vec![event(KIND, json!({"start":at(10),"end":at(20)}))],
+            ),
+            (json!("empty"), vec![]),
+        ],
+    );
+    let BatchKind::Derived { scope, .. } = &mut offer.kind else {
+        unreachable!()
+    };
+    scope["keys"]["position"] = json!(position);
+    admit_computed(&mut conn, &offer).await;
+    let dirty: Vec<(Value, i64)> =
+        sqlx::query_as("SELECT key,last_dirty_seq FROM derivation.dirty WHERE derivation=$1")
+            .bind(NAME)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(dirty, vec![(json!("new"), head)]);
 }

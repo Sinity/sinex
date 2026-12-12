@@ -169,6 +169,15 @@ pub enum InputRange {
         end: Timestamp,
         gap_us: i64,
     },
+    /// All closed intervals connected to the inclusive seed by overlap or
+    /// touching. With a clock, also read through the next completed group
+    /// (or the clock if none), ignoring later ends when expanding the bounds.
+    IntervalGroup {
+        kinds: Vec<Kind>,
+        start: Timestamp,
+        end: Timestamp,
+        through_next: Option<Timestamp>,
+    },
     /// From the first through the last selected event, including both.
     Extent { kinds: Vec<Kind> },
     /// The first later observation of each state and scope. A changed

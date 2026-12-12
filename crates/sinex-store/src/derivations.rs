@@ -172,6 +172,35 @@ async fn resolve_range(
                 end: bounds.until,
             })
         }
+        InputRange::IntervalGroup {
+            kinds,
+            start,
+            end,
+            through_next,
+        } => {
+            let (types, contains) = kind_arrays(kinds);
+            let declared = crate::live_intervals::declared();
+            let bounds = sqlx::query_file!(
+                "src/derivations/sql/interval-group.sql",
+                &types,
+                &contains,
+                start.0,
+                end.0,
+                through_next.map(|at| at.0),
+                &declared.event_types,
+                &declared.end_rules,
+                &declared.end_fields,
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            Some(Bounds {
+                start: Some(bounds.lo),
+                end: match through_next {
+                    Some(now) if bounds.hi >= now.0 => ceiling(*now),
+                    _ => first_after(Timestamp(bounds.hi)),
+                },
+            })
+        }
         InputRange::Extent { kinds } => {
             let (types, contains) = kind_arrays(kinds);
             let bounds = sqlx::query!(

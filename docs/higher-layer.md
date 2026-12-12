@@ -134,7 +134,7 @@ Objectives are structured only, in order: an explicit task reference named in a 
 - **Resumption**: the next operator act in the same episode, possibly on another day.
 - **Resumption lag**: from the first return of focus to the episode's context until the first productive act there (an edit, a commit, a typed command, a prompt to that session).
 - **Source** of the interruption: `external` (a notification, message or alert shown at most 30 s before the switch, with the switch going to its sender's app); `agent` (the switch goes to a window whose agent session just finished or asked for permission or input, as Polylogue reports); `self`; `absence`.
-- Excursions under 30 s that return to the same context are absorbed and counted, not split.
+- Excursions under 30 s that return to the same context are absorbed and counted. The episode cites the intervening acts as parents and keeps its own acts in its trail.
 - `work.suspension` and `work.resumption` carry the episode, times, source, time away, intervening episodes and resumption lag; their parents are the boundary acts. Together they form the day's interruption profile and the outcome measure for the resume card.
 
 ### The resume card

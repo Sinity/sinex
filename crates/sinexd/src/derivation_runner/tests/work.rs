@@ -24,7 +24,7 @@ fn sleep(start: i64, end: i64) -> Event {
         "health.record",
         json!({"provider":"sleep-as-android","category":"sleep","native_id":format!("{start}"),
             "start":at(start),"end":at(end),"offset_minutes":null,"values":{}}),
-        start as u64,
+        start.unsigned_abs(),
     )
 }
 fn snapshot(id: &str, branch: &str, prompts: &[i64], position: i64) -> Event {
@@ -419,6 +419,234 @@ async fn an_episode_reads_absence_states_and_no_unit_run(db: devkit::pg::TestDat
         w.count("SELECT count(*) FROM derivation.dirty WHERE derivation='work.episodes'")
             .await,
         1
+    );
+    runner.end_runs().await.unwrap();
+}
+
+/// Stop between the runner's snapshot and its submission to the real writer.
+async fn pending(runner: &mut DerivationRunner, d: &dyn AnyKeyed, key: &Value) -> Segment {
+    let env = runner.env();
+    let mut tx = runner.read.begin().await.unwrap();
+    sinex_store::query::read_one_snapshot(&mut tx)
+        .await
+        .unwrap();
+    let seq = sqlx::query_scalar(
+        "SELECT last_dirty_seq FROM derivation.dirty WHERE derivation=$1 AND key=$2",
+    )
+    .bind(d.name())
+    .bind(key)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    let segment = compute_segment(
+        &mut tx,
+        d,
+        &mut Counts::default(),
+        &[(key.clone(), seq)],
+        &[0],
+        &env,
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    segment
+}
+
+async fn submit(runner: &mut DerivationRunner, d: &dyn AnyKeyed, segment: Segment) {
+    let run = runner.run_of(d.name()).unwrap();
+    KeyComputation {
+        read: &mut runner.read,
+        writer: &runner.writer,
+        derivation: d,
+        time_settings: runner.time_settings.clone(),
+        run,
+        counts: &mut Counts::default(),
+    }
+    .submit(segment, OUTPUTS_PER_BATCH, OUTPUT_BYTES_PER_BATCH)
+    .await
+    .unwrap();
+}
+
+async fn full_inputs(runner: &mut DerivationRunner, d: &dyn AnyKeyed) -> Vec<Event> {
+    let all = InputQuery::all(d.inputs_types().iter().map(|t| Kind::all(t)).collect());
+    derivations::read_window(&mut runner.read, &all)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.event)
+        .collect()
+}
+
+async fn compare_full(runner: &mut DerivationRunner, d: &dyn AnyKeyed, key: &Value) -> Vec<Event> {
+    let inputs = full_inputs(runner, d).await;
+    let expected = d.compute(key, &inputs, &runner.env());
+    assert!(expected.error.is_none());
+    let stored = derivations::outputs(&mut runner.read, d.name(), key)
+        .await
+        .unwrap();
+    assert_eq!(stored.len(), expected.outputs.len(), "{key}");
+    for (actual, full) in stored.iter().zip(expected.outputs) {
+        assert_eq!(actual.payload, full.payload);
+        assert_eq!(actual.origin, full.origin);
+    }
+    stored
+}
+
+#[devkit::test]
+async fn first_episode_loses_an_absorbed_excursion_before_submission(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let b = snapshot("b", "second", &[10], 1);
+    w.admit(vec![snapshot("a", "first", &[0, 20], 1), b.clone()])
+        .await;
+    let mut runner = runner(&w).await;
+    runner.pass().await.unwrap();
+    let acts = full_inputs(&mut runner, &WorkEpisodes).await;
+    assert_eq!(acts.len(), 3);
+    let key = json!({"episode":acts[0].payload["episode"]});
+    let segment = pending(&mut runner, &WorkEpisodes, &key).await;
+    let RecordOutcome::Events { events, .. } = &segment.records[0] else {
+        panic!()
+    };
+    assert_eq!(events[0].payload["absorbed_excursions"], 1);
+    assert!(w.live::<WorkEpisode>().await.is_empty());
+    w.moved(Act::Archive, vec![b.id]).await;
+    w.moved(Act::Tombstone, vec![b.id]).await;
+    assert_eq!(
+        w.count(&format!(
+            "SELECT count(*) FROM core.events WHERE id='{}'",
+            acts[1].id.0
+        ))
+        .await,
+        0
+    );
+    submit(&mut runner, &WorkEpisodes, segment).await;
+    assert!(
+        w.live::<WorkEpisode>().await.is_empty(),
+        "stale first output admitted"
+    );
+    runner.catch_up().await.unwrap();
+    let stored = compare_full(&mut runner, &WorkEpisodes, &key).await;
+    assert_eq!(stored[0].payload["absorbed_excursions"], 0);
+    w.admit(vec![snapshot("c", "third", &[10], 1)]).await;
+    runner.catch_up().await.unwrap();
+    let stored = compare_full(&mut runner, &WorkEpisodes, &key).await;
+    assert_eq!(stored[0].payload["absorbed_excursions"], 1);
+    let acts = full_inputs(&mut runner, &WorkEpisodes).await;
+    assert_eq!(
+        stored[0].origin,
+        Origin::Derived {
+            parents: vec![acts[0].id, acts[2].id, acts[1].id]
+        }
+    );
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn a_suppressed_wake_returns_when_the_covering_sleep_leaves(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let first = sleep(0, 10);
+    let second = sleep(5, 20);
+    w.admit(vec![first.clone(), second.clone()]).await;
+    let mut runner = runner(&w).await;
+    let early = json!({"start":at(10)});
+    let late = json!({"start":at(20)});
+    runner.catch_up().await.unwrap();
+    let days = w
+        .live::<sinex_model::event_types::work::ActivityDay>()
+        .await;
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0].started_at, at(20));
+    w.moved(Act::Archive, vec![second.id]).await;
+    runner.catch_up().await.unwrap();
+    let stored = compare_full(&mut runner, &ActivityDays, &early).await;
+    assert_eq!(
+        stored[0].origin,
+        Origin::Derived {
+            parents: vec![first.id]
+        }
+    );
+    assert!(
+        compare_full(&mut runner, &ActivityDays, &late)
+            .await
+            .is_empty()
+    );
+    w.moved(Act::Restore, vec![second.id]).await;
+    runner.catch_up().await.unwrap();
+    assert!(
+        compare_full(&mut runner, &ActivityDays, &early)
+            .await
+            .is_empty()
+    );
+    let stored = compare_full(&mut runner, &ActivityDays, &late).await;
+    assert_eq!(
+        stored[0].origin,
+        Origin::Derived {
+            parents: vec![first.id, second.id]
+        }
+    );
+    runner.end_runs().await.unwrap();
+}
+
+/// Both a suppressed key in flight and a day whose first sleep starts
+/// before its wake must see later changes to the same connected group.
+#[devkit::test]
+async fn wake_dependencies_survive_an_empty_submission_and_late_bridge(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let first = sleep(0, 10);
+    let middle = sleep(5, 20);
+    let last = sleep(15, 30);
+    let far = sleep(100, 110);
+    w.admit(vec![
+        first.clone(),
+        middle.clone(),
+        last.clone(),
+        far.clone(),
+    ])
+    .await;
+    let mut runner = runner(&w).await;
+    let compressed: i64 =
+        sqlx::query_scalar("SELECT count(compress_chunk(c)) FROM show_chunks('core.events') AS c")
+            .fetch_one(&mut runner.read)
+            .await
+            .unwrap();
+    assert!(compressed > 0);
+    let key = |s| json!({"start":at(s)});
+    let segment = pending(&mut runner, &ActivityDays, &key(10)).await;
+    assert_eq!(segment.outputs, 0);
+    w.moved(Act::Archive, vec![middle.id]).await;
+    submit(&mut runner, &ActivityDays, segment).await;
+    runner.catch_up().await.unwrap();
+    for t in [10, 20, 30, 110] {
+        compare_full(&mut runner, &ActivityDays, &key(t)).await;
+    }
+    let before = runner.counts["activity.days"].keys;
+    // The bridge touches neither the winning wake nor the distant open day.
+    w.moved(Act::Restore, vec![middle.id]).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(runner.counts["activity.days"].keys - before, 3);
+    for t in [10, 20, 110] {
+        compare_full(&mut runner, &ActivityDays, &key(t)).await;
+    }
+    let stored = compare_full(&mut runner, &ActivityDays, &key(30)).await;
+    assert_eq!(
+        stored[0].origin,
+        Origin::Derived {
+            parents: vec![first.id, middle.id, last.id, far.id]
+        }
+    );
+    // A preceding day must include every member of the next group too.
+    let earlier = sleep(-20, -10);
+    w.admit(vec![earlier.clone()]).await;
+    runner.catch_up().await.unwrap();
+    let stored = compare_full(&mut runner, &ActivityDays, &key(-10)).await;
+    assert_eq!(stored[0].payload["ended_at"], json!(at(30)));
+    assert_eq!(
+        stored[0].origin,
+        Origin::Derived {
+            parents: vec![earlier.id, first.id, middle.id, last.id]
+        }
     );
     runner.end_runs().await.unwrap();
 }
