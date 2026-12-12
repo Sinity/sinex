@@ -206,10 +206,8 @@ pub(in crate::query) async fn compile_native(
     ctx: &Context,
     seq: i64,
     q: &Plan,
-    order: bool,
 ) -> Result<Compiled> {
     let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q).await?;
-    compiler.order_answer = order;
     compiler.native_output = true;
     compiler.compile(q)
 }

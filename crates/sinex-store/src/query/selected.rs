@@ -35,14 +35,12 @@ pub(super) async fn capture(
 ) -> Result<(QuerySelection, Vec<EventId>, Class)> {
     let selector = walk::recall_rows(rows);
     let (sql, values) = {
-        let compiled =
-            super::compile::calendar::compile_native(conn, ctx, seq, &selector, true).await?;
-        let mut sql = SqlFragment::text(format!(
-            "SELECT jsonb_build_object('row',{},'parents',to_jsonb(q.\"_parents\")) FROM (",
+        let compiled = super::compile::calendar::compile_native(conn, ctx, seq, &selector).await?;
+        let select = format!(
+            "SELECT jsonb_build_object('row',{},'parents',to_jsonb(q.\"_parents\"))",
             compiled.json_object()
-        ));
-        sql.append(compiled.answer).push(") q");
-        sql.render()
+        );
+        compiled.project(select).render()
     };
     let inputs: Vec<Json> = sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *conn)

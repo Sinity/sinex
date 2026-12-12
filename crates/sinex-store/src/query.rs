@@ -167,10 +167,8 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
         .await?;
     let seq = current_seq(&mut tx).await?;
     let compiled = compile::Compiler::for_head(ctx, seq).compile(&query)?;
-    let mut rows = SqlFragment::text(format!("SELECT {} FROM (", compiled.json_object()));
-    let order = compiled.order_by();
-    rows.append(compiled.answer)
-        .push(format!(") q ORDER BY {order}"));
+    let select = format!("SELECT {}", compiled.json_object());
+    let rows = compiled.project(select);
     let (sql, values) = rows.render();
     let rows = sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *tx)
@@ -623,10 +621,6 @@ async fn run_in_snapshot(
         availability,
         accepted_count: population.map(|(_, count)| count),
     };
-    if !matches!(query.source, Source::Walk { .. }) {
-        read.check_availability()?;
-        validate_references(tx, &dependencies, seq).await?;
-    }
     let table = match &query.source {
         Source::Table { alias: Some(a), .. } => a.name.to_string(),
         Source::Table { table, .. } => table.name().to_string(),
@@ -648,7 +642,7 @@ async fn run_in_snapshot(
                 _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
             };
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
-            read.check_availability()?;
+            read.validate(tx, &dependencies).await?;
             let total = rows.len() as i64;
             let columns = rows
                 .first()
@@ -728,12 +722,15 @@ async fn run_in_snapshot(
             let executed = subjects.as_ref().unwrap_or(query);
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
             if let Some((operation, _)) = population {
-                compiled = compiled.accepted_population(operation);
+                compiled = compiled.accepted_population(operation, executed);
+                read.bind_retained(tx, &compiled).await?;
             }
+            read.validate(tx, &dependencies).await?;
             let rendered = render_page(compiled, &read)?;
             page_of(tx, rendered, table, text, query, &read, None).await?
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
+            read.validate(tx, &dependencies).await?;
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq).await?;
             let as_events = Plan {
                 source: Source::Table {
@@ -840,10 +837,13 @@ async fn availability(
             None
         };
         Some(cursor::MetadataPosition {
-            epoch,
-            head,
-            binding_sources,
-            coverage_version,
+            version: cursor::MetadataVersion {
+                epoch,
+                head,
+                binding_sources,
+                coverage_version,
+            },
+            retained: None,
         })
     } else {
         None
@@ -880,7 +880,29 @@ struct ReadPage {
     accepted_count: Option<i64>,
 }
 impl ReadPage {
-    fn check_availability(&self) -> Result<()> {
+    /// Membership and ordinal are fixed. A save can change the global write
+    /// epoch immediately after the first page without changing a single
+    /// accepted value. Reuse the proof while its inputs are unchanged.
+    async fn bind_retained(&mut self, tx: &mut PgConnection, compiled: &Compiled) -> Result<()> {
+        let Some(metadata) = self.availability.metadata.as_mut() else {
+            return Ok(());
+        };
+        if self.prior.is_none() && self.accepted_count.is_some_and(|n| n as u64 <= self.size) {
+            return Ok(());
+        }
+        let cached = self
+            .prior
+            .as_ref()
+            .and_then(|prior| prior.availability.metadata.as_ref())
+            .filter(|old| old.version == metadata.version)
+            .and_then(|old| old.retained.as_ref());
+        metadata.retained = Some(match cached {
+            Some(hash) => hash.clone(),
+            None => compiled.retained_digest(tx).await?,
+        });
+        Ok(())
+    }
+    async fn validate(&self, tx: &mut PgConnection, dependencies: &ReadDependencies) -> Result<()> {
         if self
             .prior
             .as_ref()
@@ -888,7 +910,7 @@ impl ReadPage {
         {
             return Err(Error::StaleCursor);
         }
-        Ok(())
+        validate_references(tx, dependencies, self.seq).await
     }
     fn resolved(&self) -> ResolvedRead {
         ResolvedRead {

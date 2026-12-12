@@ -706,6 +706,16 @@ async fn continuation_of_retained_runs_checks_displayed_status(db: devkit::pg::T
         .answer;
     assert_eq!(first.rows, [json!({"id":ids[0].0,"status":"running"})]);
     let next = Page::after(&first);
+    // A new run and an update to an unselected field change the global
+    // metadata epoch without changing either accepted row.
+    runs(&mut conn).await;
+    sqlx::query("UPDATE core.runs SET host='moved' WHERE id=$1")
+        .bind(ids[1].0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let unchanged = question.read(&mut conn, &next).await.unwrap().answer;
+    assert_eq!(unchanged.rows, [json!({"id":ids[1].0,"status":"running"})]);
     crate::runs::end(&mut conn, ids[1]).await.unwrap();
     assert!(matches!(
         question.read(&mut conn, &next).await,
@@ -809,6 +819,10 @@ async fn retained_groups_keep_order_and_membership_but_read_current_aggregates(
     )
     .await;
     crate::runs::end(&mut conn, first[0]).await.unwrap();
+    assert!(matches!(
+        question.read(&mut conn, &Page::after(&page.answer)).await,
+        Err(Error::StaleCursor)
+    ));
     let ties = tied.read(&mut conn, &Page::default()).await.unwrap();
     assert_eq!(ties.answer.rows, [json!({"count":2}), json!({"count":2})]);
 

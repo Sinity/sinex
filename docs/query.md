@@ -334,8 +334,12 @@ keep their original position.
   from the original input stages, including filters, limits and per-group
   `first` before the last aggregation. Later filters and limits have already
   selected the retained groups. A missing group is reported as unavailable.
-  A continuation still checks dependencies of displayed values, such as a
-  run's status.
+- A mixed request's own save can advance the shared epoch. For a paged
+  mutable selection the reader compares the ordered, visible values of
+  the retained population whenever that epoch or another metadata input
+  changes. It reuses the comparison while those inputs are unchanged.
+  A change to a displayed value such as a run's status requires a fresh
+  read. Changes to unselected rows or fields leave the cursor usable.
 
 - **Four budgets stay apart:**
 

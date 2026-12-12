@@ -137,11 +137,7 @@ async fn public_continuation_refuses_permanent_removal_instead_of_skipping_the_n
     );
 }
 
-#[devkit::test]
-async fn public_run_metadata_changes_invalidate_a_question_without_new_event_commits(
-    db: devkit::pg::TestDatabase,
-) {
-    let w = world(db).await;
+async fn start_runs(w: &World) {
     for name in ["cursor-a", "cursor-b", "cursor-c"] {
         sinex_store::runs::start(
             &mut w.reads.acquire().await.unwrap(),
@@ -157,6 +153,45 @@ async fn public_run_metadata_changes_invalidate_a_question_without_new_event_com
         .await
         .unwrap();
     }
+}
+
+#[devkit::test]
+async fn mixed_request_can_continue_its_own_retained_run_page(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    start_runs(&w).await;
+    let request = json!({
+        "operation":"rows", "request_id":"mixed-run-page", "deadline":null,
+        "arguments":{
+            "selection":"runs | fields id, status", "page_size":1,
+            "steps":[{"verb":"read"},{"verb":"save","name":"recent_runs"}]
+        }
+    });
+    let (_, first) = surface::rows_as(&w, OPERATOR, request).await;
+    assert_eq!(first["outcome"], "ok", "{first}");
+    assert_eq!(
+        first["value"]["steps"][1]["outcome"]["status"], "done",
+        "{first}"
+    );
+    let next = first["next"][0]["request"].clone();
+    assert!(next["arguments"]["accepted"].is_string(), "{first}");
+    let (_, continued) = surface::rows_as(&w, OPERATOR, next).await;
+    assert_eq!(continued["outcome"], "ok", "{continued}");
+    assert_eq!(
+        continued["value"]["population"]["total"],
+        first["value"]["population"]["total"]
+    );
+    assert_ne!(
+        continued["value"]["population"]["rows"],
+        first["value"]["population"]["rows"]
+    );
+}
+
+#[devkit::test]
+async fn public_run_metadata_changes_invalidate_a_question_without_new_event_commits(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    start_runs(&w).await;
     let selection = "runs | sort by started | fields id,ended";
     let page = first(&w, READ, selection).await;
     let id = uuid::Uuid::parse_str(

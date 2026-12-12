@@ -20,9 +20,28 @@ pub(super) struct Availability {
     pub graph: Option<String>,
 }
 
-#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct MetadataPosition {
+    pub version: MetadataVersion,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retained: Option<String>,
+}
+
+/// For an accepted population the displayed values determine continuity.
+/// The version only tells us when we need to recompute them.
+impl PartialEq for MetadataPosition {
+    fn eq(&self, other: &Self) -> bool {
+        match (&self.retained, &other.retained) {
+            (None, None) => self.version == other.version,
+            (left, right) => left == right,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MetadataVersion {
     pub epoch: i64,
     pub head: i64,
     #[serde(skip_serializing_if = "Option::is_none")]

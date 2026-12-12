@@ -134,11 +134,7 @@ impl Question {
             .await?
         } else {
             let compiled = compile_query(conn, context, self.position, query).await?;
-            let order = compiled.order_by();
-            let mut selection = SqlFragment::text("SELECT q.\"_row_identity\" FROM (");
-            selection
-                .append(compiled.answer)
-                .push(format!(") q ORDER BY {order}"));
+            let selection = compiled.project(r#"SELECT q."_row_identity""#);
             let (sql, values) = selection.render();
             sql::bind_scalar(sqlx::query_scalar(&sql), values)
                 .fetch_all(&mut *conn)

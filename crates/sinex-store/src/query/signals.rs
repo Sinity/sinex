@@ -95,12 +95,11 @@ pub async fn standing_query(
         _ => {
             let (sql, params) = {
                 let compiled = super::compile_query(conn, &ctx, seq, &bound).await?;
-                let mut sql = SqlFragment::text(format!(
-                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'parents',q.\"_parents\",'row',{}) FROM (",
+                let select = format!(
+                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'parents',q.\"_parents\",'row',{})",
                     compiled.json_object()
-                ));
-                sql.append(compiled.answer).push(") q");
-                sql.render()
+                );
+                compiled.project(select).render()
             };
             sql::bind_scalar(sqlx::query_scalar(&sql), params)
                 .fetch_all(&mut *conn)

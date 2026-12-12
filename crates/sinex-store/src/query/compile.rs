@@ -20,7 +20,7 @@ mod join;
 
 /// A compiled answer with hidden typed sort keys and a stable row identity.
 pub(crate) struct Compiled {
-    /// The complete ordered relation, including its hidden keyset columns.
+    /// The complete relation, including its hidden keyset columns.
     pub answer: SqlFragment,
     /// The number of rows, without ordering or numbering them.
     pub count: SqlFragment,
@@ -57,9 +57,24 @@ impl Compiled {
             .join(", ")
     }
 
+    /// The consumer that exposes rows owns the final ordering. Intermediate
+    /// relations need only the order that decides membership (a limit).
+    pub(super) fn project(self, select: impl Into<String>) -> SqlFragment {
+        let order = self.order_by();
+        let mut rows = SqlFragment::text(select);
+        rows.push(" FROM (")
+            .append(self.answer)
+            .push(format!(") q ORDER BY {order}"));
+        rows
+    }
+
     /// Membership and order come from accepted subject identities, not a new
     /// evaluation of the original predicate. Values still pass the normal reader.
-    pub(crate) fn accepted_population(mut self, operation: sinex_model::OperationId) -> Self {
+    pub(crate) fn accepted_population(
+        mut self,
+        operation: sinex_model::OperationId,
+        plan: &Plan,
+    ) -> Self {
         let mut columns: Vec<_> = self
             .columns
             .iter()
@@ -74,17 +89,61 @@ impl Compiled {
             "SELECT {}, s.identity AS \"_row_identity\", s.ordinal AS \"_accepted_order\", '[\"bigint\"]'::jsonb AS \"_key_types\" FROM core.operation_rows s JOIN (",
             columns.join(", ")
         ));
+        // Cast the retained value, never the table's primary key. An indexed
+        // point lookup then suffices for an ordinary subject. A pair or a
+        // group has a compound identity in its rendered form.
+        let membership = if plan
+            .stages
+            .iter()
+            .any(|s| matches!(s, Stage::Join(_) | Stage::Group(_)))
+        {
+            r#"q."_row_identity" = s.identity"#
+        } else {
+            match plan.source.table() {
+                Table::Sources => r#"q."_id" = s.identity"#,
+                Table::Failures => r#"q."_id" = s.identity::bigint"#,
+                Table::Events
+                | Table::Archive
+                | Table::Drift
+                | Table::Gaps
+                | Table::Materials
+                | Table::Runs
+                | Table::Operations => r#"q."_id" = s.identity::uuid"#,
+            }
+        };
         answer
             .append(self.answer)
-            .push(") q ON q.\"_row_identity\"=s.identity WHERE s.operation_id=")
-            .param(operation.0)
-            .push(" ORDER BY s.ordinal");
+            .push(format!(") q ON {membership} WHERE s.operation_id="))
+            .param(operation.0);
         let mut count = SqlFragment::text("SELECT count(*) FROM (");
         count.append(answer.clone()).push(") accepted");
         self.answer = answer;
         self.count = count;
         self.keys = vec![("_accepted_order".into(), false)];
         self
+    }
+
+    /// Hash the ordered identities and values *after* visibility and projection.
+    /// The database streams fixed-size hashes, never another retained result.
+    pub(super) async fn retained_digest(&self, conn: &mut sqlx::PgConnection) -> Result<String> {
+        use super::sql;
+        use futures::TryStreamExt;
+
+        let mut statement = SqlFragment::text(format!(
+            r#"SELECT sha256(convert_to(jsonb_build_array(q."_accepted_order", q."_row_identity", q."_event_id", {})::text, 'UTF8')) FROM ("#,
+            self.json_object()
+        ));
+        statement
+            .append(self.answer.clone())
+            .push(r#") q ORDER BY q."_accepted_order""#);
+        let (text, params) = statement.render();
+        let mut hashes =
+            sql::bind_scalar(sqlx::query_scalar::<_, Vec<u8>>(&text), params).fetch(conn);
+        let mut result = blake3::Hasher::new();
+        while let Some(hash) = hashes.try_next().await.map_err(super::expression_error)? {
+            result.update(&hash);
+        }
+        Ok(result.finalize().to_hex().to_string())
     }
 
     /// SQL identifier of an output value in the private answer relation.
@@ -153,7 +212,6 @@ pub(crate) struct Compiler<'c> {
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
-    order_answer: bool,
     native_output: bool,
 }
 
@@ -410,7 +468,6 @@ impl<'c> Compiler<'c> {
             next: 0,
             calendar: None,
             indexed_words: false,
-            order_answer: true,
             native_output: false,
         }
     }
@@ -1255,19 +1312,25 @@ impl<'c> Compiler<'c> {
         let r = self.alias("r");
         let cols = state.cols(&r);
 
-        let order = self.order(
-            &cols,
-            state.sort.as_deref(),
-            state.is_grouped,
-            state.ranked,
-            &state.group_order,
-        )?;
         let mut selected_fields = SqlFragment::text(format!("SELECT {r}.*"));
-        let next_ordinal = self.alias("o");
-        selected_fields
-            .push(", row_number() OVER (ORDER BY ")
-            .append(order)
-            .push(format!(") AS {}", quote(&next_ordinal)));
+        // Projection preserves the hidden time, identity and any earlier
+        // ordinal. Only materialize an order that projection can hide or
+        // change, such as explicit sort keys or a group's original columns.
+        if state.sort.is_some() || (state.ordinal.is_none() && (state.is_grouped || state.ranked)) {
+            let order = self.order(
+                &cols,
+                state.sort.as_deref(),
+                state.is_grouped,
+                state.ranked,
+                &state.group_order,
+            )?;
+            let next_ordinal = self.alias("o");
+            selected_fields
+                .push(", row_number() OVER (ORDER BY ")
+                .append(order)
+                .push(format!(") AS {}", quote(&next_ordinal)));
+            state.ordinal = Some(next_ordinal);
+        }
         let mut selected_names = BTreeMap::new();
         let mut exact_times = BTreeSet::new();
         for operand in operands {
@@ -1315,7 +1378,6 @@ impl<'c> Compiler<'c> {
         state.columns = operands.iter().map(Operand::column).collect();
         state.renamed = selected_names;
         state.exact_times = exact_times;
-        state.ordinal = Some(next_ordinal);
         state.sort = None;
         Ok(())
     }
@@ -1435,10 +1497,8 @@ impl<'c> Compiler<'c> {
             .push(" FROM (")
             .append(std::mem::take(&mut state.rel))
             .push(format!(") {r}"));
-        if self.order_answer || state.limit.is_some() {
-            answer.push(" ORDER BY ").append(order);
-        }
         if let Some(n) = state.limit {
+            answer.push(" ORDER BY ").append(order);
             answer.push(" LIMIT ").param(n as i64);
         }
         Ok(Compiled {
