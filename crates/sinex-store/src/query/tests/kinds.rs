@@ -291,6 +291,106 @@ async fn json_group_key_pages_follow_postgresql_order_and_equality(db: devkit::p
 }
 
 #[devkit::test]
+async fn retained_group_keys_follow_postgresql_equality(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut declaration = KindDeclaration::schemaless(
+        KindRef {
+            name: "example.untyped".into(),
+            version: 1,
+        },
+        "example".into(),
+    );
+    declaration.payload_schema = Some(json!({
+        "type":"object", "properties":{"value":{},"other":{}}
+    }));
+    let mut tx = conn.begin().await.unwrap();
+    sinex_schema::kinds::register(&mut tx, "example", std::slice::from_ref(&declaration))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    key_fixture(
+        &mut conn,
+        &declaration,
+        [
+            json!({}),
+            json!({"value":null}),
+            json!({"value":"null","other":0}),
+            json!({"value":[null],"other":0}),
+            json!({"value":{"n":1.25},"other":0}),
+            json!({"value":1.25,"other":0}),
+            json!({"value":true,"other":0}),
+            json!({"other":null}),
+            json!({"value":{"keys":[null,null],"sql_nulls":[0]},"other":0}),
+        ]
+        .into_iter()
+        .enumerate()
+        .flat_map(|(index, payload)| std::iter::repeat_n(payload, index + 1)),
+    )
+    .await;
+    calendar::point(&mut conn, "example", "2026-09-14T08:00:00Z").await;
+    let grouped = "runs where producer = example | join
+        (events where event_type = example.untyped | fields source, payload.value, payload.other)
+        on producer = source | group by match.payload.value, match.payload.other
+        | count | sort by count desc | fields count";
+    let paired = "runs where producer = example | join
+        (events where event_type = example.untyped | group by source, payload.value, payload.other | count)
+        on producer = source | sort by match.count desc | fields match.count as count";
+
+    let expected: Vec<_> = (1..=9).rev().map(|count| json!({"count":count})).collect();
+    for (id, text) in [("grouped", grouped), ("paired", paired)] {
+        assert_eq!(ask(&mut conn, text).await.rows, expected);
+        let retained = cursor::accept(&mut conn, id, text).await;
+        let (operation, count) = retained.population.unwrap();
+        assert_eq!(count, 9);
+        let distinct: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT identity) FROM core.operation_rows WHERE operation_id = $1",
+        )
+        .bind(operation.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(distinct, count);
+
+        // Retain the spellings PostgreSQL would have emitted for a different
+        // representative of each numeric group, including the number in an object.
+        let updated = sqlx::query(
+            "UPDATE core.operation_rows SET identity = replace(identity, '1.25', '1.2500')
+             WHERE operation_id = $1 AND ordinal IN (4, 5) AND identity LIKE '%1.25%'",
+        )
+        .bind(operation.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(updated.rows_affected(), 2);
+
+        let mut page = Page::first(3);
+        for (index, rows) in expected.chunks(3).enumerate() {
+            let answer = retained.read(&mut conn, &page).await.unwrap().answer;
+            assert_eq!(answer.total, count);
+            assert_eq!(answer.rows, rows);
+            assert_eq!(answer.page.cursor.is_some(), index < 2);
+            page.cursor = answer.page.cursor;
+        }
+    }
+
+    let legacy = cursor::accept(&mut conn, "legacy-group", grouped).await;
+    sqlx::query(
+        "UPDATE core.operation_rows SET identity = '[null, null]'
+         WHERE operation_id = $1 AND ordinal = 8",
+    )
+    .bind(legacy.population.unwrap().0.0)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    assert!(matches!(
+        legacy.read(&mut conn, &Page::default()).await,
+        Err(Error::NotFound(_))
+    ));
+}
+
+#[devkit::test]
 async fn native_array_group_key_pages_preserve_elements(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
