@@ -286,6 +286,9 @@ async fn status_derivation_backlog_counts_only_unprocessed_inputs(db: devkit::pg
     let paused = consumer(&status(&world).await);
     assert_eq!(paused["behind"], Value::Null);
     assert_eq!(paused["state"], "unknown");
+    for measure in ["dirty_keys", "waiting_keys", "refused_work"] {
+        assert_eq!(paused[measure], 0);
+    }
 }
 
 #[devkit::test]
@@ -395,34 +398,31 @@ async fn status_reports_advancing_consumer_falling_behind(db: devkit::pg::TestDa
 #[devkit::test]
 async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDatabase) {
     let world = world(db).await;
-    let sample = SinexTelemetry {
+    let now = Timestamp::now();
+    let latest = SinexTelemetry {
         component: "derivation".into(),
         name: "synthetic.keyed".into(),
-        sampled_at: Timestamp::now(),
+        sampled_at: now,
         measures: [("dirty_keys".into(), 7.0), ("waiting_keys".into(), 2.0)].into(),
     };
-    let event = Event::build(
-        &sample,
-        "sinex.telemetry",
-        Origin::Record {
-            location: RecordLocation {
-                material: MaterialId::new(),
-                record_offset: 0,
-            },
-            output_index: 0,
-        },
-        ReadingOrder(1),
-        *blake3::hash(&serde_json::to_vec(&sample).unwrap()).as_bytes(),
-        Class::Open,
-    )
-    .unwrap();
-    admit_events(&world, vec![event]).await;
+    let earlier = SinexTelemetry {
+        sampled_at: Timestamp(now.0 - time::Duration::minutes(1)),
+        measures: [("dirty_keys".into(), 1.0), ("refused_work".into(), 4.0)].into(),
+        ..latest.clone()
+    };
+    admit_events(&world, vec![sample_event(latest), sample_event(earlier)]).await;
+    let sampled_at = jiff::Timestamp::from_nanosecond(now.unix_ns())
+        .unwrap()
+        .to_zoned(jiff::tz::TimeZone::UTC)
+        .strftime("%Y-%m-%d %H:%M:%S%:z")
+        .to_string();
     let status = status(&world).await;
     assert_eq!(status["verdict"]["state"], "unknown", "{status}");
     assert_eq!(
         status["consumers"],
         json!([{
             "name":"derivation synthetic.keyed", "position":null, "behind":null,
+            "sampled_at":sampled_at, "dirty_keys":7, "waiting_keys":2, "refused_work":null,
             "rate":null, "estimate_seconds":null, "last_advanced":null, "state":"unknown",
         }])
     );

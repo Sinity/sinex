@@ -3,7 +3,7 @@ use super::*;
 use command_surface::Verdict;
 use sinex_model::Timestamp;
 use sinex_model::event_types::telemetry::SinexTelemetry;
-use sinex_store::telemetry::{Sample, WAITING_INPUTS};
+use sinex_store::telemetry::{DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -44,6 +44,7 @@ pub(crate) fn status_fields(
             format!("{component} {name}")
         };
         samples.sort_by_key(|sample| sample.sampled_at);
+        let latest = *samples.last().expect("nonempty group");
         let backlog_measure = if component == "derivation" {
             WAITING_INPUTS
         } else {
@@ -53,95 +54,27 @@ pub(crate) fn status_fields(
             sample.measures.contains_key("position")
                 && sample.measures.contains_key(backlog_measure)
         };
-        if component == "publisher" {
-            // Only a continuous run of samples for the latest confirmed stream
-            // measures its progress. Older unscoped samples used a retired checkpoint.
-            let active = &samples.last().expect("nonempty group").name;
-            if let Some(end) = samples
-                .iter()
-                .rposition(|s| active.is_empty() || &s.name != active || !has_position(s))
-            {
-                samples.drain(..=end);
-            }
-        } else if component == "derivation" {
-            if let Some(end) = samples.iter().rposition(|sample| !has_position(sample)) {
-                samples.drain(..=end);
-            }
-        } else {
+        // A new publisher stream or a paused derivation breaks the
+        // series. An unscoped publisher has no confirmed checkpoint.
+        if component == "search index" {
             samples.retain(has_position);
+        } else if let Some(end) = samples.iter().rposition(|sample| {
+            !has_position(sample)
+                || (component == "publisher"
+                    && (latest.name.is_empty() || sample.name != latest.name))
+        }) {
+            samples.drain(..=end);
         }
-        if samples.is_empty() {
-            consumers.push(
-                json!({ "name": name, "position": null, "behind": null, "rate": null,
-                "estimate_seconds": null, "last_advanced": null, "state": "unknown" }),
-            );
-            continue;
+        measured_progress |= !samples.is_empty();
+        let mut consumer = progress(&name, &samples, backlog_measure, context, &mut reasons)?;
+        if component == "derivation" {
+            // Never fill in a missing reading from a previous run.
+            consumer["sampled_at"] = formatted_time(latest.sampled_at, &context.zone)?.into();
+            for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK] {
+                consumer[measure] = json!(latest.measures.get(measure).map(|value| *value as i64));
+            }
         }
-        measured_progress = true;
-        let first = samples[0];
-        let last = samples[samples.len() - 1];
-        let position = last.measures["position"] as i64;
-        let behind = last.measures[backlog_measure] as i64;
-        let elapsed = (last.sampled_at.unix_ns() - first.sampled_at.unix_ns()) as f64 / 1e9;
-        let rate = (elapsed > 0.0)
-            .then(|| (last.measures["position"] - first.measures["position"]) / elapsed);
-        let gain = first.measures[backlog_measure] - last.measures[backlog_measure];
-        let estimate_seconds = if behind == 0 {
-            Some(0.0)
-        } else if elapsed > 0.0 && gain > 0.0 {
-            Some(behind as f64 * elapsed / gain)
-        } else {
-            None
-        };
-        let last_advanced = samples
-            .windows(2)
-            .rev()
-            .find(|pair| pair[1].measures["position"] > pair[0].measures["position"])
-            .map(|pair| formatted_time(pair[1].sampled_at, &context.zone))
-            .transpose()?;
-        let cutoff = context.now.as_nanosecond() - STALL_WINDOW.as_nanos() as i128;
-        let stalled_since = samples
-            .iter()
-            .enumerate()
-            .rev()
-            .take_while(|(_, sample)| {
-                sample.measures["position"] == last.measures["position"]
-                    && sample.measures[backlog_measure] > 0.0
-            })
-            .last()
-            .filter(|(index, sample)| {
-                samples.len() - *index >= 3 && sample.sampled_at.unix_ns() <= cutoff
-            })
-            .map(|(_, sample)| sample.sampled_at);
-        let state = if samples.len() < 2 {
-            "unknown"
-        } else if behind == 0 {
-            "current"
-        } else if stalled_since.is_some() {
-            "stalled"
-        } else if gain > 0.0 {
-            "catching_up"
-        } else if position > first.measures["position"] as i64 {
-            "falling_behind"
-        } else {
-            "unknown"
-        };
-        if let Some(since) = stalled_since.filter(|_| state == "stalled") {
-            reasons.push(format!(
-                "{name}: {} behind, not advanced since {}",
-                grouped_number(behind),
-                formatted_time(since, &context.zone)?
-            ));
-        } else if state == "falling_behind" {
-            reasons.push(format!(
-                "{name}: {} behind, falling behind while advancing",
-                grouped_number(behind)
-            ));
-        }
-        consumers.push(
-            json!({ "name": name, "position": position, "behind": behind, "rate": rate,
-            "estimate_seconds": estimate_seconds, "last_advanced": last_advanced, "state": state }),
-        );
+        consumers.push(consumer);
     }
     let mut source_states: BTreeMap<&str, usize> = BTreeMap::new();
     for source in sources {
@@ -170,6 +103,85 @@ pub(crate) fn status_fields(
     Ok(
         json!({ "verdict": verdict, "reasons": reasons, "consumers": consumers,
         "sources": sources, "source_states": source_states }),
+    )
+}
+
+fn progress(
+    name: &str,
+    samples: &[&Sample],
+    backlog_measure: &str,
+    context: &Context,
+    reasons: &mut Vec<String>,
+) -> Result<Value> {
+    if samples.is_empty() {
+        return Ok(
+            json!({ "name": name, "position": null, "behind": null, "rate": null,
+            "estimate_seconds": null, "last_advanced": null, "state": "unknown" }),
+        );
+    }
+    let first = samples[0];
+    let last = samples[samples.len() - 1];
+    let position = last.measures["position"] as i64;
+    let behind = last.measures[backlog_measure] as i64;
+    let elapsed = (last.sampled_at.unix_ns() - first.sampled_at.unix_ns()) as f64 / 1e9;
+    let rate =
+        (elapsed > 0.0).then(|| (last.measures["position"] - first.measures["position"]) / elapsed);
+    let gain = first.measures[backlog_measure] - last.measures[backlog_measure];
+    let estimate_seconds = if behind == 0 {
+        Some(0.0)
+    } else if elapsed > 0.0 && gain > 0.0 {
+        Some(behind as f64 * elapsed / gain)
+    } else {
+        None
+    };
+    let last_advanced = samples
+        .windows(2)
+        .rev()
+        .find(|pair| pair[1].measures["position"] > pair[0].measures["position"])
+        .map(|pair| formatted_time(pair[1].sampled_at, &context.zone))
+        .transpose()?;
+    let cutoff = context.now.as_nanosecond() - STALL_WINDOW.as_nanos() as i128;
+    let stalled_since = samples
+        .iter()
+        .enumerate()
+        .rev()
+        .take_while(|(_, sample)| {
+            sample.measures["position"] == last.measures["position"]
+                && sample.measures[backlog_measure] > 0.0
+        })
+        .last()
+        .filter(|(index, sample)| {
+            samples.len() - *index >= 3 && sample.sampled_at.unix_ns() <= cutoff
+        })
+        .map(|(_, sample)| sample.sampled_at);
+    let state = if samples.len() < 2 {
+        "unknown"
+    } else if behind == 0 {
+        "current"
+    } else if stalled_since.is_some() {
+        "stalled"
+    } else if gain > 0.0 {
+        "catching_up"
+    } else if position > first.measures["position"] as i64 {
+        "falling_behind"
+    } else {
+        "unknown"
+    };
+    if let Some(since) = stalled_since.filter(|_| state == "stalled") {
+        reasons.push(format!(
+            "{name}: {} behind, not advanced since {}",
+            grouped_number(behind),
+            formatted_time(since, &context.zone)?
+        ));
+    } else if state == "falling_behind" {
+        reasons.push(format!(
+            "{name}: {} behind, falling behind while advancing",
+            grouped_number(behind)
+        ));
+    }
+    Ok(
+        json!({ "name": name, "position": position, "behind": behind, "rate": rate,
+        "estimate_seconds": estimate_seconds, "last_advanced": last_advanced, "state": state }),
     )
 }
 

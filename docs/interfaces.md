@@ -570,8 +570,11 @@ positions decrease, `falling_behind` when progress advances without reducing the
 remaining work, `stalled` when at least three samples spanning five minutes
 show an unchanged position with work remaining, and `unknown` with fewer
 than two usable position samples or an observation span too short to classify.
-Keyed derivations track dirty and waiting keys rather than a commit cursor; their
-position, backlog and progress estimates are unknown. Per-event derivations start
+For each derivation, `dirty_keys`, `waiting_keys` and `refused_work` give the
+counts in the latest sample at `sampled_at`, even when the derivation is paused.
+A missing measure is null. Keyed derivations have no commit cursor, so their
+position, `behind` and progress estimates remain unknown. Queue sizes alone
+cannot establish a stall. Per-event derivations start
 at position zero until they save their first cursor. For them, `behind` counts
 live input entries of their own kinds beyond that cursor, including restored
 inputs at their restore position. Samples count the input kinds from the

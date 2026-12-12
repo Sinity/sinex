@@ -10,6 +10,11 @@ use std::time::Duration;
 /// Per-event derivations count eligible inputs, not global commit positions.
 pub const WAITING_INPUTS: &str = "waiting_inputs";
 
+/// Queue observations exist independently of a commit cursor.
+pub const DIRTY_KEYS: &str = "dirty_keys";
+pub const WAITING_KEYS: &str = "waiting_keys";
+pub const REFUSED_WORK: &str = "refused_work";
+
 /// One part's numbers, as a sample records them.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Reading {
@@ -98,9 +103,9 @@ pub async fn read(
     .await?;
     for d in derivations {
         let mut measures = vec![
-            ("dirty_keys", d.dirty),
-            ("waiting_keys", d.waiting),
-            ("refused_work", d.refused),
+            (DIRTY_KEYS, d.dirty),
+            (WAITING_KEYS, d.waiting),
+            (REFUSED_WORK, d.refused),
         ];
         if let Some((_, kinds)) = per_event.iter().find(|(name, _)| *name == d.name.as_str()) {
             let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_owned()).collect();
