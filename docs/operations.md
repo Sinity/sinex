@@ -344,13 +344,35 @@ Backup expiry belongs to the deployment's backup tool and never deletes Sinex da
 
 ### Restore
 
-Restore is a rebuild from a backup plus the stored materials, not a repair path. Select the main and key archives by their shared hold and archive identities, compare their manifests and restore both dumps and the segment prefixes. The restored core answers exactly as it did at the boundary. Its snapshot includes the then-open hold; that hold remains visible until whoever runs the restore verifies the copy and explicitly releases it. It never expires on restart. Producer state is restored separately; a backup whose producers were not all copied says so in its manifest.
+Select the main and keys archives by their shared hold and archive identities,
+compare their manifests and verify the manifest files before restoring. With
+Sinex stopped, create a fresh database and prepare its extensions and roles
+with `sinexd admin prepare-database` or the NixOS `sinex-db-setup` unit. As the
+PostgreSQL superuser, with `pg_restore` available and private read access to
+the verified pair, restore both database archives together:
 
-- the same event IDs, payloads, lifecycle states and positions at the boundary;
-- search starts empty, and the search reader, finding no index rows at its start, rebuilds it from the restored events; status shows its progress, and follows wait for it;
-- exact bytes traced from any event;
-- replay works after the original source files are gone;
-- producers resume their resends without duplicates.
+```sh
+sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgresql' --from /private/restore
+```
+
+If the command fails or is interrupted, retry in a fresh database. Restore
+the segment prefixes and the available producer state before starting Sinex.
+A backup whose producers were not all copied says so in its manifest.
+
+The restored core answers as it did at the boundary. Its snapshot includes
+the then-open hold. That hold stays visible until the operator verifies the
+copy and releases it. It never expires on restart.
+
+- The same event IDs, payloads, lifecycle states and positions at the boundary.
+- The same enduring store identity and wrapped material keys.
+- A fresh query cursor signing key, including when restoring older archives
+  that carry the original key. Start a fresh query after restore. Future
+  backups omit that key's row.
+- Search starts empty and the search reader rebuilds it from restored events.
+  Status shows its progress and follows wait for it.
+- Exact bytes traced from any event.
+- Replay works after the original source files are gone.
+- Producers resume their resends without duplicates.
 
 A missing extent, key or spool is a named failure, never an empty start.
 

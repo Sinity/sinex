@@ -172,10 +172,8 @@ self: {
         machine.succeed("cp -a /restore/main/segments /var/lib/sinex/store/")
         machine.succeed("sudo -u postgres createdb -O sinex sinex")
         machine.succeed("systemctl restart sinex-db-setup.service")
-        machine.succeed("sudo -u postgres psql -d sinex -c 'SELECT timescaledb_pre_restore()'")
-        machine.succeed("sudo -u postgres pg_restore -d sinex --exit-on-error < /restore/main/sinex.dump")
-        machine.succeed("sudo -u postgres pg_restore -d sinex --data-only --exit-on-error < /restore/keys/data-keys.dump")
-        machine.succeed("sudo -u postgres psql -d sinex -c 'SELECT timescaledb_post_restore()'")
+        machine.succeed("chown postgres /restore /restore/main /restore/keys /restore/main/sinex.dump /restore/keys/data-keys.dump")
+        machine.succeed("sudo -u postgres sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgresql' --from /restore")
         # Read before the daemon starts: the restored core stands exactly at
         # the commit position the backup recorded for its boundary.
         restored_position = int(machine.succeed("sudo -u postgres psql -d sinex -tAc \"SELECT value FROM core.counters WHERE name='commit_seq'\"").strip())
