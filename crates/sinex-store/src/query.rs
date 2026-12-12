@@ -966,17 +966,22 @@ fn typed_boundary(value: &Json, ty: &str) -> Result<SqlFragment> {
         | "timestamp without time zone"
         | "date"
         | "text"
-        | "character varying" => ty,
+        | "character varying"
+        | "jsonb"
+        | "text[]"
+        | "uuid[]" => ty,
         _ => {
-            return Err(Error::Invalid(format!(
-                "{ty} cannot be used as a scalar page key"
-            )));
+            return Err(Error::Invalid(format!("{ty} cannot be used as a page key")));
         }
     };
-    let mut f = SqlFragment::text("(");
-    f.param(value.to_string())
-        .push("::jsonb #>> '{}')::")
-        .push(cast);
+    let text = match value {
+        Json::Null => None,
+        Json::String(text) => Some(text.clone()),
+        Json::Bool(_) | Json::Number(_) => Some(value.to_string()),
+        _ => return Err(Error::Invalid("invalid page key encoding".into())),
+    };
+    let mut f = SqlFragment::new();
+    f.param(sql::Param::Text(text)).push("::").push(cast);
     Ok(f)
 }
 fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
@@ -986,9 +991,9 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
         .iter()
         .map(|(name, _)| {
             let key = format!("q.\"{name}\"");
-            // The cursor's JSON number reader can round a decimal before
-            // PostgreSQL sees it again. Carry the exact SQL text for numeric keys.
-            format!("CASE WHEN pg_typeof({key}) = 'numeric'::regtype THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
+            // PostgreSQL text preserves decimal precision, array bounds and
+            // the distinction between JSON null and SQL NULL.
+            format!("CASE WHEN pg_typeof({key}) IN ('numeric'::regtype, 'jsonb'::regtype, 'text[]'::regtype, 'uuid[]'::regtype) THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
         })
         .collect::<Vec<_>>();
     let order = compiled.order_by();
@@ -1006,22 +1011,26 @@ fn render_page(compiled: Compiled, read: &ReadPage) -> Result<Rendered> {
         }
         let mut disjunction = Vec::new();
         let mut equals = Vec::new();
-        for (i, ((name, desc), value)) in compiled.keys.iter().zip(&prior.after.values).enumerate()
+        for (((name, desc), value), ty) in compiled
+            .keys
+            .iter()
+            .zip(&prior.after.values)
+            .zip(&prior.key_types)
         {
             let key = format!("q.\"{name}\"");
+            let boundary = typed_boundary(value, ty)?;
             if !value.is_null() {
                 let mut next = SqlFragment::text(format!(
                     "({key} IS NULL OR {key} {} ",
                     if *desc { "<" } else { ">" }
                 ));
-                next.append(typed_boundary(value, &prior.key_types[i])?)
-                    .push(")");
+                next.append(boundary.clone()).push(")");
                 let mut chain = equals.clone();
                 chain.push(next);
                 disjunction.push(SqlFragment::join(chain, " AND "));
             }
             let mut equal = SqlFragment::text(format!("{key} IS NOT DISTINCT FROM "));
-            equal.append(typed_boundary(value, &prior.key_types[i])?);
+            equal.append(boundary);
             equals.push(equal);
         }
         rows.push(" WHERE (")
@@ -1118,16 +1127,20 @@ async fn page_of(
     };
     let last = selected
         .last()
+        .filter(|_| more)
         .map(|row| -> Result<_> {
             let values = row["keys"]
                 .as_array()
                 .ok_or_else(|| Error::Invalid("missing page keys".into()))?
                 .clone();
-            if values.iter().any(|v| v.is_array() || v.is_object()) {
-                return Err(Error::Invalid("page keys must be scalar".into()));
-            }
-            let types = serde_json::from_value(row["types"].clone())
+            let types: Vec<String> = serde_json::from_value(row["types"].clone())
                 .map_err(|e| Error::Invalid(e.to_string()))?;
+            if types.len() != values.len() {
+                return Err(Error::Invalid("missing page key types".into()));
+            }
+            for (value, ty) in values.iter().zip(&types) {
+                typed_boundary(value, ty)?;
+            }
             let identity = row["id"]
                 .as_str()
                 .ok_or_else(|| Error::Invalid("missing row identity".into()))?
