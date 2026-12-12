@@ -90,6 +90,19 @@ targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
 workspace run includes them.
 
+AgentCTL's `focused_incremental` operation accepts the same selection as
+`focused` and enables Cargo incremental compilation for the job.
+
+```sh
+agentctl job start --project "$PWD" focused_incremental -- \
+  --test-threads 2 -p sinexd --bin sinexd --build-jobs 2 \
+  -E 'test(api::tests::queries::)'
+```
+
+The first run can rebuild xtask, the schema tool when needed, and the selected
+test targets. Cargo keeps the extra compiler state in the checkout's existing
+target for reuse on subsequent edits. Changed test binaries still link.
+
 For a focused run, name the packages with `-p`. xtask reads their Cargo
 dependency tree, including build and development dependencies, before
 starting fixtures. The parser example above skips the schema tool,

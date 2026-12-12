@@ -48,6 +48,15 @@ result = "exit"
 # The outer budget includes compilation; individual test deadlines are unchanged.
 timeout_seconds = 3600
 
+[operations.focused_incremental]
+description = "Focused nextest run with incremental compilation for repeated local Rust edits"
+exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
+environment = { CARGO_INCREMENTAL = "1" }
+arguments = "required"
+pool = "normal"
+result = "exit"
+timeout_seconds = 3600
+
 [operations.private_history]
 description = "Copied Atuin acceptance: interrupted admission, public queries and unchanged reread"
 exec = ["bash", ".agentctl/private-history.sh"]
