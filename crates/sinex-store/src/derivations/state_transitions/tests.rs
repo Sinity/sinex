@@ -357,9 +357,7 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
 }
 
 #[devkit::test]
-async fn boundary_reads_visit_pages_instead_of_old_history_and_the_closed_tail(
-    db: devkit::pg::TestDatabase,
-) {
+async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let mut events: Vec<_> = (1..=4096)
         .map(|n| focus(-n, Some("hot"), Some("a"), None))
@@ -374,13 +372,8 @@ async fn boundary_reads_visit_pages_instead_of_old_history_and_the_closed_tail(
     assert_eq!(actual.from, at(-1));
     assert_eq!(actual.until, at(DAY + 1) + time::Duration::microseconds(1));
     assert_eq!(actual.prior.len(), 1);
-    // Count rows delivered by the real SQL pages, including their read-ahead.
-    // A whole-history stream visits all 8,194 records in this fixture.
-    assert!(
-        actual.visited <= 2 * usize::try_from(ROWS_PER_QUERY).unwrap() + 1,
-        "visited {} metadata rows",
-        actual.visited
-    );
+    // Actual SQL results, including any read-ahead.
+    assert_eq!(actual.visited, 3, "day, predecessor, closer");
 }
 
 #[devkit::test]
@@ -406,13 +399,7 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     assert_eq!(actual.from, at(-1));
     assert_eq!(actual.until, at(DAY + 1) + time::Duration::microseconds(1));
     assert_eq!(actual.prior.len(), 1);
-    // The day's 301 records are read twice, to find the scopes and to fold
-    // them, with the prior state and one page that reaches the closer.
-    assert!(
-        actual.visited <= 4 * usize::try_from(ROWS_PER_QUERY).unwrap(),
-        "visited {} metadata rows",
-        actual.visited
-    );
+    assert_eq!(actual.visited, 303, "one day pass, predecessor, closer");
     // A day holding only such records selects no scope and reads no further.
     let unnamed_day = resolve(
         &mut conn,
@@ -430,4 +417,166 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
         unnamed_day.until,
         at(-2 * DAY) + time::Duration::microseconds(1)
     );
+}
+
+/// Independent full-history comparison for focus records with plain window
+/// subjects. No time probes, candidate filters or continuation in the oracle.
+async fn compare_history(conn: &mut PgConnection, day: i64) {
+    let start = at(day * DAY);
+    let end = at((day + 1) * DAY);
+    let expected: Vec<Uuid> = sqlx::query_scalar(
+        r#"WITH live AS MATERIALIZED (
+               SELECT e.id, e.commit_seq, e.ts_orig AS t, e.reading_order,
+                      CASE WHEN jsonb_typeof(payload->'scope')='string' THEN payload->>'scope'
+                           WHEN jsonb_typeof(payload->'bucket')='string' THEN payload->>'bucket'
+                      END AS name, payload->>'window' AS subject
+               FROM core.events e WHERE e.event_type=$1
+                 AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
+           ), touched AS (
+               SELECT DISTINCT ON (name) name, subject FROM live
+               WHERE t >= $2 AND t < $3 AND name IS NOT NULL
+               ORDER BY name, t DESC, reading_order DESC
+           ), edges AS (
+               SELECT d.name, max(l.t) FILTER (WHERE l.t < $2) AS previous,
+                      coalesce(min(l.t) FILTER (WHERE l.t >= $3 AND l.subject IS DISTINCT FROM d.subject),
+                               max(l.t) FILTER (WHERE l.t >= $3)) AS last
+               FROM touched d JOIN live l USING(name) GROUP BY d.name
+           )
+           SELECT id FROM live l
+           WHERE (t >= $2 AND t <= greatest($3, (SELECT max(last) FROM edges)))
+              OR EXISTS (SELECT FROM edges s WHERE s.name=l.name AND s.previous=l.t)
+           ORDER BY t, commit_seq"#,
+    )
+    .bind(WindowFocused::EVENT_TYPE)
+    .bind(start)
+    .bind(end)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    let window = Window {
+        range: Some(InputRange::StateTransitions {
+            start,
+            end,
+            kinds: kinds(None),
+            subjects: FOCUS,
+            interruptions: vec![],
+        }),
+        unknown_times: false,
+        kinds: kinds(None),
+        start: Some(start),
+        end: Some(end),
+        before: vec![],
+        intervals: vec![],
+        after: vec![],
+    };
+    let read = read_window(conn, &window).await.unwrap();
+    assert_eq!(
+        read.iter().map(|row| row.event.id.0).collect::<Vec<_>>(),
+        expected,
+        "day {day}"
+    );
+}
+
+#[devkit::test]
+async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let sparse = |seconds, subject| {
+        let mut event = focus(seconds, None, Some(subject), None);
+        event.payload["bucket"] = serde_json::json!("sparse");
+        event
+    };
+    let changed = sparse(30 * DAY, "b");
+    let mut correction = sparse(42 * DAY, "b");
+    correction.origin = changed.origin.clone();
+    let later = sparse(40 * DAY, "c");
+    let mut events = vec![
+        sparse(-90 * DAY, "x"),
+        sparse(0, "a"),
+        sparse(10 * DAY, "a"),
+        changed,
+        later,
+        focus(-3600, Some(""), Some("x"), None),
+        focus(1, Some(""), Some("x"), None),
+        focus(DAY + 3600, Some(""), Some("z"), None),
+        focus(2, Some("new"), Some("x"), None),
+        focus(3, Some("busy"), Some("x"), None),
+        focus(4, None, Some("unnamed"), None),
+    ];
+    // A secondary bucket can never override a string scope.
+    for n in 1..=16 {
+        let mut shadow = sparse(-n, "b");
+        shadow.payload["scope"] = serde_json::json!("other");
+        events.push(shadow);
+    }
+    for n in 1..=300 {
+        events.push(focus(-1, Some("busy"), Some("x"), None));
+        events.push(focus(DAY + n, Some("busy"), Some("x"), None));
+        events.push(focus(DAY + 301, Some("busy"), Some("z"), None));
+    }
+    // A time tie can cross UUID chunks. Event time does not partition the table.
+    for (i, event) in events.iter_mut().enumerate() {
+        let millis = 1_700_000_000_000_u128 + (i as u128 % 3) * 86_400_000;
+        event.id = EventId(Uuid::from_u128(
+            (millis << 80) | (7 << 76) | (2 << 62) | i as u128,
+        ));
+    }
+    let event_on = |day| {
+        events
+            .iter()
+            .find(|e| e.ts_orig.at == Some(Timestamp(at(day * DAY))))
+            .unwrap()
+            .id
+    };
+    let (changed_id, later_id) = (event_on(30_i64), event_on(40_i64));
+    admit(&mut conn, events).await;
+    for day in [0, 1, 7, 10, 30, 40] {
+        compare_history(&mut conn, day).await;
+    }
+    sqlx::query("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("SET plan_cache_mode = force_generic_plan")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    for day in [0, 1, 7, 10, 30, 40] {
+        compare_history(&mut conn, day).await;
+    }
+    // Focus is repeat-only. Withdraw the original before reading the corrected
+    // time at the same location, changing an earlier closer and a later prior.
+    crate::lifecycle::move_events(
+        &mut conn,
+        sinex_model::lifecycle::Act::Archive,
+        vec![changed_id],
+        &NoDerivations,
+    )
+    .await;
+    admit(&mut conn, vec![correction]).await;
+    assert_eq!(
+        bounds(&mut conn, &kinds(None), at(0), at(DAY), FOCUS, &[])
+            .await
+            .unwrap()
+            .1,
+        at(40 * DAY) + time::Duration::MICROSECOND,
+        "the corrected record no longer closes the interval on day 30"
+    );
+    for day in [0, 30, 40, 42] {
+        compare_history(&mut conn, day).await;
+    }
+    for act in [
+        sinex_model::lifecycle::Act::Archive,
+        sinex_model::lifecycle::Act::Restore,
+    ] {
+        let result =
+            crate::lifecycle::move_events(&mut conn, act, vec![later_id], &NoDerivations).await;
+        assert!(
+            matches!(result, crate::lifecycle::Ended::Ok { .. }),
+            "{result:?}"
+        );
+        compare_history(&mut conn, 0).await;
+        compare_history(&mut conn, 42).await;
+    }
 }

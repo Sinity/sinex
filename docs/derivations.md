@@ -332,13 +332,24 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - A presence span with an observed end after the computation time ends at that current time. Its key stays waiting and schedules a refresh at the observed end, so the final span reaches its recorded end even without another input.
 - ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
-Adjacent-transition reads first find the day's touched scopes. Indexed reverse
-pages select their prior state and matching interruptions. Those boundary records
-are loaded by identity alongside the day's inputs; a long-lived prior state does
-not widen the input window over the intervening history. Forward pages end once
-every touched scope has its first real closer, including all records at that
-time. An empty day returns before boundary reads. Transfer pages bound memory,
-not the number of scopes, refreshes or days a real interval spans.
+Adjacent-transition reads stream the day's states once. Only named scopes
+need neighbours. A backward read keeps every live state at each scope's
+latest earlier timestamp. Interruptions from the earliest such timestamp
+through the day can match fields on the selected priors or the day's states.
+The latest matching interruption can replace a prior, retaining all ties.
+The resulting boundary records are loaded by identity, without widening the
+input window over the intervening history.
+
+Both directions first probe the adjacent hour, then continue into the
+remaining history for unresolved scopes. This split gives the kind and
+event-time index and compressed batches concrete time bounds even when
+imports put many dates in one UUID chunk. A row limit alone does not bound
+the scan. The reader streams complete timestamps and advances past them,
+growing the batch for long refresh runs or rejected candidates. Forward
+reads keep interruptions eligible even when a refresh introduces a new host.
+The input includes every record through the last required closer or refresh.
+There is no lookback cutoff. Proving that a scope has no predecessor can
+still require checking every earlier payload of the selected kinds.
 
 The reader and fold share the same Rust scope, subject and stable record-key
 interpretation. Scope takes the first string `scope` or `bucket`, including an
