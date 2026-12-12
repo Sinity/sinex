@@ -129,13 +129,15 @@ feature resolution. `sinex-sources` defaults to its full source set, and
 protocol support. Selecting different packages can produce a different
 feature build. The complete workspace run is what CI runs on master.
 
-CI restores the latest master build on both pull requests and master pushes.
-The check and test jobs keep separate caches, each scoped by the toolchain
-and flake lock. Sources unchanged from the restored `target/source-commit`
-are dated before that build; changed files receive the current time, so
-Cargo can reuse unchanged dependency and product artifacts. Only master
-publishes a cache and its exact source commit. Cache reuse does not narrow
-master's complete test selection.
+CI restores master's build on pull requests, staging runs and master pushes.
+The check and test jobs keep separate caches keyed by the toolchain, flake
+lock and source commit. The workflow compares the restored key's commit to
+the checkout before backdating unchanged sources. Changed files receive
+the current time so Cargo rebuilds their packages and dependents. A failed
+comparison stops the job before compilation. Only master saves a cache,
+after its Cargo command succeeds. A failed combined build and test command
+leaves the last published cache available for the next run. Cache reuse
+preserves master's test selection.
 
 ## PostgreSQL provider
 
