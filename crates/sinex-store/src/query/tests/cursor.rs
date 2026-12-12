@@ -584,6 +584,15 @@ async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase
     ] {
         pages.push((text, first_row(&mut conn, text, total).await));
     }
+    let discarded = "commands | sort by when | fields id, text | fields id";
+    let overwritten = first_row(&mut conn, discarded, 3).await;
+    let counted = ask(
+        &mut conn,
+        "commands | sort by when | limit 2 | fields text | count",
+    )
+    .await;
+    assert!(!counted.read_as.contains("showing"));
+    assert_eq!(counted.rows, [json!({"count": 2})]);
     let unaffected = first_row(&mut conn, plain, 3).await;
     let before = ask(&mut conn, search).await;
     assert_eq!(column(&before, "id"), [json!(ids[0].0), json!(ids[1].0)]);
@@ -599,6 +608,8 @@ async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase
             .unwrap()
             .contains("needle")
     );
+    let reduced = ask_page(&mut conn, discarded, overwritten).await;
+    assert_eq!(column(&reduced, "id"), [json!(ids[1].0), json!(ids[2].0)]);
     let rest = ask_page(&mut conn, plain, unaffected).await;
     assert_eq!(rest.total, 3);
     assert_eq!(column(&rest, "id"), [json!(ids[1].0), json!(ids[2].0)]);

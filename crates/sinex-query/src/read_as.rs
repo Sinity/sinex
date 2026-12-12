@@ -13,6 +13,10 @@ pub fn read_as(q: &Plan, zone: &TimeZone) -> String {
     }
     let mut as_of = false;
     for stage in &q.stages {
+        // An empty projection only preserves an earlier limit or order.
+        if matches!(stage, Stage::Fields(fields) if fields.is_empty()) {
+            continue;
+        }
         out.push_str(", ");
         match stage {
             Stage::Where(e) => {
