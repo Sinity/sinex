@@ -78,12 +78,17 @@ A producer that re-parsed its own materials (a parser upgrade, a corrected kind)
 
 The replay scope request selects whole part groups registered by that producer.
 Naming any part selects its root and every registered part in that group.
-Pages are ordered by root ID and resume after the last root returned. Sinex
-checks family, retained bytes and the current readings only for groups on the
-requested page. An unavailable part, a tombstone, or an unowned predecessor in
-one of those groups refuses the request. A replacement must submit the
-complete group with its IDs, decoded digests and lengths, and the live-reading hash Sinex
-returned. The writer checks these again before replacing readings.
+Sinex returns each predecessor before its successors. Pages are ordered by
+root ID and resume after the last root examined, including refused groups.
+A request naming one material refuses if its group cannot be replayed.
+Listings and requests naming several materials report refusals by target
+alongside the available groups. An unregistered ID, unowned predecessor,
+retired material or missing extent cannot make another group unavailable.
+A replacement must submit the complete group in the returned order, with its
+IDs, decoded digests and lengths, and the live-reading hash Sinex returned.
+The writer checks these again before replacing readings. The replacement
+leaves the material bytes intact, and resending an acknowledged frame returns
+its recorded outcome.
 
 ## The producer client
 

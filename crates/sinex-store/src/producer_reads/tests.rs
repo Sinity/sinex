@@ -37,7 +37,12 @@ async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
             "{producer} {family} {source:?}"
         );
     }
-    let unknown = family_unknown(conn, "p", ids, "family-a").await.unwrap();
+    let unknown = replay_custody(conn, ids, "p", "family-a")
+        .await
+        .unwrap()
+        .into_iter()
+        .filter_map(|(id, state)| matches!(state, ReplayCustody::UnknownFamily).then_some(id))
+        .collect::<Vec<_>>();
     let origin = material_origin(conn, ids[0]).await.unwrap().map(|origin| {
         serde_json::json!({
             "family": origin.family,
@@ -81,7 +86,7 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let mut tx = conn.begin().await.unwrap();
     let found = reads(&mut tx, &ids).await;
-    assert_eq!(found["unknown"], true);
+    assert_eq!(found["unknown"], serde_json::json!(ids));
     assert_eq!(
         found["origin"],
         serde_json::json!({
@@ -104,9 +109,10 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
     );
     assert!(material_origin(&mut tx, ids[1]).await.unwrap().is_none());
     assert!(
-        !family_unknown(&mut tx, "p", &[Uuid::from_u128(3)], "family-a")
+        replay_custody(&mut tx, &[Uuid::from_u128(3)], "p", "family-a")
             .await
             .unwrap()
+            .is_empty()
     );
     tx.rollback().await.unwrap();
 }

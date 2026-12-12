@@ -131,40 +131,14 @@ impl Blobs {
         conn: &mut sqlx::PgConnection,
         names: &[String],
     ) -> Result<Vec<Option<Located>>> {
-        let hashes = names
-            .iter()
-            .map(|name| parse(name))
-            .collect::<Result<Vec<_>>>()?;
         // Committed reads never acquire the append mutex. A large admission
         // cannot hold an unrelated point read behind its segment copy.
-        let mut known = catalog_extents(conn, names, false).await?;
-        let unresolved: Vec<_> = hashes
-            .iter()
-            .filter(|hash| !known.contains_key(hash))
-            .map(Hash::to_string)
-            .collect();
-        let mut lists: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
-        if !unresolved.is_empty() {
-            let rows = sqlx::query!(
-                "SELECT blob,chunk FROM core.blob_chunks WHERE blob=ANY($1) ORDER BY blob,ordinal",
-                &unresolved,
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            for row in rows {
-                lists
-                    .entry(parse(&row.blob)?)
-                    .or_default()
-                    .push(parse(&row.chunk)?);
-            }
-        }
-        let recorded_parts: BTreeSet<_> = lists.values().flatten().copied().collect();
-        let missing: Vec<_> = recorded_parts
-            .iter()
-            .filter(|hash| !known.contains_key(hash))
-            .map(Hash::to_string)
-            .collect();
-        known.extend(catalog_extents(conn, &missing, false).await?);
+        let Committed {
+            hashes,
+            extents,
+            mut lists,
+        } = Committed::load(conn, names).await?;
+        let mut known = checked(extents)?;
         let unresolved: BTreeSet<_> = hashes
             .iter()
             .filter(|hash| {
@@ -179,12 +153,12 @@ impl Blobs {
             (BTreeMap::new(), BTreeMap::new())
         } else {
             let store = self.clone();
-            let recorded_parts = recorded_parts.clone();
+            let recorded_parts: BTreeSet<_> = lists.values().flatten().copied().collect();
             let (pending, parts, pending_lists) =
                 tokio::task::spawn_blocking(move || -> Result<_> {
                     let state = store.state()?;
-                    let mut selected = unresolved.clone();
-                    selected.extend(recorded_parts);
+                    let mut selected = recorded_parts;
+                    selected.extend(unresolved.iter().copied());
                     let mut lists = BTreeMap::new();
                     for hash in &unresolved {
                         if let Some(chunks) = state.unrecorded_chunk_lists.get(hash) {
@@ -256,13 +230,126 @@ impl Blobs {
             .expect("one requested blob"))
     }
 }
-/// The catalog owns committed descriptors. The boundary and hash binding are
-/// checked for these selected rows, including after opening a cold reader.
+/// The catalog's view of a selection, excluding uncommitted and deleting
+/// bytes. A bad descriptor belongs to its own name. A replay page can
+/// still offer other sequences, while an ordinary read reports the error.
+struct Committed {
+    hashes: Vec<Hash>,
+    extents: BTreeMap<Hash, Result<Extent>>,
+    lists: BTreeMap<Hash, Vec<Hash>>,
+}
+
+impl Committed {
+    async fn load(conn: &mut sqlx::PgConnection, names: &[String]) -> Result<Self> {
+        let hashes = names
+            .iter()
+            .map(|name| parse(name))
+            .collect::<Result<Vec<_>>>()?;
+        let mut extents = catalog_rows(conn, names, false).await?;
+        let unresolved: Vec<_> = hashes
+            .iter()
+            .filter(|hash| !extents.contains_key(hash))
+            .map(Hash::to_string)
+            .collect();
+        let lists = chunk_lists(conn, &unresolved).await?;
+        let missing: Vec<_> = lists
+            .values()
+            .flatten()
+            .filter(|hash| !extents.contains_key(hash))
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(Hash::to_string)
+            .collect();
+        extents.extend(catalog_rows(conn, &missing, false).await?);
+        Ok(Self {
+            hashes,
+            extents,
+            lists,
+        })
+    }
+}
+/// One result per requested name, including repeats. Missing and invalid
+/// extents disqualify just the materials that use them. A database failure
+/// still fails the lookup.
+pub(crate) async fn committed_lengths(
+    conn: &mut sqlx::PgConnection,
+    names: &[String],
+) -> Result<Vec<Option<u64>>> {
+    let Committed {
+        hashes,
+        extents,
+        lists,
+    } = Committed::load(conn, names).await?;
+    let length = |key: &Hash| extents.get(key)?.as_ref().ok().map(|e| e.decoded_len);
+    Ok(hashes
+        .iter()
+        .map(|hash| {
+            if extents.contains_key(hash) {
+                return length(hash);
+            }
+            lists
+                .get(hash)?
+                .iter()
+                .try_fold(0_u64, |n, key| n.checked_add(length(key)?))
+        })
+        .collect())
+}
+
+pub(super) async fn chunk_lists(
+    conn: &mut sqlx::PgConnection,
+    names: &[String],
+) -> Result<BTreeMap<Hash, Vec<Hash>>> {
+    let mut lists: BTreeMap<Hash, Vec<Hash>> = BTreeMap::new();
+    if !names.is_empty() {
+        let rows = sqlx::query!(
+            "SELECT blob,chunk FROM core.blob_chunks WHERE blob=ANY($1) ORDER BY blob,ordinal",
+            names,
+        )
+        .fetch_all(conn)
+        .await?;
+        for row in rows {
+            lists
+                .entry(parse(&row.blob)?)
+                .or_default()
+                .push(parse(&row.chunk)?);
+        }
+    }
+    Ok(lists)
+}
+
+fn checked(rows: BTreeMap<Hash, Result<Extent>>) -> Result<BTreeMap<Hash, Extent>> {
+    rows.into_iter()
+        .map(|(hash, result)| Ok((hash, result?)))
+        .collect()
+}
+
 pub(super) async fn catalog_extents(
     conn: &mut sqlx::PgConnection,
     names: &[String],
     include_deleting: bool,
 ) -> Result<BTreeMap<Hash, Extent>> {
+    checked(catalog_rows(conn, names, include_deleting).await?)
+}
+
+fn decode_extent(hash: Hash, descriptor: &[u8], end: Option<i64>) -> Result<Extent> {
+    let extent = Extent::decode(descriptor)?;
+    let end = end.and_then(|n| u64::try_from(n).ok());
+    if extent.hash != hash || extent.segment != SEGMENT || end.is_none_or(|end| extent.end() > end)
+    {
+        return Err(crate::Error::Invalid(format!(
+            "extent for {hash} differs from its catalog name or committed segment boundary"
+        )));
+    }
+    Ok(extent)
+}
+
+/// The catalog owns committed descriptors. The boundary and hash binding are
+/// checked for these selected rows, including after opening a cold reader.
+async fn catalog_rows(
+    conn: &mut sqlx::PgConnection,
+    names: &[String],
+    include_deleting: bool,
+) -> Result<BTreeMap<Hash, Result<Extent>>> {
     if names.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -272,19 +359,11 @@ pub(super) async fn catalog_extents(
     ).fetch_all(conn).await?;
     let mut extents = BTreeMap::new();
     for row in rows {
-        let extent = Extent::decode(&row.descriptor)?;
         let hash = parse(&row.hash)?;
-        let end = row.committed_end.and_then(|end| u64::try_from(end).ok());
-        if extent.hash != hash
-            || extent.segment != SEGMENT
-            || end.is_none_or(|end| extent.end() > end)
-        {
-            return Err(crate::Error::Invalid(format!(
-                "extent for {} differs from its catalog name or committed segment boundary",
-                row.hash,
-            )));
-        }
-        extents.insert(hash, extent);
+        extents.insert(
+            hash,
+            decode_extent(hash, &row.descriptor, row.committed_end),
+        );
     }
     Ok(extents)
 }

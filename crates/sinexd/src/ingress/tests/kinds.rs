@@ -208,7 +208,7 @@ async fn producer_reading_needs_family_and_source_on_the_same_positive_receipt(
 }
 
 #[devkit::test]
-async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
+async fn producer_replay_keeps_sequence_order_and_refuses_each_unavailable_target(
     db: devkit::pg::TestDatabase,
 ) {
     let d = declaration("example.reading");
@@ -225,7 +225,7 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     assert_eq!(ack.refusal(), None, "{ack:?}");
 
     let mut roots = Vec::new();
-    for index in 0..66 {
+    for index in 0..67 {
         let text = format!("root {index}\n");
         let (id, frame) = h.material_for("example", &format!("root-{index}"), text.as_bytes());
         let ack = h.send("example", &frame).await;
@@ -234,11 +234,14 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     }
     roots.sort_by_key(|entry| entry.0);
     let (erased, _, erased_frame, erased_ack) = &roots[65];
-    let (root, _, _, _) = &roots[64];
-    let (child, mut child_frame) = h.material_for("example", "tail", b"tail\n");
+    let (missing, _, missing_frame, _) = &roots[66];
+    let (root, root_text, _, _) = &roots[64];
+    let (_, mut child_frame) = h.material_for("example", "tail", b"tail\n");
     let Ingress::Material { material: part, .. } = &mut child_frame else {
         unreachable!()
     };
+    let child = MaterialId(Uuid::parse_str("00000000-0001-7000-8000-000000000001").unwrap());
+    part.id = child;
     part.part_index = 1;
     part.previous_part = Some(*root);
     let child_blob = part.blob.clone();
@@ -263,8 +266,31 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
             .await;
         assert_eq!(ack.admitted().len(), 1, "{ack:?}");
     }
-    h.tombstone_materials(&[*erased]).await;
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    h.tombstone_materials(&[*erased]).await;
+    let compressed: i64 = sqlx::query_scalar(
+        "SELECT count(compress_chunk(chunk)) FROM show_chunks('core.events') chunk",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(compressed > 0);
+    let Ingress::Material {
+        material: missing_part,
+        ..
+    } = missing_frame
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        sqlx::query("UPDATE core.blob_extents SET deleting=true WHERE hash=$1")
+            .bind(&missing_part.blob)
+            .execute(&mut conn)
+            .await
+            .unwrap()
+            .rows_affected(),
+        1
+    );
     let (status, absent): (String, bool) = sqlx::query_as(
         "SELECT status, core.blob_descriptors(blob) IS NULL FROM raw.material_state WHERE id=$1",
     )
@@ -298,8 +324,7 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
     let explicit = scope(&h, child).await;
     assert_eq!(explicit.root, *root);
     assert_eq!(explicit.rows, 1);
-    let (_, root_text, _, _) = &roots[64];
-    let mut expected_parts = vec![
+    let expected_parts = vec![
         sinex_protocol::ReplayMaterial {
             id: *root,
             blob: format!("blake3:{}", blake3::hash(root_text.as_bytes()).to_hex()),
@@ -311,13 +336,27 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
             length: 5,
         },
     ];
-    expected_parts.sort_by_key(|part| part.id);
     assert_eq!(explicit.materials, expected_parts);
 
     let refused = replay_scope_reply(&h, query(vec![*erased], None))
         .await
         .unwrap_err();
     assert_eq!(refused, format!("material {erased} is tombstoned"));
+    let missing_reason = format!("material {missing} has no committed extent");
+    assert_eq!(
+        replay_scope_reply(&h, query(vec![*missing], None))
+            .await
+            .unwrap_err(),
+        missing_reason
+    );
+    let unknown = MaterialId(Uuid::parse_str("00000000-0001-7000-8000-000000000002").unwrap());
+    let unknown_reason = format!("material {unknown} is not registered by this producer");
+    assert_eq!(
+        replay_scope_reply(&h, query(vec![unknown], None))
+            .await
+            .unwrap_err(),
+        unknown_reason
+    );
 
     let selected = roots[..64]
         .iter()
@@ -340,12 +379,36 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
         replay_scope_reply(&h, query(vec![], None)).await.unwrap(),
         first
     );
+    let listed = replay_scope_reply(&h, query(vec![], first.next))
+        .await
+        .unwrap();
+    assert_eq!(listed.next, None);
+    assert_eq!(listed.sequences, vec![explicit.clone()]);
     assert_eq!(
-        replay_scope_reply(&h, query(vec![], first.next))
-            .await
-            .unwrap_err(),
-        refused
+        listed.refusals,
+        vec![
+            sinex_protocol::ReplayScopeRefusal {
+                target: *erased,
+                reason: refused
+            },
+            sinex_protocol::ReplayScopeRefusal {
+                target: *missing,
+                reason: missing_reason
+            },
+        ]
     );
+    let mixed = replay_scope_reply(&h, query(vec![*missing, unknown, *erased, child], None))
+        .await
+        .unwrap();
+    assert_eq!(mixed.sequences, listed.sequences);
+    assert_eq!(
+        mixed.refusals[0],
+        sinex_protocol::ReplayScopeRefusal {
+            target: unknown,
+            reason: unknown_reason,
+        }
+    );
+    assert_eq!(mixed.refusals[1..], listed.refusals);
     h.tombstone_materials(&[roots[0].0]).await;
     let next = replay_scope_reply(&h, query(selected, first.next))
         .await
@@ -373,74 +436,105 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
             failures: vec![],
         }],
     };
-    let mut partial = replacement.clone();
-    partial.operation = sinex_model::OperationId::new();
-    partial.materials.retain(|part| part.id == child);
-    let ack = h
-        .send(
-            "example",
-            &Ingress::ReplaySequence {
-                frame: "partial-replacement".into(),
-                sequence: Box::new(partial),
-            },
-        )
-        .await;
-    assert_eq!(
-        ack.refusal().unwrap().1,
-        "replacement must name the complete registered part sequence and its digests"
-    );
-    // Exercise the same accepted plan when its bytes move to another extent.
+    let mut partial = replacement.materials.clone();
+    partial.remove(0);
+    let mut reversed = replacement.materials.clone();
+    reversed.reverse();
+    let mut changed_blob = replacement.materials.clone();
+    changed_blob[1].blob = changed_blob[0].blob.clone();
+    for (name, materials) in [
+        ("partial", partial),
+        ("reversed", reversed),
+        ("changed-blob", changed_blob),
+    ] {
+        let mut altered = replacement.clone();
+        altered.operation = sinex_model::OperationId::new();
+        altered.materials = materials;
+        let frame = Ingress::ReplaySequence {
+            frame: format!("{name}-replacement"),
+            sequence: Box::new(altered),
+        };
+        let ack = h.send("example", &frame).await;
+        assert_eq!(
+            ack.refusal().unwrap().1,
+            "replacement must name the complete registered part sequence and its digests"
+        );
+        assert_eq!(h.send("example", &frame).await, ack);
+    }
+    // A catalog row alone is insufficient. The ordinary reader cannot use
+    // a descriptor outside the store's committed segment either.
+    let name = &replacement.materials[1].blob;
     let old_descriptor: Vec<u8> =
         sqlx::query_scalar("SELECT descriptor FROM core.blob_extents WHERE hash=$1")
-            .bind(&replacement.materials[1].blob)
+            .bind(name)
             .fetch_one(&mut conn)
             .await
             .unwrap();
     let mut extent = hashed_blobs::Extent::decode(&old_descriptor).unwrap();
-    let segment = std::fs::read(h.store_dir.join(&extent.segment)).unwrap();
-    let encoded = &segment[extent.offset as usize..extent.end() as usize];
-    extent.segment = "segments/relocated.hb".into();
-    extent.offset = 0;
-    std::fs::write(h.store_dir.join(&extent.segment), encoded).unwrap();
-    assert_eq!(
-        hashed_blobs::Reader::new(&h.store_dir)
-            .read(&[extent.clone()], None)
-            .unwrap(),
-        b"tail\n",
-    );
-    sqlx::query("INSERT INTO core.blob_segments(segment, committed_end) VALUES ($1, $2)")
-        .bind(&extent.segment)
-        .bind(extent.len as i64)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE core.blob_extents SET descriptor=$2, deleting=true WHERE hash=$1")
-        .bind(&replacement.materials[1].blob)
+    extent.segment = "segments/foreign.hb".into();
+    sqlx::query("UPDATE core.blob_extents SET descriptor=$2 WHERE hash=$1")
+        .bind(name)
         .bind(extent.encode())
         .execute(&mut conn)
         .await
         .unwrap();
-    assert!(
-        replay_scope_reply(&h, query(vec![child], None))
-            .await
-            .unwrap_err()
-            .contains("has no committed extent")
+    let mixed = replay_scope_reply(&h, query(vec![child, roots[1].0], None))
+        .await
+        .unwrap();
+    assert_eq!(mixed.sequences, first.sequences[1..2]);
+    assert_eq!(
+        mixed.refusals,
+        [sinex_protocol::ReplayScopeRefusal {
+            target: *root,
+            reason: format!("material {child} has no committed extent"),
+        }]
     );
-    sqlx::query("UPDATE core.blob_extents SET deleting=false WHERE hash=$1")
-        .bind(&replacement.materials[1].blob)
+    assert!(h.blobs.locate(&mut conn, name).await.is_err());
+
+    // Move the same bytes into two valid, independently committed extents.
+    // The plan identifies the decoded material, never its physical layout.
+    sqlx::query("UPDATE core.blob_extents SET descriptor=$2 WHERE hash=$1")
+        .bind(name)
+        .bind(old_descriptor)
         .execute(&mut conn)
         .await
         .unwrap();
+    let mut parts = Vec::new();
+    for (key, bytes) in [
+        ("first-chunk", b"ta".as_slice()),
+        ("last-chunk", b"il\n".as_slice()),
+    ] {
+        let (part_id, frame) = h.material_for("example", key, bytes);
+        assert_eq!(material(&h.send("example", &frame).await), Some(part_id));
+        parts.push(format!("blake3:{}", blake3::hash(bytes).to_hex()));
+    }
+    let mut tx = sqlx::Connection::begin(&mut conn).await.unwrap();
+    sqlx::query("DELETE FROM core.blob_extents WHERE hash=$1")
+        .bind(name)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO core.blob_chunks(blob,ordinal,chunk) VALUES ($1,0,$2),($1,1,$3)")
+        .bind(name)
+        .bind(&parts[0])
+        .bind(&parts[1])
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(h.stored(child).await, b"tail\n");
     assert_eq!(scope(&h, child).await.materials, replacement.materials);
 
     let frame = Ingress::ReplaySequence {
         frame: "full-replacement".into(),
-        sequence: Box::new(replacement),
+        sequence: Box::new(replacement.clone()),
     };
     let ack = h.send("example", &frame).await;
     assert_eq!(ack.refusal(), None, "{ack:?}");
     assert_eq!(ack.admitted().len(), 1);
     assert_eq!(h.send("example", &frame).await, ack);
+    assert_eq!(h.stored(child).await, b"tail\n");
+    assert_eq!(h.stored(*root).await, root_text.as_bytes());
 
     h.tombstone_materials(&[*root]).await;
     assert_eq!(
@@ -449,6 +543,20 @@ async fn producer_replay_qualifies_only_selected_parts_after_the_page_boundary(
             .unwrap_err(),
         format!("material {root} is tombstoned")
     );
+    assert_eq!(h.send("example", &frame).await, ack);
+
+    let mut replacement = replacement;
+    replacement.operation = sinex_model::OperationId::new();
+    let frame = Ingress::ReplaySequence {
+        frame: "fresh-replacement-after-tombstone".into(),
+        sequence: Box::new(replacement),
+    };
+    let refused = h.send("example", &frame).await;
+    assert_eq!(
+        refused.refusal().unwrap().1,
+        format!("material {root} is tombstoned"),
+    );
+    assert_eq!(h.send("example", &frame).await, refused);
 }
 
 #[devkit::test]
