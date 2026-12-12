@@ -23,6 +23,18 @@ impl ReaderContext {
         store: &Path,
         time_settings: sinex_model::time_settings::TimeSettings,
     ) -> Result<Self> {
+        let keyed: Vec<_> = crate::analysis::keyed()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        Self::open_with_keys(database, store, Registered::new(&keyed, time_settings)).await
+    }
+
+    pub(crate) async fn open_with_keys(
+        database: &str,
+        store: &Path,
+        keys: Registered,
+    ) -> Result<Self> {
         let mut read_conn = PgConnection::connect(database).await?;
         sinex_schema::require_current(&mut read_conn).await?;
         let blobs = Blobs::open(store)?;
@@ -36,7 +48,7 @@ impl ReaderContext {
             database.to_owned(),
             writer_conn,
             queues,
-            Arc::new(Registered::new(crate::analysis::keyed(), time_settings)),
+            Arc::new(keys),
             Some(blobs.clone()),
         ));
         Ok(Self {

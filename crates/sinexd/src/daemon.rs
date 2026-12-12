@@ -267,6 +267,24 @@ async fn serve(
         Some(file) => binding_runner::Config::load(file)?,
         None => binding_runner::Config::default(),
     };
+    // Fusion runs only the families with a written definition; an invalid
+    // declaration refuses to start, naming the family and the reason.
+    sinex_derivations::fusion::declaration::check().map_err(Error::bad_value)?;
+    let catalog = derivation_runner::Catalog::new(&sources.derivation_configuration())?;
+    let daemon_derivations = catalog.names();
+    let built_names = catalog.built_names();
+    if o.sources.is_some() {
+        sources.validate_derivations(&built_names)?;
+    }
+    if let Some(name) = sources
+        .derivations
+        .keys()
+        .find(|name| !built_names.contains(name))
+    {
+        return Err(Error::not_found(format!(
+            "derivation {name}: no such derivation"
+        )));
+    }
     let exclusions = sources
         .exclude
         .iter()
@@ -292,35 +310,10 @@ async fn serve(
             .or_default()
             .push(o.telemetry_spool.clone());
     }
-    let configuration = sources.derivation_configuration();
-    // Fusion runs only the families with a written definition; an invalid
-    // declaration refuses to start, naming the family and the reason.
-    sinex_derivations::fusion::declaration::check().map_err(Error::bad_value)?;
-    let catalog = derivation_runner::Catalog::new(&configuration)?;
-    let daemon_derivations = catalog.names();
-    let (keyed, per_event) = (&catalog.keyed, &catalog.per_event);
-    let built_names = crate::catalog::derivation_names();
-    if let Some(name) = sources
-        .derivations
-        .keys()
-        .find(|name| !built_names.contains(name))
-    {
-        return Err(Error::not_found(format!(
-            "derivation {name}: no such derivation"
-        )));
-    }
-    let keyed: Vec<_> = keyed
-        .iter()
-        .filter(|d| sources.runs(d.name()) == Some(true))
-        .cloned()
-        .collect();
-    let per_event: Vec<_> = per_event
-        .iter()
-        .filter(|d| sources.runs(d.name()) == Some(true))
-        .cloned()
-        .collect();
+    let active_derivations = catalog.enabled(|name| sources.runs(name) == Some(true));
     let sampled_derivations = capture_telemetry.then(|| {
-        per_event
+        active_derivations
+            .per_event
             .iter()
             .map(|d| (d.name(), d.inputs_types()))
             .collect()
@@ -333,8 +326,7 @@ async fn serve(
     // Admission marks the keys of every keyed derivation the build has,
     // running or not. A derivation turned off is paused: its marks wait, and
     // it computes them when it runs again.
-    let writer_derivations = crate::analysis::keyed_with(&configuration);
-    let writer_settings = time_settings.clone();
+    let dirty_keys = Arc::new(Registered::new(&catalog.keyed, time_settings.clone()));
     let url = o.database.clone();
     let writer_store = blobs.clone();
     tasks.spawn("writer", async move {
@@ -342,7 +334,7 @@ async fn serve(
             url,
             writer_conn,
             queues,
-            Arc::new(Registered::new(writer_derivations, writer_settings)),
+            dirty_keys,
             Some(writer_store),
             commits_tx,
         )
@@ -353,8 +345,8 @@ async fn serve(
     let runner = derivation_runner::DerivationRunner::start(
         connect(&o.database, "sinex.derivations").await?,
         handle.clone(),
-        keyed,
-        per_event,
+        active_derivations,
+        &built_names,
         &o.host,
         time_settings,
         crate::build_identity::current()?,

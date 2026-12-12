@@ -82,6 +82,10 @@ A supplied daemon configuration names every built derivation explicitly as enabl
 
 A derivation turned off is paused, not absent. Admission marks the keys of every keyed derivation the build has, whether the runner computes it or not, so the keys whose inputs arrive while a derivation is off wait as dirty keys and are computed when it runs again. A per-event derivation resumes from its saved position.
 
+The daemon initializes the derivations once and shares them with admission,
+the runner, comparisons and status. Admission looks up keyed derivations by
+the declared input kind. The background runner takes only enabled derivations.
+
 Registration is validated at start. Unknown types, dependency cycles and unimplemented operations refuse to start the runner, naming the derivation and the reason. Derivations run in dependency order.
 
 ## Reads outside a key's period

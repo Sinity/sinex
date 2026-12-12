@@ -92,7 +92,7 @@ impl World {
             connection,
             queues,
             Arc::new(Keys::new(
-                crate::analysis::keyed(),
+                &crate::derivation_runner::Catalog::declared().keyed,
                 sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                     .expect("fixture day setting"),
             )),
@@ -137,7 +137,7 @@ impl World {
     async fn derive(&self, events: Vec<Event>) {
         self.admit(events).await;
         let read = PgConnection::connect(&self.url).await.unwrap();
-        let mut runner = DerivationRunner::start(
+        let mut runner = DerivationRunner::start_for_test(
             read,
             self.handle.clone(),
             crate::analysis::keyed()

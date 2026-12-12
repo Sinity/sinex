@@ -4,17 +4,49 @@ use serde_json::Value;
 use sinex_derivations::{AnyKeyed, Env, KeyView};
 use sinex_model::Timestamp;
 use sinex_model::time_settings::TimeSettings;
-use sinex_store::{DirtyKeys, KeyInput};
+use sinex_store::{DirtyKeys, KeyInput, OutputRange};
+use std::collections::HashMap;
+use std::sync::Arc;
 
 pub(crate) struct Registered {
-    derivations: Vec<Box<dyn AnyKeyed>>,
+    by_input: HashMap<&'static str, Vec<Arc<dyn AnyKeyed>>>,
+    by_name: HashMap<&'static str, Arc<dyn AnyKeyed>>,
+    output_ranges: Vec<OutputRange>,
     time_settings: TimeSettings,
 }
 
 impl Registered {
-    pub(crate) fn new(derivations: Vec<Box<dyn AnyKeyed>>, time_settings: TimeSettings) -> Self {
+    pub(crate) fn new(derivations: &[Arc<dyn AnyKeyed>], time_settings: TimeSettings) -> Self {
+        let mut by_input = HashMap::<_, Vec<_>>::new();
+        let mut by_name = HashMap::new();
+        let mut output_ranges = Vec::new();
+        for d in derivations {
+            let name = d.name();
+            by_name.insert(name, d.clone());
+            for kind in d
+                .inputs_types()
+                .iter()
+                .copied()
+                .filter(|kind| d.reads_type(kind))
+            {
+                let readers = by_input.entry(kind).or_default();
+                if !readers.last().is_some_and(|last| Arc::ptr_eq(last, d)) {
+                    readers.push(d.clone());
+                }
+            }
+            output_ranges.extend(d.output_ranges().iter().map(|range| OutputRange {
+                derivation: name,
+                output_type: range.output_type,
+                start_field: range.start_field,
+                end_field: range.end_field,
+                open_field: range.open_field,
+                fence_field: range.fence_field,
+            }));
+        }
         Self {
-            derivations,
+            by_input,
+            by_name,
+            output_ranges,
             time_settings,
         }
     }
@@ -22,9 +54,12 @@ impl Registered {
 
 impl DirtyKeys for Registered {
     fn reads_type(&self, kind: &str) -> bool {
-        self.derivations.iter().any(|d| d.reads_type(kind))
+        self.by_input.contains_key(kind)
     }
     fn keys(&self, event: &KeyInput<'_>) -> Vec<(String, Value)> {
+        let Some(readers) = self.by_input.get(event.event_type) else {
+            return Vec::new();
+        };
         let view = KeyView {
             event_type: event.event_type,
             ts_orig: event.ts_orig.map(Timestamp),
@@ -35,9 +70,8 @@ impl DirtyKeys for Registered {
             time_settings: self.time_settings.clone(),
             settings: Value::Null,
         };
-        self.derivations
+        readers
             .iter()
-            .filter(|d| d.reads_type(event.event_type))
             .flat_map(|d| {
                 d.keys_for(&view, &env)
                     .into_iter()
@@ -46,28 +80,17 @@ impl DirtyKeys for Registered {
             .collect()
     }
     fn stores_inputs(&self, derivation: &str, key: &Value) -> bool {
-        self.derivations
-            .iter()
-            .any(|d| d.name() == derivation && d.stores_inputs(key))
+        self.by_name
+            .get(derivation)
+            .is_some_and(|d| d.stores_inputs(key))
     }
-    fn output_ranges(&self) -> Vec<sinex_store::OutputRange> {
-        self.derivations
-            .iter()
-            .flat_map(|d| {
-                d.output_ranges()
-                    .iter()
-                    .map(move |range| sinex_store::OutputRange {
-                        derivation: d.name(),
-                        output_type: range.output_type,
-                        start_field: range.start_field,
-                        end_field: range.end_field,
-                        open_field: range.open_field,
-                        fence_field: range.fence_field,
-                    })
-            })
-            .collect()
+    fn output_ranges(&self) -> Vec<OutputRange> {
+        self.output_ranges.clone()
     }
     fn affected_ranges(&self, event: &KeyInput<'_>) -> Vec<sinex_store::AffectedRange> {
+        let Some(readers) = self.by_input.get(event.event_type) else {
+            return Vec::new();
+        };
         let view = KeyView {
             event_type: event.event_type,
             ts_orig: event.ts_orig.map(Timestamp),
@@ -78,9 +101,8 @@ impl DirtyKeys for Registered {
             time_settings: self.time_settings.clone(),
             settings: Value::Null,
         };
-        self.derivations
+        readers
             .iter()
-            .filter(|d| d.reads_type(event.event_type))
             .flat_map(|d| {
                 d.affected_ranges(&view, &env)
                     .into_iter()
@@ -95,6 +117,9 @@ impl DirtyKeys for Registered {
     }
 
     fn nearby_inputs(&self, event: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
+        let Some(readers) = self.by_input.get(event.event_type) else {
+            return Vec::new();
+        };
         let view = KeyView {
             event_type: event.event_type,
             ts_orig: event.ts_orig.map(Timestamp),
@@ -105,9 +130,8 @@ impl DirtyKeys for Registered {
             time_settings: self.time_settings.clone(),
             settings: Value::Null,
         };
-        self.derivations
+        readers
             .iter()
-            .filter(|d| d.reads_type(event.event_type))
             .filter_map(|d| d.nearby_inputs(&view, &env))
             .collect()
     }

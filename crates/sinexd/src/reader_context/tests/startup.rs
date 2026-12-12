@@ -34,7 +34,6 @@ async fn state(conn: &mut PgConnection) -> (Vec<String>, Vec<Value>) {
 }
 
 async fn refuse_other_version(db: devkit::pg::TestDatabase, derive: bool) {
-    let configuration = sinex_derivations::Configuration::default();
     let url = db.url(None);
     let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
@@ -47,7 +46,7 @@ async fn refuse_other_version(db: devkit::pg::TestDatabase, derive: bool) {
             &url,
             "startup-fixture",
             Some(store.path()),
-            &configuration,
+            crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
         )
@@ -103,7 +102,7 @@ async fn derivation_refuses_another_schema_version_without_changing_it(
 
 #[devkit::test]
 async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::TestDatabase) {
-    let configuration = sinex_derivations::Configuration::default();
+    let catalog = crate::derivation_runner::Catalog::new(&Default::default()).unwrap();
     let url = db.url(None);
     let mut competing = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
@@ -112,7 +111,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
         &url,
         "startup-fixture",
         None,
-        &configuration,
+        catalog.clone(),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
     )
@@ -141,7 +140,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
         &url,
         "startup-fixture",
         None,
-        &configuration,
+        catalog,
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
     );
@@ -164,7 +163,6 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
 
 #[devkit::test]
 async fn empty_database_needs_explicit_initialization_before_startup(db: devkit::pg::TestDatabase) {
-    let configuration = sinex_derivations::Configuration::default();
     let url = db.url(None);
     let mut conn = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
@@ -195,7 +193,7 @@ async fn empty_database_needs_explicit_initialization_before_startup(db: devkit:
             &url,
             "startup-fixture",
             None,
-            &configuration,
+            crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting")
         )

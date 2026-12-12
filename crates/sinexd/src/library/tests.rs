@@ -52,7 +52,10 @@ pub(super) async fn world(db: devkit::pg::TestDatabase) -> World {
         connection,
         queues,
         Arc::new(crate::dirty_keys::Registered::new(
-            sinex_derivations::keyed(),
+            &sinex_derivations::keyed()
+                .into_iter()
+                .map(Arc::from)
+                .collect::<Vec<_>>(),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
         )),
@@ -951,7 +954,7 @@ async fn archiving_scans_recomputes_items_and_original_renditions(db: devkit::pg
     let read = <PgConnection as sqlx::Connection>::connect(&w._db.url(None))
         .await
         .unwrap();
-    let mut runner = crate::derivation_runner::DerivationRunner::start(
+    let mut runner = crate::derivation_runner::DerivationRunner::start_for_test(
         read,
         w.writer.clone(),
         vec![Arc::new(sinex_derivations::library::LibraryItems)],
@@ -1131,7 +1134,7 @@ async fn archiving_the_latest_change_falls_back_to_the_previous_copy(db: devkit:
     let read = <PgConnection as sqlx::Connection>::connect(&w._db.url(None))
         .await
         .unwrap();
-    let mut runner = crate::derivation_runner::DerivationRunner::start(
+    let mut runner = crate::derivation_runner::DerivationRunner::start_for_test(
         read,
         w.writer.clone(),
         vec![Arc::new(sinex_derivations::library::LibraryItems)],

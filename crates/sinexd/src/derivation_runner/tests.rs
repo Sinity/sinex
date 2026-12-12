@@ -16,6 +16,23 @@ use sqlx::Connection;
 
 const T: i64 = 1_718_438_400; // 2024-06-15 10:00 CEST
 
+impl DerivationRunner {
+    pub(crate) async fn start_for_test(
+        read: PgConnection,
+        writer: WriterHandle,
+        keyed: Vec<Arc<dyn AnyKeyed>>,
+        per_event: Vec<Arc<dyn AnyPerEvent>>,
+        host: &str,
+        time_settings: TimeSettings,
+        build: &'static str,
+    ) -> Result<Self> {
+        let active = Catalog { keyed, per_event };
+        let mut built = Catalog::declared().built_names();
+        built.extend(active.names());
+        Self::start(read, writer, active, &built, host, time_settings, build).await
+    }
+}
+
 fn at(secs: i64) -> Timestamp {
     Timestamp::from_unix_secs(T + secs).unwrap()
 }
@@ -116,6 +133,19 @@ impl World {
         keyed: Vec<Box<dyn AnyKeyed>>,
         blobs: Option<Blobs>,
     ) -> Self {
+        let keyed: Vec<_> = keyed.into_iter().map(Arc::from).collect();
+        let keys = Keys::new(
+            &keyed,
+            TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting"),
+        );
+        Self::with_registered(db, keys, blobs).await
+    }
+
+    async fn with_registered(
+        db: devkit::pg::TestDatabase,
+        keys: Keys,
+        blobs: Option<Blobs>,
+    ) -> Self {
         let url = db.url(None);
         let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
             .await
@@ -125,10 +155,7 @@ impl World {
             url.clone(),
             writer::claim(connection).await.unwrap(),
             queues,
-            Arc::new(Keys::new(
-                keyed,
-                TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting"),
-            )),
+            Arc::new(keys),
             blobs,
         ));
         Self {
@@ -212,7 +239,7 @@ impl World {
         per_event: Vec<Box<dyn AnyPerEvent>>,
     ) -> DerivationRunner {
         let read = PgConnection::connect(&self.url).await.unwrap();
-        DerivationRunner::start(
+        DerivationRunner::start_for_test(
             read,
             self.handle.clone(),
             keyed.into_iter().map(Arc::from).collect(),
@@ -244,6 +271,55 @@ impl World {
         let mut conn = PgConnection::connect(&self.url).await.unwrap();
         sqlx::query_scalar(sql).fetch_one(&mut conn).await.unwrap()
     }
+}
+
+#[devkit::test]
+async fn paused_derivation_keeps_outputs_and_marks_new_inputs(db: devkit::pg::TestDatabase) {
+    let catalog = Catalog::new(&Default::default()).unwrap();
+    let built = catalog.built_names();
+    let time_settings = TimeSettings::new("Europe/Warsaw", 4, 0).unwrap();
+    let keys = Keys::new(&catalog.keyed, time_settings.clone());
+    let w = World::with_registered(db, keys, None).await;
+    let start = async |fusion_enabled| {
+        DerivationRunner::start(
+            PgConnection::connect(&w.url).await.unwrap(),
+            w.handle.clone(),
+            catalog.enabled(|name| fusion_enabled && name == "command.fusion"),
+            &built,
+            "test",
+            time_settings.clone(),
+            crate::build_identity::current().unwrap(),
+        )
+        .await
+        .unwrap()
+    };
+    let dirty = "SELECT count(*) FROM derivation.dirty WHERE derivation = 'command.fusion'";
+    w.admit(vec![atuin("1", "make", 0, 0, 1), zsh("make", 1, 10)])
+        .await;
+    let mut runner = start(true).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(w.live::<CommandFused>().await.len(), 1);
+    assert_eq!(w.count(dirty).await, 0);
+    runner.end_runs().await.unwrap();
+    drop(runner);
+
+    let mut paused = start(false).await;
+    assert_eq!(w.live::<CommandFused>().await.len(), 1);
+    w.admit(vec![
+        atuin("2", "date", 7_200, 0, 1),
+        zsh("date", 7_201, 20),
+    ])
+    .await;
+    let waiting = w.count(dirty).await;
+    assert!(waiting > 0);
+    paused.catch_up().await.unwrap();
+    assert_eq!(w.count(dirty).await, waiting);
+    assert_eq!(w.live::<CommandFused>().await.len(), 1);
+    drop(paused);
+
+    start(true).await.catch_up().await.unwrap();
+    assert_eq!(w.count(dirty).await, 0);
+    assert_eq!(w.live::<CommandFused>().await.len(), 2);
 }
 
 #[devkit::test]
@@ -756,7 +832,7 @@ async fn runner_start_does_not_wait_for_access_to_event_history(db: devkit::pg::
         .execute(&mut read)
         .await
         .unwrap();
-    let mut runner = DerivationRunner::start(
+    let mut runner = DerivationRunner::start_for_test(
         read,
         w.handle.clone(),
         vec![],
@@ -954,7 +1030,7 @@ async fn an_interrupted_switch_preserves_selection_until_the_next_explicit_switc
     let (stopped, queues) = writer::channels();
     drop(queues);
     let read = PgConnection::connect(&w.url).await.unwrap();
-    let mut stopped = DerivationRunner::start(
+    let mut stopped = DerivationRunner::start_for_test(
         read,
         stopped,
         sinex_derivations::keyed()

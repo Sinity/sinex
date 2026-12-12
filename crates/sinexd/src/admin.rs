@@ -345,12 +345,12 @@ async fn admin_table(
     } else {
         None
     };
-    let mut ctx = reader_context::ReaderContext::open(
-        database,
-        store,
+    let derivations = crate::derivation_runner::Catalog::new(&Default::default())?;
+    let keys = crate::dirty_keys::Registered::new(
+        &derivations.keyed,
         sinex_model::time_settings::TimeSettings::from_parts(zone.clone(), day_start),
-    )
-    .await?;
+    );
+    let mut ctx = reader_context::ReaderContext::open_with_keys(database, store, keys).await?;
     ctx.writer.class_recipient = class_recipient;
     // A local command stops only when it ends.
     let (_running, stop) = tokio::sync::watch::channel(false);
@@ -375,7 +375,7 @@ async fn admin_table(
         blobs: ctx.blobs.clone(),
         zone,
         day_start,
-        derivations: crate::derivation_runner::Catalog::new(&Default::default())?,
+        derivations,
         agent_grants: Vec::new(),
         unlock: Default::default(),
         host: host.clone(),

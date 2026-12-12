@@ -66,7 +66,7 @@ async fn only_afk_presence_revisits_an_earlier_focus_day(db: devkit::pg::TestDat
     let present = presence_span(86400, 86430, "not-afk");
     let afk = presence_span(86450, 86480, "afk");
     let keys = Keys::new(
-        state_keys(),
+        &state_keys().into_iter().map(Arc::from).collect::<Vec<_>>(),
         TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
     );
     let ranges = |span: &Event| {

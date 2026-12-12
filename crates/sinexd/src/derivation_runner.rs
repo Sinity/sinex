@@ -74,9 +74,8 @@ const KEYS_PER_REQUEST: usize = 5_000;
 /// One pass in this many works every rank, not only the lowest with work.
 const EVERY_LEVEL_EVERY: u32 = 8;
 
-/// The configured derivations, including their initialized readers. Startup
-/// shares these objects with execution and status so reported versions name
-/// the readers the daemon actually runs.
+/// The configured derivations, including their initialized readers. Admission,
+/// execution, comparisons and status share these objects.
 #[derive(Clone)]
 pub(crate) struct Catalog {
     pub keyed: Vec<Arc<dyn AnyKeyed>>,
@@ -85,23 +84,81 @@ pub(crate) struct Catalog {
 
 impl Catalog {
     pub(crate) fn new(configuration: &sinex_derivations::Configuration) -> Result<Self> {
+        let pdf_reader = crate::document_text::pdf_reader()
+            .inspect_err(|reason| eprintln!("sinexd: document text reads no PDFs: {reason}"))
+            .ok();
+        let engine = crate::screen_text::engine()
+            .inspect_err(|reason| eprintln!("sinexd: screen OCR off: {reason}"))
+            .ok();
+        Self::with_readers(configuration, false, pdf_reader, engine)
+    }
+
+    /// The build's declarations, independent of installed readers and rules.
+    pub(crate) fn declared() -> Self {
+        Self::with_readers(&Default::default(), true, None, None).expect("empty rules are valid")
+    }
+
+    fn with_readers(
+        configuration: &sinex_derivations::Configuration,
+        include_empty_tags: bool,
+        pdf_reader: Option<String>,
+        engine: Option<String>,
+    ) -> Result<Self> {
+        let mut per_event =
+            sinex_derivations::per_event_with(configuration).map_err(Error::bad_value)?;
+        if include_empty_tags && configuration.tags.is_empty() {
+            per_event.push(Box::new(
+                sinex_derivations::tags::TagApplier::new(vec![]).expect("empty rules are valid"),
+            ));
+        }
+        per_event.push(Box::new(crate::document_text::DocumentText { pdf_reader }));
+        per_event.push(Box::new(crate::screen_text::ScreenText { engine }));
         Ok(Self {
             keyed: crate::analysis::keyed_with(configuration)
                 .into_iter()
                 .map(Arc::from)
                 .collect(),
-            per_event: per_event_with(configuration)?
-                .into_iter()
-                .map(Arc::from)
-                .collect(),
+            per_event: per_event.into_iter().map(Arc::from).collect(),
         })
     }
 
-    /// The name of every derivation the daemon computes.
+    fn available_names(&self) -> impl Iterator<Item = &'static str> + '_ {
+        self.keyed
+            .iter()
+            .map(|d| d.name())
+            .chain(self.per_event.iter().map(|d| d.name()))
+    }
+
+    /// The names reserved for the daemon, including paused derivations.
     pub(crate) fn names(&self) -> std::collections::BTreeSet<String> {
-        let keyed = self.keyed.iter().map(|d| d.name());
-        let per_event = self.per_event.iter().map(|d| d.name());
-        keyed.chain(per_event).map(str::to_owned).collect()
+        self.available_names().map(str::to_owned).collect()
+    }
+
+    /// The tag applier is still built when rules leave it unconfigured.
+    pub(crate) fn built_names(&self) -> Vec<String> {
+        let tag = sinex_derivations::tags::TagApplier::NAME;
+        let mut names: Vec<_> = self.available_names().map(str::to_owned).collect();
+        if !self.per_event.iter().any(|d| d.name() == tag) {
+            names.push(tag.to_owned());
+        }
+        names
+    }
+
+    pub(crate) fn enabled(&self, enabled: impl Fn(&str) -> bool) -> Self {
+        Self {
+            keyed: self
+                .keyed
+                .iter()
+                .filter(|d| enabled(d.name()))
+                .cloned()
+                .collect(),
+            per_event: self
+                .per_event
+                .iter()
+                .filter(|d| enabled(d.name()))
+                .cloned()
+                .collect(),
+        }
     }
 }
 
@@ -148,12 +205,13 @@ impl DerivationRunner {
     pub(crate) async fn start(
         mut read: PgConnection,
         writer: WriterHandle,
-        keyed: Vec<Arc<dyn AnyKeyed>>,
-        per_event: Vec<Arc<dyn AnyPerEvent>>,
+        active: Catalog,
+        built_names: &[String],
         host: &str,
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
+        let Catalog { keyed, per_event } = active;
         let catalog: Vec<Derivation> = keyed
             .iter()
             .map(|d| Derivation {
@@ -206,7 +264,9 @@ impl DerivationRunner {
         for d in &catalog {
             registry::register_derivation(&mut runner.read, d).await?;
         }
-        runner.archive_removed_derivation_outputs().await?;
+        runner
+            .archive_removed_derivation_outputs(built_names)
+            .await?;
         runner.finish_switches(None).await?;
         Ok(runner)
     }
@@ -217,12 +277,8 @@ impl DerivationRunner {
     /// producer, once: a later start finds no registration, so an undo of the
     /// archive stands. A refused or interrupted archive keeps the registration
     /// and is resumed at the next start.
-    async fn archive_removed_derivation_outputs(&mut self) -> Result<()> {
-        // Every derivation the build has, and any this runner was started
-        // with beyond them, is current.
-        let mut known = crate::catalog::derivation_names();
-        known.extend(self.runs.keys().cloned());
-        let removed = registry::removed_derivations(&mut self.read, &known).await?;
+    async fn archive_removed_derivation_outputs(&mut self, built_names: &[String]) -> Result<()> {
+        let removed = registry::removed_derivations(&mut self.read, built_names).await?;
         for producer in removed {
             match crate::lifecycle::archive_removed_source(
                 &mut self.read,
@@ -1418,27 +1474,6 @@ pub(crate) use counts::Counts;
 
 #[cfg(test)]
 mod tests;
-
-/// Every available per-event derivation with the declared rules.
-pub(crate) fn per_event_with(
-    configuration: &sinex_derivations::Configuration,
-) -> Result<Vec<Box<dyn AnyPerEvent>>> {
-    let mut all = sinex_derivations::per_event_with(configuration).map_err(Error::bad_value)?;
-    let pdf_reader = crate::document_text::pdf_reader()
-        .inspect_err(|reason| eprintln!("sinexd: document text reads no PDFs: {reason}"))
-        .ok();
-    all.push(Box::new(crate::document_text::DocumentText { pdf_reader }));
-    let engine = crate::screen_text::engine()
-        .inspect_err(|reason| eprintln!("sinexd: screen OCR off: {reason}"))
-        .ok();
-    all.push(Box::new(crate::screen_text::ScreenText { engine }));
-    Ok(all)
-}
-
-/// Every available per-event derivation with empty rules.
-pub(crate) fn per_event() -> Vec<Box<dyn AnyPerEvent>> {
-    per_event_with(&sinex_derivations::Configuration::default()).expect("empty rules are valid")
-}
 
 /// Key computations serialize before reading, so a command and the
 /// background runner cannot overwrite newer outputs with older inputs.

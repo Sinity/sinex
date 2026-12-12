@@ -78,16 +78,16 @@ impl Config {
         let bytes = std::fs::read(path).map_err(|error| Error::file(path, error))?;
         let config: Self = serde_json::from_slice(&bytes)
             .map_err(|error| Error::from(error).within(path.display()))?;
-        config.validate_derivations()?;
         if let Some(signals) = &config.signals {
             signals.validate()?;
         }
         Ok(config)
     }
-    pub(crate) fn validate_derivations(&self) -> Result<()> {
-        let missing: Vec<_> = crate::catalog::derivation_names()
-            .into_iter()
-            .filter(|name| !self.derivations.contains_key(name))
+    pub(crate) fn validate_derivations(&self, built_names: &[String]) -> Result<()> {
+        let missing: Vec<_> = built_names
+            .iter()
+            .map(String::as_str)
+            .filter(|name| !self.derivations.contains_key(*name))
             .collect();
         if !missing.is_empty() {
             return Err(Error::bad_value(format!(

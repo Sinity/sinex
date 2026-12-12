@@ -122,7 +122,7 @@ async fn fixture(
     query::set_grants(&mut ctx.read_conn, "guarded")
         .await
         .unwrap();
-    let runner = DerivationRunner::start(
+    let runner = DerivationRunner::start_for_test(
         PgConnection::connect(&url).await.unwrap(),
         ctx.writer.clone(),
         vec![Arc::new(sinex_derivations::activitywatch::Windows)],

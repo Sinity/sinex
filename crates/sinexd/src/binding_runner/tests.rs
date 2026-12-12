@@ -851,22 +851,28 @@ async fn an_input_not_present_yet_is_not_missing_coverage(db: devkit::pg::TestDa
 
 #[devkit::test]
 fn a_configuration_names_every_built_derivation() {
-    let names = crate::catalog::derivation_names();
+    let catalog = crate::derivation_runner::Catalog::new(&Default::default()).unwrap();
+    let names = crate::derivation_runner::Catalog::declared().built_names();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("sources.json");
     std::fs::write(&path, b"{}").unwrap();
-    let error = Config::load(&path).unwrap_err().to_string();
+    let error = Config::load(&path)
+        .unwrap()
+        .validate_derivations(&catalog.built_names())
+        .unwrap_err()
+        .to_string();
     for name in &names {
         assert!(error.contains(name), "missing {name}: {error}");
     }
-    let derivations: BTreeMap<_, _> = names.into_iter().map(|name| (name, false)).collect();
+    let derivations: BTreeMap<_, _> = names.iter().cloned().map(|name| (name, false)).collect();
     std::fs::write(
         &path,
         serde_json::to_vec(&json!({"derivations":derivations})).unwrap(),
     )
     .unwrap();
     let config = Config::load(&path).unwrap();
-    for name in crate::catalog::derivation_names() {
+    config.validate_derivations(&catalog.built_names()).unwrap();
+    for name in names {
         assert_eq!(config.runs(&name), Some(false));
     }
 }

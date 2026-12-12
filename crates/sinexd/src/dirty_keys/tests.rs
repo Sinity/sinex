@@ -10,7 +10,9 @@ fn dirty_selection_uses_the_configured_activity_break() {
         ..Default::default()
     };
     let keys = Registered::new(
-        sinex_derivations::keyed_with(&configuration),
+        &crate::derivation_runner::Catalog::new(&configuration)
+            .unwrap()
+            .keyed,
         TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting"),
     );
     let at = Timestamp::from_unix_secs(1_718_438_400).unwrap();
@@ -32,7 +34,7 @@ fn dirty_selection_uses_the_configured_activity_break() {
 #[test]
 fn dirty_keys_use_the_same_local_hour_as_the_runner() {
     let keys = Registered::new(
-        vec![Box::new(sinex_derivations::activity::ActivitySpans)],
+        &[Arc::new(sinex_derivations::activity::ActivitySpans)],
         TimeSettings::new("Asia/Kolkata", 6, 30).unwrap(),
     );
     let at = Timestamp::from_unix_secs(1_718_438_400).unwrap();
@@ -54,7 +56,7 @@ fn dirty_keys_use_the_same_local_hour_as_the_runner() {
 #[test]
 fn payload_applicability_uses_the_registered_input_types() {
     let keys = Registered::new(
-        vec![Box::new(sinex_derivations::activity::ActivitySpans)],
+        &[Arc::new(sinex_derivations::activity::ActivitySpans)],
         TimeSettings::new("Etc/UTC", 0, 0).unwrap(),
     );
     assert!(keys.reads_type("key.pressed"));

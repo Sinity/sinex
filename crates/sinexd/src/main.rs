@@ -162,7 +162,7 @@ async fn local_runner(
     database: &str,
     host: &str,
     store: Option<&std::path::Path>,
-    configuration: &sinex_derivations::Configuration,
+    catalog: derivation_runner::Catalog,
     time_settings: sinex_model::time_settings::TimeSettings,
 ) -> Result<(
     derivation_runner::DerivationRunner,
@@ -176,12 +176,13 @@ async fn local_runner(
         blobs.recover(&mut writer_conn).await?;
     }
     let (handle, queues) = writer::channels();
+    let built_names = catalog.built_names();
     let task = tokio::spawn(writer::run(
         database.to_owned(),
         writer_conn,
         queues,
         std::sync::Arc::new(dirty_keys::Registered::new(
-            crate::analysis::keyed_with(configuration),
+            &catalog.keyed,
             time_settings.clone(),
         )),
         blobs.clone(),
@@ -190,20 +191,10 @@ async fn local_runner(
     let mut runner = derivation_runner::DerivationRunner::start(
         read,
         handle,
-        crate::analysis::keyed_with(configuration)
-            .into_iter()
-            .map(std::sync::Arc::from)
-            .collect(),
-        (if configuration.tags.is_empty() {
-            derivation_runner::per_event()
-        } else {
-            derivation_runner::per_event_with(configuration)?
-        })
-        .into_iter()
-        .map(std::sync::Arc::from)
-        .collect(),
+        catalog,
+        &built_names,
         host,
-        time_settings.clone(),
+        time_settings,
         build_identity::current()?,
     )
     .await?;
@@ -222,15 +213,22 @@ async fn run_derive(
     zone: Option<String>,
     day_start: String,
 ) -> Result<()> {
-    let configuration = match &sources {
-        Some(path) => binding_runner::Config::load(path)?.derivation_configuration(),
-        None => sinex_derivations::Configuration::default(),
-    };
+    let config = sources
+        .as_deref()
+        .map(binding_runner::Config::load)
+        .transpose()?;
+    let catalog = derivation_runner::Catalog::new(&config.as_ref().map_or_else(
+        Default::default,
+        binding_runner::Config::derivation_configuration,
+    ))?;
+    if let Some(config) = &config {
+        config.validate_derivations(&catalog.built_names())?;
+    }
     let (mut runner, writer_task) = local_runner(
         &database,
         &host,
         store.as_deref(),
-        &configuration,
+        catalog,
         effective_time_settings(zone.as_deref(), &day_start)?,
     )
     .await?;
