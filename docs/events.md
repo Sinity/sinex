@@ -140,15 +140,32 @@ A number set when the record is read:
 
 ### Record hash
 
-The reading's revision fingerprint:
+Admission compares the revision supplied by the format that produced the
+reading. The same native parser uses one rule for in-memory records and
+bounded reads from stored material.
 
-- BLAKE3 of the record's material bytes;
-- when the source declares volatile fields, BLAKE3 of the parsed record without them, as canonical JSON;
-- for a derived event, BLAKE3 of the payload as canonical JSON.
+- Native records default to BLAKE3 of the exact framed bytes, including JSON
+  whitespace. A format may define its own input, such as unfolded calendar
+  lines without the export stamp. A parser can include material facts such
+  as the path or transcript defaults.
+- Taskwarrior exports and library scans hash compact JSON after removing the
+  declared volatile fields. To preserve the revisions of admitted exports
+  and scans, each removal fills its slot from the last field, in declaration
+  order. Other fields, including nested objects, retain their resulting
+  order. Changing only the volatile values leaves the hash unchanged.
+- [Producer offers](producers.md#write-identity) use BLAKE3 of the kind
+  name, a zero byte and the compact JSON payload in offered field order,
+  before normalization. The frame gives a record start or parent IDs and
+  carries no native revision. A native reading and a producer offer can
+  share a key without having equal revisions.
+- In-process derivations include canonical payload JSON and sorted parent
+  IDs in their revision. Derivations can also account for other inputs.
 
-Canonical JSON is the shared encoding every identity hash in Sinex and Polylogue reads (the link above): object keys sorted at every depth, no whitespace, numbers and strings as serde_json writes the parsed value.
-
-It is computed over source bytes, before and independent of any privacy rule, so a rule never changes what counts as a repeat.
+Revision inputs are chosen before disclosure rules apply. Sealing protects
+the resulting record hash with a keyed hash. A payload digest identifies
+the canonical JSON value independently of its record. Canonical JSON sorts
+object keys at every depth. Changing the encoding of a stored revision can
+turn a confirmation into a replacement or change the winner at equal order.
 
 ### Removed at source
 

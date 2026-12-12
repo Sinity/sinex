@@ -627,6 +627,17 @@ async fn producer_and_in_process_readings_of_a_bundled_kind_share_a_key(
         .await;
     assert_eq!(ack.refusal(), None, "{ack:?}");
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    // The producer revision covers the offered payload before typed
+    // normalization, including its original offset and field order.
+    let revision: Vec<u8> = sqlx::query_scalar(
+        "SELECT record_hash FROM core.live_equivalence
+         WHERE source = 'kitty' AND event_type = 'command.imported'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let offered = b"command.imported\0{\"command\":\"ls\",\"hostname\":\"h\",\"started_at\":\"2026-10-27T14:00:00+02:00\",\"paths\":[],\"n\":1}";
+    assert_eq!(revision.as_slice(), blake3::hash(offered).as_bytes());
     let stored: Vec<String> = sqlx::query_scalar(
         "SELECT core.decode_equivalence_key(equivalence_key) FROM core.live_equivalence
          WHERE source = 'kitty' AND event_type = 'command.imported'",

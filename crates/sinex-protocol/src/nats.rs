@@ -529,6 +529,19 @@ pub struct ProducerEvent {
     pub class: Class,
 }
 
+impl ProducerEvent {
+    /// The producer protocol compares the kind name and compact, ordered
+    /// payload as offered, before kind validation or normalization. The wire
+    /// carries neither the native parser's revision nor a record end offset.
+    pub fn record_hash(&self) -> [u8; 32] {
+        let mut hash = blake3::Hasher::new();
+        hash.update(self.kind.name.as_bytes());
+        hash.update(&[0]);
+        serde_json::to_writer(&mut hash, &self.payload).expect("JSON values serialize");
+        *hash.finalize().as_bytes()
+    }
+}
+
 /// What Sinex recorded for one frame. Persisted with the frame's events and
 /// returned again for the same frame.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]

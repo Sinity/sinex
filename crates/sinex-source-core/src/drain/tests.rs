@@ -484,11 +484,11 @@ fn an_export_tar_member_can_hold_several_records() {
 #[devkit::test]
 fn owned_json_records_decode_from_bounded_ranges_with_the_same_hash() {
     use std::sync::atomic::{AtomicUsize, Ordering};
-    struct Object;
-    impl StatelessParser for Object {
+    struct Object<const VOLATILE: bool>;
+    impl<const VOLATILE: bool> StatelessParser for Object<VOLATILE> {
         type Record<'a> = serde_json::Map<String, Value>;
         type Payload = CommandImported;
-        const VOLATILE: &'static [&'static str] = &["last_seen"];
+        const VOLATILE: &'static [&'static str] = if VOLATILE { &["last_seen"] } else { &[] };
         fn parse(
             &self,
             record: &Self::Record<'_>,
@@ -526,34 +526,40 @@ fn owned_json_records_decode_from_bounded_ranges_with_the_same_hash() {
     let mut bytes = b"{\"command\":\"kept\",\"last_seen\":1,\"padding\":[".to_vec();
     bytes.resize(bytes.len() + (2 << 20), b' ');
     bytes.extend_from_slice(b"]}\n");
-    let expected = <serde_json::Map<String, Value> as RecordShape>::hash(&bytes, Object::VOLATILE);
+    let expected = blake3::hash(br#"{"command":"kept","padding":[]}"#);
     let stored = Stored {
         bytes,
         maximum: AtomicUsize::new(0),
     };
     let manifest = Manifest::default();
     let records = [(0, stored.bytes.len())];
-    let chunks = Drainer::new(
-        &Stateless(Object),
-        DrainInput {
-            source: "synthetic",
-            class: Class::Open,
-            material: MaterialId::new(),
-            bytes: RecordBytes::Reader(&stored),
-            records: &records,
-            carry: Value::Null,
-            reading_order: &|_| ReadingOrder(0),
-            limits: Limits::default(),
-            manifest: &manifest,
-        },
-    )
-    .unwrap()
-    .collect::<Result<Vec<_>, _>>()
-    .unwrap();
+    let input = || DrainInput {
+        source: "synthetic",
+        class: Class::Open,
+        material: MaterialId::new(),
+        bytes: RecordBytes::Reader(&stored),
+        records: &records,
+        carry: Value::Null,
+        reading_order: &|_| ReadingOrder(0),
+        limits: Limits::default(),
+        manifest: &manifest,
+    };
+    let raw = blake3::hash(&stored.bytes);
+    for bytes in [
+        RecordBytes::Slice(&stored.bytes),
+        RecordBytes::Reader(&stored),
+    ] {
+        let chunks = drain(&Stateless(Object::<false>), DrainInput { bytes, ..input() }).unwrap();
+        let RecordOutcome::Events { events, .. } = &chunks[0].outcomes[0] else {
+            panic!()
+        };
+        assert_eq!(&events[0].record_hash, raw.as_bytes());
+    }
+    let chunks = drain(&Stateless(Object::<true>), input()).unwrap();
     let RecordOutcome::Events { events, .. } = &chunks[0].outcomes[0] else {
         panic!()
     };
-    assert_eq!(events[0].record_hash, expected);
+    assert_eq!(&events[0].record_hash, expected.as_bytes());
     assert_eq!(events[0].payload["command"], "kept");
     assert!(stored.maximum.load(Ordering::Relaxed) > 0);
 }

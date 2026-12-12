@@ -1,15 +1,15 @@
 use super::files::sniff;
 use super::*;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::library::{
     Curation, CurationKind, FileCopy, LibraryRecord, Rendition, Target, ValueOrigin,
 };
 use sinex_model::{RecordOutcome, RecordState};
-use sinex_source_core::StatelessParser;
 use sinex_source_core::drivers::Acquired;
 use sinex_source_core::{DrainInput, Limits, drain};
+use sinex_source_core::{RecordShape, StatelessParser};
 use std::path::{Path, PathBuf};
 
 pub(super) fn tmp() -> PathBuf {
@@ -283,13 +283,18 @@ fn equal_bytes_hash_equal_wherever_they_are() {
         "sha256": "s", "md5": "m", "media_type": "image/png", "stored": true});
     let b = json!({"host": "h", "root": "/q", "path": "/q/b", "content": "blake3:x", "size": 1,
         "sha256": "s", "md5": "m", "media_type": "image/png", "stored": false});
-    let hash = |v: &Value| {
-        <Map<String, Value> as sinex_source_core::RecordShape>::hash(
-            v.to_string().as_bytes(),
-            ScanParser::VOLATILE,
-        )
+    let hash = |v: Value| {
+        let raw = blake3::hash(v.to_string().as_bytes());
+        let Value::Object(record) = v else {
+            panic!("scan object")
+        };
+        record.revision(raw, ScanParser::VOLATILE)
     };
-    assert_eq!(hash(&a), hash(&b));
+    let expected = blake3::hash(
+        br#"{"sha256":"s","media_type":"image/png","md5":"m","content":"blake3:x","size":1}"#,
+    );
+    assert_eq!(hash(a), expected);
+    assert_eq!(hash(b), expected);
 }
 
 #[devkit::test]

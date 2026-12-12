@@ -966,7 +966,7 @@ impl Ingest {
                     .unwrap_or_else(|| family.clone()),
                 origin,
                 ReadingOrder(e.reading_order.unwrap_or(0)),
-                record_hash(&e.kind.name, &e.payload),
+                e.record_hash(),
                 e.class,
             );
             records.push(RecordOutcome::Events {
@@ -1160,16 +1160,6 @@ impl Check {
             Self::Unavailable(error) => WriteError::Unavailable(error),
         }
     }
-}
-
-/// The record hash of a producer's event: BLAKE3 over its type and payload as
-/// sent, so the same reading sent again is a repeat.
-fn record_hash(event_type: &str, payload: &Value) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(event_type.as_bytes());
-    hasher.update(&[0]);
-    hasher.update(payload.to_string().as_bytes());
-    *hasher.finalize().as_bytes()
 }
 
 fn empty_frame(producer: &str, frame: &str) -> IngressFrame {

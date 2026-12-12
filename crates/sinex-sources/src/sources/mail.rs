@@ -274,8 +274,8 @@ impl StatelessParser for MaildirParser {
     type Record<'a> = &'a [u8];
     type Payload = MailMessage;
 
-    fn record_hash(&self, raw: &[u8], context: &RecordContext<'_>) -> [u8; 32] {
-        context.hash_with_path(raw)
+    fn contextualize_hash(&self, hash: blake3::Hash, context: &RecordContext<'_>) -> blake3::Hash {
+        context.hash_with_path(hash)
     }
 
     fn parse(
