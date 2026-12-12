@@ -18,7 +18,7 @@ use serde_json::{Map, Value};
 use sinex_model::event_types::CommandReported;
 use sinex_model::event_types::machine::ScrollbackCaptured;
 use sinex_model::event_types::session::{EditorReport, TerminalReport};
-use sinex_model::event_types::work::GitIdentity;
+use sinex_model::event_types::work::{GitIdentity, TerminalIdentity};
 use sinex_model::{Class, InputRef, Timestamp};
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
@@ -435,6 +435,8 @@ pub struct ShellReport {
     pub exit_code: Option<i64>,
     pub session: Option<String>,
     pub atuin_id: Option<String>,
+    pub atuin_session: Option<String>,
+    pub terminal_identity: Option<TerminalIdentity>,
     pub origin: Option<String>,
     pub git_identity: Option<GitIdentity>,
 }
@@ -462,7 +464,13 @@ pub fn shell_line(report: &ShellReport) -> Value {
     optional("duration_ns", report.duration_ns.map(Value::from));
     optional("exit_code", report.exit_code.map(Value::from));
     optional("session", report.session.clone().map(Value::from));
-    optional("atuin_id", report.atuin_id.clone().map(Value::from));
+    if let Some(id) = &report.atuin_id {
+        optional("atuin_id", Some(Value::from(id.clone())));
+        optional(
+            "atuin_session",
+            report.atuin_session.clone().map(Value::from),
+        );
+    }
     optional("execution_origin", report.origin.clone().map(Value::from));
     optional(
         "git_identity",
@@ -470,6 +478,12 @@ pub fn shell_line(report: &ShellReport) -> Value {
             .git_identity
             .as_ref()
             .map(|identity| serde_json::to_value(identity).expect("identities serialize")),
+    );
+    // Null records that there was no output adapter. Older reports omitted
+    // the field and cannot say whether output was requested or where.
+    line.insert(
+        "terminal_identity".into(),
+        serde_json::to_value(&report.terminal_identity).expect("identities serialize"),
     );
     Value::Object(line)
 }

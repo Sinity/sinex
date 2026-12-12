@@ -8,7 +8,8 @@ _sinex_loaded=1
 (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )) || return 0
 
 _sinex_bin=${SINEX_SESSION_BIN:-sinex-session}
-SINEX_EXECUTION= SINEX_LAST_EXECUTION= _sinex_origin= _sinex_started_ns= _sinex_command= _sinex_atuin_id= _sinex_cwd=
+SINEX_EXECUTION= SINEX_LAST_EXECUTION= _sinex_origin= _sinex_started_ns= _sinex_command= _sinex_atuin_session= _sinex_cwd=
+_sinex_terminal=()
 _sinex_counter=0
 _sinex_base64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -47,9 +48,11 @@ _sinex_preexec() {
   _sinex_command=$1
   _sinex_origin=${SINEX_EXECUTION_ORIGIN:-}
   _sinex_cwd=$PWD
-  _sinex_atuin_id=${ATUIN_HISTORY_ID:-}
-  if [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 && -n ${KITTY_WINDOW_ID:-} ]]; then
-    printf '\e]1337;SetUserVar=sinex_execution=%s\a' "$(_sinex_b64 "$SINEX_EXECUTION")" > /dev/tty
+  _sinex_atuin_session=${ATUIN_SESSION:-}
+  _sinex_terminal=()
+  if [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 && -n ${KITTY_WINDOW_ID:-} && -n ${KITTY_PID:-} ]] &&
+      printf '\e]1337;SetUserVar=sinex_execution=%s\a' "$(_sinex_b64 "$SINEX_EXECUTION")" 2>/dev/null > /dev/tty; then
+    _sinex_terminal=(--kitty-output-window "$KITTY_WINDOW_ID" --kitty-pid "$KITTY_PID")
   fi
 }
 
@@ -61,17 +64,17 @@ _sinex_precmd() {
   [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 ]] || return 0
   local ended
   ended=$(_sinex_now_ns)
-  if [[ -n ${KITTY_WINDOW_ID:-} ]]; then
-    printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' "$(_sinex_b64 "$SINEX_LAST_EXECUTION")" > /dev/tty
+  if (( ${#_sinex_terminal[@]} )); then
+    printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' "$(_sinex_b64 "$SINEX_LAST_EXECUTION")" 2>/dev/null > /dev/tty
   fi
-  local atuin=${ATUIN_HISTORY_ID:-$_sinex_atuin_id}
   local -a origin=()
   case $_sinex_origin in
     automation|assisted) origin=(--origin "$_sinex_origin");;
   esac
   ( SINEX_EXECUTION_CAPTURE=1 "$_sinex_bin" report-command --shell bash --execution "$SINEX_LAST_EXECUTION" \
       --started-at-ns "$_sinex_started_ns" --ended-at-ns "$ended" --exit "$exit" \
-      --cwd "$_sinex_cwd" --session "$$" --atuin-id "$atuin" "${origin[@]}" -- "$_sinex_command" &>/dev/null & )
+      --cwd "$_sinex_cwd" --session "$$" --atuin-id "${ATUIN_HISTORY_ID:-}" --atuin-session "$_sinex_atuin_session" \
+      "${_sinex_terminal[@]}" "${origin[@]}" -- "$_sinex_command" &>/dev/null & )
 }
 
 # Attach at the first prompt, after every rc file ran, so bash-preexec and

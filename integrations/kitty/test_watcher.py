@@ -1,4 +1,4 @@
-"""Synthetic repository identity checks; no Kitty process is needed."""
+"""Synthetic watcher checks, with native span cases under Kitty's Python."""
 import importlib.util
 from pathlib import Path
 import subprocess
@@ -36,12 +36,19 @@ class ExecutionTokenTests(unittest.TestCase):
             self.output = output
             self.screen = SimpleNamespace(
                 is_using_alternate_linebuf=lambda: False,
+                cursor=SimpleNamespace(x=0, y=0),
+                line=lambda _: "",
+                history_line_added_count=0,
+                lines=5,
+                columns=32,
+                alternate_screen_entered_at=0,
                 cmd_output=self.cmd_output,
             )
             self.anchored = True
 
         def cmd_output(self, which, append, as_ansi, wrap):
-            append(("\x1b[m\x1b]133;C\x1b\\" if self.anchored else "") + self.output)
+            append(("\x1b[m\x1b]133;C\x1b\\" if self.anchored else "") + self.output + "\x1b[m")
+            return False
 
     def setUp(self):
         from types import ModuleType, SimpleNamespace
@@ -60,6 +67,8 @@ class ExecutionTokenTests(unittest.TestCase):
         self.addCleanup(watcher._execution.clear)
 
     def mark(self, window, token, end=False):
+        if end:
+            window.screen.cursor.x = len(window.output)
         key = "sinex_execution_end" if end else "sinex_execution"
         watcher.on_set_user_var(None, window, {"key": key, "value": token})
 
@@ -80,7 +89,7 @@ class ExecutionTokenTests(unittest.TestCase):
         self.kitty(a)
         self.assertEqual(
             [(line["execution"], line["output"], line["output_coverage"]) for line in self.lines],
-            [(second, "", "complete"), (first, "first", "complete")],
+            [(second, "", "complete"), (first, "first\x1b[m", "complete")],
         )
 
     def test_missing_wrong_or_restarted_boundary_never_borrows_last_output(self):
@@ -113,6 +122,71 @@ class ExecutionTokenTests(unittest.TestCase):
         self.kitty(w)
         self.assertEqual(self.lines[0]["output_coverage"], "partial")
         self.assertNotIn("output", self.lines[0])
+
+
+try:
+    from kitty.fast_data_types import Screen
+except ImportError:
+    Screen = None
+
+
+@unittest.skipIf(Screen is None, "requires Kitty's terminal parser via kitty +runpy")
+class RetainedSpanTests(unittest.TestCase):
+    token = "01900000-0000-7000-8000-000000000001"
+
+    def setUp(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        self.lines = []
+        self.enterContext(patch.object(watcher, "_queue_output", self.lines.append))
+        self.addCleanup(watcher._execution.clear)
+        self.window = SimpleNamespace(id=7, cwd_of_child=None, screen=Screen(None, 5, 32, 10))
+        self.screen = self.window.screen
+        self.feed(b"old output\r\n\x1b]133;A\x07prompt> same command\r\n")
+        watcher.on_set_user_var(None, self.window, {"key": "sinex_execution", "value": self.token})
+        self.feed(b"\x1b]133;C\x07")
+        watcher.on_cmd_startstop(None, self.window, {"is_start": True})
+
+    def feed(self, bytes_):
+        self.screen.restore_scrollback(bytes_)
+
+    def finish(self, after_shell_end=b""):
+        watcher.on_set_user_var(None, self.window, {"key": "sinex_execution_end", "value": self.token})
+        self.feed(after_shell_end)
+        watcher.on_cmd_startstop(None, self.window, {"is_start": False})
+        report, = self.lines
+        return report["output_coverage"], report.get("output")
+
+    def test_retained_history_and_screen_exclude_prompt_row(self):
+        self.feed(b"command line\r\n" * 7 + b"transient prompt\r")
+        coverage, output = self.finish()
+        self.assertEqual(coverage, "complete")
+        self.assertEqual(output.replace("\x1b[m", ""), "command line\r\n" * 7)
+
+    def test_empty_output_is_complete(self):
+        self.assertEqual(self.finish(), ("complete", ""))
+
+    def test_text_printed_after_the_shell_end_is_outside_the_span(self):
+        self.feed(b"command output\r\n")
+        self.assertEqual(self.finish(b"late prompt hook\r\n"), ("complete", "command output\r\n"))
+
+    def test_lost_history_cannot_disclose_the_retained_fragment(self):
+        self.feed(b"line\r\n" * 30)
+        self.assertEqual(self.finish(), ("partial", None))
+
+    def test_surviving_mark_on_the_wrong_row_cannot_disclose_output(self):
+        self.feed(b"command line\r\n\x1b]133;C\x07different span\r\n")
+        self.assertEqual(self.finish(), ("partial", None))
+
+    def test_resize_cannot_disclose_reflowed_output(self):
+        self.feed(b"line\r\n")
+        self.screen.resize(6, 40)
+        self.assertEqual(self.finish(), ("partial", None))
+
+    def test_a_return_to_primary_screen_cannot_disclose_output(self):
+        self.feed(b"\x1b[?1049hother screen\x1b[?1049lprimary screen\r\n")
+        self.assertEqual(self.finish(), ("partial", None))
 
 
 class ScrollbackTests(unittest.TestCase):

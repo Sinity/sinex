@@ -27,7 +27,7 @@ replaces their original bytes.
 
 A terminal record carries session and host, the terminal's sequence and code, original relative time and its precision, the resolved absolute time when the header supplies it, the exact data or a material byte range, and any supplied resize, exit or marker fields. Unknown codes keep their payload. A plain rendering is optional derived text.
 
-Commands are read through the command fusion family (the shell integration's reports, Atuin and the shells' own history) and through the terminal records directly. The shell integration makes one execution token per command; kitty records it on the command's start and end, and the report records the Atuin row started for it, so those observers are matched by identifier rather than by time. Captured event counts equal cast record counts.
+Commands are read through the command fusion family (the shell integration's reports, Atuin and the shells' own history) and through the terminal records directly. The [opt-in execution integration](../integrations/README.md#shell-executions) records the execution token, the Atuin row and session when known, and the identity of the Kitty window asked to observe output. It uses the execution token and original window identity to match a retained output span. Captured event counts equal cast record counts.
 
 ## Desktop state
 

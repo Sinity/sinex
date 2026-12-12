@@ -19,27 +19,33 @@ sets `SINEX_LAST_EXECUTION` and clears the active ID. These are shell
 variables for editor integration. Bash needs bash-preexec and Bash 5.1.
 When capture is enabled, the hook sends start and end tokens to Kitty and
 queues the finished report through `sinex-session report-command` in the
-background. An explicitly attributed origin of `automation` or `assisted`
+background. The NixOS module installs these hooks only when
+`session.integrations` is enabled. An explicitly attributed origin of `automation` or `assisted`
 may be set in `SINEX_EXECUTION_ORIGIN` before preexec. Other executions retain
-unknown origin. The Atuin row named by a report, if any, is independent
-evidence used by fusion.
+unknown origin. The report keeps the Atuin row ID and its session when
+available. Fusion uses the row ID as independent evidence.
 
 For execution capture alone, load the packaged
 `kitty/sinex_execution_watcher.py` through Kitty's `watcher` option and
 enable Kitty's prompt marks. The watcher pairs the shell tokens with Kitty's
-own start and end callbacks. It queues the rendered span only if Kitty
-retained the original output-start marker. A lost marker supplies a partial
-observation without an unanchored body. A surviving, empty rendered span
-is distinct from missing evidence. Rendered terminal output is different
-from a byte recording of stdout and stderr.
+own start and end callbacks. The shell records the original Kitty process
+and window when it sends the start token. Lookup matches that identity and
+the execution token. The watcher queues rendered output only when Kitty can
+establish its original screen span. Marker loss, resize, alternate-screen
+transitions and dependence on pager history can prevent capture of the span.
+The watcher omits output text in these cases. Rendered terminal output can
+differ from the bytes written to stdout and stderr.
 
 Use `sinexctl --json execution UUID` for references, the accepted commit
 position, and visible command and output states. `--as-of SEQ` reads the
 specified historical position under current grants. `--include-contents`
 includes authorized text for local use or an explicitly authorized egress
 path. A caller without guarded read access cannot match the execution UUID
-inside the guarded payload. An unobserved result is not evidence of an
-empty output. The shell can present it as pending for its own last execution.
+inside the guarded payload. `empty` means a verified empty span. An
+`unavailable` result can record that the shell had no output adapter or that
+Kitty could not observe the span. `unobserved` means no matching evidence is
+visible at that cut. Older shell reports without a terminal binding still
+supply command context and leave output unobserved.
 
 ### Dedicated shell credential
 
@@ -81,3 +87,10 @@ observed at capture time. Failed probes leave that identity unknown.
 
 Run the watcher and worktree checks with
 `python3 -B integrations/kitty/test_watcher.py`.
+Use Kitty's Python for native span checks and the four-PTY zsh and Atuin test.
+The PTY test uses temporary history databases and intercepts both queue handoffs.
+
+```sh
+kitty +runpy 'import runpy; runpy.run_path("integrations/kitty/test_watcher.py", run_name="__main__")'
+kitty +runpy 'import runpy; runpy.run_path("integrations/kitty/test_zsh_capture.py", run_name="__main__")'
+```

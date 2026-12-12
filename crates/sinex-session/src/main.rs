@@ -109,6 +109,15 @@ struct ReportCommand {
     /// The Atuin history row started for this execution.
     #[arg(long)]
     atuin_id: Option<String>,
+    /// The Atuin session in which that row was started.
+    #[arg(long)]
+    atuin_session: Option<String>,
+    /// The Kitty window given the execution's start token.
+    #[arg(long, requires = "kitty_pid")]
+    kitty_output_window: Option<u32>,
+    /// The Kitty process that owns that window.
+    #[arg(long, requires = "kitty_output_window")]
+    kitty_pid: Option<u32>,
     /// Explicit automation or assisted origin. Omission stays unknown.
     #[arg(long, value_parser = ["automation", "assisted"])]
     origin: Option<String>,
@@ -203,6 +212,7 @@ fn report_command(
     report: ReportCommand,
     environment: std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
+    use sinex_model::event_types::work::TerminalIdentity;
     use sinex_sources::sources::session_socket::{self, ShellReport};
     let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
         .map_err(|e| e.to_string())?
@@ -223,6 +233,20 @@ fn report_command(
         .and_then(|end| i64::try_from(end - report.started_at_ns).ok())
         .filter(|ns| *ns >= 0);
     let probe = Duration::from_millis(200);
+    let terminal_identity =
+        report
+            .kitty_pid
+            .zip(report.kitty_output_window)
+            .map(|(process_id, window_id)| TerminalIdentity {
+                host: host.clone(),
+                boot_id: std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .ok()
+                    .map(|id| id.trim().to_owned()),
+                adapter: "kitty".into(),
+                process_id,
+                window_id: window_id.to_string(),
+                parent_process_id: None,
+            });
     let line = session_socket::shell_line(&ShellReport {
         execution: execution.to_string(),
         shell: report.shell,
@@ -238,6 +262,8 @@ fn report_command(
         exit_code: report.exit,
         session: report.session,
         atuin_id: report.atuin_id.filter(|id| !id.is_empty()),
+        atuin_session: report.atuin_session.filter(|id| !id.is_empty()),
+        terminal_identity,
         origin: report.origin,
     });
     session_socket::queue_report(&socket, &line).map_err(|e| e.to_string())

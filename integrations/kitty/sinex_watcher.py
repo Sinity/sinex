@@ -32,6 +32,7 @@ import socket
 import subprocess
 import tempfile
 import uuid
+from dataclasses import dataclass
 
 _HOST = socket.gethostname()
 try:
@@ -47,8 +48,15 @@ _timer = None
 _sent = {}
 # Windows whose scrollback was sent in full as kitty quit.
 _finished = set()
-# Window -> (execution, phase). Only a Kitty span with matching shell
-# start and end tokens may disclose output.
+# Only a Kitty span with matching shell start and end tokens may disclose output.
+@dataclass
+class Execution:
+    token: str
+    phase: str = "waiting"
+    anchor: tuple | None = None
+    output: tuple[str, str | None] | None = None
+
+
 _execution = {}
 
 
@@ -247,49 +255,93 @@ def forget_execution(boss, window, data):
     _execution.pop(window.id, None)
 
 
+def on_resize(boss, window, data):
+    command = _execution.get(window.id)
+    if command is not None:
+        command.anchor = None
+
+
 def on_set_user_var(boss, window, data):
     key = data.get("key")
     if key not in ("sinex_execution", "sinex_execution_end"):
         return
     token = _token(data.get("value"))
-    previous = _execution.pop(window.id, None)
-    if key == "sinex_execution" and token:
-        _execution[window.id] = (token, "waiting")
-    elif token and previous and previous == (token, "running"):
-        _execution[window.id] = (token, "ended")
+    if key == "sinex_execution":
+        _execution.pop(window.id, None)
+        if token:
+            _execution[window.id] = Execution(token)
+        return
+    command = _execution.get(window.id)
+    if command is None or command.token != token:
+        return
+    if command.phase == "waiting":
+        _execution.pop(window.id)
+        _queue_output(_report("cmd_end", window, execution=token, output_coverage="unavailable"))
+    elif command.phase == "running":
+        # Freeze the span before subsequent prompt hooks can print into it.
+        command.output = _output(window.screen, command.anchor)
+        command.phase = "ended"
+
+
+def _anchor(screen):
+    # Stock Kitty exposes the retained history count, which is only an
+    # absolute row offset until the buffer fills. A patched Kitty exposes
+    # the total pushed even after eviction.
+    total = getattr(screen, "history_line_added_count", None)
+    if total is None:
+        total = screen.historybuf.count
+        if total >= screen.historybuf.ynum:
+            return None
+    return total + screen.cursor.y, screen.lines, screen.columns, screen.alternate_screen_entered_at
+
+
+def _output(screen, start):
+    if screen.is_using_alternate_linebuf():
+        return "unavailable", None
+    try:
+        end = _anchor(screen)
+        if start is None or end is None or start[1:] != end[1:]:
+            return "partial", None
+        from kitty.window import CommandOutput
+
+        chunks = []
+        # Read the native span directly. Window.cmd_output can prepend pager
+        # history and removes the marker needed to prove the boundary.
+        needs_pager = screen.cmd_output(CommandOutput.last_run, chunks.append, True, True)
+        text = "".join(chunks)
+        mark = _OUTPUT_START.match(text)
+        if needs_pager or not mark:
+            return "partial", None
+        body = text[mark.end():]
+        rows = _rows(body)
+        if "\x1b]133;" in body or len(rows) != end[0] - start[0] + 1:
+            return "partial", None
+        # A left-edge cursor leaves the final row outside the output span.
+        # That row can already contain transient prompt rendering.
+        return "complete", "".join(rows[:-1]) if screen.cursor.x == 0 else body
+    except Exception:
+        return "unavailable", None
 
 
 def on_cmd_startstop(boss, window, data):
-    state = _execution.pop(window.id, None)
-    if not state:
+    command = _execution.pop(window.id, None)
+    if command is None:
         return
-    token, phase = state
     if data.get("is_start"):
-        if phase == "waiting":
-            _execution[window.id] = (token, "running")
+        if command.phase == "waiting":
+            command.phase = "running"
+            screen = window.screen
+            try:
+                if not screen.is_using_alternate_linebuf() and screen.cursor.x == 0 and not str(screen.line(screen.cursor.y)):
+                    command.anchor = _anchor(screen)
+            except AttributeError:
+                pass
+            _execution[window.id] = command
         return
-    if phase != "ended":
+    if command.output is None:
         return
 
-    screen = window.screen
-    coverage, output = "unavailable", None
-    if not screen.is_using_alternate_linebuf():
-        try:
-            from kitty.window import CommandOutput
-
-            rows = []
-            screen.cmd_output(CommandOutput.last_run, rows.append, True, False)
-            text = "".join(rows)
-            # Kitty's native ANSI reconstruction re-emits its start mark
-            # only when that output boundary survives in screen or history.
-            # An unanchored fragment must never be passed off as this command.
-            mark = _OUTPUT_START.match(text)
-            if mark:
-                coverage, output = "complete", text[mark.end():]
-            else:
-                coverage = "partial"
-        except Exception:
-            pass
+    coverage, output = command.output
     _queue_output(_report(
-        "cmd_end", window, execution=token, output=output, output_coverage=coverage,
+        "cmd_end", window, execution=command.token, output=output, output_coverage=coverage,
     ))

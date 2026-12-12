@@ -34,6 +34,7 @@ let
   dbUrl = "postgresql:///sinex?host=/run/postgresql";
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
+  shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
   sessionStateInHome = sessionHome != null && (toString cfg.session.stateDir == sessionHome
     || lib.hasPrefix "${sessionHome}/" (toString cfg.session.stateDir));
 
@@ -376,7 +377,7 @@ in
       shellIntegration = mkOption {
         type = types.bool;
         default = cfg.session.user != "";
-        description = "Load Sinex's shell integration into interactive zsh, bash (with bash-preexec) and fish: one execution token per command, reported to the session socket and handed to kitty, so command fusion joins by identifier.";
+        description = "Load execution token hooks into interactive zsh, bash (with bash-preexec) and fish when session.integrations is enabled. Queuing execution reports requires SINEX_EXECUTION_CAPTURE=1.";
       };
     };
 
@@ -761,15 +762,15 @@ in
       systemd.tmpfiles.settings.sinex-session = lib.mkIf (cfg.session.user != "" && !sessionStateInHome) {
         "${cfg.session.stateDir}".d = { mode = "0700"; user = cfg.session.user; group = config.users.users.${cfg.session.user}.group; };
       };
-      # The hooks report through `sinex-session report-command`; without a
-      # listening session socket a report is dropped.
-      programs.zsh.interactiveShellInit = mkIf cfg.session.shellIntegration ''
+      # Reports are queued even while the listener is down, so an excluded
+      # source must not install hooks that write to its queue.
+      programs.zsh.interactiveShellInit = mkIf shellIntegration ''
         SINEX_SESSION_BIN=${cfg.package}/bin/sinex-session source ${self}/integrations/shell/sinex.zsh
       '';
-      programs.bash.interactiveShellInit = mkIf cfg.session.shellIntegration ''
+      programs.bash.interactiveShellInit = mkIf shellIntegration ''
         SINEX_SESSION_BIN=${cfg.package}/bin/sinex-session source ${self}/integrations/shell/sinex.bash
       '';
-      programs.fish.interactiveShellInit = mkIf cfg.session.shellIntegration ''
+      programs.fish.interactiveShellInit = mkIf shellIntegration ''
         set -g SINEX_SESSION_BIN ${cfg.package}/bin/sinex-session
         source ${self}/integrations/shell/sinex.fish
       '';

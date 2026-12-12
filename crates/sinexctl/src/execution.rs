@@ -131,24 +131,38 @@ mod tests {
     }
 
     #[test]
-    fn exact_scope_empty_partial_wrong_host_and_default_disclosure() {
+    fn exact_scope_empty_partial_wrong_terminal_and_default_disclosure() {
         let id = Uuid::now_v7();
         let other = Uuid::now_v7();
+        let identity = json!({"host":"fixture", "adapter":"kitty", "boot_id":"boot",
+                              "process_id":12, "window_id":"7"});
         let command = json!({
             "id": Uuid::now_v7(), "event_type":"command.reported",
             "payload":{"execution":id, "host":"fixture", "command":"private command",
-                       "exit_code":130, "extra":{"execution_origin":"automation"}}
+                       "exit_code":130, "extra":{"execution_origin":"automation",
+                                                "terminal_identity":identity}}
         });
-        let terminal = |execution, host, coverage, output: &str| {
+        let terminal = |execution, coverage, output: &str| {
+            let mut identity = identity.clone();
+            identity["parent_process_id"] = 3.into();
             json!({
                 "id": Uuid::now_v7(), "event_type":"terminal.reported",
-                "payload":{"execution":execution,"event":"cmd_end","output":output,
-                           "extra":{"terminal_identity":{"host":host},"output_coverage":coverage}}
+                "payload":{"execution":execution,"terminal":"kitty","event":"cmd_end","output":output,
+                           "extra":{"terminal_identity":identity,"output_coverage":coverage}}
             })
         };
-        let unrelated = terminal(other, "fixture", "complete", "other private output");
-        let wrong_host = terminal(id, "other host", "complete", "wrong host output");
-        let evidence = vec![command.clone(), unrelated.clone(), wrong_host.clone()];
+        let unrelated = terminal(other, "complete", "other private output");
+        let mut evidence = vec![command.clone(), unrelated.clone()];
+        for (field, wrong_value) in [
+            ("host", json!("other host")),
+            ("window_id", json!("8")),
+            ("process_id", json!(13)),
+            ("boot_id", json!("other boot")),
+        ] {
+            let mut wrong_terminal = terminal(id, "complete", "wrong terminal output");
+            wrong_terminal["payload"]["extra"]["terminal_identity"][field] = wrong_value;
+            evidence.push(wrong_terminal);
+        }
         let reply = project(id, page(evidence), None, true);
         assert_eq!(reply["read_position"], 77);
         assert_eq!(reply["command"]["exit_code"], 130);
@@ -162,13 +176,24 @@ mod tests {
             project(id, page(vec![]), Some("excluded"), true)["output"]["state"],
             "excluded"
         );
-        let empty = terminal(id, "fixture", "complete", "");
+        let empty = terminal(id, "complete", "");
+        let mut legacy = command.clone();
+        legacy["payload"]["extra"]
+            .as_object_mut()
+            .unwrap()
+            .remove("terminal_identity");
+        let reply = project(id, page(vec![legacy.clone(), empty.clone()]), None, true);
+        assert_eq!(reply["output"]["state"], "unobserved");
+        legacy["payload"]["extra"]["terminal_identity"] = Value::Null;
+        let reply = project(id, page(vec![legacy, empty.clone()]), None, true);
+        assert_eq!(reply["output"]["state"], "unavailable");
+        assert!(reply["output"].get("reference").is_none());
         let reply = project(id, page(vec![command.clone(), empty]), None, false);
         assert_eq!(reply["output"]["state"], "empty");
         assert!(reply["command"].get("text").is_none());
         assert!(reply["output"].get("text").is_none());
         let large = "λ".repeat(5000);
-        let partial = terminal(id, "fixture", "partial", &large);
+        let partial = terminal(id, "partial", &large);
         let reply = project(
             id,
             page(vec![command.clone(), partial.clone(), partial]),
@@ -180,8 +205,8 @@ mod tests {
         assert_eq!(reply["output"]["text"].as_str().unwrap().len(), 8192);
         let conflicting = page(vec![
             command,
-            terminal(id, "fixture", "complete", "one"),
-            terminal(id, "fixture", "complete", "two"),
+            terminal(id, "complete", "one"),
+            terminal(id, "complete", "two"),
         ]);
         let reply = project(id, conflicting, None, true);
         assert_eq!(reply["output"]["state"], "conflict");

@@ -58,12 +58,30 @@ pub fn project(
         context["command"]["cwd"] = report["cwd"].clone();
     }
 
+    let Some(expected) = report["extra"].get("terminal_identity") else {
+        return context;
+    };
+    if expected.is_null() {
+        context["output"]["state"] = "unavailable".into();
+        return context;
+    }
+    if expected["adapter"] != "kitty"
+        || !report["host"].is_string()
+        || expected["host"] != report["host"]
+        || !expected["process_id"].is_u64()
+        || !expected["window_id"].is_string()
+    {
+        return context;
+    }
     let output_matches = |row: &&Value| {
         let payload = &row["payload"];
+        let actual = &payload["extra"]["terminal_identity"];
         row["event_type"] == "terminal.reported"
             && payload["event"] == "cmd_end"
-            && report["host"].is_string()
-            && payload["extra"]["terminal_identity"]["host"] == report["host"]
+            && payload["terminal"] == "kitty"
+            && ["adapter", "host", "boot_id", "process_id", "window_id"]
+                .iter()
+                .all(|key| actual[*key] == expected[*key])
             && matches!(
                 payload["extra"]["output_coverage"].as_str(),
                 Some("complete" | "partial" | "unavailable")
@@ -76,8 +94,6 @@ pub fn project(
     if observations.filter(output_matches).any(|row| {
         row["payload"]["output"] != terminal["output"]
             || row["payload"]["extra"]["output_coverage"] != terminal["extra"]["output_coverage"]
-            || row["payload"]["extra"]["terminal_identity"]
-                != terminal["extra"]["terminal_identity"]
     }) {
         context["output"]["state"] = "conflict".into();
         return context;

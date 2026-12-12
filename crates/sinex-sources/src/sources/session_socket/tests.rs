@@ -115,7 +115,16 @@ fn a_shell_report_written_by_the_integration_reads_back_as_itself() {
         duration_ns: None,
         exit_code: Some(1),
         session: Some("77".into()),
-        atuin_id: None,
+        atuin_id: Some("row-1".into()),
+        atuin_session: Some("atuin-session".into()),
+        terminal_identity: Some(TerminalIdentity {
+            host: "box".into(),
+            adapter: "kitty".into(),
+            boot_id: Some("boot".into()),
+            process_id: 12,
+            window_id: "7".into(),
+            parent_process_id: None,
+        }),
         origin: Some("automation".into()),
         git_identity: None,
     };
@@ -123,6 +132,13 @@ fn a_shell_report_written_by_the_integration_reads_back_as_itself() {
         panic!()
     };
     assert_eq!(c.extra["execution_origin"], "automation");
+    assert_eq!(c.atuin_id, report.atuin_id);
+    assert_eq!(c.extra["atuin_session"], "atuin-session");
+    assert_eq!(
+        c.extra["terminal_identity"],
+        json!({"host":"box", "adapter":"kitty", "boot_id":"boot",
+               "process_id":12, "window_id":"7", "parent_process_id":null})
+    );
     assert_eq!(
         (
             c.execution,
@@ -134,16 +150,23 @@ fn a_shell_report_written_by_the_integration_reads_back_as_itself() {
             c.session
         ),
         (
-            report.execution,
-            report.shell,
-            report.host,
-            report.command,
+            report.execution.clone(),
+            report.shell.clone(),
+            report.host.clone(),
+            report.command.clone(),
             report.started_at,
             report.exit_code,
-            report.session
+            report.session.clone()
         )
     );
-    assert_eq!(c.extra.len(), 1);
+    let line = shell_line(&ShellReport {
+        atuin_id: None,
+        terminal_identity: None,
+        ..report
+    });
+    assert!(line.as_object().unwrap().contains_key("terminal_identity"));
+    assert!(line["terminal_identity"].is_null());
+    assert!(line.get("atuin_session").is_none());
 }
 
 #[devkit::test]

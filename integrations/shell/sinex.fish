@@ -1,7 +1,7 @@
 # Sinex shell integration for fish: one execution token per command.
 # Source from an interactive fish; see sinex.zsh for what it records.
-status is-interactive; or exit 0
-set -q _sinex_loaded; and exit 0
+status is-interactive; or return 0
+set -q _sinex_loaded; and return 0
 set -g _sinex_loaded 1
 set -q SINEX_SESSION_BIN; and set -g _sinex_bin $SINEX_SESSION_BIN; or set -g _sinex_bin sinex-session
 set -g _sinex_counter 0
@@ -29,8 +29,12 @@ function _sinex_preexec --on-event fish_preexec
     set -g _sinex_origin "$SINEX_EXECUTION_ORIGIN"
     set -g _sinex_cwd $PWD
     set -g _sinex_atuin_id "$ATUIN_HISTORY_ID"
-    if test "$SINEX_EXECUTION_CAPTURE" = 1; and set -q KITTY_WINDOW_ID
-        printf '\e]1337;SetUserVar=sinex_execution=%s\a' (printf %s $SINEX_EXECUTION | base64 -w0) > /dev/tty
+    set -g _sinex_atuin_session "$ATUIN_SESSION"
+    set -g _sinex_terminal
+    if test "$SINEX_EXECUTION_CAPTURE" = 1; and test -n "$KITTY_WINDOW_ID"; and test -n "$KITTY_PID"
+        if printf '\e]1337;SetUserVar=sinex_execution=%s\a' (printf %s $SINEX_EXECUTION | base64 -w0) 2>/dev/null > /dev/tty
+            set -g -- _sinex_terminal --kitty-output-window "$KITTY_WINDOW_ID" --kitty-pid "$KITTY_PID"
+        end
     end
 end
 
@@ -41,8 +45,8 @@ function _sinex_postexec --on-event fish_postexec
     set -g SINEX_EXECUTION ""
     test "$SINEX_EXECUTION_CAPTURE" = 1; or return 0
     set -l ended (_sinex_now_ns)
-    if set -q KITTY_WINDOW_ID
-        printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' (printf %s $SINEX_LAST_EXECUTION | base64 -w0) > /dev/tty
+    if set -q _sinex_terminal[1]
+        printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' (printf %s $SINEX_LAST_EXECUTION | base64 -w0) 2>/dev/null > /dev/tty
     end
     set -l atuin "$ATUIN_HISTORY_ID"
     test -n "$atuin"; or set atuin $_sinex_atuin_id
@@ -53,6 +57,7 @@ function _sinex_postexec --on-event fish_postexec
     end
     command env SINEX_EXECUTION_CAPTURE=1 $_sinex_bin report-command --shell fish --execution $SINEX_LAST_EXECUTION \
         --started-at-ns $_sinex_started_ns --ended-at-ns $ended --exit $exit \
-        --cwd $_sinex_cwd --session $fish_pid --atuin-id "$atuin" $origin -- $_sinex_command >/dev/null 2>&1 &
+        --cwd $_sinex_cwd --session $fish_pid --atuin-id "$atuin" --atuin-session "$_sinex_atuin_session" \
+        $_sinex_terminal $origin -- $_sinex_command >/dev/null 2>&1 &
     disown 2>/dev/null
 end

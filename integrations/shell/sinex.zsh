@@ -12,7 +12,8 @@ typeset -g _sinex_loaded=1
 zmodload zsh/datetime 2>/dev/null || return 0
 
 typeset -g _sinex_bin=${SINEX_SESSION_BIN:-sinex-session}
-typeset -g SINEX_EXECUTION= SINEX_LAST_EXECUTION= _sinex_origin= _sinex_started_ns= _sinex_command= _sinex_atuin_id= _sinex_cwd=
+typeset -g SINEX_EXECUTION= SINEX_LAST_EXECUTION= _sinex_origin= _sinex_started_ns= _sinex_command= _sinex_atuin_session= _sinex_cwd=
+typeset -ga _sinex_terminal=()
 typeset -gi _sinex_counter=0
 typeset -g _sinex_base64='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
 
@@ -55,9 +56,11 @@ _sinex_preexec() {
   fi
   unset SINNIX_SHELL_AI_INSERTED
   _sinex_cwd=$PWD
-  _sinex_atuin_id=${ATUIN_HISTORY_ID:-}
-  if [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 && -n ${KITTY_WINDOW_ID:-} ]]; then
-    printf '\e]1337;SetUserVar=sinex_execution=%s\a' "$(_sinex_b64 $SINEX_EXECUTION)" > /dev/tty
+  _sinex_atuin_session=${ATUIN_SESSION:-}
+  _sinex_terminal=()
+  if [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 && -n ${KITTY_WINDOW_ID:-} && -n ${KITTY_PID:-} ]] &&
+      printf '\e]1337;SetUserVar=sinex_execution=%s\a' "$(_sinex_b64 $SINEX_EXECUTION)" 2>/dev/null > /dev/tty; then
+    _sinex_terminal=(--kitty-output-window "$KITTY_WINDOW_ID" --kitty-pid "$KITTY_PID")
   fi
 }
 
@@ -68,17 +71,17 @@ _sinex_precmd() {
   SINEX_EXECUTION=
   [[ ${SINEX_EXECUTION_CAPTURE:-} == 1 ]] || return 0
   local -i ended=$(( epochtime[1] * 1000000000 + epochtime[2] ))
-  if [[ -n ${KITTY_WINDOW_ID:-} ]]; then
-    printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' "$(_sinex_b64 $SINEX_LAST_EXECUTION)" > /dev/tty
+  if (( ${#_sinex_terminal} )); then
+    printf '\e]1337;SetUserVar=sinex_execution_end=%s\a' "$(_sinex_b64 $SINEX_LAST_EXECUTION)" 2>/dev/null > /dev/tty
   fi
-  local atuin=${ATUIN_HISTORY_ID:-$_sinex_atuin_id}
   local -a origin=()
   case $_sinex_origin in
     automation|assisted) origin=(--origin "$_sinex_origin");;
   esac
   SINEX_EXECUTION_CAPTURE=1 "$_sinex_bin" report-command --shell zsh --execution "$SINEX_LAST_EXECUTION" \
     --started-at-ns "$_sinex_started_ns" --ended-at-ns "$ended" --exit "$exit" \
-    --cwd "$_sinex_cwd" --session "$$" --atuin-id "$atuin" "${origin[@]}" -- "$_sinex_command" &>/dev/null &!
+    --cwd "$_sinex_cwd" --session "$$" --atuin-id "${ATUIN_HISTORY_ID:-}" --atuin-session "$_sinex_atuin_session" \
+    "${_sinex_terminal[@]}" "${origin[@]}" -- "$_sinex_command" &>/dev/null &!
 }
 
 # Ours runs first in preexec, so kitty has the token before its own hook
