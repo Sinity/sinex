@@ -92,12 +92,32 @@ A keyed derivation reads outward until its semantic stop: a genuine gap, a match
 - Before clearing a key, the runner checks for changes since the read in the key's newly computed ranges, not only its former ones. A dirty mark raised during a computation survives that computation's commit.
 - There is no fixed lookback, neighbour count, day edge, event count or maximum duration. A polling horizon may stop periodic refresh, but it never makes a later closer irrelevant: a closer arriving a month late still changes the key.
 
+The derivation, admission and the runner share one input request. A request
+selects known original times in a half-open window, an unbounded population
+that explicitly includes or excludes unknown times, or a range resolved from
+live readings in the same snapshot. A range ending at the next observation
+carries the derivation's evaluation time as its upper limit. Readers can share
+identical requests within a snapshot. They resolve them again after changes.
+Both bounds of a half-open window round up to stored microseconds.
+
+A kind matches when the event type and every requested top-level payload
+field match. Repeated constraints all apply. A missing field differs from JSON
+null. Objects must have the same fields regardless of order, arrays keep order
+and repetitions, and integers differ from floating-point values. Several kinds
+are alternatives. The same rules apply when finding the bounds of a read and
+when filtering neighbours before a limit.
+
 Some queries ask for a specified number of neighbouring events. A lookup
 without a per-value limit reads each named kind in time order, backward
 strictly before the start or forward from the end, including the end. It
 applies the kind's payload filters and skips archived events before taking
 the requested count. Only the results from each kind compete for the final
 limit. The lookup has no fixed time horizon.
+
+A per-value lookup groups by the complete non-null JSON value of its field
+on window events of the requested types. The filters apply to the neighbours,
+so a state can ask for its next different label on the same subject. A token
+lifetime includes its last instant.
 
 ### Intervals that reach a window
 

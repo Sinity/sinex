@@ -89,9 +89,7 @@ async fn work_reads_the_objective_and_next_boundary_with_unknown_time_metadata(
     );
     let query = AnyKeyed::inputs(&WorkEpisodes, &json!({"episode": first.episode}), &env).unwrap();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let selected = derivations::read_window(&mut conn, &to_window(&query, env.now))
-        .await
-        .unwrap();
+    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
     assert_eq!(selected.len(), 4);
     assert!(
         selected
@@ -204,9 +202,20 @@ async fn wake_day_reads_stop_at_the_next_recorded_wake(db: devkit::pg::TestDatab
     );
     let query = AnyKeyed::inputs(&ActivityDays, &json!({"start":at(100)}), &env).unwrap();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let selected = derivations::read_window(&mut conn, &to_window(&query, env.now))
-        .await
-        .unwrap();
+    let mut early = env.clone();
+    early.now = at(900);
+    let open = AnyKeyed::inputs(&ActivityDays, &json!({"start":at(100)}), &early).unwrap();
+    let requests = HashSet::from([open.clone(), query.clone()]);
+    assert_eq!(requests.len(), 2, "the clock changes this read");
+    let early_rows = derivations::read_window(&mut conn, &open).await.unwrap();
+    assert_eq!(early_rows.len(), 1, "the next sleep is still in the future");
+    assert_eq!(early_rows[0].event.ts_orig.at, Some(at(0)));
+    assert_eq!(
+        open.admits(&early_rows[0].event),
+        None,
+        "needs the live snapshot"
+    );
+    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
     assert_eq!(selected.len(), 2);
     let input: Vec<_> = selected.into_iter().map(|event| event.event).collect();
     let output = AnyKeyed::compute(&ActivityDays, &json!({"start":at(100)}), &input, &env);
@@ -370,22 +379,21 @@ async fn an_episode_reads_absence_states_and_no_unit_run(db: devkit::pg::TestDat
     )
     .unwrap();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let states: Vec<(String, Timestamp)> =
-        derivations::read_window(&mut conn, &to_window(&query, env.now))
-            .await
-            .unwrap()
-            .into_iter()
-            .filter(|input| input.event.event_type == "state.interval")
-            .map(|input| {
-                (
-                    input.event.payload["state_kind"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned(),
-                    input.event.ts_orig.at.unwrap(),
-                )
-            })
-            .collect();
+    let states: Vec<(String, Timestamp)> = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|input| input.event.event_type == "state.interval")
+        .map(|input| {
+            (
+                input.event.payload["state_kind"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                input.event.ts_orig.at.unwrap(),
+            )
+        })
+        .collect();
     assert_eq!(
         states,
         [

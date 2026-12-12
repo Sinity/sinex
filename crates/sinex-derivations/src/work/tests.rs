@@ -457,8 +457,8 @@ fn work_queries_select_a_session_then_the_recorded_objective_range() {
     );
     let input = session("a", Some("task"));
     let query = crate::AnyKeyed::inputs(&WorkActs, &json!({"session":"a"}), &env).unwrap();
-    assert!(query.admits(&input));
-    assert!(!query.admits(&session("b", Some("task"))));
+    assert!(query.admits(&input).unwrap());
+    assert_eq!(query.admits(&session("b", Some("task"))), Some(false));
     let output = crate::AnyKeyed::compute(
         &WorkActs,
         &json!({"session":"a"}),
@@ -476,7 +476,7 @@ fn work_queries_select_a_session_then_the_recorded_objective_range() {
     )
     .remove(0);
     let query = crate::AnyKeyed::inputs(&WorkEpisodes, &key, &env).unwrap();
-    let Some(InputRange::Extent { kinds }) = query.range else {
+    let InputRange::Extent { kinds } = query.range else {
         panic!("objective range")
     };
     assert_eq!(
@@ -534,7 +534,7 @@ fn act_instants_without_duration_never_extend_into_later_hour_queries() {
     let query =
         crate::AnyKeyed::inputs(&crate::activity::ActivitySpans, &json!({"hour":hour}), &env)
             .unwrap();
-    assert!(!query.admits(&acts[0]));
+    assert!(!query.admits(&acts[0]).unwrap());
 }
 
 #[test]

@@ -9,6 +9,7 @@ pub mod accounting;
 pub mod backup;
 pub mod batch;
 pub mod clock;
+pub mod derivation;
 pub mod event;
 pub mod event_types;
 pub mod id;

@@ -1,0 +1,216 @@
+//! What a keyed derivation asks to read. Only the store resolves ranges
+//! that depend on live events, in the same snapshot as the read.
+use crate::clock::IntervalKind;
+use crate::state_transition::SubjectField;
+use crate::{Event, Timestamp, TokenLifetime};
+use serde_json::Value;
+
+/// Live readings of the requested kinds in the range, plus neighbours.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct InputQuery {
+    pub kinds: Vec<Kind>,
+    pub range: InputRange,
+    /// The latest events before the window: the state a key starts in.
+    pub before: Vec<Neighbour>,
+    /// The interval kinds read by overlap: their earlier events that still
+    /// reach the window.
+    pub intervals: Vec<&'static IntervalKind>,
+    /// The earliest events after the window: what ends a state the key opened.
+    pub after: Vec<Neighbour>,
+}
+
+impl InputQuery {
+    /// Every event of `event_types` in the window.
+    pub fn window(event_types: &[&str], start: Timestamp, end: Timestamp) -> Self {
+        Self::of(
+            event_types.iter().map(|t| Kind::all(t)).collect(),
+            start,
+            end,
+        )
+    }
+
+    pub fn of(kinds: Vec<Kind>, start: Timestamp, end: Timestamp) -> Self {
+        Self::new(kinds, InputRange::Window { start, end })
+    }
+
+    /// Every known-time event of these kinds, with no time boundary.
+    pub fn all(kinds: Vec<Kind>) -> Self {
+        Self::new(
+            kinds,
+            InputRange::All {
+                unknown_times: false,
+            },
+        )
+    }
+
+    pub fn new(kinds: Vec<Kind>, range: InputRange) -> Self {
+        Self {
+            kinds,
+            range,
+            before: Vec::new(),
+            intervals: Vec::new(),
+            after: Vec::new(),
+        }
+    }
+
+    /// Only events whose payload `field` equals `value`, whatever their type.
+    #[must_use]
+    pub fn only(mut self, field: &str, value: Value) -> Self {
+        for k in &mut self.kinds {
+            k.equal.push((field.into(), value.clone()));
+        }
+        self
+    }
+
+    pub fn includes_unknown_times(&self) -> bool {
+        matches!(
+            self.range,
+            InputRange::All {
+                unknown_times: true
+            }
+        )
+    }
+
+    /// Membership apart from neighbours. A matching known-time event in
+    /// a snapshot-dependent range cannot be decided from that event alone.
+    pub fn admits(&self, event: &Event) -> Option<bool> {
+        if !self
+            .kinds
+            .iter()
+            .any(|kind| kind.admits(&event.event_type, &event.payload))
+        {
+            return Some(false);
+        }
+        let Some(at) = event.ts_orig.at else {
+            return Some(self.includes_unknown_times());
+        };
+        match self.range {
+            InputRange::All { .. } => Some(true),
+            InputRange::Window { start, end } => Some(
+                at < end
+                    && (at >= start
+                        || self.intervals.iter().any(|kind| {
+                            kind.event_type == event.event_type
+                                && kind
+                                    .reaches_until(at, &event.payload)
+                                    .is_none_or(|until| until >= start)
+                        })),
+            ),
+            _ => None,
+        }
+    }
+
+    /// The event types read, without repeats.
+    pub fn event_types(&self) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        for k in &self.kinds {
+            if !out.contains(&k.event_type) {
+                out.push(k.event_type.clone());
+            }
+        }
+        out
+    }
+}
+
+/// A semantic range, resolved against the same snapshot as the inputs.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum InputRange {
+    /// No time boundary. Only this range can include events of unknown time.
+    All { unknown_times: bool },
+    /// Known original times, inclusive start and exclusive end.
+    Window { start: Timestamp, end: Timestamp },
+    /// The connected run of ordered, non-overlapping windows containing `at`.
+    Connected {
+        kinds: Vec<Kind>,
+        at: Timestamp,
+        end_field: &'static str,
+        gap_ns: i128,
+    },
+    /// Cover indexed intervals connected to a closed seed range by gaps up
+    /// to `gap_us`. With no subject, extend once to intervals touching the
+    /// seed, so a mutation can mark the previous span and its neighbors.
+    IntervalEnvelope {
+        kind: Kind,
+        subject: Option<String>,
+        start: Timestamp,
+        end: Timestamp,
+        gap_us: i64,
+    },
+    /// From the first through the last selected event, including both.
+    Extent { kinds: Vec<Kind> },
+    /// The first later observation of each state and scope. A changed
+    /// predecessor can turn a refresh into an opening or the reverse.
+    FollowingTransitions {
+        from: Timestamp,
+        scope: Option<String>,
+    },
+    /// A day's transitions with the last prior state and the first different
+    /// state after it, per captured scope. Same-state refreshes stay in range.
+    StateTransitions {
+        start: Timestamp,
+        end: Timestamp,
+        kinds: Vec<Kind>,
+        subjects: &'static [SubjectField],
+        interruptions: Vec<Neighbour>,
+    },
+    /// From `start` until the next selected payload time, or `now` while open.
+    UntilNext {
+        start: Timestamp,
+        /// Search for the boundary after this time, while reading from start.
+        after: Option<Timestamp>,
+        /// The evaluation clock also caps a boundary in the future.
+        now: Timestamp,
+        kinds: Vec<Kind>,
+        field: &'static str,
+    },
+}
+
+/// Events of one type, only those whose payload fields equal the given
+/// values. Several kinds of one type read the events any of them admits.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Kind {
+    pub event_type: String,
+    /// Conjunction, including repeated fields. A missing field never equals
+    /// JSON null. Objects and arrays must match as whole values.
+    pub equal: Vec<(String, Value)>,
+}
+
+impl Kind {
+    pub fn all(event_type: &str) -> Self {
+        Self {
+            event_type: event_type.into(),
+            equal: Vec::new(),
+        }
+    }
+
+    pub fn only(event_type: &str, equal: &[(&str, &str)]) -> Self {
+        Self {
+            event_type: event_type.into(),
+            equal: equal
+                .iter()
+                .map(|(f, v)| ((*f).into(), Value::String((*v).to_owned())))
+                .collect(),
+        }
+    }
+
+    pub fn admits(&self, event_type: &str, payload: &Value) -> bool {
+        self.event_type == event_type
+            && self
+                .equal
+                .iter()
+                .all(|(field, value)| payload.get(field) == Some(value))
+    }
+}
+
+/// One neighbour request: of `kinds`, the `count` nearest events to the
+/// window edge; with `per` set, the `count` nearest for each value of that
+/// payload field seen in the window. With `lifetime` set, each value is a
+/// token made at the occurrence's start and its read stops at the token's
+/// lifetime, as the window records holding it bound it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Neighbour {
+    pub kinds: Vec<Kind>,
+    pub per: Option<&'static str>,
+    pub count: u32,
+    pub lifetime: Option<TokenLifetime>,
+}

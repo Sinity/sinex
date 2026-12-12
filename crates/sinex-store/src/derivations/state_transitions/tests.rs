@@ -76,12 +76,9 @@ async fn admit(conn: &mut AdmissionContext, events: Vec<Event>) {
     tx.commit().await.unwrap();
 }
 fn kinds(scope: Option<&str>) -> Vec<Kind> {
-    vec![Kind {
-        event_type: WindowFocused::EVENT_TYPE.into(),
-        contains: scope.map_or_else(
-            || serde_json::json!({}),
-            |scope| serde_json::json!({"scope": scope}),
-        ),
+    vec![match scope {
+        None => Kind::all(WindowFocused::EVENT_TYPE),
+        Some(scope) => Kind::only(WindowFocused::EVENT_TYPE, &[("scope", scope)]),
     }]
 }
 #[devkit::test]
@@ -232,14 +229,8 @@ async fn set_bounds_keep_workspace_fallback_and_exclude_unknown_event_time(
     );
     admit(&mut conn, events).await;
     let selected = vec![
-        Kind {
-            event_type: WorkspaceSwitched::EVENT_TYPE.into(),
-            contains: serde_json::json!({}),
-        },
-        Kind {
-            event_type: LogEntry::EVENT_TYPE.into(),
-            contains: serde_json::json!({}),
-        },
+        Kind::all(WorkspaceSwitched::EVENT_TYPE),
+        Kind::all(LogEntry::EVENT_TYPE),
     ];
     let expected = (at(0), at(DAY + 2) + time::Duration::microseconds(1));
     assert_eq!(
@@ -324,31 +315,22 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
     )
     .await;
     let mut selected = kinds(None);
-    selected.push(Kind {
-        event_type: "sleep.started".into(),
-        contains: serde_json::json!({}),
-    });
-    let window = Window {
-        range: Some(InputRange::StateTransitions {
-            start: at(0),
-            end: at(DAY),
+    selected.push(Kind::all("sleep.started"));
+    let window = InputQuery::new(
+        selected.clone(),
+        InputRange::StateTransitions {
+            start: Timestamp(at(0)),
+            end: Timestamp(at(DAY)),
             kinds: kinds(None),
             subjects: FOCUS,
-            interruptions: vec![Nearest {
+            interruptions: vec![Neighbour {
                 kinds: vec![selected[1].clone()],
                 per: Some("host"),
                 count: 1,
                 lifetime: None,
             }],
-        }),
-        unknown_times: false,
-        kinds: selected,
-        start: Some(at(0)),
-        end: Some(at(DAY)),
-        before: vec![],
-        intervals: vec![],
-        after: vec![],
-    };
+        },
+    );
     let rows = read_window(&mut conn, &window).await.unwrap();
     assert_eq!(
         rows.into_iter().map(|row| row.event.id).collect::<Vec<_>>(),
@@ -453,22 +435,16 @@ async fn compare_history(conn: &mut PgConnection, day: i64) {
     .fetch_all(&mut *conn)
     .await
     .unwrap();
-    let window = Window {
-        range: Some(InputRange::StateTransitions {
-            start,
-            end,
+    let window = InputQuery::new(
+        kinds(None),
+        InputRange::StateTransitions {
+            start: Timestamp(start),
+            end: Timestamp(end),
             kinds: kinds(None),
             subjects: FOCUS,
             interruptions: vec![],
-        }),
-        unknown_times: false,
-        kinds: kinds(None),
-        start: Some(start),
-        end: Some(end),
-        before: vec![],
-        intervals: vec![],
-        after: vec![],
-    };
+        },
+    );
     let read = read_window(conn, &window).await.unwrap();
     assert_eq!(
         read.iter().map(|row| row.event.id.0).collect::<Vec<_>>(),

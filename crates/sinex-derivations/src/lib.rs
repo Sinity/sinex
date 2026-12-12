@@ -14,6 +14,7 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sinex_model::clock::IntervalKind;
+use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
 
@@ -46,104 +47,6 @@ pub struct KeyView<'a> {
     pub payload: &'a Value,
 }
 
-/// Which events `compute` reads for one key: live events of `kinds` whose
-/// `ts_orig` is in `window`, plus the neighbours a key needs from outside its
-/// window.
-#[derive(Clone, Debug, PartialEq)]
-pub struct InputQuery {
-    /// Resolve time bounds from the selected live events before reading inputs.
-    pub range: Option<InputRange>,
-    pub unknown_times: bool,
-    pub kinds: Vec<Kind>,
-    /// `ts_orig` window, inclusive start, exclusive end; none reads all known times.
-    pub window: Option<(Timestamp, Timestamp)>,
-    /// The latest events before the window: the state a key starts in.
-    pub before: Vec<Neighbour>,
-    /// The interval kinds read by overlap: their earlier events that still
-    /// reach the window.
-    pub intervals: Vec<&'static IntervalKind>,
-    /// The earliest events after the window: what ends a state the key opened.
-    pub after: Vec<Neighbour>,
-}
-
-impl InputQuery {
-    /// Every event of `event_types` in the window.
-    pub fn window(event_types: &[&str], start: Timestamp, end: Timestamp) -> Self {
-        Self::of(
-            event_types.iter().map(|t| Kind::all(t)).collect(),
-            start,
-            end,
-        )
-    }
-
-    pub fn of(kinds: Vec<Kind>, start: Timestamp, end: Timestamp) -> Self {
-        Self {
-            range: None,
-            unknown_times: false,
-            kinds,
-            window: Some((start, end)),
-            before: Vec::new(),
-            intervals: Vec::new(),
-            after: Vec::new(),
-        }
-    }
-
-    /// Every known-time event of these kinds, with no time boundary.
-    pub fn all(kinds: Vec<Kind>) -> Self {
-        Self {
-            range: None,
-            unknown_times: false,
-            kinds,
-            window: None,
-            before: Vec::new(),
-            intervals: Vec::new(),
-            after: Vec::new(),
-        }
-    }
-
-    /// Only events whose payload `field` equals `value`, whatever their type.
-    #[must_use]
-    pub fn only(mut self, field: &'static str, value: Value) -> Self {
-        for k in &mut self.kinds {
-            k.equal.push((field.into(), value.clone()));
-        }
-        self
-    }
-
-    /// Whether `event` is one the window part reads (neighbours aside): what
-    /// the store's query selects, for code that filters events in memory.
-    pub fn admits(&self, event: &Event) -> bool {
-        ((self.unknown_times && self.window.is_none() && event.ts_orig.at.is_none())
-            || event.ts_orig.at.is_some_and(|t| {
-                self.window.is_none_or(|(start, end)| {
-                    t < end
-                        && (t >= start
-                            || self.intervals.iter().any(|kind| {
-                                kind.event_type == event.event_type
-                                    && kind
-                                        .reaches_until(t, &event.payload)
-                                        .is_none_or(|until| until >= start)
-                            }))
-                })
-            }))
-            && self
-                .kinds
-                .iter()
-                .any(|k| k.admits(&event.event_type, &event.payload))
-    }
-
-    /// The event types read, without repeats.
-    pub fn event_types(&self) -> Vec<String> {
-        let mut out: Vec<String> = Vec::new();
-        for k in &self.kinds {
-            if !out.contains(&k.event_type) {
-                out.push(k.event_type.clone());
-            }
-        }
-        out
-    }
-}
-
 /// The declarations of the interval kinds a window reads by overlap. The
 /// store keeps ends only for declared interval kinds, so naming any other
 /// type is a defect in the derivation.
@@ -155,53 +58,6 @@ pub(crate) fn overlapping(event_types: &[&str]) -> Vec<&'static IntervalKind> {
                 .unwrap_or_else(|| panic!("{event_type} is not a declared interval kind"))
         })
         .collect()
-}
-
-/// A semantic range, resolved against the same snapshot as the inputs.
-#[derive(Clone, Debug, PartialEq)]
-pub enum InputRange {
-    /// The connected run of ordered, non-overlapping windows containing `at`.
-    Connected {
-        kinds: Vec<Kind>,
-        at: Timestamp,
-        end_field: &'static str,
-        gap_ns: i128,
-    },
-    /// Cover indexed intervals connected to a closed seed range by gaps up
-    /// to `gap_us`. With no subject, extend once to intervals touching the
-    /// seed, so a mutation can mark the previous span and its neighbors.
-    IntervalEnvelope {
-        kind: Kind,
-        subject: Option<String>,
-        start: Timestamp,
-        end: Timestamp,
-        gap_us: i64,
-    },
-    /// From the first through the last selected event, including both.
-    Extent { kinds: Vec<Kind> },
-    /// The first later observation of each state and scope. A changed
-    /// predecessor can turn a refresh into an opening or the reverse.
-    FollowingTransitions {
-        from: Timestamp,
-        scope: Option<String>,
-    },
-    /// A day's transitions with the last prior state and the first different
-    /// state after it, per captured scope. Same-state refreshes stay in range.
-    StateTransitions {
-        start: Timestamp,
-        end: Timestamp,
-        kinds: Vec<Kind>,
-        subjects: &'static [sinex_model::state_transition::SubjectField],
-        interruptions: Vec<Neighbour>,
-    },
-    /// From `start` until the next selected payload time, or `now` while open.
-    UntilNext {
-        start: Timestamp,
-        /// Search for the boundary after this time, while reading from start.
-        after: Option<Timestamp>,
-        kinds: Vec<Kind>,
-        field: &'static str,
-    },
 }
 
 /// The time a stored output of a keyed derivation covers, by the payload
@@ -227,57 +83,6 @@ pub struct AffectedRange {
     pub output_type: &'static str,
     pub start: Timestamp,
     pub end: Timestamp,
-}
-
-/// Events of one type, only those whose payload fields equal the given
-/// values. Several kinds of one type read the events any of them admits.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Kind {
-    pub event_type: String,
-    pub equal: Vec<(String, Value)>,
-}
-
-impl Kind {
-    pub fn all(event_type: &str) -> Self {
-        Self {
-            event_type: event_type.into(),
-            equal: Vec::new(),
-        }
-    }
-
-    pub fn only(event_type: &str, equal: &[(&'static str, &'static str)]) -> Self {
-        Self {
-            event_type: event_type.into(),
-            equal: equal
-                .iter()
-                .map(|(f, v)| ((*f).into(), Value::String((*v).to_owned())))
-                .collect(),
-        }
-    }
-
-    pub fn admits(&self, event_type: &str, payload: &Value) -> bool {
-        sinex_model::state_transition::matches(
-            &self.event_type,
-            self.equal
-                .iter()
-                .map(|(field, value)| (field.as_str(), value)),
-            event_type,
-            payload,
-        )
-    }
-}
-
-/// One neighbour request: of `kinds`, the `count` nearest events to the
-/// window edge; with `per` set, the `count` nearest for each value of that
-/// payload field seen in the window. With `lifetime` set, each value is a
-/// token made at the occurrence's start and its read stops at the token's
-/// lifetime, as the window records holding it bound it.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Neighbour {
-    pub kinds: Vec<Kind>,
-    pub per: Option<&'static str>,
-    pub count: u32,
-    pub lifetime: Option<sinex_model::TokenLifetime>,
 }
 
 /// Whether a key can still receive inputs. Joins take closed inputs only;

@@ -761,7 +761,7 @@ pub(super) struct DirtyInputs {
     direct: Vec<(String, Value)>,
     stored: Vec<(String, Value, Uuid)>,
     ranges: Vec<AffectedRange>,
-    nearby: std::collections::HashMap<crate::derivations::Window, usize>,
+    nearby: std::collections::HashMap<sinex_model::derivation::InputQuery, usize>,
 }
 
 impl DirtyInputs {

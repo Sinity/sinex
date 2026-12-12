@@ -1,11 +1,16 @@
 -- Visit the two edges of the current envelope. An interval strictly inside
 -- them cannot extend either bound. Points have no live_intervals row, so
 -- the event-start index also participates at the two edges.
-WITH RECURSIVE previous AS MATERIALIZED (
-  SELECT e.ts_orig, e.payload
+WITH RECURSIVE matching AS NOT MATERIALIZED (
+  SELECT e.id, e.event_type, e.ts_orig, e.payload
   FROM core.events e
+  WHERE e.event_type=$1 AND e.record_state='present' AND e.payload @> $4::jsonb
+    AND NOT EXISTS (SELECT FROM jsonb_each($4::jsonb) f
+                    WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text)
+), previous AS MATERIALIZED (
+  SELECT e.ts_orig, e.payload
+  FROM matching e
   WHERE $2::text IS NOT NULL
-    AND e.event_type=$1 AND e.record_state='present' AND e.payload @> $4::jsonb
     AND e.ts_orig >= $5::timestamptz - interval '1 microsecond' * $7::bigint AND e.ts_orig < $5
     AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
   ORDER BY e.ts_orig DESC
@@ -20,8 +25,7 @@ WITH RECURSIVE previous AS MATERIALIZED (
     WHERE p.ts_orig=(SELECT max(ts_orig) FROM previous) AND p.payload->>$3::text = $2
       AND core.payload_time(p.payload->>'ended_at') >= $5 - interval '1 microsecond' * ($7 - 3)
       AND (SELECT count(*) FROM previous WHERE ts_orig=p.ts_orig)=1
-      AND (SELECT count(*) FROM core.events e
-           WHERE e.event_type=$1 AND e.ts_orig=$5 AND e.record_state='present' AND e.payload @> $4::jsonb
+      AND (SELECT count(*) FROM matching e WHERE e.ts_orig=$5
              AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id))=1
   )
   UNION ALL
@@ -33,23 +37,20 @@ WITH RECURSIVE previous AS MATERIALIZED (
     FROM (
       SELECT i.started_at, i.ended_at
       FROM core.live_intervals i
-      JOIN core.events e ON e.id=i.event_id AND e.event_type=i.event_type AND e.ts_orig=i.started_at
+      JOIN matching e ON e.id=i.event_id AND e.event_type=i.event_type AND e.ts_orig=i.started_at
       WHERE i.event_type=$1 AND ($2::text IS NULL OR i.narrowing=$2)
         AND i.ended_at IS NOT NULL
         AND (tstzrange(i.started_at, i.ended_at, '[]') &&
              tstzrange(b.lo - interval '1 microsecond' * $7::bigint, b.lo, '[]')
           OR tstzrange(i.started_at, i.ended_at, '[]') &&
              tstzrange(b.hi, b.hi + interval '1 microsecond' * $7::bigint, '[]'))
-        AND e.record_state='present' AND e.payload @> $4::jsonb
       UNION ALL
       SELECT e.ts_orig, e.ts_orig
-      FROM core.events e
+      FROM matching e
       WHERE $2 IS NOT NULL
-        AND e.event_type=$1
         AND (e.ts_orig BETWEEN b.lo - interval '1 microsecond' * $7 AND b.lo
           OR e.ts_orig BETWEEN b.hi AND b.hi + interval '1 microsecond' * $7)
         AND e.payload->>$3::text = $2
-        AND e.payload @> $4::jsonb AND e.record_state='present'
         AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
     ) edge
   ) next

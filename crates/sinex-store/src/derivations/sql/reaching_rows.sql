@@ -12,5 +12,7 @@ FROM core.events e
 WHERE e.id = ANY($1) AND e.id >= $2::uuid AND e.id <= $3::uuid AND e.event_type = ANY($4)
   AND e.ts_orig >= $5::timestamptz AND e.ts_orig <= $6::timestamptz
   AND EXISTS (SELECT 1 FROM unnest($7::text[], $8::jsonb[]) AS k(event_type, contains)
-              WHERE k.event_type = e.event_type AND e.payload @> k.contains)
+              WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)

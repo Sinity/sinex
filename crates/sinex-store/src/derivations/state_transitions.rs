@@ -166,7 +166,7 @@ pub(super) async fn resolve(
     start: OffsetDateTime,
     end: OffsetDateTime,
     subjects: &[SubjectField],
-    interruptions: &[Nearest],
+    interruptions: &[Neighbour],
 ) -> Result<Boundaries> {
     let mut fields: Vec<String> = state_transition::payload_fields(subjects)
         .into_iter()
@@ -181,11 +181,9 @@ pub(super) async fn resolve(
         }
     }
     for kind in &selected {
-        if let Some(equal) = kind.contains.as_object() {
-            for field in equal.keys() {
-                if !fields.contains(field) {
-                    fields.push(field.clone());
-                }
+        for (field, _) in &kind.equal {
+            if !fields.contains(field) {
+                fields.push(field.clone());
             }
         }
     }
@@ -388,7 +386,7 @@ fn apply(
     row: &Row,
     kinds: &[Kind],
     subjects: &[SubjectField],
-    interruptions: &[Nearest],
+    interruptions: &[Neighbour],
     fields: &[&'static str],
     start: OffsetDateTime,
     end: OffsetDateTime,
@@ -455,7 +453,7 @@ async fn bounds(
     start: OffsetDateTime,
     end: OffsetDateTime,
     subjects: &[SubjectField],
-    interruptions: &[Nearest],
+    interruptions: &[Neighbour],
 ) -> Result<(OffsetDateTime, OffsetDateTime)> {
     let result = resolve(conn, kinds, start, end, subjects, interruptions).await?;
     Ok((result.from, result.until))

@@ -60,20 +60,13 @@ async fn fixture(conn: &mut AdmissionContext) -> Vec<EventId> {
     .await;
     ids
 }
-fn window() -> Window {
-    Window {
-        range: None,
-        unknown_times: false,
-        intervals: vec![],
-        kinds: vec![Kind {
-            event_type: LogEntry::EVENT_TYPE.into(),
-            contains: serde_json::json!({"label":"selected"}),
-        }],
-        start: Some(OffsetDateTime::UNIX_EPOCH),
-        end: Some(OffsetDateTime::UNIX_EPOCH + time::Duration::days(100_000)),
-        before: vec![],
-        after: vec![],
-    }
+fn window() -> InputQuery {
+    InputQuery::window(
+        &[LogEntry::EVENT_TYPE],
+        Timestamp(OffsetDateTime::UNIX_EPOCH),
+        Timestamp(OffsetDateTime::UNIX_EPOCH + time::Duration::days(100_000)),
+    )
+    .only("label", Value::from("selected"))
 }
 fn identities(rows: &[Committed]) -> Vec<(EventId, Value)> {
     rows.iter()
@@ -93,19 +86,26 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         .unwrap();
     // Dense and sparse pages agree with the existing whole-window query,
     // including when several selected IDs share a compressed chunk.
-    for contains in [
-        serde_json::json!({}),
-        serde_json::json!({"label":"selected"}),
+    for kind in [
+        Kind::all(LogEntry::EVENT_TYPE),
+        Kind::only(LogEntry::EVENT_TYPE, &[("label", "selected")]),
     ] {
         let mut w = window();
-        w.kinds[0].contains = contains;
+        w.kinds[0] = kind;
         let expected = read_window(&mut conn, &w).await.unwrap();
         let mut actual = Vec::new();
         let mut after = None;
         loop {
-            let (rows, _) = window_page(&mut conn, &w, after, 3, i64::MAX)
-                .await
-                .unwrap();
+            let (rows, _) = window_page(
+                &mut conn,
+                &w.kinds,
+                paged_bounds(&w).unwrap(),
+                after,
+                3,
+                i64::MAX,
+            )
+            .await
+            .unwrap();
             if rows.is_empty() {
                 break;
             }
@@ -126,7 +126,9 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
     let mut actual = Vec::new();
     let mut after = None;
     loop {
-        let (rows, _) = window_page(&mut conn, &w, after, 2, 1).await.unwrap();
+        let (rows, _) = window_page(&mut conn, &w.kinds, paged_bounds(&w).unwrap(), after, 2, 1)
+            .await
+            .unwrap();
         if rows.is_empty() {
             break;
         }
@@ -155,6 +157,21 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         feed.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[0], ids[1], ids[3], ids[4], ids[5]]
     );
+    for (unknown_times, expected) in [
+        (false, vec![ids[0], ids[1], ids[3], ids[4]]),
+        (true, vec![ids[5], ids[0], ids[1], ids[3], ids[4]]),
+    ] {
+        let request = InputQuery::new(
+            vec![Kind::all(LogEntry::EVENT_TYPE)],
+            InputRange::All { unknown_times },
+        );
+        let mut reader = Windows::new(vec![request], 2, 1);
+        let read = reader.next(&mut conn).await.unwrap().unwrap();
+        assert_eq!(
+            read[0].1.iter().map(|row| row.event.id).collect::<Vec<_>>(),
+            expected
+        );
+    }
     // Inclusive/exclusive request bounds fall between stored microseconds.
     // With a one-byte budget the second result must be read on a later page.
     let bound = |secs| {
@@ -248,4 +265,55 @@ async fn bounded_payload_fetches_return_selected_rows_beside_many_compressed_row
             .collect::<Vec<_>>(),
         vec![ids[4], ids[5]]
     );
+}
+
+/// Sparse reads must seek by event time even after PostgreSQL has stopped
+/// specializing a prepared statement to each new window.
+#[devkit::test]
+async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::TestDatabase) {
+    use sqlx::{Connection, Executor};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let ids = fixture(&mut conn).await;
+    sqlx::query(
+        "INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash,kind_version,validation)
+         SELECT overlay(e.id::text placing lpad(to_hex(10000+n),12,'0') from 25 for 12)::uuid,
+                e.event_type,e.source,e.run_id,uuidv7(),0,e.ts_orig + n * interval '1 hour',e.ts_quality,10000+n,e.payload,1,e.record_hash,e.kind_version,e.validation
+         FROM core.events e CROSS JOIN generate_series(-4096,4096) n WHERE e.id = $1 AND n <> 0",
+    )
+    .bind(ids[0].0)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    conn.execute("ANALYZE core.events").await.unwrap();
+    // Measure the chunk holding the answer and all 8192 distant rows.
+    // PostgreSQL can reasonably scan the other two-row chunks in full.
+    let chunk: String =
+        sqlx::query_scalar("SELECT tableoid::regclass::text FROM core.events WHERE id=$1")
+            .bind(ids[0].0)
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+    let mut read = PgConnection::connect(&db.url(None)).await.unwrap();
+    let start = Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    let query = InputQuery::window(
+        &[LogEntry::EVENT_TYPE],
+        start,
+        Timestamp(start.0 + time::Duration::SECOND),
+    );
+    let mut tx = read.begin().await.unwrap();
+    tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await
+        .unwrap();
+    let rows = read_window(&mut tx, &query).await.unwrap();
+    assert_eq!(
+        rows.iter().map(|row| row.event.id).collect::<Vec<_>>(),
+        [ids[0]]
+    );
+    let mut pages = Windows::new(vec![query], 4, i64::MAX);
+    let page = pages.next(&mut tx).await.unwrap().unwrap();
+    assert_eq!(identities(&page[0].1), identities(&rows));
+    let visits: i64 = sqlx::query_scalar(
+        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
+    ).bind(chunk).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(visits, 3, "one direct read, one position, one payload");
 }

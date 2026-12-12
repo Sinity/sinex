@@ -175,9 +175,7 @@ async fn sessions_select_connected_windows_and_split_after_removal(db: devkit::p
     )
     .unwrap();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let selected = derivations::read_window(&mut conn, &to_window(&query, env.now))
-        .await
-        .unwrap();
+    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
     let starts: Vec<_> = selected
         .iter()
         .filter_map(|row| row.event.payload_as::<ActivityWindow>())
@@ -195,9 +193,7 @@ async fn sessions_select_connected_windows_and_split_after_removal(db: devkit::p
         &env,
     )
     .unwrap();
-    let all = derivations::read_window(&mut conn, &to_window(&query, env.now))
-        .await
-        .unwrap();
+    let all = derivations::read_window(&mut conn, &query).await.unwrap();
     assert_eq!(
         all.iter()
             .filter_map(|row| row.event.payload_as::<ActivityWindow>())

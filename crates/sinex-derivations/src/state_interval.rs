@@ -28,7 +28,7 @@ use crate::{
     AffectedRange, Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind,
     Neighbour, OutputRange,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, StateInterval};
 use sinex_model::state_transition::{self, SubjectField};
 use sinex_model::{Event, EventPayload, Origin, Timestamp};
@@ -522,34 +522,31 @@ impl Keyed for StateIntervals {
         let day = key.day;
         let start = env.time_settings.day_start(day).ok()?;
         let end = env.time_settings.day_end(day).ok()?;
-        let mut types: Vec<String> = r.event_types.iter().map(|kind| (*kind).into()).collect();
-        for f in r.ended_by {
-            for kind in f.neighbour().kinds {
-                if !types.contains(&kind.event_type) {
-                    types.push(kind.event_type);
-                }
+        let kinds: Vec<_> = r.event_types.iter().map(|kind| Kind::all(kind)).collect();
+        let interruptions: Vec<_> = r.ended_by.iter().map(|f| f.neighbour()).collect();
+        let mut inputs = kinds.clone();
+        for kind in interruptions.iter().flat_map(|n| &n.kinds) {
+            if !inputs.iter().any(|k| k.event_type == kind.event_type) {
+                inputs.push(Kind::all(&kind.event_type));
             }
         }
-        let types: Vec<&str> = types.iter().map(String::as_str).collect();
-        let mut q = InputQuery::window(&types, start, end);
-        match r.shape {
-            Shape::AdjacentTransitions => {
-                q.range = Some(InputRange::StateTransitions {
+        Some(match r.shape {
+            Shape::AdjacentTransitions => InputQuery::new(
+                inputs,
+                InputRange::StateTransitions {
                     start,
                     end,
-                    kinds: r.event_types.iter().map(|kind| Kind::all(kind)).collect(),
+                    kinds,
                     subjects: r.subject,
-                    interruptions: r.ended_by.iter().map(|f| f.neighbour()).collect(),
-                })
+                    interruptions,
+                },
+            ),
+            Shape::Span { .. } => {
+                let mut query = InputQuery::of(inputs, start, end);
+                query.after = interruptions;
+                query
             }
-            Shape::Span { .. } => {}
-        }
-        if !matches!(r.shape, Shape::AdjacentTransitions) {
-            for f in r.ended_by {
-                q.after.push(f.neighbour());
-            }
-        }
-        Some(q)
+        })
     }
 
     fn compute(&self, key: &Self::Key, inputs: &[Event], env: &Env) -> Computed {
@@ -658,9 +655,10 @@ impl Keyed for StateIntervals {
         };
         let day = env.time_settings.day(input.ts_orig?).ok()?;
         let from = env.time_settings.day_end(day).ok()?;
-        let mut query = InputQuery::window(&types, from, from);
-        query.range = Some(InputRange::FollowingTransitions { from, scope });
-        Some(query)
+        Some(InputQuery::new(
+            types.into_iter().map(Kind::all).collect(),
+            InputRange::FollowingTransitions { from, scope },
+        ))
     }
 
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {

@@ -158,7 +158,7 @@ pub(crate) fn fuse_events(family: &'static Family, inputs: &[Event]) -> Vec<Even
         // Admission also dirties the keys of the records a nearby query
         // selects.
         if let Some(nearby) = fusion.nearby_inputs(&view(e), &env) {
-            for other in inputs.iter().filter(|o| nearby.admits(o)) {
+            for other in inputs.iter().filter(|o| nearby.admits(o).unwrap()) {
                 add(&mut keys, other);
             }
         }
@@ -166,7 +166,11 @@ pub(crate) fn fuse_events(family: &'static Family, inputs: &[Event]) -> Vec<Even
     let mut out = Vec::new();
     for k in keys {
         let q = fusion.inputs(&k, &env).unwrap();
-        let mut window: Vec<Event> = inputs.iter().filter(|e| q.admits(e)).cloned().collect();
+        let mut window: Vec<Event> = inputs
+            .iter()
+            .filter(|e| q.admits(e).unwrap())
+            .cloned()
+            .collect();
         // Neighbours by field value: the records outside the window holding
         // a value a window record of those kinds holds, within the value's
         // lifetime when the read has one, as the store reads them.
@@ -782,8 +786,8 @@ fn a_command_end_dirties_the_hour_its_command_started_in() {
             .all(|k| !report_keys.contains(k))
     );
     let nearby = fusion.nearby_inputs(&view(&end), &env).unwrap();
-    assert!(nearby.admits(&report));
-    assert!(!nearby.admits(&other));
+    assert!(nearby.admits(&report).unwrap());
+    assert!(!nearby.admits(&other).unwrap());
 }
 
 #[devkit::test]

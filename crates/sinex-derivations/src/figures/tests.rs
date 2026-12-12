@@ -95,7 +95,11 @@ fn env(now: i64) -> Env {
 fn hourly(metric: &str, inputs: &[Event], now: i64) -> Vec<MetricFigure> {
     let env = env(now);
     let q = HourlyMetrics.inputs(&key(metric), &env).unwrap();
-    let window: Vec<Event> = inputs.iter().filter(|e| q.admits(e)).cloned().collect();
+    let window: Vec<Event> = inputs
+        .iter()
+        .filter(|e| q.admits(e).unwrap())
+        .cloned()
+        .collect();
     HourlyMetrics
         .compute(&key(metric), &window, &env)
         .outputs
@@ -264,7 +268,11 @@ fn a_command_fused_across_a_day_start_counts_on_the_fused_record_day_only() {
         day: "2024-06-14".parse().unwrap(),
     };
     let q = HourlyMetrics.inputs(&yesterday, &env).unwrap();
-    let window: Vec<Event> = inputs.iter().filter(|e| q.admits(e)).cloned().collect();
+    let window: Vec<Event> = inputs
+        .iter()
+        .filter(|e| q.admits(e).unwrap())
+        .cloned()
+        .collect();
     assert!(
         HourlyMetrics
             .compute(&yesterday, &window, &env)
@@ -406,7 +414,7 @@ fn a_day_adds_up_its_hours() {
     for metric in ["shell.commands", "shell.failed_ratio"] {
         let hours: Vec<Event> = HourlyMetrics.compute(&key(metric), &inputs, &env).outputs;
         let q = DailyMetrics.inputs(&key(metric), &env).unwrap();
-        assert!(hours.iter().all(|h| q.admits(h)));
+        assert!(hours.iter().all(|h| q.admits(h).unwrap()));
         let view = KeyView {
             event_type: &hours[0].event_type,
             ts_orig: hours[0].ts_orig.at,

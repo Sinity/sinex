@@ -22,14 +22,11 @@ fn dirty_selection_uses_the_configured_activity_break() {
         payload: &payload,
     });
     assert_eq!(selected.len(), 1);
-    assert_eq!(
-        selected[0].start.unwrap().unix_timestamp(),
-        at.0.unix_timestamp() - 1_800
-    );
-    assert_eq!(
-        selected[0].end.unwrap().unix_timestamp_nanos(),
-        at.unix_ns() + 1_800_000_000_001
-    );
+    let sinex_model::derivation::InputRange::Window { start, end } = selected[0].range else {
+        panic!("a fixed break on each side")
+    };
+    assert_eq!(start.unix_ns(), at.unix_ns() - 1_800_000_000_000);
+    assert_eq!(end.unix_ns(), at.unix_ns() + 1_800_000_000_001);
 }
 
 #[test]

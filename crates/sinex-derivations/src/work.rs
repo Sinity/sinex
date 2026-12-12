@@ -87,10 +87,15 @@ impl Keyed for WorkActs {
             .unwrap_or_default()
     }
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
-        let mut query = InputQuery::all(vec![Kind::all("polylogue.work_snapshot")])
-            .only("session", json!(key.session));
-        query.unknown_times = true;
-        Some(query)
+        Some(
+            InputQuery::new(
+                vec![Kind::all("polylogue.work_snapshot")],
+                InputRange::All {
+                    unknown_times: true,
+                },
+            )
+            .only("session", json!(key.session)),
+        )
     }
     fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {
         snapshot::compute(&key.session, inputs)
@@ -178,10 +183,12 @@ impl Keyed for WorkEpisodes {
         let mut kinds = vec![Kind::all("work.act")];
         kinds.extend(absence_states());
         kinds.extend(REST.kinds());
-        let mut query = InputQuery::all(kinds);
-        query.range = Some(InputRange::Extent {
-            kinds: vec![episode_kind(&json!(key.episode))],
-        });
+        let mut query = InputQuery::new(
+            kinds,
+            InputRange::Extent {
+                kinds: vec![episode_kind(&json!(key.episode))],
+            },
+        );
         query.after.push(crate::Neighbour {
             kinds: vec![Kind::only("work.act", &[("agency", "operator")])],
             per: None,
@@ -563,17 +570,20 @@ impl Keyed for ActivityDays {
             })
             .unwrap_or_default()
     }
-    fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
+    fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         let start = key.start;
         let mut kinds = sleep_kinds();
         kinds.push(Kind::all("activity.span"));
-        let mut query = InputQuery::all(kinds);
-        query.range = Some(InputRange::UntilNext {
-            start,
-            after: None,
-            kinds: sleep_kinds(),
-            field: "end",
-        });
+        let mut query = InputQuery::new(
+            kinds,
+            InputRange::UntilNext {
+                start,
+                now: env.now,
+                after: None,
+                kinds: sleep_kinds(),
+                field: "end",
+            },
+        );
         query.intervals = crate::overlapping(&["health.record", "activity.span"]);
         Some(query)
     }

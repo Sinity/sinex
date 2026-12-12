@@ -138,7 +138,15 @@ impl Keyed for ActivitySessions {
         let scope = json!(key.scope);
         let mut selected = crate::Kind::all("activity.window");
         selected.equal.push(("scope".into(), scope.clone()));
-        let mut query = InputQuery::all(kinds(Self::INPUTS));
+        let mut query = InputQuery::new(
+            kinds(Self::INPUTS),
+            crate::InputRange::Connected {
+                kinds: vec![selected],
+                at,
+                end_field: "ended_at",
+                gap_ns: i128::from(self.0.break_seconds) * SECOND,
+            },
+        );
         query.kinds.retain(|kind| {
             !(kind.event_type == "state.interval"
                 && kind
@@ -151,12 +159,6 @@ impl Keyed for ActivitySessions {
                 kind.equal.push(("scope".into(), scope.clone()));
             }
         }
-        query.range = Some(crate::InputRange::Connected {
-            kinds: vec![selected],
-            at,
-            end_field: "ended_at",
-            gap_ns: i128::from(self.0.break_seconds) * SECOND,
-        });
         query.intervals = Self::INPUTS
             .iter()
             .filter_map(|kind| IntervalKind::of(kind))

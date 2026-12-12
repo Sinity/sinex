@@ -54,33 +54,28 @@ pub(super) fn inputs(key: &MachineKey, env: &Env) -> Option<InputQuery> {
         "machine.boot" => &["boot.started"],
         _ => return None,
     };
-    let mut query = InputQuery::window(kinds, start, end).only("host", json!(host));
-    query.range = Some(InputRange::UntilNext {
-        start,
-        after: Some(end),
-        kinds: vec![Kind {
-            event_type: "boot.started".into(),
-            equal: vec![("host".into(), json!(host))],
-        }],
-        field: "started_at",
-    });
+    let boot = Kind::only("boot.started", &[("host", host)]);
+    let mut query = InputQuery::new(
+        kinds
+            .iter()
+            .map(|kind| Kind::only(kind, &[("host", host)]))
+            .collect(),
+        InputRange::UntilNext {
+            start,
+            after: Some(end),
+            now: env.now,
+            kinds: vec![boot.clone()],
+            field: "started_at",
+        },
+    );
     query.after.push(Neighbour {
-        kinds: vec![Kind {
-            event_type: "boot.started".into(),
-            equal: vec![("host".into(), json!(host))],
-        }],
+        kinds: vec![boot],
         per: None,
         count: 1,
         lifetime: None,
     });
     query.before.push(Neighbour {
-        kinds: kinds
-            .iter()
-            .map(|kind| Kind {
-                event_type: (*kind).into(),
-                equal: vec![("host".into(), json!(host))],
-            })
-            .collect(),
+        kinds: query.kinds.clone(),
         per: None,
         count: 1,
         lifetime: None,

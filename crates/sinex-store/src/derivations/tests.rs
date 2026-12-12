@@ -4,18 +4,13 @@ use sinex_model::{Class, MaterialId, Origin, ReadingOrder, RecordState};
 #[devkit::test]
 fn ten_thousand_field_values_share_one_paged_read() {
     let windows = (0..10_000)
-        .map(|index| Window {
-            range: None,
-            unknown_times: false,
-            intervals: vec![],
-            kinds: vec![Kind {
-                event_type: "synthetic.reading".into(),
-                contains: serde_json::json!({"item": format!("item-{index}")}),
-            }],
-            start: Some(OffsetDateTime::UNIX_EPOCH),
-            end: Some(OffsetDateTime::UNIX_EPOCH + time::Duration::days(1)),
-            before: vec![],
-            after: vec![],
+        .map(|index| {
+            InputQuery::window(
+                &["synthetic.reading"],
+                Timestamp(OffsetDateTime::UNIX_EPOCH),
+                Timestamp(OffsetDateTime::UNIX_EPOCH + time::Duration::DAY),
+            )
+            .only("item", serde_json::json!(format!("item-{index}")))
         })
         .collect();
     let reader = Windows::new(windows, 100, 4096);

@@ -26,11 +26,12 @@
 use crate::writer::{Priority, WriteError, WriterHandle};
 use crate::{Error, Result};
 use serde_json::Value;
-use sinex_derivations::{AnyKeyed, AnyPerEvent, Env, Input, InputQuery, KeyView, Neighbour, Reads};
+use sinex_derivations::{AnyKeyed, AnyPerEvent, Env, Input, KeyView, Reads};
+use sinex_model::derivation::InputQuery;
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Batch, BatchKind, Event, ReadingOrder, RecordOutcome, RunId, Timestamp};
 use sinex_store::blobs::Blobs;
-use sinex_store::derivations::{self, Nearest, Window};
+use sinex_store::derivations;
 use sinex_store::registry::{self, Derivation};
 use sinex_store::{
     ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork, material_bytes, runs,
@@ -139,100 +140,6 @@ struct EmptyPass {
     kinds: Vec<String>,
     stored: i64,
     head: i64,
-}
-
-pub(crate) fn to_window(q: &InputQuery, now: Timestamp) -> Window {
-    let kinds = |kinds: &[sinex_derivations::Kind]| {
-        kinds
-            .iter()
-            .map(|k| derivations::Kind {
-                event_type: k.event_type.to_owned(),
-                contains: Value::Object(
-                    k.equal
-                        .iter()
-                        .map(|(f, v)| ((*f).to_owned(), v.clone()))
-                        .collect(),
-                ),
-            })
-            .collect()
-    };
-    let nearest = |n: &Neighbour| Nearest {
-        kinds: kinds(&n.kinds),
-        per: n.per,
-        count: i64::from(n.count),
-        lifetime: n.lifetime,
-    };
-    Window {
-        unknown_times: q.unknown_times,
-        range: q.range.as_ref().map(|range| match range {
-            sinex_derivations::InputRange::Connected {
-                kinds: selected,
-                at,
-                end_field,
-                gap_ns,
-            } => derivations::InputRange::Connected {
-                kinds: kinds(selected),
-                at: at.0,
-                end_field,
-                gap_ns: *gap_ns,
-            },
-            sinex_derivations::InputRange::IntervalEnvelope {
-                kind,
-                subject,
-                start,
-                end,
-                gap_us,
-            } => derivations::InputRange::IntervalEnvelope {
-                kind: kinds(std::slice::from_ref(kind)).remove(0),
-                subject: subject.clone(),
-                start: start.0,
-                end: end.0,
-                gap_us: *gap_us,
-            },
-            sinex_derivations::InputRange::Extent { kinds: selected } => {
-                derivations::InputRange::Extent {
-                    kinds: kinds(selected),
-                }
-            }
-            sinex_derivations::InputRange::FollowingTransitions { from, scope } => {
-                derivations::InputRange::FollowingTransitions {
-                    from: from.0,
-                    scope: scope.clone(),
-                }
-            }
-            sinex_derivations::InputRange::StateTransitions {
-                start,
-                end,
-                kinds: selected,
-                subjects,
-                interruptions,
-            } => derivations::InputRange::StateTransitions {
-                start: start.0,
-                end: end.0,
-                kinds: kinds(selected),
-                subjects,
-                interruptions: interruptions.iter().map(nearest).collect(),
-            },
-            sinex_derivations::InputRange::UntilNext {
-                start,
-                after,
-                kinds: selected,
-                field,
-            } => derivations::InputRange::UntilNext {
-                start: start.0,
-                after: after.map(|at| at.0),
-                kinds: kinds(selected),
-                field,
-                now: now.0,
-            },
-        }),
-        kinds: kinds(&q.kinds),
-        start: q.window.map(|(start, _)| start.0),
-        end: q.window.map(|(_, end)| end.0),
-        before: q.before.iter().map(nearest).collect(),
-        intervals: q.intervals.clone(),
-        after: q.after.iter().map(nearest).collect(),
-    }
 }
 
 impl DerivationRunner {
@@ -597,7 +504,7 @@ impl DerivationRunner {
             )
         } else if let Some(q) = d.inputs(key, env) {
             Some(
-                derivations::read_window(&mut snapshot, &to_window(&q, env.now))
+                derivations::read_window(&mut snapshot, &q)
                     .await?
                     .into_iter()
                     .map(|input| input.event)
@@ -2008,7 +1915,7 @@ async fn compute_segment(
     };
     // Keys with exact inputs or no query first; the rest are read page by
     // page.
-    let mut windows: Vec<Window> = Vec::new();
+    let mut windows = Vec::new();
     let mut window_keys: Vec<usize> = Vec::new();
     let mut stored: Vec<usize> = Vec::new();
     for &index in remaining {
@@ -2019,7 +1926,7 @@ async fn compute_segment(
             stored.push(index);
             continue;
         } else if let Some(q) = derivation.inputs(key, env) {
-            windows.push(to_window(&q, env.now));
+            windows.push(q);
             window_keys.push(index);
             continue;
         } else {
@@ -2276,7 +2183,7 @@ async fn stored_inputs(
     let mut inputs = Vec::with_capacity(keys.len());
     // Keys of one group often add the same query (the boot records of one
     // host): it is read once.
-    let mut added: std::collections::HashMap<Window, Vec<derivations::Committed>> =
+    let mut added: std::collections::HashMap<InputQuery, Vec<derivations::Committed>> =
         std::collections::HashMap::new();
     for key in keys {
         let mut rows: Vec<derivations::Committed> = ids_of
@@ -2286,10 +2193,12 @@ async fn stored_inputs(
             .filter_map(|id| live.get(id).cloned())
             .collect();
         if let Some(query) = derivation.inputs(key, env) {
-            let window = to_window(&query, env.now);
-            let read = match added.remove(&window) {
-                Some(read) => read,
-                None => derivations::read_window(conn, &window).await?,
+            let read = match added.entry(query) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let rows = derivations::read_window(conn, entry.key()).await?;
+                    entry.insert(rows)
+                }
             };
             let listed: HashSet<_> = rows.iter().map(|row| row.event.id).collect();
             rows.extend(
@@ -2297,7 +2206,6 @@ async fn stored_inputs(
                     .filter(|row| !listed.contains(&row.event.id))
                     .cloned(),
             );
-            added.insert(window, read);
         }
         rows.sort_by_key(|row| (row.event.ts_orig.at, row.commit_seq));
         inputs.push(rows.into_iter().map(|row| row.event).collect());

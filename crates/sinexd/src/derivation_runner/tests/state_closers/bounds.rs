@@ -47,16 +47,15 @@ async fn compare_day(conn: &mut PgConnection, state: &str, day: i64) -> Computed
     let key =
         json!({"state":state,"day":env.time_settings.day(at(day * 86400)).unwrap().to_string()});
     let query = AnyKeyed::inputs(&StateIntervals, &key, &env).unwrap();
-    let bounded = sinex_store::derivations::read_window(conn, &to_window(&query, env.now))
+    let bounded = sinex_store::derivations::read_window(conn, &query)
         .await
         .unwrap();
-    let mut full = to_window(&query, env.now);
-    full.range = None;
-    full.start = None;
-    full.end = None;
-    full.unknown_times = true;
-    full.before.clear();
-    full.after.clear();
+    let full = InputQuery::new(
+        query.kinds,
+        InputRange::All {
+            unknown_times: true,
+        },
+    );
     let full = sinex_store::derivations::read_window(conn, &full)
         .await
         .unwrap();
@@ -441,13 +440,13 @@ impl Keyed for MissingPrior {
     fn inputs(&self, selected: &Self::Key, env: &Env) -> Option<InputQuery> {
         let mut query = Keyed::inputs(&StateIntervals, selected, env)?;
         if serde_json::to_value(selected).unwrap() == key("desktop.focus", env) {
-            query.range = None;
-            query.window = Some((
-                env.time_settings
+            query.range = InputRange::Window {
+                start: env
+                    .time_settings
                     .day_start(env.time_settings.day(at(0)).ok()?)
                     .ok()?,
-                Timestamp::from_unix_ns(at(19 * 3600).unix_ns() + 1_000).ok()?,
-            ));
+                end: Timestamp::from_unix_ns(at(19 * 3600).unix_ns() + 1_000).ok()?,
+            };
         }
         Some(query)
     }

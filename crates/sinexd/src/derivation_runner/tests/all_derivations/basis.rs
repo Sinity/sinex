@@ -41,8 +41,13 @@ pub(super) async fn validate(w: &World) {
         let declared = AnyKeyed::inputs(&ContextPacks, &key, &env).unwrap();
         // Translate only the declared inputs' captured, unbounded known-time shape.
         // An expanded declaration must extend the oracle, never lose scope.
-        assert!(declared.range.is_none() && declared.window.is_none());
-        assert!(!declared.unknown_times && declared.before.is_empty() && declared.after.is_empty());
+        assert_eq!(
+            declared.range,
+            InputRange::All {
+                unknown_times: false
+            }
+        );
+        assert!(declared.before.is_empty() && declared.after.is_empty());
         assert!(declared.intervals.is_empty() && !declared.kinds.is_empty());
         let branches: Vec<_> = declared
             .kinds
@@ -112,7 +117,7 @@ pub(super) async fn validate(w: &World) {
         );
         for event in &inputs {
             assert!(
-                declared.admits(event),
+                declared.admits(event).unwrap(),
                 "stored Event still satisfies the declared input scope"
             );
             assert_eq!(

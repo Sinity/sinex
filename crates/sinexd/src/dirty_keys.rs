@@ -94,7 +94,7 @@ impl DirtyKeys for Registered {
             .collect()
     }
 
-    fn nearby_inputs(&self, event: &KeyInput<'_>) -> Vec<sinex_store::derivations::Window> {
+    fn nearby_inputs(&self, event: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
         let view = KeyView {
             event_type: event.event_type,
             ts_orig: event.ts_orig.map(Timestamp),
@@ -109,7 +109,6 @@ impl DirtyKeys for Registered {
             .iter()
             .filter(|d| d.reads_type(event.event_type))
             .filter_map(|d| d.nearby_inputs(&view, &env))
-            .map(|query| crate::derivation_runner::to_window(&query, env.now))
             .collect()
     }
 }

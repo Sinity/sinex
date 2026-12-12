@@ -376,26 +376,21 @@ impl DirtyKeys for Overlap {
         true
     }
 
-    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<crate::derivations::Window> {
+    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
         if input.payload["native_id"] != "k1" {
             return vec![];
         }
         let at = Timestamp::from_unix_secs(1_700_000_002).unwrap().0;
-        vec![crate::derivations::Window {
-            kinds: vec![crate::derivations::Kind {
-                event_type: CommandExecuted::EVENT_TYPE.into(),
-                contains: json!({"native_id": "k2"}),
-            }],
-            start: Some(at + time::Duration::microseconds(1)),
-            end: Some(at + time::Duration::seconds(1)),
-            intervals: vec![
-                sinex_model::clock::IntervalKind::of(CommandExecuted::EVENT_TYPE).unwrap(),
-            ],
-            range: None,
-            unknown_times: false,
-            before: vec![],
-            after: vec![],
-        }]
+        let mut query = sinex_model::derivation::InputQuery::window(
+            &[CommandExecuted::EVENT_TYPE],
+            Timestamp(at + time::Duration::microseconds(1)),
+            Timestamp(at + time::Duration::seconds(1)),
+        )
+        .only("native_id", json!("k2"));
+        query
+            .intervals
+            .push(sinex_model::clock::IntervalKind::of(CommandExecuted::EVENT_TYPE).unwrap());
+        vec![query]
     }
 }
 

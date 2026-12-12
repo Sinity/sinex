@@ -1,7 +1,7 @@
 //! Neighbour-window reuse preserves the affected-key union and freshness.
 use super::*;
-use crate::derivations::{InputRange, Kind, Window};
 use crate::privacy::{self, Action, NewRule};
+use sinex_model::derivation::{InputQuery, InputRange};
 use std::collections::BTreeSet;
 
 const NAME: &str = "fixture.nearby_union";
@@ -28,29 +28,19 @@ fn command(id: u8, scope: &str, second: i64, trigger: bool, masked: bool) -> Eve
     )
     .unwrap()
 }
-fn window(scope: &str, start: i64, end: i64) -> Window {
-    Window {
-        kinds: vec![Kind {
-            event_type: "command.executed".into(),
-            contains: json!({"session":scope,"intent":"candidate"}),
-        }],
-        start: Some(at(start).0),
-        end: Some(at(end).0),
-        range: None,
-        unknown_times: false,
-        before: vec![],
-        after: vec![],
-        intervals: vec![],
-    }
+fn window(scope: &str, start: i64, end: i64) -> InputQuery {
+    InputQuery::window(&["command.executed"], at(start), at(end))
+        .only("session", json!(scope))
+        .only("intent", json!("candidate"))
 }
-fn connected(gap: i128) -> Window {
+fn connected(gap: i128) -> InputQuery {
     let mut query = window("A", 0, 100);
-    query.range = Some(InputRange::Connected {
+    query.range = InputRange::Connected {
         kinds: query.kinds.clone(),
-        at: at(40).0,
+        at: at(40),
         end_field: "started_at",
         gap_ns: gap * 1_000_000_000,
-    });
+    };
     query
 }
 struct Neighbours;
@@ -58,7 +48,7 @@ impl DirtyKeys for Neighbours {
     fn keys(&self, input: &KeyInput<'_>) -> Vec<(String, Value)> {
         vec![(NAME.into(), json!({"id":input.payload["native_id"]}))]
     }
-    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<Window> {
+    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<InputQuery> {
         if input.payload["intent"] != "trigger" {
             return vec![];
         }
@@ -229,7 +219,7 @@ impl DirtyKeys for TwoProducers {
             })
             .collect()
     }
-    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<Window> {
+    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<InputQuery> {
         if input.payload["intent"] != "trigger" {
             return vec![];
         }

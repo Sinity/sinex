@@ -4,6 +4,7 @@
 //! so its presence scenarios are span scenarios here.
 use super::*;
 use crate::AnyKeyed as Keyed;
+use serde_json::json;
 use sinex_model::{
     Class, EquivalenceKey, MaterialId, ReadingOrder, RecordLocation, ReplaceRule, TimeQuality,
     TsOrig,
@@ -258,16 +259,22 @@ fn inputs_ask_for_the_transitions_after_the_day() {
             .expect("fixture day setting"),
     );
     let q = StateIntervals.inputs(&key("desktop.focus"), &env).unwrap();
-    assert_eq!(q.window.unwrap().0, at(-6 * 3600));
-    assert_eq!(q.window.unwrap().1, at(18 * 3600));
     assert!(q.event_types().contains(&"window.focused".to_string()));
     assert!(
         q.event_types().contains(&"presence.span".to_string()),
         "interruptions are inputs"
     );
-    let Some(InputRange::StateTransitions { interruptions, .. }) = q.range else {
+    let InputRange::StateTransitions {
+        start,
+        end,
+        interruptions,
+        ..
+    } = q.range
+    else {
         panic!("structural transition range")
     };
+    assert_eq!(start, at(-6 * 3600));
+    assert_eq!(end, at(18 * 3600));
     assert!(
         interruptions
             .iter()

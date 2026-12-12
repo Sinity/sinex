@@ -86,15 +86,16 @@ impl Keyed for Windows {
         let key = WindowKey::from_view(input)?;
         let (start, end) = key.affected(input);
         let stream = key.stream();
-        let mut query = InputQuery::all(vec![stream.clone()]);
-        query.range = Some(InputRange::IntervalEnvelope {
-            kind: stream,
-            subject: None,
-            start,
-            end,
-            gap_us: 0,
-        });
-        Some(query)
+        Some(InputQuery::new(
+            vec![stream.clone()],
+            InputRange::IntervalEnvelope {
+                kind: stream,
+                subject: None,
+                start,
+                end,
+                gap_us: 0,
+            },
+        ))
     }
 
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
@@ -111,17 +112,18 @@ impl Keyed for Windows {
 
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
         let stream = key.stream();
-        let mut query = InputQuery::all(vec![stream.clone()]);
         // A different window between two rows breaks their span. Fetch those
         // intervening rows inside the bounds reached by the anchor's subject.
-        query.range = Some(InputRange::IntervalEnvelope {
-            kind: stream,
-            subject: Some(key.subject.clone()),
-            start: key.at,
-            end: key.at,
-            gap_us: GAP_US + 1,
-        });
-        Some(query)
+        Some(InputQuery::new(
+            vec![stream.clone()],
+            InputRange::IntervalEnvelope {
+                kind: stream,
+                subject: Some(key.subject.clone()),
+                start: key.at,
+                end: key.at,
+                gap_us: GAP_US + 1,
+            },
+        ))
     }
 
     fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {

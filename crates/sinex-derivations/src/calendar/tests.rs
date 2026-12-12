@@ -251,7 +251,7 @@ fn a_series_is_one_key_read_whole() {
     );
     assert_eq!(keys, [json!({"calendar": "me@example.org", "uid": "w"})]);
     let query = crate::AnyKeyed::inputs(&Instances, &keys[0], &env).unwrap();
-    assert!(query.admits(&e));
+    assert!(query.admits(&e).unwrap());
 }
 
 #[devkit::test]

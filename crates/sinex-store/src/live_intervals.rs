@@ -8,10 +8,9 @@
 //! `core.interval_end` and reads every bound with `core.payload_time`, so
 //! the rows a schema upgrade wrote and the rows admission writes agree.
 use crate::Result;
-use crate::derivations::{Kind, Window};
 use crate::event_row::EventRow;
-use serde_json::Value;
 use sinex_model::clock::{INTERVAL_KINDS, IntervalKind};
+use sinex_model::derivation::{InputQuery, Kind};
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -104,12 +103,17 @@ pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result
 
 /// The value of an interval kind's narrowing field that a window kind fixes.
 fn fixed<'a>(interval: &IntervalKind, kind: &'a Kind) -> Option<&'a str> {
-    kind.contains.get(interval.narrowed_by?)?.as_str()
+    let field = interval.narrowed_by?;
+    kind.equal
+        .iter()
+        .find(|(name, _)| name == field)?
+        .1
+        .as_str()
 }
 
 /// What the index is asked: each interval kind's event type with the
 /// narrowing value a window kind fixes, or with none for the whole type.
-fn asked(window: &Window) -> (Vec<String>, Vec<Option<String>>) {
+fn asked(window: &InputQuery) -> (Vec<String>, Vec<Option<String>>) {
     let mut asked: Vec<(&str, Option<&str>)> = Vec::new();
     for interval in &window.intervals {
         let mut values: Vec<Option<&str>> = window
@@ -143,8 +147,9 @@ const ROWS_PER_READ: usize = 64;
 /// and time, so compressed batches outside a group are skipped.
 pub(crate) async fn reaching(
     conn: &mut PgConnection,
-    window: &Window,
+    window: &InputQuery,
     start: OffsetDateTime,
+    end: Option<OffsetDateTime>,
 ) -> Result<Vec<EventRow>> {
     let (event_types, narrowings) = asked(window);
     if event_types.is_empty() {
@@ -155,16 +160,12 @@ pub(crate) async fn reaching(
         &event_types,
         &narrowings as &[Option<String>],
         start,
-        window.end,
+        end,
     )
     .fetch_all(&mut *conn)
     .await?;
     selected.sort_by_key(|row| (row.started_at, row.event_id));
-    let (kind_types, contains): (Vec<String>, Vec<Value>) = window
-        .kinds
-        .iter()
-        .map(|k| (k.event_type.clone(), k.contains.clone()))
-        .unzip();
+    let (kind_types, contains) = crate::derivations::kind_arrays(&window.kinds);
     let mut rows = Vec::with_capacity(selected.len());
     for group in selected.chunks(ROWS_PER_READ) {
         let ids: Vec<Uuid> = group.iter().map(|row| row.event_id).collect();

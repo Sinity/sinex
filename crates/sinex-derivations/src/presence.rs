@@ -41,8 +41,8 @@ impl Keyed for Presence {
         ))
     }
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
-        match self.inputs(key, env).and_then(|query| query.window) {
-            Some((_, end)) if env.now < end => KeyState::Open,
+        match self.inputs(key, env).map(|query| query.range) {
+            Some(crate::InputRange::Window { end, .. }) if env.now < end => KeyState::Open,
             _ => KeyState::Closed,
         }
     }

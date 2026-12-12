@@ -7,9 +7,10 @@ use crate::event_row::EventRow;
 use serde_json::Value;
 #[cfg(test)]
 use sinex_model::RecordLocation;
+use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
 use sinex_model::{Event, EventId, Timestamp};
 use sqlx::PgConnection;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -20,103 +21,58 @@ pub struct Committed {
     pub commit_seq: i64,
 }
 
-/// Events of one type whose payload contains `contains`, a JSON object (`{}`
-/// for every event of the type). An event is read when any kind admits it.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Kind {
-    pub event_type: String,
-    pub contains: Value,
+mod state_transitions;
+
+/// PostgreSQL containment can preselect candidates. Never turn a conflicting
+/// conjunction into a last-write-wins object. SQL compares each complete
+/// field's jsonb text too, preserving array order and integer vs float.
+fn equal_fields(kind: &Kind) -> Option<Value> {
+    let fields = Value::Object(kind.equal.iter().cloned().collect());
+    kind.admits(&kind.event_type, &fields).then_some(fields)
 }
 
-impl Kind {
-    fn admits(&self, event_type: &str, payload: &Value) -> bool {
-        self.contains.as_object().is_some_and(|fields| {
-            sinex_model::state_transition::matches(
-                &self.event_type,
-                fields.iter().map(|(field, value)| (field.as_str(), value)),
-                event_type,
-                payload,
-            )
-        })
-    }
-}
-
-/// The parallel arrays the queries unnest: each kind's type and containment.
-fn kind_arrays(kinds: &[Kind]) -> (Vec<String>, Vec<Value>) {
+pub(crate) fn kind_arrays(kinds: &[Kind]) -> (Vec<String>, Vec<Value>) {
     kinds
         .iter()
-        .map(|k| (k.event_type.clone(), k.contains.clone()))
+        .filter_map(|k| Some((k.event_type.clone(), equal_fields(k)?)))
         .unzip()
 }
 
-/// The nearest events to a window edge.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Nearest {
-    pub kinds: Vec<Kind>,
-    /// One answer set per value of this payload field seen in the window.
-    pub per: Option<&'static str>,
-    pub count: i64,
-    /// With `per`: each value is a token made when its run started, and its read stops at
-    /// the lifetime the window records holding it give it.
-    pub lifetime: Option<sinex_model::TokenLifetime>,
+/// PostgreSQL event times lie on microseconds. Both inclusive lower and
+/// exclusive upper bounds round up, including before the Unix epoch.
+fn ceiling(bound: Timestamp) -> Option<OffsetDateTime> {
+    let fractional = i64::from(bound.0.nanosecond() % 1_000);
+    bound
+        .0
+        .checked_add(time::Duration::nanoseconds((1_000 - fractional) % 1_000))
 }
 
-/// Live events of some kinds in a `ts_orig` window, plus nearest neighbours.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Window {
-    pub range: Option<InputRange>,
-    pub unknown_times: bool,
-    pub kinds: Vec<Kind>,
-    /// No start reads all earlier known times.
-    pub start: Option<OffsetDateTime>,
-    /// No end reads all later known times.
-    pub end: Option<OffsetDateTime>,
-    pub before: Vec<Nearest>,
-    /// The interval kinds read by overlap: their live events that started
-    /// before the window and reach its start, or have no end, are read too.
-    pub intervals: Vec<&'static sinex_model::clock::IntervalKind>,
-    pub after: Vec<Nearest>,
+/// First stored instant strictly after the bound. Used both to find the
+/// next boundary and to include the final instant of a token lifetime.
+fn first_after(bound: Timestamp) -> Option<OffsetDateTime> {
+    ceiling(Timestamp(bound.0.checked_add(time::Duration::NANOSECOND)?))
 }
 
-mod state_transitions;
+/// Physical half-open index bounds. Resolving a request can also select
+/// individual events outside this scan, or find no scan at all.
+#[derive(Clone, Copy, Debug)]
+struct Bounds {
+    start: Option<OffsetDateTime>,
+    end: Option<OffsetDateTime>,
+}
 
-/// Time bounds resolved from live records within the reader's snapshot.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum InputRange {
-    Connected {
-        kinds: Vec<Kind>,
-        at: OffsetDateTime,
-        end_field: &'static str,
-        gap_ns: i128,
-    },
-    IntervalEnvelope {
-        kind: Kind,
-        subject: Option<String>,
-        start: OffsetDateTime,
-        end: OffsetDateTime,
-        gap_us: i64,
-    },
-    Extent {
-        kinds: Vec<Kind>,
-    },
-    FollowingTransitions {
-        from: OffsetDateTime,
-        scope: Option<String>,
-    },
-    StateTransitions {
-        start: OffsetDateTime,
-        end: OffsetDateTime,
-        kinds: Vec<Kind>,
-        subjects: &'static [sinex_model::state_transition::SubjectField],
-        interruptions: Vec<Nearest>,
-    },
-    UntilNext {
-        start: OffsetDateTime,
-        after: Option<OffsetDateTime>,
-        kinds: Vec<Kind>,
-        field: &'static str,
-        now: OffsetDateTime,
-    },
+impl Bounds {
+    const ALL: Self = Self {
+        start: None,
+        end: None,
+    };
+
+    fn window(start: Timestamp, end: Timestamp) -> Option<Self> {
+        Some(Self {
+            start: Some(ceiling(start)?),
+            end: ceiling(end),
+        })
+    }
 }
 
 /// A dirty key: recompute it.
@@ -137,14 +93,14 @@ impl TryFrom<EventRow> for Committed {
     }
 }
 
-async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Window, Vec<Uuid>)>> {
-    let Some(range) = &w.range else {
-        return Ok(Some((w.clone(), Vec::new())));
-    };
-    let mut resolved = w.clone();
-    resolved.range = None;
-    let mut prior = Vec::new();
-    match range {
+async fn resolve_range(
+    conn: &mut PgConnection,
+    query: &InputQuery,
+) -> Result<(Option<Bounds>, Vec<Uuid>)> {
+    let mut ids = Vec::new();
+    let bounds = match &query.range {
+        InputRange::All { .. } => Some(Bounds::ALL),
+        InputRange::Window { start, end } => Bounds::window(*start, *end),
         InputRange::Connected {
             kinds,
             at,
@@ -154,42 +110,38 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
             let (types, contains) = kind_arrays(kinds);
             let gap = gap_ns.to_string();
             let bounds = sqlx::query!(
-                r#"WITH RECURSIVE chain(id, start, finish) AS (
-                     SELECT e.id AS "id!", e.ts_orig, coalesce((e.payload->>$3)::timestamptz, e.ts_orig)
-                     FROM core.events e WHERE e.ts_orig=$4 AND e.event_type=ANY($1)
+                r#"WITH RECURSIVE matching AS NOT MATERIALIZED (
+                     SELECT e.id, e.ts_orig, coalesce((e.payload->>$3)::timestamptz, e.ts_orig) AS finish
+                     FROM core.events e WHERE e.event_type=ANY($1)
                        AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                   WHERE k.event_type=e.event_type AND e.payload @> k.contains)
+                                   WHERE k.event_type=e.event_type AND e.payload @> k.contains
+                                     AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                     WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                        AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)
+                   ), chain(id, start, finish) AS (
+                     SELECT id, ts_orig, finish FROM matching WHERE ts_orig=$4
                      UNION
-                     SELECT n.id, n.ts_orig, coalesce((n.payload->>$3)::timestamptz, n.ts_orig)
+                     SELECT n.id, n.ts_orig, n.finish
                      FROM chain c CROSS JOIN LATERAL (
-                       (SELECT e.id, e.ts_orig, e.payload FROM core.events e
-                        WHERE e.event_type=ANY($1) AND e.ts_orig<c.start
-                          AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                      WHERE k.event_type=e.event_type AND e.payload @> k.contains)
-                          AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)
-                        ORDER BY e.ts_orig DESC, e.id LIMIT 1)
+                       (SELECT * FROM matching WHERE ts_orig<c.start ORDER BY ts_orig DESC, id LIMIT 1)
                        UNION ALL
-                       (SELECT e.id, e.ts_orig, e.payload FROM core.events e
-                        WHERE e.event_type=ANY($1) AND e.ts_orig>c.start
-                          AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                      WHERE k.event_type=e.event_type AND e.payload @> k.contains)
-                          AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)
-                        ORDER BY e.ts_orig, e.id LIMIT 1)
+                       (SELECT * FROM matching WHERE ts_orig>c.start ORDER BY ts_orig, id LIMIT 1)
                      ) n WHERE extract(epoch FROM n.ts_orig-c.finish) * 1000000000 < $5::text::numeric
-                           AND extract(epoch FROM c.start-coalesce((n.payload->>$3)::timestamptz, n.ts_orig)) * 1000000000 < $5::text::numeric)
+                           AND extract(epoch FROM c.start-n.finish) * 1000000000 < $5::text::numeric)
                    SELECT min(start) AS start, max(finish) AS finish FROM chain"#,
-                &types, &contains, *end_field, at, gap,
+                &types, &contains, *end_field, at.0, gap,
             ).fetch_one(&mut *conn).await?;
             let (Some(start), Some(end)) = (bounds.start, bounds.finish) else {
-                return Ok(None);
+                return Ok((None, ids));
             };
-            resolved.start = Some(start);
-            resolved.end = Timestamp(end)
-                .unix_ns()
-                .checked_add(*gap_ns)
-                .and_then(|ns| Timestamp::from_unix_ns(ns).ok())
-                .map(|at| at.0);
+            Some(Bounds {
+                start: Some(start),
+                end: Timestamp(end)
+                    .unix_ns()
+                    .checked_add(*gap_ns)
+                    .and_then(|ns| Timestamp::from_unix_ns(ns).ok())
+                    .and_then(ceiling),
+            })
         }
         InputRange::IntervalEnvelope {
             kind,
@@ -208,18 +160,17 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
                 &kind.event_type,
                 subject.as_deref(),
                 narrow_field,
-                &kind.contains,
-                start,
-                end,
+                equal_fields(kind),
+                start.0,
+                end.0,
                 *gap_us,
             )
             .fetch_one(&mut *conn)
             .await?;
-            if bounds.start.is_none() {
-                return Ok(None);
-            }
-            resolved.start = bounds.start;
-            resolved.end = bounds.until;
+            bounds.start.map(|start| Bounds {
+                start: Some(start),
+                end: bounds.until,
+            })
         }
         InputRange::Extent { kinds } => {
             let (types, contains) = kind_arrays(kinds);
@@ -227,20 +178,25 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
                 r#"SELECT min(e.ts_orig) AS start, max(e.ts_orig) AS finish
                    FROM core.events e WHERE e.event_type = ANY($1) AND e.ts_orig IS NOT NULL
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains)
+                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                                   AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
                 &types, &contains,
             ).fetch_one(&mut *conn).await?;
             let (Some(start), Some(end)) = (bounds.start, bounds.finish) else {
-                return Ok(None);
+                return Ok((None, ids));
             };
-            resolved.start = Some(start);
-            resolved.end = Timestamp::from_unix_ns(Timestamp(end).unix_ns() + 1_000)
-                .ok()
-                .map(|at| at.0);
+            Some(Bounds {
+                start: Some(start),
+                end: first_after(Timestamp(end)),
+            })
         }
         InputRange::FollowingTransitions { from, scope } => {
-            let types: Vec<_> = w.kinds.iter().map(|k| k.event_type.clone()).collect();
+            let Some(from) = ceiling(*from) else {
+                return Ok((None, ids));
+            };
+            let (types, contains) = kind_arrays(&query.kinds);
             let fields: Vec<_> = sinex_model::state_transition::SCOPE_FIELDS
                 .iter()
                 .map(|field| (*field).to_owned())
@@ -253,18 +209,17 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
                         .map(move |field| serde_json::json!({(field): name}))
                 })
                 .collect();
-            prior = sqlx::query_file_scalar!(
+            ids = sqlx::query_file_scalar!(
                 "src/derivations/sql/following_transitions.sql",
                 &types,
                 from,
                 &fields,
                 &candidates,
+                &contains,
             )
             .fetch_all(&mut *conn)
             .await?;
-            if prior.is_empty() {
-                return Ok(None);
-            }
+            None
         }
         InputRange::StateTransitions {
             start,
@@ -273,12 +228,17 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
             subjects,
             interruptions,
         } => {
+            let (Some(start), Some(end)) = (ceiling(*start), ceiling(*end)) else {
+                return Ok((None, ids));
+            };
             let boundaries =
-                state_transitions::resolve(conn, kinds, *start, *end, subjects, interruptions)
+                state_transitions::resolve(conn, kinds, start, end, subjects, interruptions)
                     .await?;
-            resolved.start = Some(*start);
-            resolved.end = Some(boundaries.until);
-            prior = boundaries.prior;
+            ids = boundaries.prior;
+            Some(Bounds {
+                start: Some(start),
+                end: Some(boundaries.until),
+            })
         }
         InputRange::UntilNext {
             start,
@@ -290,85 +250,101 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
             let (types, contains) = kind_arrays(kinds);
             let end = sqlx::query_scalar!(
                 r#"SELECT min((e.payload->>$3)::timestamptz) AS finish FROM core.events e
-                   WHERE e.event_type = ANY($1) AND (e.payload->>$3)::timestamptz > $4
+                   WHERE e.event_type = ANY($1) AND (e.payload->>$3)::timestamptz >= $4
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
-                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains)
+                                 WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                                   AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                   WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-                &types, &contains, *field, after.unwrap_or(*start),
+                &types, &contains, *field, first_after(after.unwrap_or(*start)),
             ).fetch_one(&mut *conn).await?;
-            resolved.start = Some(*start);
-            resolved.end = Some(end.unwrap_or(*now).min(*now));
+            Bounds::window(*start, end.map(Timestamp).unwrap_or(*now).min(*now))
         }
-    }
-    Ok(Some((resolved, prior)))
+    };
+    Ok((bounds, ids))
 }
 
-/// Live events in the window, sorted by `ts_orig` then commit order, with the
-/// neighbours appended (also sorted, without repeats). Events that start in
-/// the window are a range of the kind and time index; earlier intervals that
-/// reach it come from the live intervals index.
-pub async fn read_window(conn: &mut PgConnection, w: &Window) -> Result<Vec<Committed>> {
-    let Some((resolved, prior)) = resolve_range(conn, w).await? else {
-        return Ok(Vec::new());
-    };
-    let w = &resolved;
+/// Keep both event-time bounds on the index even in a generic plan. Unknown
+/// times are a disjoint read, requested only for an unbounded selection.
+async fn read_range(
+    conn: &mut PgConnection,
+    w: &InputQuery,
+    bounds: Bounds,
+) -> Result<Vec<Committed>> {
     let (types, contains) = kind_arrays(&w.kinds);
-    let reaching = match w.start {
-        Some(start) => crate::live_intervals::reaching(conn, w, start).await?,
+    let reaching = match bounds.start {
+        Some(start) => crate::live_intervals::reaching(conn, w, start, bounds.end).await?,
         None => Vec::new(),
     };
-    // A query for neighbours alone has no rows inside the window.
-    let rows = if w.start.is_some() && w.start == w.end {
-        Vec::new()
-    } else {
-        sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM core.events e
-           WHERE e.event_type = ANY($1) AND (e.ts_orig IS NOT NULL OR $5)
-             AND ($3::timestamptz IS NULL OR e.ts_orig < $3)
-             AND ($2::timestamptz IS NULL OR e.ts_orig >= $2)
-             AND EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                         WHERE k.event_type = e.event_type AND e.payload @> k.contains)
+    let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
+           FROM (
+             SELECT * FROM core.events
+             WHERE event_type = ANY($1::text[])
+               AND ts_orig >= coalesce($2::timestamptz, '-infinity')
+               AND ts_orig < coalesce($3::timestamptz, 'infinity')
+             UNION ALL
+             SELECT * FROM core.events
+             WHERE $5 AND event_type = ANY($1) AND ts_orig IS NULL
+           ) e
+           WHERE EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
+                         WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                           AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
            ORDER BY e.ts_orig, e.commit_seq"#,
         &types,
-        w.start,
-        w.end,
+        bounds.start,
+        bounds.end,
         &contains,
-        w.unknown_times,
+        w.includes_unknown_times(),
     )
     .fetch_all(&mut *conn)
-    .await?
-    };
+    .await?;
     // The reaching intervals start before the window, so they come first.
     let mut out = Vec::with_capacity(reaching.len() + rows.len());
     for r in reaching.into_iter().chain(rows) {
         out.push(Committed::try_from(r)?);
     }
-    if !prior.is_empty() {
+    Ok(out)
+}
+
+/// Live inputs, including neighbours and selected boundaries, sorted by
+/// original time and commit order.
+pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Vec<Committed>> {
+    let (bounds, ids) = resolve_range(conn, w).await?;
+    let mut out = match bounds {
+        Some(bounds) => read_range(conn, w, bounds).await?,
+        None => Vec::new(),
+    };
+    if !ids.is_empty() {
         let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
            FROM core.events e WHERE e.id = ANY($1)
              AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-        &prior,
+        &ids,
     ).fetch_all(&mut *conn).await?;
         for row in rows {
             out.push(Committed::try_from(row)?);
         }
     }
-    let mut seen: HashSet<EventId> = out.iter().map(|c| c.event.id).collect();
-    let mut extra = Vec::new();
-    for (n, after) in w
-        .before
-        .iter()
-        .map(|n| (n, false))
-        .chain(w.after.iter().map(|n| (n, true)))
+    if let Some(bounds) = bounds
+        && (!w.before.is_empty() || !w.after.is_empty())
     {
-        for c in nearest(conn, w, n, after, &out).await? {
-            if seen.insert(c.event.id) {
-                extra.push(c);
+        let mut seen: HashSet<EventId> = out.iter().map(|c| c.event.id).collect();
+        let mut extra = Vec::new();
+        for (n, after) in w
+            .before
+            .iter()
+            .map(|n| (n, false))
+            .chain(w.after.iter().map(|n| (n, true)))
+        {
+            for c in nearest(conn, bounds, n, after, &out).await? {
+                if seen.insert(c.event.id) {
+                    extra.push(c);
+                }
             }
         }
+        out.extend(extra);
     }
-    out.extend(extra);
     out.sort_by_key(|c| (c.event.ts_orig.at, c.commit_seq));
     Ok(out)
 }
@@ -379,18 +355,19 @@ pub async fn read_window(conn: &mut PgConnection, w: &Window) -> Result<Vec<Comm
 /// many matched before the size bound.
 async fn window_page(
     conn: &mut PgConnection,
-    w: &Window,
+    kinds: &[Kind],
+    bounds: Bounds,
     after: Option<(OffsetDateTime, i64)>,
     limit: i64,
     bytes: i64,
 ) -> Result<(Vec<Committed>, i64)> {
-    let (types, contains) = kind_arrays(&w.kinds);
+    let (types, contains) = kind_arrays(kinds);
     let (after_ts, after_seq) = after.unzip();
     let rows = sqlx::query_file!(
         "src/derivations/sql/window_page.sql",
         &types,
-        w.start,
-        w.end,
+        bounds.start.max(after_ts),
+        bounds.end,
         &contains,
         after_ts,
         after_seq,
@@ -430,23 +407,22 @@ async fn window_page(
 /// reader holds about one page and the windows still open, never the whole
 /// range. A window with neighbours is read alone.
 pub struct Windows {
-    windows: Vec<Window>,
     page: i64,
     bytes: i64,
-    alone: Vec<usize>,
-    values: std::collections::VecDeque<ValueGroup>,
-    groups: std::collections::VecDeque<Group>,
+    alone: Vec<(usize, InputQuery)>,
+    values: VecDeque<ValueGroup>,
+    groups: VecDeque<Group>,
 }
 
 /// Adjacent windows read through one paged query.
 struct Group {
-    union: Window,
+    kinds: Vec<Kind>,
+    union: Bounds,
     /// Windows not yet handed out, by start.
-    open: Vec<usize>,
+    open: Vec<(usize, Bounds)>,
     /// Rows read that an open window may still need, in reading order.
-    rows: std::collections::VecDeque<Committed>,
+    rows: VecDeque<Committed>,
     after: Option<(OffsetDateTime, i64)>,
-    finished: bool,
 }
 
 /// Windows with the same range and types, selecting string values of one
@@ -458,23 +434,34 @@ struct ValueGroup {
     field: String,
     start: OffsetDateTime,
     end: OffsetDateTime,
-    open: std::collections::BTreeMap<String, Vec<usize>>,
-    rows: std::collections::BTreeMap<String, Vec<Committed>>,
+    open: BTreeMap<String, Vec<usize>>,
+    rows: BTreeMap<String, Vec<Committed>>,
     after: Option<(String, OffsetDateTime, i64)>,
 }
 
-fn field_value(window: &Window) -> Option<(&str, &str)> {
-    let first = window.kinds.first()?.contains.as_object()?;
-    if first.len() != 1
-        || window
-            .kinds
-            .iter()
-            .any(|kind| kind.contains != window.kinds[0].contains)
-    {
+fn field_value(window: &InputQuery) -> Option<(&str, &str)> {
+    let first = &window.kinds.first()?.equal;
+    let [(field, Value::String(value))] = first.as_slice() else {
+        return None;
+    };
+    window
+        .kinds
+        .iter()
+        .all(|kind| &kind.equal == first)
+        .then_some((field, value))
+}
+
+fn paged_bounds(query: &InputQuery) -> Option<Bounds> {
+    if !query.before.is_empty() || !query.after.is_empty() || !query.intervals.is_empty() {
         return None;
     }
-    let (field, value) = first.iter().next()?;
-    Some((field, value.as_str()?))
+    match query.range {
+        InputRange::Window { start, end } => Bounds::window(start, end),
+        InputRange::All {
+            unknown_times: false,
+        } => Some(Bounds::ALL),
+        _ => None,
+    }
 }
 
 impl ValueGroup {
@@ -561,31 +548,23 @@ impl ValueGroup {
 }
 
 impl Windows {
-    pub fn new(windows: Vec<Window>, page: i64, bytes: i64) -> Self {
-        let (alone, mut plain): (Vec<usize>, Vec<usize>) = (0..windows.len()).partition(|&i| {
-            windows[i].unknown_times
-                || windows[i].range.is_some()
-                || !windows[i].before.is_empty()
-                || !windows[i].after.is_empty()
-                || !windows[i].intervals.is_empty()
-        });
-        let mut value_groups: std::collections::BTreeMap<ValueGroupKey, ValueGroup> =
-            Default::default();
-        plain.retain(|&index| {
-            let window = &windows[index];
-            let (Some(start), Some(end)) = (window.start, window.end) else {
-                return true;
+    pub fn new(windows: Vec<InputQuery>, page: i64, bytes: i64) -> Self {
+        let mut alone = Vec::new();
+        let mut value_groups: BTreeMap<ValueGroupKey, ValueGroup> = BTreeMap::new();
+        let mut plain = HashMap::<Vec<Kind>, Vec<(usize, Bounds)>>::new();
+        for (index, window) in windows.into_iter().enumerate() {
+            let Some(bounds) = paged_bounds(&window) else {
+                alone.push((index, window));
+                continue;
             };
-            let Some((field, value)) = field_value(window) else {
-                return true;
+            let (Some(start), Some(end), Some((field, value))) =
+                (bounds.start, bounds.end, field_value(&window))
+            else {
+                plain.entry(window.kinds).or_default().push((index, bounds));
+                continue;
             };
-            let mut kinds: Vec<_> = window
-                .kinds
-                .iter()
-                .map(|kind| kind.event_type.clone())
-                .collect();
+            let mut kinds = window.event_types();
             kinds.sort();
-            kinds.dedup();
             let group = value_groups
                 .entry((kinds.clone(), field.to_owned(), start, end))
                 .or_insert_with(|| ValueGroup {
@@ -598,58 +577,45 @@ impl Windows {
                     after: None,
                 });
             group.open.entry(value.to_owned()).or_default().push(index);
-            false
-        });
-        // Group by kinds, then chain by start.
-        plain.sort_by(|&a, &b| {
-            let (wa, wb) = (&windows[a], &windows[b]);
-            (format!("{:?}", wa.kinds), wa.start).cmp(&(format!("{:?}", wb.kinds), wb.start))
-        });
-        let mut groups = std::collections::VecDeque::new();
-        let mut at = 0;
-        while at < plain.len() {
-            let first = &windows[plain[at]];
-            let (Some(start), Some(mut end)) = (first.start, first.end) else {
-                groups.push_back(Group {
-                    union: first.clone(),
-                    open: vec![plain[at]],
-                    rows: std::collections::VecDeque::new(),
-                    after: None,
-                    finished: false,
-                });
-                at += 1;
-                continue;
-            };
-            let mut len = end - start;
-            let mut upto = at + 1;
-            while upto < plain.len() {
-                let w = &windows[plain[upto]];
-                let (Some(next_start), Some(next_end)) = (w.start, w.end) else {
-                    break;
-                };
-                let same = w.kinds == first.kinds;
-                if !same || next_start > end + len {
-                    break;
-                }
-                end = end.max(next_end);
-                len = len.max(next_end - next_start);
-                upto += 1;
-            }
-            groups.push_back(Group {
-                union: Window {
-                    start: first.start,
-                    end: Some(end),
-                    ..first.clone()
-                },
-                open: plain[at..upto].to_vec(),
-                rows: std::collections::VecDeque::new(),
-                after: None,
-                finished: false,
-            });
-            at = upto;
         }
+        // Chain nearby ranges of the same kinds. Keep unbounded reads separate.
+        let mut groups = VecDeque::new();
+        for (kinds, mut ranges) in plain {
+            ranges.sort_by_key(|(_, bounds)| bounds.start);
+            let mut remaining = ranges.as_slice();
+            while let Some(&(_, mut union)) = remaining.first() {
+                let mut count = 1;
+                if let (Some(start), Some(mut end)) = (union.start, union.end) {
+                    let mut len = end - start;
+                    for (_, next) in &remaining[1..] {
+                        let (Some(next_start), Some(next_end)) = (next.start, next.end) else {
+                            break;
+                        };
+                        if next_start - end > len {
+                            break;
+                        }
+                        end = end.max(next_end);
+                        len = len.max(next_end - next_start);
+                        count += 1;
+                    }
+                    union.end = Some(end);
+                }
+                let (open, tail) = remaining.split_at(count);
+                groups.push_back(Group {
+                    kinds: kinds.clone(),
+                    union,
+                    open: open.to_vec(),
+                    rows: VecDeque::new(),
+                    after: None,
+                });
+                remaining = tail;
+            }
+        }
+        // A randomized hash iteration order must not determine which keys run first.
+        groups
+            .make_contiguous()
+            .sort_by_key(|group| group.open[0].0);
         Self {
-            windows,
             page: page.max(1),
             bytes,
             alone,
@@ -664,8 +630,8 @@ impl Windows {
         &mut self,
         conn: &mut PgConnection,
     ) -> Result<Option<Vec<(usize, Vec<Committed>)>>> {
-        if let Some(i) = self.alone.pop() {
-            return Ok(Some(vec![(i, read_window(conn, &self.windows[i]).await?)]));
+        if let Some((i, query)) = self.alone.pop() {
+            return Ok(Some(vec![(i, read_window(conn, &query).await?)]));
         }
         while let Some(group) = self.values.front_mut() {
             if group.open.is_empty() {
@@ -682,11 +648,18 @@ impl Windows {
                 self.groups.pop_front();
                 continue;
             }
-            let (page, matched) =
-                window_page(conn, &group.union, group.after, self.page, self.bytes).await?;
+            let (page, matched) = window_page(
+                conn,
+                &group.kinds,
+                group.union,
+                group.after,
+                self.page,
+                self.bytes,
+            )
+            .await?;
             // Finished only when the count bound was not reached and the size
             // bound cut nothing off.
-            group.finished = matched < self.page && page.len() as i64 == matched;
+            let finished = matched < self.page && page.len() as i64 == matched;
             if let Some(last) = page.last() {
                 group.after = last.event.ts_orig.at.map(|t| (t.0, last.commit_seq));
             }
@@ -694,14 +667,9 @@ impl Windows {
             // Rows come in time order, so a window ending at or before the
             // last row read has all of its rows.
             let reached = group.rows.back().and_then(|c| c.event.ts_orig.at);
-            let complete = |w: &Window| {
-                group.finished || w.end.is_some_and(|end| reached.is_some_and(|t| end <= t.0))
-            };
             let mut done = Vec::new();
-            let windows = &self.windows;
-            group.open.retain(|&i| {
-                let w = &windows[i];
-                if !complete(w) {
+            group.open.retain(|&(i, w)| {
+                if !finished && !w.end.is_some_and(|end| reached.is_some_and(|t| end <= t.0)) {
                     return true;
                 }
                 let inside = |c: &&Committed| {
@@ -713,7 +681,7 @@ impl Windows {
                 done.push((i, group.rows.iter().filter(inside).cloned().collect()));
                 false
             });
-            if let Some(start) = group.open.iter().map(|&i| windows[i].start).min().flatten() {
+            if let Some(start) = group.open.iter().map(|(_, w)| w.start).min().flatten() {
                 while group
                     .rows
                     .front()
@@ -734,13 +702,13 @@ impl Windows {
 
 async fn nearest(
     conn: &mut PgConnection,
-    w: &Window,
-    n: &Nearest,
+    bounds: Bounds,
+    n: &Neighbour,
     after: bool,
     window_events: &[Committed],
 ) -> Result<Vec<Committed>> {
     let (types, contains) = kind_arrays(&n.kinds);
-    let Some(edge) = (if after { w.end } else { w.start }) else {
+    let Some(edge) = (if after { bounds.end } else { bounds.start }) else {
         return Ok(vec![]);
     };
     let mut out = Vec::new();
@@ -756,17 +724,18 @@ async fn nearest(
              GROUP BY k.event_type
            ) wanted
            CROSS JOIN LATERAL (
-             (SELECT e.* FROM core.events e
-              WHERE $2 AND e.event_type = wanted.event_type AND e.ts_orig >= $3
-                AND e.payload @> ANY(wanted.filters)
-                AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-              ORDER BY e.ts_orig ASC LIMIT $5)
+             WITH matching AS NOT MATERIALIZED (
+               SELECT e.* FROM core.events e
+               WHERE e.event_type = wanted.event_type
+                 AND EXISTS (SELECT FROM unnest(wanted.filters) k(contains)
+                             WHERE e.payload @> k.contains
+                               AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                               WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                 AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+             )
+             (SELECT * FROM matching WHERE $2 AND ts_orig >= $3 ORDER BY ts_orig ASC LIMIT $5)
              UNION ALL
-             (SELECT e.* FROM core.events e
-              WHERE NOT $2 AND e.event_type = wanted.event_type AND e.ts_orig < $3
-                AND e.payload @> ANY(wanted.filters)
-                AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-              ORDER BY e.ts_orig DESC LIMIT $5)
+             (SELECT * FROM matching WHERE NOT $2 AND ts_orig < $3 ORDER BY ts_orig DESC LIMIT $5)
            ) e
            ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
            LIMIT $5"#,
@@ -774,7 +743,7 @@ async fn nearest(
                 after,
                 edge,
                 &contains,
-                n.count,
+                i64::from(n.count),
             )
             .fetch_all(&mut *conn)
             .await?;
@@ -785,20 +754,17 @@ async fn nearest(
         Some(per) => {
             // Each value with how far its read may go: the far bound of the
             // value's lifetime on this side, or none without a lifetime.
-            let mut reach: std::collections::BTreeMap<String, Option<i128>> =
-                std::collections::BTreeMap::new();
+            let mut reach: HashMap<&Value, Option<i128>> = HashMap::new();
             for c in window_events
                 .iter()
                 .filter(|c| n.kinds.iter().any(|k| k.event_type == c.event.event_type))
             {
-                let value = match c.event.payload.get(per) {
-                    Some(Value::String(s)) => s.clone(),
-                    None | Some(Value::Null) => continue,
-                    Some(other) => other.to_string(),
+                let Some(value) = c.event.payload.get(per).filter(|value| !value.is_null()) else {
+                    continue;
                 };
-                let far = match (n.lifetime, c.event.ts_orig.at) {
-                    (Some(lifetime), Some(t)) => {
-                        let (lo, hi) = lifetime.bounds(&value, t.unix_ns(), &c.event.payload);
+                let far = match (n.lifetime, value.as_str(), c.event.ts_orig.at) {
+                    (Some(lifetime), Some(token), Some(t)) => {
+                        let (lo, hi) = lifetime.bounds(token, t.unix_ns(), &c.event.payload);
                         Some(if after { hi } else { lo })
                     }
                     _ => None,
@@ -817,50 +783,42 @@ async fn nearest(
             // end after the window, from the lifetime's start to the edge
             // before it. Without a lifetime the range runs to the end of
             // time on that side.
-            // Before and after every stored time, inside PostgreSQL's range.
-            let first = OffsetDateTime::UNIX_EPOCH - time::Duration::days(1_000_000);
-            let last = OffsetDateTime::UNIX_EPOCH + time::Duration::days(2_900_000);
-            let to_time = |ns: i128| {
-                OffsetDateTime::from_unix_timestamp_nanos(ns).unwrap_or(if ns < 0 {
-                    first
-                } else {
-                    last
-                })
-            };
             let mut values = Vec::with_capacity(reach.len());
             let mut from = Vec::with_capacity(reach.len());
             let mut until = Vec::with_capacity(reach.len());
             for (value, far) in reach {
-                values.push(value);
+                values.push(value.clone());
+                let far = far.and_then(|ns| Timestamp::from_unix_ns(ns).ok());
                 if after {
-                    from.push(edge);
-                    until.push(far.map_or(last, |ns| to_time(ns + 1)));
+                    from.push(Some(edge));
+                    until.push(far.and_then(first_after));
                 } else {
-                    from.push(far.map_or(first, to_time));
-                    until.push(edge);
+                    from.push(far.and_then(ceiling));
+                    until.push(Some(edge));
                 }
             }
             let rows = sqlx::query_as!(EventRow, r#"SELECT x.id AS "id!", x.event_type AS "event_type!", x.kind_version AS "kind_version!", x.validation AS "validation!", x.source AS "source!", x.run_id AS "run_id!", x.material_id, x.record_offset, x.output_index AS "output_index!", x.parents, x.ts_orig, x.ts_quality AS "ts_quality!", x.ts_coided, x.ts_persisted AS "ts_persisted!", x.payload AS "payload!", x.equivalence_key, x.reading_order AS "reading_order!", x.record_hash AS "record_hash!", x.record_state AS "record_state!", x.class AS "class!", x.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
-           FROM unnest($5::text[], $8::timestamptz[], $9::timestamptz[]) AS v(val, from_at, until_at) CROSS JOIN LATERAL (
-                     SELECT e.*, (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule FROM core.events e
+           FROM unnest($4::jsonb[], $7::timestamptz[], $8::timestamptz[]) AS v(val, from_at, until_at) CROSS JOIN LATERAL (
+                     SELECT e.* FROM core.events e
                      WHERE e.event_type = ANY($1)
-                       AND e.ts_orig >= v.from_at AND e.ts_orig < v.until_at
-                       AND (($2 AND e.ts_orig >= $3) OR (NOT $2 AND e.ts_orig < $3))
-                       AND e.payload->>$6 = v.val
-                       AND EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                                   WHERE k.event_type = e.event_type AND e.payload @> k.contains)
+                       AND e.ts_orig >= coalesce(v.from_at, '-infinity')
+                       AND e.ts_orig < coalesce(v.until_at, 'infinity')
+                       AND (e.payload->$5::text)::text = v.val::text
+                       AND EXISTS (SELECT 1 FROM unnest($1::text[], $3::jsonb[]) AS k(event_type, contains)
+                                   WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                                     AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                     WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                        AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
                      ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
-                     LIMIT $7) x"#,
+                     LIMIT $6) x"#,
                 &types,
                 after,
-                edge,
                 &contains,
                 &values,
                 per,
-                n.count,
-                &from,
-                &until,
+                i64::from(n.count),
+                &from as &[Option<OffsetDateTime>],
+                &until as &[Option<OffsetDateTime>],
             )
             .fetch_all(&mut *conn)
             .await?;
@@ -914,15 +872,6 @@ pub async fn inputs_in_time_range(
     bytes: i64,
 ) -> Result<Vec<Committed>> {
     let (from, after_seq) = after.unwrap_or((range.0, i64::MIN));
-    // PostgreSQL event times lie on microseconds. Both inclusive lower and
-    // exclusive upper bounds round up, preserving their meaning for a
-    // request whose timestamp is between two stored instants.
-    let ceiling = |bound: Timestamp| {
-        let fractional = i64::from(bound.0.nanosecond() % 1_000);
-        bound
-            .0
-            .checked_add(time::Duration::nanoseconds((1_000 - fractional) % 1_000))
-    };
     let Some(from) = ceiling(from) else {
         return Ok(Vec::new());
     };

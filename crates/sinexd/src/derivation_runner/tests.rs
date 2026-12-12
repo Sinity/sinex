@@ -6,6 +6,7 @@ use crate::dirty_keys::Registered as Keys;
 use crate::writer;
 use serde_json::json;
 use sinex_derivations::{Computed, KeyState, Keyed};
+use sinex_model::derivation::{InputRange, Kind};
 use sinex_model::event_types::{
     CommandExecuted, CommandFused, CommandImported, MetricFigure, ShellSession, StateInterval,
 };
@@ -846,22 +847,10 @@ async fn windows_read_in_pages_equal_windows_read_alone(db: devkit::pg::TestData
     events.push(atuin("ancient", "ancient", -50_000_000_000, 0, 1));
     events.push(atuin("future", "future", 200_000_000_000, 0, 1));
     w.admit(events).await;
-    let kind = |t: &str, contains: Value| derivations::Kind {
-        event_type: t.to_owned(),
-        contains,
-    };
-    let filtered = |h: i64, kinds: Vec<derivations::Kind>| Window {
-        unknown_times: false,
-        range: None,
-        kinds,
-        start: Some(at(h * 3_600).0),
-        end: Some(at((h + 1) * 3_600).0),
-        before: vec![],
-        intervals: vec![],
-        after: vec![],
-    };
+    let filtered = |h: i64, kinds| InputQuery::of(kinds, at(h * 3_600), at((h + 1) * 3_600));
     let hour =
-        |h: i64, types: &[&str]| filtered(h, types.iter().map(|t| kind(t, json!({}))).collect());
+        |h: i64, types: &[&str]| InputQuery::window(types, at(h * 3_600), at((h + 1) * 3_600));
+    let command = |value: &str| Kind::only("command.imported", &[("command", value)]);
     let mut windows = vec![
         hour(1, &["command.imported"]),
         hour(0, &["command.imported"]),
@@ -870,29 +859,17 @@ async fn windows_read_in_pages_equal_windows_read_alone(db: devkit::pg::TestData
         hour(111, &["command.imported"]),
         hour(2, &["command.imported"]),
         hour(0, &["command.imported", "command.executed"]),
-        filtered(0, vec![kind("command.imported", json!({"command": "z1"}))]),
-        filtered(0, vec![kind("command.imported", json!({"command": "z0"}))]),
-        filtered(
-            0,
-            vec![kind("command.imported", json!({"command": "absent"}))],
-        ),
-        filtered(0, vec![kind("command.imported", json!({"command": "z1"}))]),
-        filtered(138, vec![kind("command.imported", json!({"command": "Å"}))]),
-        filtered(138, vec![kind("command.imported", json!({"command": "a"}))]),
-        filtered(138, vec![kind("command.imported", json!({"command": "Z"}))]),
+        filtered(0, vec![command("z1")]),
+        filtered(0, vec![command("z0")]),
+        filtered(0, vec![command("absent")]),
+        filtered(0, vec![command("z1")]),
+        filtered(138, vec![command("Å")]),
+        filtered(138, vec![command("a")]),
+        filtered(138, vec![command("Z")]),
         // A condition applies to its own type only.
-        filtered(
-            0,
-            vec![
-                kind("command.imported", json!({"command": "z1"})),
-                kind("command.executed", json!({})),
-            ],
-        ),
+        filtered(0, vec![command("z1"), Kind::all("command.executed")]),
     ];
-    let mut all = hour(0, &["command.executed"]);
-    all.start = None;
-    all.end = None;
-    windows.push(all);
+    windows.push(InputQuery::all(vec![Kind::all("command.executed")]));
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     // The last reads one row per page by size alone, not by count.
     for (page, bytes) in [
@@ -1043,3 +1020,5 @@ mod unit_intervals;
 mod document_formats;
 
 mod refusals;
+
+mod windows;

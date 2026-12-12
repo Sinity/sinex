@@ -582,9 +582,9 @@ fn human_prompt_activity_cites_the_snapshot_that_establishes_its_agency() {
 #[devkit::test]
 fn point_inputs_never_become_open_intervals_in_later_hour_queries() {
     let query = ActivitySpans.inputs(&hour(3600), &env()).unwrap();
-    assert!(!query.admits(&physical(0)));
+    assert!(!query.admits(&physical(0)).unwrap());
     let sleep = sleep(0, 4000);
-    assert!(query.admits(&sleep));
+    assert!(query.admits(&sleep).unwrap());
     for kind in [
         "key.pressed",
         "pointer.button",
@@ -722,7 +722,7 @@ fn recorder_lifetimes_keep_hosts_separate_when_session_ids_repeat() {
     for (key, start, end) in [(first_key, 0, 40), (second_key, 10, 20)] {
         let query = Keyed::inputs(&InputCoverage, &key, &env()).unwrap();
         let snapshot = make(Some("first"), 15, "focus");
-        assert!(!query.admits(&snapshot));
+        assert!(!query.admits(&snapshot).unwrap());
         assert!(Keyed::keys_for(&InputCoverage, &view(&snapshot), &env()).is_empty());
         let output = Keyed::compute(&InputCoverage, &key, &inputs, &env());
         assert_eq!(output.outputs.len(), 1);

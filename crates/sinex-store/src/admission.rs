@@ -98,7 +98,7 @@ pub trait DirtyKeys: Send + Sync {
     fn affected_ranges(&self, _: &KeyInput<'_>) -> Vec<AffectedRange> {
         Vec::new()
     }
-    fn nearby_inputs(&self, _: &KeyInput<'_>) -> Vec<crate::derivations::Window> {
+    fn nearby_inputs(&self, _: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
         Vec::new()
     }
 }

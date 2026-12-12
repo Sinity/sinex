@@ -197,36 +197,25 @@ fn fixture() -> Vec<Event> {
     ]
 }
 
-fn kind(event_type: &str, contains: Value) -> Kind {
-    Kind {
-        event_type: event_type.into(),
-        contains,
-    }
-}
-
-fn window(kinds: Vec<Kind>, intervals: &[&str], bounds: Option<(i64, i64)>) -> Window {
-    Window {
-        range: None,
-        unknown_times: false,
-        kinds,
-        start: bounds.map(|(start, _)| at(start).0),
-        end: bounds.map(|(_, end)| at(end).0),
-        before: vec![],
-        intervals: intervals
-            .iter()
-            .map(|event_type| IntervalKind::of(event_type).unwrap())
-            .collect(),
-        after: vec![],
-    }
+fn window(kinds: Vec<Kind>, intervals: &[&str], bounds: Option<(i64, i64)>) -> InputQuery {
+    let mut query = match bounds {
+        Some((start, end)) => InputQuery::of(kinds, at(start), at(end)),
+        None => InputQuery::all(kinds),
+    };
+    query.intervals = intervals
+        .iter()
+        .map(|event_type| IntervalKind::of(event_type).unwrap())
+        .collect();
+    query
 }
 
 /// Windows over the fixture: every kind narrowed and whole, a kind read by
 /// its start only, a field no index holds, and the unbounded read.
-fn windows() -> Vec<(&'static str, Window)> {
-    let focus = || kind("state.interval", json!({"state_kind": "desktop.focus"}));
-    let unit = || kind("state.interval", json!({"state_kind": "systemd.unit"}));
-    let commands = || kind("command.executed", json!({}));
-    let acts = || kind("work.act", json!({}));
+fn windows() -> Vec<(&'static str, InputQuery)> {
+    let focus = || Kind::only("state.interval", &[("state_kind", "desktop.focus")]);
+    let unit = || Kind::only("state.interval", &[("state_kind", "systemd.unit")]);
+    let commands = || Kind::all("command.executed");
+    let acts = || Kind::all("work.act");
     let all = ["state.interval", "command.executed", "work.act"];
     let hour = Some((1000, 4600));
     vec![
@@ -237,18 +226,21 @@ fn windows() -> Vec<(&'static str, Window)> {
         ("two state kinds", window(vec![focus(), unit()], &all, hour)),
         (
             "the whole state type",
-            window(vec![kind("state.interval", json!({}))], &all, hour),
+            window(vec![Kind::all("state.interval")], &all, hour),
         ),
         (
             "a state kind beside the whole type",
-            window(vec![focus(), kind("state.interval", json!({}))], &all, hour),
+            window(vec![focus(), Kind::all("state.interval")], &all, hour),
         ),
         (
             "a field outside the index",
             window(
-                vec![kind(
+                vec![Kind::only(
                     "state.interval",
-                    json!({"state_kind": "desktop.focus", "label": "focus open since long ago"}),
+                    &[
+                        ("state_kind", "desktop.focus"),
+                        ("label", "focus open since long ago"),
+                    ],
                 )],
                 &all,
                 hour,
@@ -292,8 +284,24 @@ fn windows() -> Vec<(&'static str, Window)> {
 /// The read as one statement over every event of the window's kinds before
 /// its end, computing how far each interval reaches from its payload: its
 /// end, else the bound its kind declares, else forever.
-async fn predicate_read(conn: &mut PgConnection, w: &Window) -> Vec<Uuid> {
-    let (types, contains) = kind_arrays(&w.kinds);
+async fn predicate_read(conn: &mut PgConnection, w: &InputQuery) -> Vec<Uuid> {
+    let (start, end) = match w.range {
+        InputRange::Window { start, end } => (Some(start.0), Some(end.0)),
+        InputRange::All {
+            unknown_times: false,
+        } => (None, None),
+        _ => panic!("fixture uses fixed or unbounded known times"),
+    };
+    let (types, contains): (Vec<_>, Vec<_>) = w
+        .kinds
+        .iter()
+        .map(|k| {
+            (
+                k.event_type.clone(),
+                Value::Object(k.equal.iter().cloned().collect()),
+            )
+        })
+        .unzip();
     let interval_types: Vec<String> = w.intervals.iter().map(|k| k.event_type.into()).collect();
     let fields: Vec<String> = w.intervals.iter().map(|k| k.end.field().into()).collect();
     let bounds: Vec<Option<String>> = w
@@ -328,8 +336,8 @@ async fn predicate_read(conn: &mut PgConnection, w: &Window) -> Vec<Uuid> {
          ORDER BY e.ts_orig, e.commit_seq",
     )
     .bind(&types)
-    .bind(w.start)
-    .bind(w.end)
+    .bind(start)
+    .bind(end)
     .bind(&contains)
     .bind(&interval_types)
     .bind(&fields)
@@ -360,23 +368,23 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
         .execute(&mut *tx)
         .await
         .unwrap();
-    let w = window(vec![], &[], Some((995, 1200)));
-    let n = Nearest {
+    let w = Bounds::window(at(995), at(1200)).unwrap();
+    let n = Neighbour {
         kinds: vec![
-            kind("state.interval", json!({"state_kind": "desktop.focus"})),
-            kind("state.interval", json!({"state_kind": "desktop.focus"})),
-            kind("state.interval", json!({"state_kind": "systemd.unit"})),
-            kind(
+            Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
+            Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
+            Kind::only("state.interval", &[("state_kind", "systemd.unit")]),
+            Kind::only(
                 "command.executed",
-                json!({"command": "command without a duration"}),
+                &[("command", "command without a duration")],
             ),
-            kind(
+            Kind::only(
                 "command.executed",
-                json!({"command": "command running into the window"}),
+                &[("command", "command running into the window")],
             ),
-            kind(
+            Kind::only(
                 "command.executed",
-                json!({"command": "command inside the window"}),
+                &[("command", "command inside the window")],
             ),
         ],
         per: None,
@@ -403,7 +411,7 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
             ],
         ),
     ] {
-        let found: Vec<_> = nearest(&mut tx, &w, &n, after, &[])
+        let found: Vec<_> = nearest(&mut tx, w, &n, after, &[])
             .await
             .unwrap()
             .into_iter()
@@ -555,8 +563,8 @@ async fn a_fenced_interval_reaches_no_window_after_its_fence(db: devkit::pg::Tes
     .unwrap();
     tx.commit().await.unwrap();
 
-    let narrowed: fn() -> Kind = || kind("state.interval", json!({"state_kind": "machine.unit"}));
-    let whole: fn() -> Kind = || kind("state.interval", json!({}));
+    let narrowed: fn() -> Kind = || Kind::only("state.interval", &[("state_kind", "machine.unit")]);
+    let whole: fn() -> Kind = || Kind::all("state.interval");
     for restored in [false, true] {
         if restored {
             let ids = vec![fenced_id];

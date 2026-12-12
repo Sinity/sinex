@@ -6,6 +6,7 @@ use crate::{Error, Result};
 use sinex_derivations::fusion::{Family, families};
 use sinex_model::EventPayload;
 use sinex_model::Timestamp;
+use sinex_model::derivation::{InputQuery, InputRange, Kind};
 use sinex_model::event_types::duplicate::{Decision, Duplicate};
 use sinex_model::record::identity as record_identity;
 
@@ -130,19 +131,13 @@ async fn current_of(
     pair: &[String],
     author: &str,
 ) -> Result<Vec<Duplicate>> {
-    let window = sinex_store::derivations::Window {
-        range: None,
-        unknown_times: true,
-        kinds: vec![sinex_store::derivations::Kind {
-            event_type: Duplicate::EVENT_TYPE.to_owned(),
-            contains: json!({ "pair": pair }),
-        }],
-        start: None,
-        end: None,
-        before: Vec::new(),
-        intervals: Vec::new(),
-        after: Vec::new(),
-    };
+    let window = InputQuery::new(
+        vec![Kind::all(Duplicate::EVENT_TYPE)],
+        InputRange::All {
+            unknown_times: true,
+        },
+    )
+    .only("pair", json!(pair));
     let mut history = authored::History::new();
     let mut records = std::collections::BTreeMap::new();
     for committed in sinex_store::derivations::read_window(conn, &window).await? {

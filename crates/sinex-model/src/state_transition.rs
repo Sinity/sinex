@@ -68,19 +68,5 @@ pub fn payload_fields(subjects: &[SubjectField]) -> Vec<&'static str> {
     fields
 }
 
-/// The existing input-kind rule is top-level value equality, not JSON array
-/// containment. Readers may fetch a superset, but cannot invent a stop from it.
-pub fn matches<'a>(
-    wanted: &str,
-    fields: impl IntoIterator<Item = (&'a str, &'a Value)>,
-    event_type: &str,
-    payload: &Value,
-) -> bool {
-    wanted == event_type
-        && fields
-            .into_iter()
-            .all(|(field, value)| payload.get(field) == Some(value))
-}
-
 #[cfg(test)]
 mod tests;
