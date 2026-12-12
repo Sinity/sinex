@@ -2,7 +2,7 @@
 //! driver and parser.
 use super::LATE;
 use crate::sources::{bash, fish, zsh};
-use serde_json::{Value, json};
+use serde_json::Value;
 use sinex_model::{ReadingOrder, RecordLocation, RecordOutcome};
 use sinex_source_core::drivers::append_file::{AppendFile, AppendState};
 use sinex_source_core::{DrainInput, Limits, Source};

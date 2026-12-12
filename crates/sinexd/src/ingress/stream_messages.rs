@@ -12,7 +12,7 @@ use sinex_protocol::{Confirmed, DeliveredCompletion, LastStreamMessage};
 /// Why a named message cannot start delivery.
 pub(super) enum Refusal {
     /// The message is gone or different: the consumer needs a new snapshot.
-    Changed(String),
+    Changed,
     /// The broker could not answer; ask again.
     Unavailable(Error),
 }
@@ -55,13 +55,13 @@ async fn read(
 ) -> std::result::Result<StreamMessage, Refusal> {
     let message = stream.get_raw_message(sequence).await.map_err(|error| {
         if error.kind() == RawMessageErrorKind::NoMessageFound {
-            Refusal::Changed("stream_message_erased".into())
+            Refusal::Changed
         } else {
             Refusal::Unavailable(Error::nats(error))
         }
     })?;
     if fingerprint(&message) != expected {
-        return Err(Refusal::Changed("stream_message_changed".into()));
+        return Err(Refusal::Changed);
     }
     Ok(message)
 }
@@ -77,9 +77,7 @@ pub(super) async fn after_snapshot(
         None => Ok(1),
         Some(last) => {
             read(stream, last.sequence, &last.fingerprint).await?;
-            last.sequence
-                .checked_add(1)
-                .ok_or_else(|| Refusal::Changed("stream_sequence_exhausted".into()))
+            last.sequence.checked_add(1).ok_or(Refusal::Changed)
         }
     }
 }
@@ -95,13 +93,13 @@ pub(super) async fn completion(
     if marker.stream_instance != crate::publisher::stream_instance(stream)
         || marker.stream_sequence == 0
     {
-        return Err(Refusal::Changed("stream_instance_changed".into()));
+        return Err(Refusal::Changed);
     }
     let message = read(stream, marker.stream_sequence, &marker.fingerprint).await?;
     if message.subject.as_str() != control_subject
         || !matches!(serde_json::from_slice::<Confirmed>(&message.payload), Ok(Confirmed::PositionComplete { commit_seq }) if commit_seq == position)
     {
-        return Err(Refusal::Changed("completion_marker_mismatch".into()));
+        return Err(Refusal::Changed);
     }
     Ok(marker.stream_sequence)
 }
