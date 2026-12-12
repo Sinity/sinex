@@ -6,8 +6,8 @@ use super::*;
 use crate::AnyKeyed as Keyed;
 use serde_json::json;
 use sinex_model::{
-    Class, EquivalenceKey, MaterialId, ReadingOrder, RecordLocation, ReplaceRule, TimeQuality,
-    TsOrig,
+    Class, EquivalenceKey, MaterialId, Origin, ReadingOrder, RecordLocation, ReplaceRule,
+    TimeQuality, TsOrig,
 };
 
 const T: i64 = 1_718_438_400; // 2024-06-15 10:00 CEST
@@ -75,17 +75,16 @@ fn presence(secs: i64, end: i64, status: &str) -> Event {
 
 /// Fold `events` (in the given arrival order) for one rule, as intervals.
 fn lift(state: &str, events: &[Event]) -> Vec<StateInterval> {
-    let r = rule(state).unwrap();
-    let mut sorted: Vec<&Event> = events.iter().collect();
-    sorted.sort_by_key(|e| e.ts_orig.at);
-    let mut out: Vec<StateInterval> = fold(r, &sorted)
-        .into_iter()
-        .map(|l| {
-            to_event(r, l)
-                .unwrap()
-                .payload_as::<StateInterval>()
-                .unwrap()
-        })
+    let env = Env::at(
+        at(86400),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let result = StateIntervals.compute(&key(state), events, &env);
+    assert!(result.error.is_none());
+    let mut out: Vec<StateInterval> = result
+        .outputs
+        .iter()
+        .map(|e| e.payload_as::<StateInterval>().unwrap())
         .collect();
     out.sort_by(|a, b| {
         a.started_at
@@ -264,21 +263,15 @@ fn inputs_ask_for_the_transitions_after_the_day() {
         q.event_types().contains(&"presence.span".to_string()),
         "interruptions are inputs"
     );
-    let InputRange::StateTransitions {
-        start,
-        end,
-        interruptions,
-        ..
-    } = q.range
-    else {
+    let InputRange::StateTransitions { start, end, rule } = q.range else {
         panic!("structural transition range")
     };
     assert_eq!(start, at(-6 * 3600));
     assert_eq!(end, at(18 * 3600));
     assert!(
-        interruptions
+        rule.interruptions
             .iter()
-            .flat_map(|neighbour| &neighbour.kinds)
+            .map(|stop| stop.kind())
             .any(|kind| kind.admits("presence.span", &json!({"status":"afk"}))),
         "scope-normalized interruptions bound the same range"
     );
@@ -435,6 +428,79 @@ fn suspend_closes_open_focus_interval() {
             parents: vec![focused.id, suspend.id]
         }
     );
+}
+
+#[devkit::test]
+fn only_a_string_host_routes_suspends_and_a_routing_refresh_is_a_parent() {
+    let env = Env::at(
+        at(120),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    for (before, after, host) in [
+        (json!(7), json!("7"), Some("7")),
+        (json!("7"), json!(7), None),
+    ] {
+        let mut first = focus(0, "window-a", "editor");
+        first.payload["host"] = before;
+        let mut refresh = focus(10, "window-a", "editor");
+        refresh.payload["host"] = after;
+        let stop = input("sleep.started", 20, json!({"host":"7"}));
+        let other = focus(30, "window-b", "browser");
+        let closer = if host.is_some() { &stop } else { &other };
+        let parents = vec![first.id, refresh.id, closer.id];
+        let end = closer.ts_orig.at;
+        let result =
+            StateIntervals.compute(&key("desktop.focus"), &[first, refresh, stop, other], &env);
+        let opening = result
+            .outputs
+            .iter()
+            .find(|e| e.ts_orig.at == Some(at(0)))
+            .unwrap();
+        let value = opening.payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.ended_at, end);
+        assert_eq!(opening.origin, Origin::Derived { parents });
+        assert_eq!(value.attributes.get("host").map(String::as_str), host);
+    }
+}
+
+#[devkit::test]
+fn losing_a_host_on_refresh_changes_only_that_workspace_scope() {
+    let mut first = workspace(0, 1);
+    first.payload["host"] = json!("box");
+    let mut other = workspace(1, 2);
+    other.payload["scope"] = json!("other");
+    other.payload["host"] = json!("box");
+    let cleared = workspace(2, 1);
+    let stop = input("sleep.started", 3, json!({"host":"box"}));
+    let next = workspace(4, 3);
+    let expected = [
+        (0, 4, None, vec![first.id, cleared.id, next.id]),
+        (1, 3, Some("box"), vec![other.id, stop.id]),
+    ];
+    let env = Env::at(
+        at(10),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let result = StateIntervals.compute(
+        &key("desktop.workspace"),
+        &[first, other, cleared, stop, next],
+        &env,
+    );
+    for (start, end, host, parents) in expected {
+        let event = result
+            .outputs
+            .iter()
+            .find(|e| e.ts_orig.at == Some(at(start)))
+            .unwrap();
+        let value = event.payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.ended_at, Some(at(end)));
+        assert_eq!(value.attributes.get("host").map(String::as_str), host);
+        assert_eq!(
+            value.ended_at_evidence.unwrap().parent,
+            *parents.last().unwrap()
+        );
+        assert_eq!(event.origin, Origin::Derived { parents });
+    }
 }
 
 #[devkit::test]

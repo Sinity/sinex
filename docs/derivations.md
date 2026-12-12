@@ -373,6 +373,7 @@ Two families are defined and built (default; open operator question):
 State intervals are `state.interval` events from two derivations. `state.intervals` holds the declared rules for adjacent transitions and observed spans, and the machine's boots and sleeps, keyed by state and day. `unit.intervals` holds the runs of systemd units, keyed by unit scope, because a unit's starts and stops are selected by the unit and not by a time window.
 
 - An interval carries a stable start-record key, state kind, subject, start, optional end, labels and attributes, and **every transition whose fields affect it as a parent**, including same-state refreshes that changed a label.
+- For desktop rules, a field-keyed start identifies its interval by the source, event type and equivalence key. Distinct field keys can share a material location. A keyless start keeps its material, byte offset and output index in the interval identity.
 - Each boundary records its exact supporting parent and inherited time quality. `started_at_evidence` identifies the opening transition, and the event's `ts_orig` keeps that transition's quality. `ended_at_evidence` identifies either the closing transition or the source span's observed end. A same-state label refresh remains a parent without becoming a boundary witness. An open end or boot fence has no end evidence. A span clipped to the computation time has no observed-end evidence until it reaches its recorded end. Older payloads without these fields remain readable with unrecorded boundary support; no parent or time quality is inferred for them. New evidence changes the reading, not the interval's start-record identity or ordering.
 - Scope is the observation's original host and session; systemd units add boot, manager and unit. The host that ran the derivation never supplies missing observation scope.
 - **A record that names no scope opens no interval.** A focus or workspace change is ended by the next one in its scope, a unit start by a stop of its unit or a boot of its host, a boot or sleep by a later record of its host. A record that names none of these can be matched to nothing, so its end could never be learned: an interval for it would stay open for good, be listed as current by `now` and reach every later window. The record itself is what was observed, and stays queryable as its own event. An observed span carries its own end and needs no scope. Records an earlier parser wrote without a scope gain their intervals when their material is replayed by a parser that supplies it.
@@ -382,7 +383,7 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - A run whose end the journal does not record ([sources](sources.md)) stays open until that fence: nothing stored says when it ended, and it may still be running, so no end is made up for it. Until then it costs nothing to keep: its key waits on the boots key alone, and only a reader that asks for unit runs is handed it.
 - A boot or sleep transition checks the stored outputs of the day keys it overlaps. An interval a fence already bounded stops overlapping at the fence, so a later boot does not revisit the days of earlier boots.
 - Genuine suspend or hibernate cuts open desktop intervals; resume alone does not establish a new focus. Transitions come from the source's typed journal and logind events, never from log text containing "Started".
-- Equal-time transitions order by recorded sequence, then stable record identity.
+- Equal-time transitions order by recorded sequence, then stable record evidence.
 - The `intervals` and `now` query aliases show an open end as unknown and the evidence's age separately.
 - Every presence span updates the presence intervals for its starting day. An AFK report also searches for earlier focus and workspace intervals it may close in the same scope.
 - Open desktop intervals and boots wait on their own marks. Coverage selects
@@ -402,13 +403,22 @@ Admission groups these lookups at the logical day boundary. A suspend can
 reach many scopes. The same lookup runs on archive and restore. From that
 next observation onward the predecessor is independent of the change.
 
-Adjacent-transition reads stream the day's states once. Only named scopes
-need neighbours. A backward read keeps every live state at each scope's
-latest earlier timestamp. Interruptions from the earliest such timestamp
-through the day can match fields on the selected priors or the day's states.
-The latest matching interruption can replace a prior, retaining all ties.
-The resulting boundary records are loaded by identity, without widening the
-input window over the intervening history.
+Adjacent-transition reads project only ordering, scope, subject and routing
+fields from the day's live candidates. A backward read finds the last
+observation per named scope, resolving the entire last timestamp in recorded
+order. The reader merges these observations with interruptions up to the day.
+The same ordered fold runs over candidate IDs here and event references in
+the derivation. A prior observation can suppress an opening, but a run that
+began earlier never needs a forward read for this day. After the day, only
+scopes with a run opened that day and still active need more input.
+
+The reader loads full events by ID in bounded groups for the resulting
+openings, their refreshes and their first closers. A refresh can change a
+label outside the candidate fields, so projection examines every refresh.
+A shared closer is loaded once. Displaced openings, unrelated interruptions
+and the tail of a closed scope stay out of the input unless they also serve
+one of those roles. The usual event-time and commit ordering of the returned
+rows is independent of the recorded order used to fold them.
 
 Both directions first probe the adjacent hour, then continue into the
 remaining history for unresolved scopes. This split gives the kind and
@@ -417,11 +427,10 @@ imports put many dates in one UUID chunk. A row limit alone does not bound
 the scan. The reader streams complete timestamps and advances past them,
 growing the batch for long refresh runs or rejected candidates. Forward
 reads keep interruptions eligible even when a refresh introduces a new host.
-The input includes every record through the last required closer or refresh.
 There is no lookback cutoff. Proving that a scope has no predecessor can
 still require checking every earlier payload of the selected kinds.
 
-The reader and fold share the same Rust scope, subject and stable record-key
+The reader and fold share the same Rust scope, subject and record ordering
 interpretation. Scope takes the first string `scope` or `bucket`, including an
 empty string; a transition with neither selects no scope, so the reader looks
 for no prior state and no closer for it. Focus uses a nonempty window ID
@@ -430,8 +439,20 @@ ID or name, preserving literal strings and serialized non-string JSON. Missing
 subjects never count as same-state refreshes. SQL boundary candidates may be a
 superset; the shared interpretation decides which records belong to a scope.
 
-AFK matches a scope, and suspend matches a host across that host's captured
-scopes. Every refresh through the first real closer remains in reach, including
+AFK matches the captured scope. A suspend ends each open state whose **latest
+observation so far** names that host. At equal times, reading order comes
+first, then the existing source, event-type and record key. If distinct live
+records share that key, the source-record fingerprint and full record
+coordinates settle the tie. A material UUID identifies one immutable
+capture across replay. Its timestamp supplies no source reading order.
+A same-subject refresh can introduce, change or clear the host for subsequent
+suspends. Only a string names a host, both for routing and for the interval
+attribute. A host change is a cited refresh even when the label stays the same.
+No later record can supply a host for an earlier suspend. In particular, a
+different subject that closes an interval fixes its end even if another
+scope needs a longer read.
+
+Every refresh through the first real closer remains in reach, including
 stored evidence whose clock is later than the runner's clock. Original start
 records, changed attributes and the closing records remain interval parents;
 replay and the lifecycle use those same records. No additional state archive or
