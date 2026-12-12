@@ -1,7 +1,7 @@
 //! Registration is serialized with the writer and preserves every definition.
 use crate::Error;
 use serde_json::{Value, json};
-use sinex_model::kinds::{KeyRule, Normalization, RemovedRule, TimeRule};
+use sinex_model::kinds::{Definition, KeyRule, Normalization, RemovedRule, TimeRule};
 use sinex_model::{DbCheck, KindDeclaration, KindRef};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -20,60 +20,71 @@ pub async fn load(
     conn: &mut PgConnection,
     refs: &[KindRef],
 ) -> Result<BTreeMap<KindRef, KindDeclaration>, Error> {
-    if refs.is_empty() {
-        return Ok(BTreeMap::new());
-    }
-    // A caller may name the same kind once per event. SQL joins and immutable
-    // definition validation operate on each kind name and version once.
-    let refs = refs.iter().collect::<BTreeSet<_>>();
-    let names: Vec<_> = refs.iter().map(|r| r.name.clone()).collect();
-    let versions: Vec<_> = refs
-        .iter()
-        .map(|reference| reference.database_version())
-        .collect::<Result<_, _>>()
-        .map_err(invalid)?;
-    let rows: Vec<Value> = sqlx::query_scalar(
-        "SELECT jsonb_build_object('kind', jsonb_build_object('name', e.name, 'version', e.version),
+    Ok(definitions(conn, Some(refs))
+        .await?
+        .into_iter()
+        .map(Definition::into_body)
+        .map(|d| (d.kind.clone(), d))
+        .collect())
+}
+
+pub async fn all(conn: &mut PgConnection) -> Result<BTreeMap<KindRef, KindDeclaration>, Error> {
+    Ok(definitions(conn, None)
+        .await?
+        .into_iter()
+        .map(Definition::into_body)
+        .map(|d| (d.kind.clone(), d))
+        .collect())
+}
+
+/// Read each selected definition and its verified identity together. None
+/// selects the entire registry, including declarations unknown to this build.
+pub async fn definitions(
+    conn: &mut PgConnection,
+    refs: Option<&[KindRef]>,
+) -> Result<Vec<Definition>, Error> {
+    const SELECT: &str = "SELECT json_build_object('kind', json_build_object('name', e.name, 'version', e.version),
           'declaring_producer', e.declaring_producer, 'payload_schema', e.payload_schema,
           'normalization', e.normalization, 'key_rule', e.key_rule, 'replace_rule', e.replace_rule,
           'time_rule', e.time_rule, 'field_hints', e.field_hints, 'removed_rule', e.removed_rule,
-          'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search, '_definition_hash', e.definition_hash)
-         FROM registry.event_types e JOIN unnest($1::text[], $2::bigint[]) r(name, version)
-           ON e.name=r.name AND e.version=r.version")
-        .bind(&names).bind(&versions).fetch_all(conn).await?;
+          'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search), e.definition_hash
+         FROM registry.event_types e";
+    let rows: Vec<(sqlx::types::Json<KindDeclaration>, String)> = if let Some(refs) = refs {
+        if refs.is_empty() {
+            return Ok(Vec::new());
+        }
+        // A caller may name the same kind once per event.
+        let refs = refs.iter().collect::<BTreeSet<_>>();
+        let names: Vec<_> = refs.iter().map(|r| r.name.as_str()).collect();
+        let versions: Vec<_> = refs
+            .iter()
+            .map(|r| r.database_version())
+            .collect::<Result<_, _>>()
+            .map_err(invalid)?;
+        sqlx::query_as(&format!(
+            "{SELECT} JOIN unnest($1::text[], $2::bigint[]) r(name, version)
+           ON e.name=r.name AND e.version=r.version"
+        ))
+        .bind(&names)
+        .bind(&versions)
+        .fetch_all(conn)
+        .await?
+    } else {
+        sqlx::query_as(SELECT).fetch_all(conn).await?
+    };
     rows.into_iter()
-        .map(|mut v| {
-            let saved_hash = v
-                .as_object_mut()
-                .and_then(|o| o.remove("_definition_hash"))
-                .and_then(|v| v.as_str().map(String::from))
-                .ok_or_else(|| invalid("stored declaration has no hash"))?;
-            let d: KindDeclaration = serde_json::from_value(v)
-                .map_err(|e| invalid(format!("stored declaration: {e}")))?;
-            if saved_hash != d.definition_hash() {
+        .map(|(sqlx::types::Json(d), hash)| {
+            let definition = Definition::new(d);
+            if definition.hash() != hash {
+                let d = definition.body();
                 return Err(invalid(format!(
                     "definition_conflict: stored hash of {} version {} differs",
                     d.kind.name, d.kind.version
                 )));
             }
-            Ok((d.kind.clone(), d))
+            Ok(definition)
         })
         .collect()
-}
-
-pub async fn all(conn: &mut PgConnection) -> Result<BTreeMap<KindRef, KindDeclaration>, Error> {
-    let rows: Vec<(String, i64)> =
-        sqlx::query_as("SELECT name, version FROM registry.event_types ORDER BY name, version")
-            .fetch_all(&mut *conn)
-            .await?;
-    let refs: Vec<_> = rows
-        .into_iter()
-        .map(|(name, version)| KindRef {
-            name,
-            version: version as u64,
-        })
-        .collect();
-    load(conn, &refs).await
 }
 
 async fn installed_prefix(conn: &mut PgConnection, name: &str) -> Result<Option<String>, Error> {

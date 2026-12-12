@@ -76,43 +76,41 @@ impl Api {
                 .map_err(Error::from)
             })
             .transpose()?;
-        let declarations = match &saved {
-            Some(saved) => {
-                if saved.kind != kind || saved.fields != fields {
-                    return Err(Error::bad_request(
-                        "declaration cursor belongs to another request",
-                    ));
-                }
-                let refs: Vec<_> = saved.declarations.iter().map(|d| d.0.clone()).collect();
-                let found = sinex_schema::kinds::load(&mut tx, &refs).await?;
-                if saved
-                    .declarations
-                    .iter()
-                    .any(|(r, h)| found.get(r).is_none_or(|d| d.definition_hash() != *h))
-                {
-                    return Err(Error::bad_request("declaration snapshot is unavailable"));
-                }
-                found
+        let refs = saved.as_ref().map(|saved| {
+            saved
+                .declarations
+                .iter()
+                .map(|(kind, _)| kind.clone())
+                .collect::<Vec<_>>()
+        });
+        let mut declarations = sinex_schema::kinds::definitions(&mut tx, refs.as_deref()).await?;
+        declarations.sort_unstable_by(|a, b| a.body().kind.cmp(&b.body().kind));
+        if let Some(saved) = &saved {
+            if saved.kind != kind || saved.fields != fields {
+                return Err(Error::bad_request(
+                    "declaration cursor belongs to another request",
+                ));
             }
-            None => {
-                let mut found = sinex_schema::kinds::all(&mut tx).await?;
-                if let Some(name) = &kind {
-                    found.retain(|r, _| &r.name == name);
-                }
-                found
+            if !saved
+                .declarations
+                .iter()
+                .map(|(kind, hash)| (kind, hash.as_str()))
+                .eq(declarations.iter().map(|d| (&d.body().kind, d.hash())))
+            {
+                return Err(Error::bad_request("declaration snapshot is unavailable"));
             }
-        };
+        } else if let Some(name) = &kind {
+            declarations.retain(|d| &d.body().kind.name == name);
+        }
         let mut rows = vec![];
-        for declaration in declarations.values() {
+        for definition in &declarations {
+            let declaration = definition.body();
             if fields {
-                for field in sinex_query::QueryCatalog::new([declaration.clone()])
-                    .fields
-                    .into_values()
-                {
+                for field in sinex_query::catalog::declaration_fields(declaration).into_values() {
                     rows.push(json!({"kind":declaration.kind,"field":field}));
                 }
             } else {
-                rows.push(json!({"declaration":declaration,"hash":declaration.definition_hash()}));
+                rows.push(json!({"declaration":declaration,"hash":definition.hash()}));
             }
         }
         let identity = |row: &Value| -> Result<String> {
@@ -169,8 +167,8 @@ impl Api {
                 kind,
                 fields,
                 declarations: declarations
-                    .values()
-                    .map(|d| (d.kind.clone(), d.definition_hash()))
+                    .iter()
+                    .map(|d| (d.body().kind.clone(), d.hash().to_owned()))
                     .collect(),
             };
             Some(sinex_store::query::continuation::encode(

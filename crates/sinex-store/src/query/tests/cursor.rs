@@ -720,7 +720,7 @@ async fn continuation_of_retained_runs_checks_displayed_status(db: devkit::pg::T
     assert_eq!(retry.rows[1], json!({"id":ids[1].0,"status":"finished"}));
 }
 
-async fn accept(conn: &mut PgConnection, id: &str, text: &str) -> Question {
+pub(super) async fn accept(conn: &mut PgConnection, id: &str, text: &str) -> Question {
     let accepted = crate::requests::begin(
         conn,
         &crate::requests::Request {
@@ -884,4 +884,32 @@ async fn retained_aggregates_apply_all_stages_up_to_the_last_reduction(
     assert_eq!(page.total, 0);
     assert!(page.rows.is_empty());
     assert!(page.page.cursor.is_none());
+}
+
+#[devkit::test]
+async fn retained_pages_read_one_registry_snapshot_and_seal_compact_cursors(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let ids = runs(&mut conn).await;
+    let text = "runs | sort by producer | fields id,status";
+    let before = declaration_reads(&mut conn).await;
+    let question = accept(&mut conn, "runs", text).await;
+    assert_eq!(declaration_reads(&mut conn).await - before, 1);
+    let first = question
+        .read(&mut conn, &Page::first(1))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(declaration_reads(&mut conn).await - before, 2);
+    assert_eq!(first.rows, [json!({"id":ids[0].0,"status":"running"})]);
+    // Even just the binary definition hashes would exceed this wire size.
+    assert!(first.page.cursor.as_ref().unwrap().len() < 32 * sinex_model::event_types::ALL.len());
+    let next = question
+        .read(&mut conn, &Page::after(&first))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(declaration_reads(&mut conn).await - before, 3);
+    assert_eq!(next.rows, [json!({"id":ids[1].0,"status":"running"})]);
 }

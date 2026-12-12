@@ -22,7 +22,7 @@ pub struct Question {
     declarations: Vec<(sinex_model::KindRef, String)>,
     pub position: i64,
     #[serde(default)]
-    population: Option<(sinex_model::OperationId, i64)>,
+    pub(super) population: Option<(sinex_model::OperationId, i64)>,
     #[serde(default)]
     event_population: bool,
 }
@@ -46,7 +46,8 @@ impl Question {
         initialize_calendar(conn).await?;
         let mut tx = conn.begin().await?;
         read_one_snapshot(&mut tx).await?;
-        let context = self.binding_context(&mut tx).await?;
+        let mut context = self.context()?;
+        context.catalog = Some(self.catalog(&mut tx).await?);
         let plan = sinex_query::template::bind(&self.template, &context)?;
         let population = self
             .lifecycle_subjects(&mut tx, &context, &plan, units)
@@ -220,12 +221,7 @@ impl Question {
         context: &Context,
     ) -> Result<BoundQuestion> {
         let mut context = context.clone();
-        let catalog = match context.catalog.take() {
-            Some(catalog) => catalog,
-            None => {
-                sinex_query::QueryCatalog::new(sinex_schema::kinds::all(conn).await?.into_values())
-            }
-        };
+        let catalog = current_catalog(conn, &context).await?;
         context.catalog = Some(catalog.clone());
         let input = sinex_query::template::parse(text, &context)?;
         let resolved = saved::resolve(conn, input).await?;
@@ -245,7 +241,7 @@ impl Question {
             now: context.now.to_string(),
             zone: context.zone_name(),
             day_start: context.day_start.to_string(),
-            declarations: catalog.declarations,
+            declarations: catalog.declarations.clone(),
             position,
             population: None,
             event_population: false,
@@ -279,29 +275,26 @@ impl Question {
         })
     }
 
-    async fn binding_context(&self, conn: &mut PgConnection) -> Result<Context> {
+    pub(super) async fn catalog(
+        &self,
+        conn: &mut PgConnection,
+    ) -> Result<sinex_query::QueryCatalog> {
         let refs: Vec<_> = self
             .declarations
             .iter()
             .map(|(kind, _)| kind.clone())
             .collect();
-        let declarations = sinex_schema::kinds::load(conn, &refs).await?;
-        if self.declarations.iter().any(|(kind, hash)| {
-            declarations
-                .get(kind)
-                .is_none_or(|declaration| declaration.definition_hash() != *hash)
-        }) {
+        let catalog = catalog(conn, Some(&refs)).await?;
+        if self.declarations != catalog.declarations {
             return Err(Error::Invalid(
                 "accepted query declaration snapshot is unavailable".into(),
             ));
         }
-        let mut context = self.context()?;
-        context.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
-        Ok(context)
+        Ok(catalog)
     }
 
     pub async fn read(&self, conn: &mut PgConnection, page: &Page) -> Result<QueryRead> {
-        let context = self.binding_context(conn).await?;
+        let context = self.context()?;
         let selected = run_inner(
             conn,
             super::ReadInput::Text(&self.text),
@@ -311,7 +304,7 @@ impl Question {
             false,
             Some(self.position),
             Some(&self.template),
-            self.population,
+            Some(self),
         )
         .await?;
         Ok(QueryRead {

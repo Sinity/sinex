@@ -52,10 +52,21 @@ sinex 'shell-sessions where cwds ^ /src/tide | sort by start desc'
 sinex 'rate limit'
 ```
 
-The bundled declaration snapshot is immutable for one executable, so its query
-field descriptions and definition hashes are prepared once and reused. Queries
-with a supplied declaration snapshot use that snapshot, including later changes
-to registered kinds, without copying or replacing it with the bundled catalog.
+A page reads its registry definitions once in the same database snapshot as
+the answer. Each body must match its stored hash. An exact match with the
+executable's declarations shares the prepared query vocabulary and payload
+types. Additional kinds extend those types, including when several versions
+declare the same path. A partial or different registry supplies its own
+vocabulary. An explicitly supplied first-page catalog stands on its own.
+
+A sealed query cursor carries a digest of the ordered definition hashes and
+the kind versions added to or omitted from the executable's set. The reader
+authenticates this selection before parsing the question, reopens just those
+versions, and checks the digest. A later registration cannot change the types
+of an earlier page. If a different executable cannot reconstruct that set,
+restart the query. Accepted questions store their full version and hash list
+with the expanded template, so they can reopen it independently of the
+current executable's set.
 
 The search worker maintains the word and trigram indexes and its checkpoint in
 one transaction. Its foreground GIN cleanup uses the session's maintenance

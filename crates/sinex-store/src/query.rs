@@ -180,6 +180,25 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
     Ok(rows)
 }
 
+async fn catalog(
+    conn: &mut PgConnection,
+    refs: Option<&[sinex_model::KindRef]>,
+) -> Result<sinex_query::QueryCatalog> {
+    Ok(sinex_query::QueryCatalog::from_definitions(
+        sinex_schema::kinds::definitions(conn, refs).await?,
+    ))
+}
+
+async fn current_catalog(
+    conn: &mut PgConnection,
+    ctx: &Context,
+) -> Result<sinex_query::QueryCatalog> {
+    match &ctx.catalog {
+        Some(catalog) => Ok(catalog.clone()),
+        None => catalog(conn, None).await,
+    }
+}
+
 /// Bind the authored or structured question against this transaction's declarations.
 pub async fn run(
     conn: &mut PgConnection,
@@ -368,7 +387,7 @@ async fn run_inner(
     recall_only: bool,
     position: Option<i64>,
     operation: Option<&sinex_model::query_definition::Template>,
-    population: Option<(sinex_model::OperationId, i64)>,
+    accepted: Option<&Question>,
 ) -> Result<selected::SelectedPage> {
     initialize_calendar(conn).await?;
     let mut tx = conn.begin().await?;
@@ -382,7 +401,7 @@ async fn run_inner(
         recall_only,
         position,
         operation,
-        population,
+        accepted,
     )
     .await?;
     tx.commit().await?;
@@ -399,19 +418,32 @@ async fn run_in_snapshot(
     recall_only: bool,
     position: Option<i64>,
     operation: Option<&sinex_model::query_definition::Template>,
-    population: Option<(sinex_model::OperationId, i64)>,
+    accepted: Option<&Question>,
 ) -> Result<selected::SelectedPage> {
     let size = page.size.unwrap_or(DEFAULT_PAGE).max(1);
     if size > i64::MAX as u64 {
         return Err(Error::Invalid("page size is out of range".into()));
     }
+    let seal = continuation::seal_key(tx).await?;
+    let pending = page
+        .cursor
+        .as_deref()
+        .map(|raw| cursor::Pending::authenticate(&seal, raw))
+        .transpose()?;
     let mut ctx = ctx.clone();
-    let current_catalog_loaded = ctx.catalog.is_none();
-    if current_catalog_loaded {
-        ctx.catalog = Some(sinex_query::QueryCatalog::new(
-            sinex_schema::kinds::all(tx).await?.into_values(),
-        ));
+    let population = accepted.and_then(|question| question.population);
+    let pinned = pending.as_ref().map(cursor::Pending::declarations);
+    let snapshot = if let Some(question) = accepted {
+        question.catalog(tx).await?
+    } else if let Some(declarations) = pinned {
+        catalog(tx, Some(&declarations.references())).await?
+    } else {
+        current_catalog(tx, &ctx).await?
+    };
+    if let Some(pinned) = pinned {
+        pinned.check(&snapshot)?;
     }
+    ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
     let (input, question_form, text) = match read_input {
         ReadInput::Text(text) => {
@@ -435,20 +467,9 @@ async fn run_in_snapshot(
     };
     let text = text.as_ref();
     let query_id = continuation::identity("query", &question_form, &grants)?;
-    let seal = continuation::seal_key(tx).await?;
-    let pinned = if let Some(raw) = page.cursor.as_deref() {
-        let authenticated = continuation::authenticate(&seal, raw)?;
-        Some(cursor::Cursor::decode_authenticated(
-            authenticated,
-            query_id,
-            &ctx,
-        )?)
-    } else {
-        None
-    };
-    if let Some(pinned) = &pinned {
-        ctx.now = pinned.ctx.now;
-    }
+    let prior = pending
+        .map(|cursor| cursor.bind(query_id, &mut ctx))
+        .transpose()?;
     ctx.clock()?;
     sqlx::query(&format!(
         "SET LOCAL TimeZone = '{}'",
@@ -456,28 +477,6 @@ async fn run_in_snapshot(
     ))
     .execute(&mut *tx)
     .await?;
-    let declarations = match &pinned {
-        Some(cursor) => {
-            let refs: Vec<_> = cursor.declarations.iter().map(|d| d.0.clone()).collect();
-            let declarations = sinex_schema::kinds::load(tx, &refs).await?;
-            if cursor.declarations.iter().any(|(r, h)| {
-                declarations
-                    .get(r)
-                    .is_none_or(|d| d.definition_hash() != *h)
-            }) {
-                return Err(Error::Invalid(
-                    "query declaration snapshot is unavailable".into(),
-                ));
-            }
-            Some(declarations)
-        }
-        // A supplied context already owns its immutable declaration snapshot.
-        // A new context loaded this transaction's catalog above.
-        None => None,
-    };
-    if let Some(declarations) = declarations {
-        ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
-    }
     let mut programmatic = None;
     if let (Some(operation), Some(input)) = (operation, input.as_ref()) {
         let explicit = sinex_query::template::identity(operation)?;
@@ -562,7 +561,6 @@ async fn run_in_snapshot(
         &scope,
     )?;
     let current = current_seq(tx).await?;
-    let prior = pinned;
     let mut seq = match &prior {
         Some(cursor) => {
             cursor.check_question(&question)?;

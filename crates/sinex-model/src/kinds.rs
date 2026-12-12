@@ -195,6 +195,31 @@ pub struct KindDeclaration {
     pub search: Search,
 }
 
+/// An immutable declaration paired with its computed identity. Only an
+/// exact match of the entire body can reuse a bundled hash.
+#[derive(Debug)]
+pub struct Definition(KindDeclaration, String);
+
+impl Definition {
+    pub fn new(body: KindDeclaration) -> Self {
+        let hash = match crate::event_types::definitions().get(&body.kind) {
+            Some((compiled, hash)) if *compiled == &body => hash.clone(),
+            _ => body.definition_hash(),
+        };
+        Self(body, hash)
+    }
+
+    pub fn body(&self) -> &KindDeclaration {
+        &self.0
+    }
+    pub fn hash(&self) -> &str {
+        &self.1
+    }
+    pub fn into_body(self) -> KindDeclaration {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Evaluated {
     pub equivalence_key: Option<EquivalenceKey>,

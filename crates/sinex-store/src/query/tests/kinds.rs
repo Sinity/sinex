@@ -521,3 +521,157 @@ async fn nested_match_outputs_keep_inner_payload_and_projection_types(
     assert_eq!(answer.total, 1);
     assert_eq!(answer.rows, [json!({"label":"1", "score":3})]);
 }
+
+#[devkit::test]
+async fn accepted_templates_and_cursors_reopen_only_the_original_versions(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let d = register(&mut conn, 9, json!({"type":"integer"})).await;
+    points(&mut conn, &d).await;
+    let text = "events where event_type = example.point | sort by payload.value | fields payload.value + 2 as score";
+    let question = super::cursor::accept(&mut conn, "points", text).await;
+    let first = question
+        .read(&mut conn, &Page::first(1))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(first.rows, [json!({"score":3})]);
+    register(&mut conn, 10, json!({"type":"string"})).await;
+    // Reopen the durable recipe, including after losing the original context.
+    let question = crate::requests::lookup(
+        &mut conn,
+        &crate::requests::Request {
+            caller: "operator",
+            id: "points",
+            actor: "operator",
+            arguments: &json!({"operation":"rows","arguments":{"selection":text}}),
+        },
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .question
+    .unwrap();
+    let next = question
+        .read(&mut conn, &Page::after(&first))
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(next.rows, [json!({"score":4}), json!({"score":5})]);
+    let again = question
+        .read(&mut conn, &Page::default())
+        .await
+        .unwrap()
+        .answer;
+    assert_eq!(
+        again.rows,
+        [json!({"score":3}), json!({"score":4}), json!({"score":5})]
+    );
+
+    // A valid, different body and hash cannot replace a pinned extension.
+    let mut changed = d;
+    changed.payload_schema.as_mut().unwrap()["description"] = json!("changed");
+    sqlx::query("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE registry.event_types SET payload_schema=$1,definition_hash=$2 WHERE name='example.point' AND version=9")
+        .bind(&changed.payload_schema).bind(changed.definition_hash()).execute(&mut *conn).await.unwrap();
+    assert!(
+        matches!(question.read(&mut conn, &Page::after(&first)).await,
+            Err(Error::Invalid(message)) if message.contains("declaration snapshot"))
+    );
+}
+
+#[devkit::test]
+async fn registry_bodies_hashes_and_membership_are_independently_checked(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::EventPayload;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    world(&mut conn).await;
+    let text = "commands | fields command";
+    let first = ask_page(&mut conn, text, Page::first(1)).await;
+    let page = Page::after(&first);
+    let question = super::cursor::accept(&mut conn, "commands", text).await;
+    // Model damaged storage in the disposable fixture. Keep the connection
+    // warm so that reusing a previously verified snapshot would hide damage.
+    sqlx::query("ALTER TABLE registry.event_types DISABLE TRIGGER keep_definition")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let original = CommandExecuted::declaration();
+    let mut changed = original.clone();
+    changed.payload_schema.as_mut().unwrap()["properties"]["runtime_only"] =
+        json!({"type":"integer"});
+    for (body, hash) in [
+        (&changed, original.definition_hash()),
+        (original, changed.definition_hash()),
+    ] {
+        sqlx::query("UPDATE registry.event_types SET payload_schema=$1,definition_hash=$2 WHERE name='command.executed'")
+            .bind(&body.payload_schema).bind(hash).execute(&mut *conn).await.unwrap();
+        for request in [&Page::default(), &page] {
+            assert!(matches!(
+                run(&mut conn, text, None, &ctx(), request).await,
+                Err(Error::Schema(_))
+            ));
+        }
+        assert!(matches!(
+            question.read(&mut conn, &Page::default()).await,
+            Err(Error::Schema(_))
+        ));
+    }
+    sqlx::query("UPDATE registry.event_types SET payload_schema=$1,definition_hash=$2 WHERE name='command.executed'")
+        .bind(&changed.payload_schema).bind(changed.definition_hash()).execute(&mut *conn).await.unwrap();
+    // The current registry is self-consistent but independent of this binary.
+    let runtime = "events where event_type = command.executed | fields payload.runtime_only";
+    assert!(sinex_query::bind(runtime, &ctx()).is_err());
+    assert_eq!(ask(&mut conn, runtime).await.total, 5);
+    assert!(matches!(
+        run(&mut conn, text, None, &ctx(), &page).await,
+        Err(Error::StaleCursor)
+    ));
+    assert!(matches!(
+        question.read(&mut conn, &Page::default()).await,
+        Err(Error::Invalid(_))
+    ));
+    sqlx::query("DELETE FROM registry.event_types WHERE name='command.executed'")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        run(&mut conn, text, None, &ctx(), &page).await,
+        Err(Error::StaleCursor)
+    ));
+    assert!(matches!(
+        question.read(&mut conn, &Page::default()).await,
+        Err(Error::Invalid(_))
+    ));
+}
+
+#[devkit::test]
+async fn supplied_subset_excludes_other_versions_on_every_page(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let integer = register(&mut conn, 9, json!({"type":"integer"})).await;
+    points(&mut conn, &integer).await;
+    register(&mut conn, 10, json!({"type":"string"})).await;
+    let text = "events where event_type = example.point | sort by payload.value | fields payload.value + 1 as score";
+    let mut context = ctx();
+    context.catalog = Some(sinex_query::QueryCatalog::new([integer]));
+    let before = declaration_reads(&mut conn).await;
+    let first = run(&mut conn, text, None, &context, &Page::first(1))
+        .await
+        .unwrap();
+    assert_eq!(first.rows, [json!({"score":2})]);
+    assert_eq!(declaration_reads(&mut conn).await, before);
+    let rest = ask_page(&mut conn, text, Page::after(&first)).await;
+    assert_eq!(rest.rows, [json!({"score":3}), json!({"score":4})]);
+    assert_eq!(declaration_reads(&mut conn).await, before + 1);
+}

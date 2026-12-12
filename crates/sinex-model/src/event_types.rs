@@ -155,6 +155,20 @@ pub fn declarations() -> &'static [crate::KindDeclaration] {
     })
 }
 
+type Definitions =
+    std::collections::BTreeMap<&'static crate::KindRef, (&'static crate::KindDeclaration, String)>;
+
+/// Exact executable definitions, indexed by version as well as name.
+pub fn definitions() -> &'static Definitions {
+    static DEFINITIONS: std::sync::LazyLock<Definitions> = std::sync::LazyLock::new(|| {
+        declarations()
+            .iter()
+            .map(|d| (&d.kind, (d, d.definition_hash())))
+            .collect()
+    });
+    &DEFINITIONS
+}
+
 /// Every bundled payload validator. Outside kinds are stored declarations.
 pub const ALL: &[RegisteredEventType] = &[
     info::<signal::RuleWritten>(),
