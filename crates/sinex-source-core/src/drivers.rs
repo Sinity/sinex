@@ -548,14 +548,16 @@ pub fn record_ranges(
     framer.ranges(&mut Sequential { bytes, at: 0 })
 }
 
-pub(crate) fn tail_ranges(
+pub(crate) fn tail_ranges<T, E: From<std::io::Error>>(
     bytes: &dyn crate::drain::RecordRead,
     framer: crate::Framer,
     admitted: u64,
-) -> std::io::Result<(Vec<(usize, usize)>, bool)> {
-    framer.tail_ranges(
+    select: impl FnMut((usize, usize)) -> Result<Option<T>, E>,
+) -> Result<(Vec<T>, bool), E> {
+    framer.tail_with(
         &mut std::io::Read::take(Sequential { bytes, at: 0 }, admitted),
         append_file::TailBounds::default(),
+        select,
     )
 }
 

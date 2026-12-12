@@ -114,7 +114,10 @@ impl Framer {
             );
         }
         let mut ranges = Vec::new();
-        self.visit_incremental(reader, |range| ranges.push(range))?;
+        self.visit_incremental(reader, |range| {
+            ranges.push(range);
+            Ok::<_, std::io::Error>(())
+        })?;
         Ok(ranges)
     }
 
@@ -126,33 +129,50 @@ impl Framer {
         reader: &mut dyn Read,
         bounds: crate::drivers::append_file::TailBounds,
     ) -> std::io::Result<(Vec<(usize, usize)>, bool)> {
+        self.tail_with(reader, bounds, |range| Ok(Some(range)))
+    }
+
+    /// Visit every framed range, retaining only the bounded tail of selected records.
+    pub(crate) fn tail_with<T, E: From<std::io::Error>>(
+        self,
+        reader: &mut dyn Read,
+        bounds: crate::drivers::append_file::TailBounds,
+        mut select: impl FnMut((usize, usize)) -> Result<Option<T>, E>,
+    ) -> Result<(Vec<T>, bool), E> {
         let mut complete = true;
         let mut tail = std::collections::VecDeque::new();
         let mut bytes = 0usize;
         let mut remember = |(start, end)| {
-            tail.push_back((start, end));
-            bytes += end - start;
-            while tail.len() > bounds.records || (bytes > bounds.bytes && tail.len() > 1) {
-                let (start, end) = tail.pop_front().expect("nonempty tail");
-                bytes -= end - start;
-                complete = false;
+            if let Some(record) = select((start, end))? {
+                let length = end - start;
+                tail.push_back((record, length));
+                bytes += length;
+                while tail.len() > bounds.records || (bytes > bounds.bytes && tail.len() > 1) {
+                    let (_, length) = tail.pop_front().expect("nonempty tail");
+                    bytes -= length;
+                    complete = false;
+                }
             }
+            Ok(())
         };
         if matches!(self.reader, ReaderFraming::Incremental) {
             self.visit_incremental(reader, &mut remember)?;
         } else {
             for range in self.ranges(reader)? {
-                remember(range);
+                remember(range)?;
             }
         }
-        Ok((tail.into_iter().collect(), complete))
+        Ok((
+            tail.into_iter().map(|(record, _)| record).collect(),
+            complete,
+        ))
     }
 
-    fn visit_incremental(
+    fn visit_incremental<E: From<std::io::Error>>(
         self,
         reader: &mut dyn Read,
-        mut visit: impl FnMut((usize, usize)),
-    ) -> std::io::Result<()> {
+        mut visit: impl FnMut((usize, usize)) -> Result<(), E>,
+    ) -> Result<(), E> {
         const CHUNK: usize = 64 << 10;
         let mut pending = Vec::new();
         let mut base = 0usize;
@@ -168,18 +188,24 @@ impl Framer {
                 records.len().saturating_sub(1)
             };
             for &(start, end) in &records[..count] {
-                if start > end || end > pending.len() {
-                    return Err(std::io::Error::other("invalid source record range"));
+                if start > end || end > pending.len() || base.checked_add(end).is_none() {
+                    return Err(std::io::Error::other("invalid source record range").into());
                 }
-                visit((base + start, base + end));
+                visit((base + start, base + end))?;
             }
             if eof {
                 return Ok(());
             }
             if count > 0 {
                 let consumed = records[count].0;
+                let Some(next) = base
+                    .checked_add(consumed)
+                    .filter(|_| consumed <= pending.len())
+                else {
+                    return Err(std::io::Error::other("invalid source record boundary").into());
+                };
                 pending.drain(..consumed);
-                base += consumed;
+                base = next;
             }
         }
     }

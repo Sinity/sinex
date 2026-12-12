@@ -175,9 +175,11 @@ A kind declares what marks a reading removed: a field holding the removal's time
 
 ### Alignment of rewritten histories
 
-A rewritten revision's records are aligned with the previous revision's. A matched record keeps its key; an unmatched one gets a new key; ambiguity only ever creates records, never merges them. Alignment covers the whole history at any length, with no tail window. The alignment procedure per input shape is in [sources](sources.md).
+A rewritten revision's records are aligned with the previous revision's. A matched record keeps its key. An unmatched record gets a new key. Equal records consume distinct previous locations, one per match. Append files align against the previous revision's bounded tail (16 MiB of record bytes or 200,000 records, allowing one longer record). Records older than this tail can be read again during a rewrite. The alignment procedure per input shape is in [sources](sources.md).
 
-A matched record's reading stays where it was first read, in an earlier revision's material. The rewrite's material names the records it kept and where each one's reading is (`kept` in its manifest), so a later rewrite that drops such a record removes that reading, in the same process or after a restart.
+A matched record's reading stays where it was first read. An aligned append material lists exactly the fresh framed ranges in `records`. Its ordered `kept` runs map the other framed ranges to their original material and byte offset. A part with neither field reads every framed record at its own location. At restart, Sinex checks this partition against the admitted prefix and rebuilds the bounded tail directly from those locations. A later rewrite can remove the original reading even after a restart. Missing, conflicting, unordered, or overflowing location evidence stops restoration without changing the committed cursor or stored material.
+
+Stores created before append rewrites recorded their kept locations need a finite custody check before activation if they contain such rewrites. The current writer provides the complete partition at admission. Ordinary restart takes retained locations from that evidence without reading predecessor revisions to reconstruct them.
 
 ## Citations
 

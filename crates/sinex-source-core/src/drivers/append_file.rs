@@ -23,7 +23,9 @@
 //! remembering it: a later rewrite that drops it removes the reading there.
 //! The rewrite's own material says so for a restart, in its manifest's `kept`
 //! ([`Kept`]): the runs of its bytes whose records were read before, each with
-//! the material and offset of the first one's reading.
+//! the material and offset of the first one's reading. Its `records` names
+//! exactly the records read here. Together they account for every framed
+//! record, including when all records were kept or all were read here.
 //!
 //! Where a record ends only when the next begins (the formats whose last
 //! record can grow, below), a read window that ends before the end of the
@@ -161,8 +163,7 @@ impl AppendState {
         }
     }
 
-    /// The state after reading `materials` (the current revision's parts, in
-    /// order) with `framer`.
+    /// The state after reading wholly fresh `materials` in order with `framer`.
     pub fn rebuild<'a>(
         materials: impl IntoIterator<Item = (MaterialId, &'a [u8])>,
         framer: Framer,
@@ -210,10 +211,10 @@ impl AppendState {
         while self.order.len() > self.bounds.records
             || (self.bytes > self.bounds.bytes && self.order.len() > 1)
         {
-            let (hash, location, n) = self.order.pop_front().expect("not empty");
+            let (hash, _, n) = self.order.pop_front().expect("not empty");
             self.bytes -= n;
             if let Some(locations) = self.records.get_mut(&hash) {
-                locations.retain(|l| *l != location);
+                locations.pop_front();
                 if locations.is_empty() {
                     self.records.remove(&hash);
                 }
@@ -222,10 +223,8 @@ impl AppendState {
     }
 
     /// Where an equal record was remembered, consuming one copy of it.
-    fn take(&mut self, record: &[u8]) -> Option<RecordLocation> {
-        self.records
-            .get_mut(blake3::hash(record).as_bytes())?
-            .pop_front()
+    fn take(&mut self, hash: &[u8; 32]) -> Option<RecordLocation> {
+        self.records.get_mut(hash)?.pop_front()
     }
 
     /// Forget the record read at `location`: its reading was replaced.
@@ -257,6 +256,76 @@ impl AppendState {
 }
 
 impl AppendFile {
+    pub(crate) fn restore_part(
+        &self,
+        material: &crate::binding::StoredMaterial,
+        newer_begins: Option<u64>,
+        tail: &mut AppendTail,
+    ) -> Result<(u64, bool), DriverError> {
+        let reference = &material.reference;
+        let id = reference.id;
+        let admitted = material.admitted_through()?;
+        let prefix = usize::try_from(admitted)
+            .map_err(|_| append_error(id, "admitted prefix exceeds address space"))?;
+        let begins = reference
+            .manifest
+            .file_offset
+            .filter(|offset| offset.checked_add(reference.length).is_some())
+            .ok_or_else(|| append_error(id, "missing or overflowing file range"))?;
+        let cutoff = newer_begins
+            .map(|newer| {
+                newer
+                    .checked_sub(begins)
+                    .ok_or_else(|| append_error(id, "append parts are out of file order"))
+            })
+            .transpose()?;
+        if material.bytes.length() != reference.length {
+            return Err(append_error(
+                id,
+                "stored bytes disagree with material length",
+            ));
+        }
+        let mut locations = Locations::new(reference)?;
+        let mut through = 0;
+        let (records, complete) = super::tail_ranges(
+            material.bytes.as_ref(),
+            self.framer,
+            admitted,
+            |(start, end)| {
+                if start < through || end <= start || end > prefix {
+                    return Err(append_error(id, "invalid or unordered framed records"));
+                }
+                through = end;
+                let location = locations.record(start, end)?;
+                if let Some(cutoff) = cutoff.filter(|&cutoff| (end as u64) > cutoff) {
+                    // The next part may read this part's open last record
+                    // again, starting at the same file offset.
+                    if self.framer.last_record_grows() && start as u64 == cutoff && end == prefix {
+                        return Ok(None);
+                    }
+                    return Err(append_error(id, "append parts overlap a framed record"));
+                }
+                Ok(Some((start, end, location)))
+            },
+        )?;
+        locations.finish(prefix)?;
+
+        let mut raw = Vec::new();
+        for (start, end, location) in records.into_iter().rev() {
+            raw.resize(end - start, 0);
+            material.bytes.read_exact_at(start as u64, &mut raw)?;
+            if !tail.push_raw(location, &raw)? {
+                return Ok((begins, false));
+            }
+        }
+        // Nothing in this revision precedes file offset zero. Kept runs
+        // already name the readings in earlier revisions.
+        Ok((
+            begins,
+            complete && (begins != 0 || reference.previous_part.is_none()),
+        ))
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "file".into(),
@@ -499,7 +568,7 @@ impl AppendFile {
             if framed.1 > 0 {
                 break framed;
             }
-            want = (want * 2).min(available);
+            want = want.saturating_mul(2).min(available);
         };
         if consumed > 0 {
             let after = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
@@ -641,6 +710,13 @@ impl AppendFile {
             });
         }
         data.truncate(consumed);
+        let part_index = if base.material.is_some() {
+            base.part_index
+                .checked_add(1)
+                .ok_or_else(|| DriverError::Cursor("the append part index cannot advance".into()))?
+        } else {
+            0
+        };
         // A restart from the beginning (rewritten or truncated) is aligned
         // against what the previous revision contained; then the state becomes
         // the new revision's records.
@@ -667,7 +743,8 @@ impl AppendFile {
             let aligning = !previous.is_empty();
             let mut fresh = Vec::new();
             for &(s, e) in &records {
-                let read_at = match previous.take(&data[s..e]) {
+                let hash = *blake3::hash(&data[s..e]).as_bytes();
+                let read_at = match previous.take(&hash) {
                     // Read before: the record keeps that reading, and so
                     // does an open record.
                     Some(read_at) => {
@@ -688,7 +765,7 @@ impl AppendFile {
                         }
                     }
                 };
-                state.insert_at(*blake3::hash(&data[s..e]).as_bytes(), e - s, read_at);
+                state.insert_at(hash, e - s, read_at);
             }
             // A record the writer expired keeps its reading; the record
             // the cursor rested at was read again grown, and its earlier
@@ -707,11 +784,6 @@ impl AppendFile {
                 state.insert(&data[s..e], id, s);
             }
             (records, false, replaced.into_iter().collect())
-        };
-        let part_index = if base.material.is_some() {
-            base.part_index + 1
-        } else {
-            0
         };
         let previous_part = base.material;
         // One copy of the bytes, shared by the material and its cursors.
@@ -799,7 +871,7 @@ impl AppendFile {
 /// `record_offset` in `material`. Stored in the rewrite's manifest as
 /// `[start, end, material, record_offset]`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Kept(usize, usize, MaterialId, u64);
+struct Kept(usize, usize, MaterialId, u64);
 
 impl Kept {
     /// Add the record at `start..end`, read before at `read_at`, to the runs.
@@ -807,35 +879,154 @@ impl Kept {
         if let Some(Kept(first, through, material, first_at)) = runs.last_mut()
             && *through == start
             && *material == read_at.material
-            && first_at.checked_add((start - *first) as u64) == Some(read_at.record_offset)
+            && start
+                .checked_sub(*first)
+                .and_then(|delta| first_at.checked_add(delta as u64))
+                == Some(read_at.record_offset)
         {
             *through = end;
             return;
         }
         runs.push(Kept(start, end, read_at.material, read_at.record_offset));
     }
+}
 
-    /// The runs a stored rewrite's manifest names; none for a material that
-    /// is no rewrite, or one stored before rewrites named them.
-    pub fn of(manifest: &sinex_model::Manifest) -> Result<Vec<Kept>, DriverError> {
-        match manifest.detail("kept") {
-            Value::Null => Ok(Vec::new()),
-            runs => serde_json::from_value(runs.clone()).map_err(|_| {
-                DriverError::InvalidMaterial("a rewrite names invalid kept records".into())
-            }),
+/// The framed records and the two ordered lists in the manifest are joined
+/// once, in file order. Only the records retained in the restart tail need
+/// their bytes read again for hashing.
+struct Locations<'a> {
+    id: MaterialId,
+    fresh: Option<&'a [(usize, usize)]>,
+    kept: Vec<Kept>,
+    run: usize,
+    kept_through: Option<usize>,
+}
+
+impl<'a> Locations<'a> {
+    fn new(reference: &'a sinex_model::MaterialRef) -> Result<Self, DriverError> {
+        let id = reference.id;
+        let manifest = &reference.manifest;
+        let kept = match manifest.details.get("kept") {
+            None => Vec::new(),
+            Some(runs) => {
+                Vec::<Kept>::deserialize(runs).map_err(|_| append_error(id, "invalid kept runs"))?
+            }
+        };
+        let fresh = manifest.records.as_deref();
+        let mut remaining = fresh.unwrap_or_default();
+        let mut through = 0;
+        for &(start, end) in remaining {
+            if start < through || end <= start || end as u64 > reference.length {
+                return Err(append_error(id, "invalid or unordered fresh record ranges"));
+            }
+            through = end;
         }
+        if fresh.is_none() && manifest.details.contains_key("kept") {
+            return Err(append_error(
+                id,
+                "kept runs require an explicit fresh record list",
+            ));
+        }
+        through = 0;
+        let mut targets = Vec::with_capacity(kept.len());
+        for &Kept(start, end, material, offset) in &kept {
+            if start < through || end <= start || end as u64 > reference.length {
+                return Err(append_error(id, "invalid or unordered kept runs"));
+            }
+            if material == id {
+                return Err(append_error(id, "a kept run points to its own material"));
+            }
+            let target_end = offset
+                .checked_add((end - start) as u64)
+                .ok_or_else(|| append_error(id, "kept offset overflows"))?;
+            targets.push((material, offset, target_end));
+            through = end;
+
+            while remaining.first().is_some_and(|&(_, end)| end <= start) {
+                remaining = &remaining[1..];
+            }
+            if remaining.first().is_some_and(|&(start, _)| start < end) {
+                return Err(append_error(id, "fresh records and kept runs overlap"));
+            }
+        }
+        // A rewrite may reorder earlier records, but it consumes each
+        // earlier reading at most once.
+        targets.sort_unstable();
+        if targets
+            .windows(2)
+            .any(|pair| pair[0].0 == pair[1].0 && pair[1].1 < pair[0].2)
+        {
+            return Err(append_error(
+                id,
+                "kept runs name overlapping reading locations",
+            ));
+        }
+        Ok(Self {
+            id,
+            fresh,
+            kept,
+            run: 0,
+            kept_through: None,
+        })
     }
 
-    /// Where the reading of the record that starts at `start` is, when a run
-    /// holds it.
-    pub fn reading(runs: &[Kept], start: usize) -> Option<RecordLocation> {
-        runs.iter()
-            .find(|Kept(first, through, ..)| (*first..*through).contains(&start))
-            .map(|Kept(first, _, material, at)| RecordLocation {
-                material: *material,
-                record_offset: at + (start - first) as u64,
-            })
+    fn record(&mut self, start: usize, end: usize) -> Result<RecordLocation, DriverError> {
+        let own = RecordLocation {
+            material: self.id,
+            record_offset: start as u64,
+        };
+        let Some(fresh) = &mut self.fresh else {
+            return Ok(own);
+        };
+        let next_fresh = fresh.first().map(|&(start, _)| start);
+        let run = self.kept.get(self.run);
+        let next_kept = run.map(|Kept(first, ..)| self.kept_through.unwrap_or(*first));
+        if next_fresh.is_some_and(|fresh| next_kept.is_none_or(|kept| fresh < kept)) {
+            if let Some(((first, through), rest)) = fresh.split_first()
+                && (*first, *through) == (start, end)
+            {
+                *fresh = rest;
+                return Ok(own);
+            }
+        } else if next_kept == Some(start)
+            && let Some(&Kept(first, through, material, offset)) = run
+            && end <= through
+        {
+            if end == through {
+                self.run += 1;
+                self.kept_through = None;
+            } else {
+                self.kept_through = Some(end);
+            }
+            // The run's ordered range and whole target span were checked.
+            return Ok(RecordLocation {
+                material,
+                record_offset: offset + (start - first) as u64,
+            });
+        }
+        Err(append_error(
+            self.id,
+            format!("record {start}..{end} has no matching fresh range or kept run"),
+        ))
     }
+
+    fn finish(&self, admitted: usize) -> Result<(), DriverError> {
+        let fresh = self.fresh.and_then(|ranges| ranges.first());
+        let kept = self.kept.get(self.run);
+        if fresh.is_some_and(|&(start, _)| start < admitted)
+            || kept.is_some_and(|Kept(start, ..)| self.kept_through.unwrap_or(*start) < admitted)
+        {
+            return Err(append_error(
+                self.id,
+                "location evidence extends beyond the framed records",
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn append_error(id: MaterialId, reason: impl std::fmt::Display) -> DriverError {
+    DriverError::InvalidMaterial(format!("append material {id}: {reason}"))
 }
 
 /// What a cursor knows of the bytes before its offset, to tell that a later

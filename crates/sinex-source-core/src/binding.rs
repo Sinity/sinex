@@ -400,42 +400,13 @@ impl Reader for Appended {
         if !material.same_revision {
             return Ok(false);
         }
-        let reference = &material.reference;
-        // Every restored part is bounded by its stored admitted prefix.
-        let admitted = material.admitted_through()?;
-        let (records, complete) =
-            crate::drivers::tail_ranges(material.bytes.as_ref(), self.driver.framer, admitted)
-                .map_err(DriverError::from)?;
-        let tail = self.tail.get_or_insert_with(Default::default);
-        // A newer part that begins inside this one read its last record
-        // again, grown: that part holds the record's reading.
-        let begins = reference.manifest.file_offset;
-        let newer_begins = std::mem::replace(&mut self.newer_part_begins, begins);
-        let replaced = |start: usize| matches!((begins, newer_begins), (Some(begins), Some(newer)) if begins + start as u64 >= newer);
-        // A rewrite's records that were read before have their readings in
-        // earlier revisions.
-        let kept = crate::drivers::append_file::Kept::of(&reference.manifest)?;
-        for (start, end) in records
-            .into_iter()
-            .rev()
-            .filter(|&(start, end)| end as u64 <= admitted && !replaced(start))
-        {
-            let mut raw = vec![0; end - start];
-            material
-                .bytes
-                .read_exact_at(start as u64, &mut raw)
-                .map_err(DriverError::from)?;
-            let location = crate::drivers::append_file::Kept::reading(&kept, start).unwrap_or(
-                sinex_model::RecordLocation {
-                    material: reference.id,
-                    record_offset: start as u64,
-                },
-            );
-            if !tail.push_raw(location, &raw)? {
-                return Ok(false);
-            }
-        }
-        Ok(complete)
+        let (begins, more) = self.driver.restore_part(
+            &material,
+            self.newer_part_begins,
+            self.tail.get_or_insert_with(Default::default),
+        )?;
+        self.newer_part_begins = Some(begins);
+        Ok(more)
     }
 
     fn restored(&mut self) -> Result<(), DriverError> {

@@ -165,9 +165,6 @@ fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
         second.manifest.detail("kept"),
         &json!([[0, 2, first.id, 0], [5, 7, first.id, 4]])
     );
-    let kept = Kept::of(&second.manifest).unwrap();
-    assert_eq!(Kept::reading(&kept, 5), Some(at(first.id, 4)));
-    assert_eq!(Kept::reading(&kept, 2), None, "read in the rewrite itself");
     let cursor = (second.cursor_at)(crate::test_support::body(&second).len()).unwrap();
 
     // A later rewrite drops a record the first one kept, and the one it
@@ -181,6 +178,207 @@ fn a_record_a_rewrite_kept_is_later_removed_where_its_reading_is() {
         &json!([[0, 2, first.id, 4]]),
         "a kept record still names its first reading, two rewrites on"
     );
+}
+
+fn saved(
+    bytes: &[u8],
+    fresh: Option<Vec<(usize, usize)>>,
+    kept: Option<Value>,
+) -> crate::StoredMaterial {
+    struct Body(Vec<u8>);
+    impl crate::drain::RecordRead for Body {
+        fn length(&self) -> u64 {
+            self.0.len() as u64
+        }
+
+        fn read_exact_at(&self, start: u64, out: &mut [u8]) -> std::io::Result<()> {
+            out.copy_from_slice(&self.0[start as usize..][..out.len()]);
+            Ok(())
+        }
+    }
+
+    let mut manifest = sinex_model::Manifest {
+        file_offset: Some(0),
+        records: fresh,
+        ..Default::default()
+    };
+    if let Some(kept) = kept {
+        manifest.details.insert("kept".into(), kept);
+    }
+    crate::StoredMaterial {
+        admitted: Some(bytes.len() as u64),
+        reference: sinex_model::MaterialRef {
+            id: MaterialId::new(),
+            input: None,
+            blob: format!("blake3:{}", blake3::hash(bytes).to_hex()),
+            length: bytes.len() as u64,
+            part_index: u32::MAX,
+            previous_part: Some(MaterialId::new()),
+            parser: "test".into(),
+            parser_version: 1,
+            manifest,
+        },
+        bytes: std::sync::Arc::new(Body(bytes.to_vec())),
+        same_revision: true,
+    }
+}
+
+#[devkit::test]
+fn append_restore_refuses_inconsistent_locations() {
+    let old = MaterialId::new();
+    let driver = AppendFile {
+        path: PathBuf::from("unused"),
+        host: "test".into(),
+        framer: Framer::LINES,
+    };
+    let cases = [
+        (None, Some(json!([[0, 2, old, 0]])), "fresh record list"),
+        (
+            Some(vec![(2, 4)]),
+            None,
+            "no matching fresh range or kept run",
+        ),
+        (Some(vec![(2, 4), (0, 2)]), None, "unordered fresh"),
+        (
+            Some(vec![]),
+            Some(json!([[2, 4, old, 2], [0, 2, old, 0]])),
+            "unordered kept",
+        ),
+        (
+            Some(vec![]),
+            Some(json!([[0, 3, old, 0], [2, 4, old, 2]])),
+            "unordered kept",
+        ),
+        (
+            Some(vec![(2, 4)]),
+            Some(json!([[0, 4, old, 0]])),
+            "fresh records and kept runs overlap",
+        ),
+        (
+            Some(vec![]),
+            Some(json!([[0, 2, old, 0], [2, 4, old, 0]])),
+            "overlapping reading locations",
+        ),
+        (
+            Some(vec![]),
+            Some(json!([[0, 4, old, u64::MAX - 2]])),
+            "kept offset overflows",
+        ),
+        (
+            Some(vec![]),
+            Some(json!([[0, 1, old, 0], [1, 4, old, 1]])),
+            "no matching fresh range or kept run",
+        ),
+        (
+            Some(vec![(0, 2), (2, 3)]),
+            Some(json!([[3, 4, old, 0]])),
+            "no matching fresh range or kept run",
+        ),
+    ];
+    for (fresh, kept, reason) in cases {
+        let mut tail = AppendTail::default();
+        let error = driver
+            .restore_part(&saved(b"a\nb\n", fresh, kept), None, &mut tail)
+            .unwrap_err();
+        assert!(matches!(error, DriverError::InvalidMaterial(_)));
+        assert!(error.to_string().contains(reason), "{error}");
+        assert!(tail.into_state().unwrap().is_empty());
+    }
+
+    let mut overflow = saved(b"a\nb\n", None, None);
+    overflow.reference.manifest.file_offset = Some(u64::MAX - 2);
+    let error = driver
+        .restore_part(&overflow, None, &mut AppendTail::default())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("overflowing file range"),
+        "{error}"
+    );
+
+    let mut self_kept = saved(b"a\nb\n", Some(vec![]), None);
+    self_kept
+        .reference
+        .manifest
+        .details
+        .insert("kept".into(), json!([[0, 4, self_kept.reference.id, 0]]));
+    let error = driver
+        .restore_part(&self_kept, None, &mut AppendTail::default())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("points to its own material"),
+        "{error}"
+    );
+}
+
+#[devkit::test]
+fn append_restore_checks_all_admitted_ranges_and_keeps_a_bounded_tail() {
+    let driver = AppendFile {
+        path: PathBuf::from("unused"),
+        host: "test".into(),
+        framer: Framer::LINES,
+    };
+    let old = MaterialId::new();
+    let bound = TailBounds::default().records;
+    let pairs = bound / 2 + 5;
+    let bytes = b"a\nb\n".repeat(pairs);
+    let fresh: Vec<_> = (0..pairs).map(|i| (4 * i, 4 * i + 2)).collect();
+    let kept: Vec<_> = (0..pairs)
+        .map(|i| (4 * i + 2, 4 * i + 4, old, 2 * i as u64))
+        .collect();
+    let material = saved(&bytes, Some(fresh.clone()), Some(json!(kept)));
+    let mut tail = AppendTail::default();
+    assert_eq!(
+        driver.restore_part(&material, None, &mut tail).unwrap(),
+        (0, false)
+    );
+    let state = tail.into_state().unwrap();
+    assert_eq!(state.order.len(), bound);
+    let first = &state.order.front().unwrap().1;
+    assert_eq!(
+        (first.material, first.record_offset),
+        (material.reference.id, 20)
+    );
+    let last = &state.order.back().unwrap().1;
+    assert_eq!(
+        (last.material, last.record_offset),
+        (old, 2 * (pairs - 1) as u64)
+    );
+
+    let missing = saved(&bytes, Some(fresh), Some(json!(&kept[1..])));
+    let error = driver
+        .restore_part(&missing, None, &mut AppendTail::default())
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("record 2..4 has no matching"),
+        "{error}"
+    );
+}
+
+#[devkit::test]
+fn append_restore_honors_the_admitted_prefix_and_empty_material() {
+    let driver = AppendFile {
+        path: PathBuf::from("unused"),
+        host: "test".into(),
+        framer: Framer::LINES,
+    };
+    let mut partial = saved(b"a\nb\n", None, None);
+    partial.admitted = Some(2);
+    let mut tail = AppendTail::default();
+    assert_eq!(
+        driver.restore_part(&partial, None, &mut tail).unwrap(),
+        (0, false)
+    );
+    let state = tail.into_state().unwrap();
+    assert_eq!(state.order.len(), 1);
+    assert!(state.records.contains_key(blake3::hash(b"a\n").as_bytes()));
+
+    let empty = saved(b"", Some(vec![]), None);
+    let mut tail = AppendTail::default();
+    assert_eq!(
+        driver.restore_part(&empty, None, &mut tail).unwrap(),
+        (0, false)
+    );
+    assert!(tail.into_state().unwrap().is_empty());
 }
 
 #[devkit::test]

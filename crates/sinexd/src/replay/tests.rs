@@ -492,7 +492,10 @@ async fn an_expired_history_line_keeps_its_reading_through_a_rewrite_and_restart
 async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, restart: bool) {
     {
         let mut f = fixture(db).await;
-        let path = history(&f.dir, ": 1:0;first\n: 2:0;second\n: 3:0;third\n");
+        let path = history(
+            &f.dir,
+            ": 1:0;first\n: 2:0;second\n: 3:0;third\n: 3:0;third\n",
+        );
         let driver = || sinex_source_core::drivers::append_file::AppendFile {
             framer: sinex_source_core::Framer::incremental(zsh::frame),
             ..zsh::driver(path.clone(), "h".into())
@@ -506,9 +509,34 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
         ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
 
         // One record changes; the others are kept.
-        std::fs::write(&path, ": 1:0;first\n: 2:0;SECOND\n: 3:0;third\n").unwrap();
+        std::fs::write(
+            &path,
+            ": 1:0;first\n: 2:0;SECOND\n: 3:0;third\n: 3:0;third\n",
+        )
+        .unwrap();
         ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
         if restart {
+            let old_blob: String =
+                sqlx::query_scalar("SELECT blob FROM raw.materials WHERE part_index = 0")
+                    .fetch_one(&mut f.ctx.read_conn)
+                    .await
+                    .unwrap();
+            // Suppress location of the earliest blob while retaining its
+            // material identity and the latest rewrite's stored bytes.
+            let result =
+                sqlx::query("UPDATE core.blob_extents SET deleting = true WHERE hash = $1")
+                    .bind(&old_blob)
+                    .execute(&mut f.ctx.read_conn)
+                    .await
+                    .unwrap();
+            assert_eq!(result.rows_affected(), 1);
+            assert!(
+                f.ctx
+                    .blobs
+                    .locate(&mut f.ctx.read_conn, &old_blob)
+                    .await
+                    .is_err()
+            );
             running = reader();
             let (_stop, stop) = tokio::sync::watch::channel(false);
             crate::binding_reader::restore_reader(
@@ -521,8 +549,13 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
             )
             .await
             .unwrap();
+            sqlx::query("UPDATE core.blob_extents SET deleting = false WHERE hash = $1")
+                .bind(&old_blob)
+                .execute(&mut f.ctx.read_conn)
+                .await
+                .unwrap();
         }
-        // The next rewrite drops a record the first rewrite kept.
+        // The next rewrite drops the first record and one exact duplicate.
         std::fs::write(&path, ": 2:0;SECOND\n: 3:0;third\n").unwrap();
         ingest_with(&mut f.ctx, |cursor| running.poll(cursor).unwrap()).await;
         let mut states = live_states(&mut f.ctx.read_conn).await;
@@ -533,19 +566,38 @@ async fn a_second_rewrite_drops_a_kept_record(db: devkit::pg::TestDatabase, rest
                 ("SECOND", "present"),
                 ("first", "removed"),
                 ("second", "removed"),
-                ("third", "present")
+                ("third", "present"),
+                ("third", "removed")
             ]
             .map(|(command, state)| (command.to_owned(), state.to_owned())),
             "restart: {restart}"
         );
-        // The record both rewrites kept was read once.
-        let third: i64 = sqlx::query_scalar(
+        let third: Vec<(String, String)> = sqlx::query_as(
+            "SELECT e.payload->>'n', e.record_state FROM core.live_equivalence l
+             JOIN core.events e ON e.id = l.event_id
+             WHERE e.payload->>'command' = 'third' ORDER BY e.payload->>'n'",
+        )
+        .fetch_one(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+        assert_eq!(
+            third,
+            [
+                ("0".into(), "present".into()),
+                ("1".into(), "removed".into())
+            ],
+            "the duplicate locations survive the two rewrites, restart: {restart}"
+        );
+        let readings: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM core.events WHERE payload->>'command' = 'third'",
         )
         .fetch_one(&mut f.ctx.read_conn)
         .await
         .unwrap();
-        assert_eq!(third, 1, "restart: {restart}");
+        assert_eq!(
+            readings, 3,
+            "two originals and one removal, restart: {restart}"
+        );
     }
 }
 
@@ -559,6 +611,64 @@ async fn a_record_dropped_by_a_second_rewrite_after_a_restart_is_removed_at_sour
     db: devkit::pg::TestDatabase,
 ) {
     a_second_rewrite_drops_a_kept_record(db, true).await;
+}
+
+#[devkit::test]
+async fn append_restart_refuses_a_rewrite_that_omits_the_kept_witness(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;old\n: 2:0;kept\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    std::fs::write(&path, ": 2:0;kept\n: 3:0;new\n").unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    let before = positions::load(&mut f.ctx.read_conn, "zsh@h")
+        .await
+        .unwrap();
+    let ids = live_ids(&mut f.ctx.read_conn).await;
+    let (id, manifest): (Uuid, Value) = sqlx::query_as(
+        "UPDATE raw.materials SET manifest = manifest - 'kept'
+         WHERE part_index = 1 AND manifest ? 'kept' RETURNING id, manifest",
+    )
+    .fetch_one(&mut f.ctx.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(manifest["records"], serde_json::json!([[11, 21]]));
+
+    let mut reader = sinex_source_core::binding::appended(zsh::driver(path, "h".into()))
+        .into_polled()
+        .unwrap();
+    let (_stop, stop) = tokio::sync::watch::channel(false);
+    let error = crate::binding_reader::restore_reader(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        reader.as_mut(),
+        "zsh@h",
+        None,
+        &stop,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("record 0..11 has no matching fresh range or kept run"),
+        "{error}"
+    );
+    assert_eq!(
+        positions::load(&mut f.ctx.read_conn, "zsh@h")
+            .await
+            .unwrap(),
+        before
+    );
+    assert_eq!(live_ids(&mut f.ctx.read_conn).await, ids);
+    let after: Value = sqlx::query_scalar("SELECT manifest FROM raw.materials WHERE id = $1")
+        .bind(id)
+        .fetch_one(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+    assert_eq!(after, manifest);
 }
 
 #[devkit::test]
