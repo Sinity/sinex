@@ -2,7 +2,7 @@
 //! Only the store resolves input ranges that depend on live events, in the
 //! same snapshot as the read.
 use crate::clock::IntervalKind;
-use crate::state_transition::SubjectField;
+use crate::state_transition::Transitions;
 use crate::{Event, Timestamp, TokenLifetime};
 use serde_json::Value;
 
@@ -186,14 +186,12 @@ pub enum InputRange {
         from: Timestamp,
         scope: Option<String>,
     },
-    /// A day's transitions with the last prior state and the first different
-    /// state after it, per captured scope. Same-state refreshes stay in range.
+    /// Openings owned by the day, their refreshes and exact closers.
+    /// Prior observations decide ownership without becoming inputs themselves.
     StateTransitions {
         start: Timestamp,
         end: Timestamp,
-        kinds: Vec<Kind>,
-        subjects: &'static [SubjectField],
-        interruptions: Vec<Neighbour>,
+        rule: Transitions,
     },
     /// From `start` until the next selected payload time, or `now` while open.
     UntilNext {

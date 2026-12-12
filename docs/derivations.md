@@ -403,14 +403,22 @@ Admission groups these lookups at the logical day boundary. A suspend can
 reach many scopes. The same lookup runs on archive and restore. From that
 next observation onward the predecessor is independent of the change.
 
-Adjacent-transition reads stream the day's states once. Only named scopes
-need neighbours. A backward read keeps every live state at each scope's
-latest earlier timestamp. The last observation at that timestamp determines
-which interruptions before the day can replace the prior, retaining all ties.
-The last observation of the day likewise determines whether the scope still
-needs a closer after the day.
-The resulting boundary records are loaded by identity, without widening the
-input window over the intervening history.
+Adjacent-transition reads project only ordering, scope, subject and routing
+fields from the day's live candidates. A backward read finds the last
+observation per named scope, resolving the entire last timestamp in recorded
+order. The reader merges these observations with interruptions up to the day.
+The same ordered fold runs over candidate IDs here and event references in
+the derivation. A prior observation can suppress an opening, but a run that
+began earlier never needs a forward read for this day. After the day, only
+scopes with a run opened that day and still active need more input.
+
+The reader loads full events by ID in bounded groups for the resulting
+openings, their refreshes and their first closers. A refresh can change a
+label outside the candidate fields, so projection examines every refresh.
+A shared closer is loaded once. Displaced openings, unrelated interruptions
+and the tail of a closed scope stay out of the input unless they also serve
+one of those roles. The usual event-time and commit ordering of the returned
+rows is independent of the recorded order used to fold them.
 
 Both directions first probe the adjacent hour, then continue into the
 remaining history for unresolved scopes. This split gives the kind and
@@ -419,7 +427,6 @@ imports put many dates in one UUID chunk. A row limit alone does not bound
 the scan. The reader streams complete timestamps and advances past them,
 growing the batch for long refresh runs or rejected candidates. Forward
 reads keep interruptions eligible even when a refresh introduces a new host.
-The input includes every record through the last required closer or refresh.
 There is no lookback cutoff. Proving that a scope has no predecessor can
 still require checking every earlier payload of the selected kinds.
 

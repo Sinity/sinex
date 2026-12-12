@@ -1,4 +1,5 @@
 use super::*;
+use sinex_model::state_transition::{Interruption, SubjectField};
 use sinex_model::{Class, MaterialId, Origin, ReadingOrder};
 const FOCUS: &[SubjectField] = &[
     SubjectField::Text {
@@ -81,17 +82,40 @@ fn kinds(scope: Option<&str>) -> Vec<Kind> {
         Some(scope) => Kind::only(WindowFocused::EVENT_TYPE, &[("scope", scope)]),
     }]
 }
+fn rule(kinds: Vec<Kind>) -> Transitions {
+    Transitions {
+        kinds,
+        subjects: FOCUS,
+        interruptions: &[],
+    }
+}
+
+async fn times(conn: &mut PgConnection, rule: Transitions, day: i64) -> Vec<i64> {
+    let window = InputQuery::new(
+        rule.inputs(),
+        InputRange::StateTransitions {
+            start: Timestamp(at(day * DAY)),
+            end: Timestamp(at((day + 1) * DAY)),
+            rule,
+        },
+    );
+    read_window(conn, &window)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.event.ts_orig.at.unwrap().0 - at(0)).whole_seconds())
+        .collect()
+}
+
 #[devkit::test]
-async fn set_bounds_keep_prior_refreshes_late_closers_and_live_membership(
-    db: devkit::pg::TestDatabase,
-) {
+async fn only_day_openings_need_refreshes_and_live_closers(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let archived = focus(DAY + 1, Some("alpha"), Some("changed"), None);
     let retracted = focus(800, Some("retracted"), Some("a"), None);
     let archived_ids = vec![archived.id, retracted.id];
     let mut events = vec![
         focus(-10_000, Some("alpha"), Some("a"), None),
-        focus(-10, Some("alpha"), Some("a"), None),
+        focus(-10, Some("alpha"), Some("prior"), None),
         focus(100, Some("alpha"), Some("a"), None),
         archived,
         retracted,
@@ -135,44 +159,37 @@ async fn set_bounds_keep_prior_refreshes_late_closers_and_live_membership(
         ],
     )
     .await;
-    for (scope, from, until) in [
-        (Some("alpha"), -10, 30 * DAY),
-        (Some("beta"), -20, DAY + 200),
-        (Some("no-subject"), 0, DAY + 50),
-        (Some("empty-window"), 0, DAY + 60),
-        (Some("class-only"), 0, DAY + 70),
-        (Some("tie"), 0, DAY + 15),
-        (Some("absent"), 0, DAY),
-        (Some("retracted"), 0, DAY),
-        (None, -20, 30 * DAY),
+    let mut alpha = vec![100];
+    alpha.extend((1..=130).map(|n| DAY + n));
+    alpha.push(30 * DAY);
+    let mut all = Vec::new();
+    for (scope, expected) in [
+        ("alpha", alpha),
+        ("beta", vec![200, DAY + 20, DAY + 200]),
+        ("no-subject", vec![400, DAY + 50]),
+        ("empty-window", vec![500, DAY + 60]),
+        ("class-only", vec![600, DAY + 70]),
+        ("tie", vec![700, DAY + 5, DAY + 15]),
+        ("absent", vec![]),
+        ("retracted", vec![]),
     ] {
-        let selected = kinds(scope);
-        let expected = (at(from), at(until) + time::Duration::microseconds(1));
         assert_eq!(
-            bounds(&mut conn, &selected, at(0), at(DAY), FOCUS, &[])
-                .await
-                .unwrap(),
-            expected
+            times(&mut conn, rule(kinds(Some(scope))), 0).await,
+            expected,
+            "{scope}"
         );
+        all.extend(expected);
     }
+    all.sort_unstable();
     let mut selected = kinds(None);
+    assert_eq!(times(&mut conn, rule(selected.clone()), 0).await, all);
     selected.push(selected[0].clone());
-    assert_eq!(
-        bounds(&mut conn, &selected, at(0), at(DAY), FOCUS, &[])
-            .await
-            .unwrap(),
-        (at(-20), at(30 * DAY) + time::Duration::microseconds(1))
-    );
-    assert_eq!(
-        bounds(&mut conn, &[], at(0), at(DAY), FOCUS, &[])
-            .await
-            .unwrap(),
-        (at(0), at(DAY) + time::Duration::microseconds(1))
-    );
+    assert_eq!(times(&mut conn, rule(selected), 0).await, all);
+    assert!(times(&mut conn, rule(vec![]), 0).await.is_empty());
 }
 
 #[devkit::test]
-async fn set_bounds_keep_workspace_fallback_and_exclude_unknown_event_time(
+async fn workspace_fallback_keeps_refreshes_and_excludes_unknown_event_time(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
@@ -232,19 +249,13 @@ async fn set_bounds_keep_workspace_fallback_and_exclude_unknown_event_time(
         Kind::all(WorkspaceSwitched::EVENT_TYPE),
         Kind::all(LogEntry::EVENT_TYPE),
     ];
-    let expected = (at(0), at(DAY + 2) + time::Duration::microseconds(1));
-    assert_eq!(
-        bounds(&mut conn, &selected, at(0), at(DAY), WORKSPACE, &[])
-            .await
-            .unwrap(),
-        expected
-    );
+    let mut workspace = rule(selected);
+    workspace.subjects = WORKSPACE;
+    assert_eq!(times(&mut conn, workspace, 0).await, [1, DAY + 1, DAY + 2]);
 }
 
 #[devkit::test]
-async fn set_bounds_cover_many_scopes_and_leave_an_empty_day_unchanged(
-    db: devkit::pg::TestDatabase,
-) {
+async fn many_refresh_only_scopes_need_no_future_read(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let mut events = Vec::new();
     for n in 0..128 {
@@ -255,20 +266,16 @@ async fn set_bounds_cover_many_scopes_and_leave_an_empty_day_unchanged(
         events.push(focus(2, None, Some("unknown-scope"), None));
     }
     admit(&mut conn, events).await;
-    let selected = kinds(None);
-    for (start, end) in [(0, DAY), (2 * DAY, 3 * DAY)] {
-        let expected = if start == 0 {
-            (at(-1), at(DAY + 1) + time::Duration::microseconds(1))
-        } else {
-            (at(start), at(end) + time::Duration::microseconds(1))
-        };
-        assert_eq!(
-            bounds(&mut conn, &selected, at(start), at(end), FOCUS, &[])
-                .await
-                .unwrap(),
-            expected
-        );
-    }
+    let rule = rule(kinds(None));
+    let only_refreshes = resolve(&mut conn, &rule, at(0), at(DAY)).await.unwrap();
+    assert!(only_refreshes.ids.is_empty());
+    assert_eq!(
+        only_refreshes.visited,
+        128 * 3,
+        "only day and predecessor rows"
+    );
+    assert_eq!(times(&mut conn, rule.clone(), 1).await, vec![DAY + 1; 128]);
+    assert!(times(&mut conn, rule, 2).await.is_empty());
 }
 
 #[devkit::test]
@@ -308,27 +315,20 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
     let other_stop = suspend(DAY + 5, "other-box");
     let current_stop = suspend(DAY + 10, "box");
     let later = on_host(focus(DAY + 20, Some("seat-a"), Some("later"), None));
-    let expected = vec![prior_stop.id, current.id, other_stop.id, current_stop.id];
+    let expected = vec![current.id, current_stop.id];
     admit(
         &mut conn,
         vec![prior, prior_stop, current, other_stop, current_stop, later],
     )
     .await;
-    let mut selected = kinds(None);
-    selected.push(Kind::all("sleep.started"));
+    let mut rule = rule(kinds(None));
+    rule.interruptions = &[Interruption::Suspend];
     let window = InputQuery::new(
-        selected.clone(),
+        rule.inputs(),
         InputRange::StateTransitions {
             start: Timestamp(at(0)),
             end: Timestamp(at(DAY)),
-            kinds: kinds(None),
-            subjects: FOCUS,
-            interruptions: vec![Neighbour {
-                kinds: vec![selected[1].clone()],
-                per: Some("host"),
-                count: 1,
-                lifetime: None,
-            }],
+            rule,
         },
     );
     let rows = read_window(&mut conn, &window).await.unwrap();
@@ -342,18 +342,17 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
 async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let mut events: Vec<_> = (1..=4096)
-        .map(|n| focus(-n, Some("hot"), Some("a"), None))
+        .map(|n| focus(-n, Some("hot"), Some("prior"), None))
         .collect();
     events.push(focus(1, Some("hot"), Some("a"), None));
     events.push(focus(DAY + 1, Some("hot"), Some("b"), None));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &kinds(None), at(0), at(DAY), FOCUS, &[])
+    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
         .await
         .unwrap();
-    assert_eq!(actual.from, at(-1));
-    assert_eq!(actual.until, at(DAY + 1) + time::Duration::microseconds(1));
-    assert_eq!(actual.prior.len(), 1);
+    assert_eq!(actual.ids.len(), 2);
+    assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     // Actual SQL results, including any read-ahead.
     assert_eq!(actual.visited, 3, "day, predecessor, closer");
 }
@@ -364,7 +363,7 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
 ) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let mut events = vec![
-        focus(-1, Some("hot"), Some("a"), None),
+        focus(-1, Some("hot"), Some("prior"), None),
         focus(1, Some("hot"), Some("a"), None),
         focus(DAY + 1, Some("hot"), Some("b"), None),
     ];
@@ -375,30 +374,18 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     events.extend((1..=10).map(|n| focus(-3 * DAY + n, None, Some("unnamed"), None)));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &kinds(None), at(0), at(DAY), FOCUS, &[])
+    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
         .await
         .unwrap();
-    assert_eq!(actual.from, at(-1));
-    assert_eq!(actual.until, at(DAY + 1) + time::Duration::microseconds(1));
-    assert_eq!(actual.prior.len(), 1);
+    assert_eq!(actual.ids.len(), 2);
+    assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     assert_eq!(actual.visited, 303, "one day pass, predecessor, closer");
     // A day holding only such records selects no scope and reads no further.
-    let unnamed_day = resolve(
-        &mut conn,
-        &kinds(None),
-        at(-3 * DAY),
-        at(-2 * DAY),
-        FOCUS,
-        &[],
-    )
-    .await
-    .unwrap();
+    let unnamed_day = resolve(&mut conn, &rule(kinds(None)), at(-3 * DAY), at(-2 * DAY))
+        .await
+        .unwrap();
     assert_eq!(unnamed_day.visited, 10, "the day's own records, once");
-    assert!(unnamed_day.prior.is_empty());
-    assert_eq!(
-        unnamed_day.until,
-        at(-2 * DAY) + time::Duration::microseconds(1)
-    );
+    assert!(unnamed_day.ids.is_empty());
 }
 
 /// Independent full-history comparison for focus records with plain window
@@ -408,25 +395,29 @@ async fn compare_history(conn: &mut PgConnection, day: i64) {
     let end = at((day + 1) * DAY);
     let expected: Vec<Uuid> = sqlx::query_scalar(
         r#"WITH live AS MATERIALIZED (
-               SELECT e.id, e.commit_seq, e.ts_orig AS t, e.reading_order,
+               SELECT e.id, e.commit_seq, e.ts_orig AS t, e.material_id,
                       CASE WHEN jsonb_typeof(payload->'scope')='string' THEN payload->>'scope'
                            WHEN jsonb_typeof(payload->'bucket')='string' THEN payload->>'bucket'
                       END AS name, payload->>'window' AS subject
                FROM core.events e WHERE e.event_type=$1
                  AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
-           ), touched AS (
-               SELECT DISTINCT ON (name) name, subject FROM live
-               WHERE t >= $2 AND t < $3 AND name IS NOT NULL
-               ORDER BY name, t DESC, reading_order DESC
-           ), edges AS (
-               SELECT d.name, max(l.t) FILTER (WHERE l.t < $2) AS previous,
-                      coalesce(min(l.t) FILTER (WHERE l.t >= $3 AND l.subject IS DISTINCT FROM d.subject),
-                               max(l.t) FILTER (WHERE l.t >= $3)) AS last
-               FROM touched d JOIN live l USING(name) GROUP BY d.name
+           ), instants AS (
+               -- Ties in this fixture have one subject and reading order,
+               -- with distinct keyless materials at offset zero.
+               SELECT name, t, subject, array_agg(id ORDER BY material_id) AS ids,
+                      lag(subject) OVER (PARTITION BY name ORDER BY t) AS previous
+               FROM live WHERE name IS NOT NULL GROUP BY name, t, subject
+           ), openings AS (
+               SELECT *, lead(t) OVER (PARTITION BY name ORDER BY t) AS stop
+               FROM instants WHERE subject IS DISTINCT FROM previous
            )
            SELECT id FROM live l
-           WHERE (t >= $2 AND t <= greatest($3, (SELECT max(last) FROM edges)))
-              OR EXISTS (SELECT FROM edges s WHERE s.name=l.name AND s.previous=l.t)
+           WHERE EXISTS (
+               SELECT FROM openings o JOIN instants i USING(name)
+               WHERE o.t >= $2 AND o.t < $3 AND l.name=o.name AND l.t=i.t
+                 AND ((i.t=o.t AND l.id=o.ids[cardinality(o.ids)])
+                   OR (i.t>o.t AND (o.stop IS NULL OR i.t<o.stop))
+                   OR (i.t=o.stop AND l.id=i.ids[1])))
            ORDER BY t, commit_seq"#,
     )
     .bind(WindowFocused::EVENT_TYPE)
@@ -440,9 +431,7 @@ async fn compare_history(conn: &mut PgConnection, day: i64) {
         InputRange::StateTransitions {
             start: Timestamp(start),
             end: Timestamp(end),
-            kinds: kinds(None),
-            subjects: FOCUS,
-            interruptions: vec![],
+            rule: rule(kinds(None)),
         },
     );
     let read = read_window(conn, &window).await.unwrap();
@@ -487,7 +476,7 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
         events.push(shadow);
     }
     for n in 1..=300 {
-        events.push(focus(-1, Some("busy"), Some("x"), None));
+        events.push(focus(-1, Some("busy"), Some("old"), None));
         events.push(focus(DAY + n, Some("busy"), Some("x"), None));
         events.push(focus(DAY + 301, Some("busy"), Some("z"), None));
     }
@@ -532,11 +521,8 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
     .await;
     admit(&mut conn, vec![correction]).await;
     assert_eq!(
-        bounds(&mut conn, &kinds(None), at(0), at(DAY), FOCUS, &[])
-            .await
-            .unwrap()
-            .1,
-        at(40 * DAY) + time::Duration::MICROSECOND,
+        times(&mut conn, rule(kinds(None)), 0).await.last(),
+        Some(&(40 * DAY)),
         "the corrected record no longer closes the interval on day 30"
     );
     for day in [0, 30, 40, 42] {

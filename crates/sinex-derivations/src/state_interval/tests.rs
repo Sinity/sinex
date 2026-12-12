@@ -75,15 +75,16 @@ fn presence(secs: i64, end: i64, status: &str) -> Event {
 
 /// Fold `events` (in the given arrival order) for one rule, as intervals.
 fn lift(state: &str, events: &[Event]) -> Vec<StateInterval> {
-    let r = rule(state).unwrap();
-    let mut out: Vec<StateInterval> = fold(r, events)
-        .into_iter()
-        .map(|l| {
-            to_event(r, l)
-                .unwrap()
-                .payload_as::<StateInterval>()
-                .unwrap()
-        })
+    let env = Env::at(
+        at(86400),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let result = StateIntervals.compute(&key(state), events, &env);
+    assert!(result.error.is_none());
+    let mut out: Vec<StateInterval> = result
+        .outputs
+        .iter()
+        .map(|e| e.payload_as::<StateInterval>().unwrap())
         .collect();
     out.sort_by(|a, b| {
         a.started_at
@@ -262,21 +263,15 @@ fn inputs_ask_for_the_transitions_after_the_day() {
         q.event_types().contains(&"presence.span".to_string()),
         "interruptions are inputs"
     );
-    let InputRange::StateTransitions {
-        start,
-        end,
-        interruptions,
-        ..
-    } = q.range
-    else {
+    let InputRange::StateTransitions { start, end, rule } = q.range else {
         panic!("structural transition range")
     };
     assert_eq!(start, at(-6 * 3600));
     assert_eq!(end, at(18 * 3600));
     assert!(
-        interruptions
+        rule.interruptions
             .iter()
-            .flat_map(|neighbour| &neighbour.kinds)
+            .map(|stop| stop.kind())
             .any(|kind| kind.admits("presence.span", &json!({"status":"afk"}))),
         "scope-normalized interruptions bound the same range"
     );

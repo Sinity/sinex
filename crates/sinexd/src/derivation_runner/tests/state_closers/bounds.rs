@@ -1,4 +1,5 @@
-//! The real range reader must supply the same records as the complete fold.
+//! The bounded reader must reproduce the complete fold with only the records
+//! of runs opened on the requested day.
 use super::*;
 use sinex_derivations::state_interval::StateIntervals;
 
@@ -193,14 +194,12 @@ fn older_focus_tie(scope: &str, seconds: i64) -> [Event; 2] {
     pair
 }
 
-async fn admit_focus_tie(w: &World, pair: &[Event; 2], reverse: bool) -> [sinex_model::EventId; 2] {
+async fn admit_focus_tie(w: &World, pair: &[Event; 2], reverse: bool) {
     let mut offered = pair.clone();
     if reverse {
         offered.reverse();
     }
-    let ids = [offered[0].id, offered[1].id];
     w.admit(Vec::from(offered)).await;
-    ids
 }
 
 #[devkit::test]
@@ -216,7 +215,7 @@ async fn older_focus_tie_keeps_the_distant_closer_in_both_insert_orders(
         let start = day * DAY;
         let scope = format!("forward-{day}");
         let pair = older_focus_tie(&scope, start);
-        let [first, second] = admit_focus_tie(&w, &pair, reverse).await;
+        admit_focus_tie(&w, &pair, reverse).await;
         let winner = &pair[1];
         let subject = winner.payload["window"].as_str().unwrap();
         let mut refresh = desktop(
@@ -237,7 +236,7 @@ async fn older_focus_tie_keeps_the_distant_closer_in_both_insert_orders(
         let selected = derivations::read_window(&mut conn, &query).await.unwrap();
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
-            [first, second, refresh.id, close.id],
+            [winner.id, refresh.id, close.id],
             "reverse={reverse}"
         );
         compare_day(&mut conn, "desktop.focus", day).await;
@@ -293,7 +292,7 @@ async fn older_focus_tie_routes_the_prior_suspend_in_both_insert_orders(
         let selected = derivations::read_window(&mut conn, &query).await.unwrap();
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
-            [stop.id, renew.id, close.id],
+            [renew.id, close.id],
             "reverse={reverse}"
         );
         compare_day(&mut conn, "desktop.focus", day + 2).await;
@@ -979,9 +978,9 @@ async fn a_later_host_beyond_the_closer_cannot_change_focus(db: devkit::pg::Test
         }
         let selected = derivations::read_window(&mut conn, &query).await.unwrap();
         let expected = if wide {
-            vec![a.id, x.id, stop.id, b.id, c.id, y.id]
+            vec![a.id, x.id, b.id, y.id]
         } else {
-            vec![a.id, stop.id, b.id]
+            vec![a.id, b.id]
         };
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
@@ -1047,12 +1046,10 @@ async fn host_refresh_changes_only_subsequent_suspends_and_the_next_opening(
             let query = AnyKeyed::inputs(&StateIntervals, &day_key(day), &env).unwrap();
             let selected = derivations::read_window(&mut conn, &query).await.unwrap();
             let expected = match (day, split) {
-                (0, true) => vec![a.id, before.id, refresh.id, after.id],
-                (0, false) => vec![a.id, before.id, after.id, renewed.id, b.id],
-                (2, true) => vec![a.id, refresh.id, after.id],
-                (2, false) => vec![],
-                (4, true) => vec![after.id, renewed.id, b.id],
-                (4, false) => vec![a.id, renewed.id, b.id],
+                (0, true) => vec![a.id, refresh.id, after.id],
+                (0, false) => vec![a.id, renewed.id, b.id],
+                (4, true) => vec![renewed.id, b.id],
+                (2, _) | (4, false) => vec![],
                 _ => unreachable!(),
             };
             assert_eq!(
@@ -1119,25 +1116,10 @@ async fn tied_host_changes_use_recorded_order_on_both_sides_of_the_day(
         let target = json!({"state":"desktop.focus","day":env.time_settings.day(at(day * DAY)).unwrap().to_string()});
         let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
         let selected = derivations::read_window(&mut conn, &query).await.unwrap();
-        let expected = match day {
-            0 => vec![
-                start.id,
-                displaced.id,
-                ignored.id,
-                old.id,
-                refresh.id,
-                later.id,
-                stop.id,
-            ],
-            1 => vec![
-                start.id,
-                displaced.id,
-                old.id,
-                refresh.id,
-                later.id,
-                stop.id,
-            ],
-            _ => vec![refresh.id, later.id, stop.id],
+        let expected = if day == 0 {
+            vec![start.id, refresh.id, later.id, stop.id]
+        } else {
+            vec![]
         };
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
@@ -1165,4 +1147,61 @@ async fn tied_host_changes_use_recorded_order_on_both_sides_of_the_day(
             assert!(result.outputs.is_empty());
         }
     }
+}
+
+#[devkit::test]
+async fn tied_host_change_at_page_edge_keeps_exact_evidence_for_both_scopes(
+    db: devkit::pg::TestDatabase,
+) {
+    const END: i64 = 18 * 3600;
+    let w = World::with_keys(db, vec![]).await;
+    let short = desktop("one", "short", 0, Some("old"));
+    let long = desktop("two", "long", 1, Some("old"));
+    let changed = desktop("one", "next", END + 1, None);
+    let mut parents = vec![long.id];
+    let mut expected = vec![short.id, long.id, changed.id];
+    let mut records = vec![short.clone(), long, changed.clone()];
+    // 255 candidates precede the tie. Commit the old host's suspend first,
+    // but the refresh introducing the new host has the earlier reading.
+    for n in 2..=1024 {
+        let host = if n < 256 { "old" } else { "new" };
+        let mut refresh = desktop("two", "long", END + n, Some(host));
+        refresh.payload["title"] = json!(format!("title-{n}"));
+        refresh.record_hash = *blake3::hash(refresh.payload.to_string().as_bytes()).as_bytes();
+        if n == 256 {
+            records.push(suspend(END + n, "old"));
+            refresh.reading_order = ReadingOrder(1);
+        }
+        if n > 256 {
+            records.push(desktop("one", "tail", END + n, Some("new")));
+        }
+        parents.push(refresh.id);
+        expected.push(refresh.id);
+        records.push(refresh);
+    }
+    let final_stop = suspend(30 * 86400, "new");
+    expected.push(final_stop.id);
+    parents.push(final_stop.id);
+    records.push(final_stop);
+    w.admit(records).await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let env = environment();
+    let query = AnyKeyed::inputs(&StateIntervals, &key("desktop.focus", &env), &env).unwrap();
+    let read = derivations::read_window(&mut conn, &query).await.unwrap();
+    assert_eq!(
+        read.iter().map(|r| r.event.id).collect::<Vec<_>>(),
+        expected
+    );
+    let result = compare_full(&mut conn, "desktop.focus").await;
+    assert_eq!(result.outputs.len(), 2);
+    assert_eq!(
+        interval(&result, "short").origin,
+        Origin::Derived {
+            parents: vec![short.id, changed.id]
+        }
+    );
+    let output = interval(&result, "long");
+    assert_eq!(output.origin, Origin::Derived { parents });
+    assert_eq!(output.payload["ended_at"], json!(at(30 * 86400)));
+    assert_eq!(output.payload["attributes"]["title"], "title-1024");
 }
