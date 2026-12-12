@@ -17,15 +17,15 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 /// The interval kinds as the parallel arrays the statements unnest.
-struct Declared {
-    event_types: Vec<String>,
-    end_fields: Vec<String>,
-    end_rules: Vec<String>,
-    narrowed_by: Vec<Option<String>>,
-    bounded_by: Vec<Option<String>>,
+pub(crate) struct Declared {
+    pub(crate) event_types: Vec<String>,
+    pub(crate) end_fields: Vec<String>,
+    pub(crate) end_rules: Vec<String>,
+    pub(crate) narrowed_by: Vec<Option<String>>,
+    pub(crate) bounded_by: Vec<Option<String>>,
 }
 
-fn declared() -> Declared {
+pub(crate) fn declared() -> Declared {
     Declared {
         event_types: INTERVAL_KINDS
             .iter()
@@ -50,57 +50,43 @@ fn declared() -> Declared {
     }
 }
 
+/// Both statements provide a `readings` relation. Keep the interval
+/// projection in the statement that reads it and let SQLx check both.
+macro_rules! insert {
+    ($kinds:ident, $before:literal, $after:literal $(, $bind:expr)* $(,)?) => {
+        sqlx::query!(
+            $before + r#"
+            INSERT INTO core.live_intervals (event_id, event_type, narrowing, started_at, ended_at)
+            SELECT s.id, s.event_type, s.payload->>k.narrowed_by, s.ts_orig, i.ended_at
+            FROM readings s
+            JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
+              AS k(event_type, end_field, end_rule, narrowed_by, bounded_by)
+              ON k.event_type = s.event_type
+            CROSS JOIN LATERAL (
+              SELECT coalesce(core.interval_end(k.end_rule, s.ts_orig, s.payload->k.end_field),
+                              core.payload_time(s.payload->>k.bounded_by)) AS ended_at) i
+            WHERE s.ts_orig IS NOT NULL AND (i.ended_at IS NULL OR i.ended_at > s.ts_orig)
+            "# + $after,
+            &$kinds.event_types,
+            &$kinds.end_fields,
+            &$kinds.end_rules,
+            &$kinds.narrowed_by as &[Option<String>],
+            &$kinds.bounded_by as &[Option<String>],
+            $($bind,)*
+        )
+    };
+}
+pub(crate) use insert;
+
 /// Record the staged batch's intervals; every staged event is admitted live.
 pub(crate) async fn admitted(conn: &mut PgConnection) -> Result<()> {
     let kinds = declared();
-    sqlx::query!(
-        r#"INSERT INTO core.live_intervals (event_id, event_type, narrowing, started_at, ended_at)
-           SELECT s.id, s.event_type, s.payload->>k.narrowed_by, s.ts_orig, i.ended_at
-           FROM admission_stage s
-           JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::text[])
-             AS k(event_type, end_field, end_rule, narrowed_by, bounded_by)
-             ON k.event_type = s.event_type
-           CROSS JOIN LATERAL (
-             SELECT coalesce(core.interval_end(k.end_rule, s.ts_orig, s.payload->k.end_field),
-                             core.payload_time(s.payload->>k.bounded_by)) AS ended_at) i
-           WHERE s.ts_orig IS NOT NULL AND (i.ended_at IS NULL OR i.ended_at > s.ts_orig)"#,
-        &kinds.event_types,
-        &kinds.end_fields,
-        &kinds.end_rules,
-        &kinds.narrowed_by as &[Option<String>],
-        &kinds.bounded_by as &[Option<String>],
+    insert!(
+        kinds,
+        "WITH readings AS (SELECT id, event_type, ts_orig, payload FROM admission_stage)",
+        "",
     )
-    .execute(&mut *conn)
-    .await?;
-    Ok(())
-}
-
-/// Record the intervals among events that just became live again.
-pub(crate) async fn restored(conn: &mut PgConnection, events: &[Uuid]) -> Result<()> {
-    if events.is_empty() {
-        return Ok(());
-    }
-    let kinds = declared();
-    sqlx::query!(
-        r#"INSERT INTO core.live_intervals (event_id, event_type, narrowing, started_at, ended_at)
-           SELECT e.id, e.event_type, e.payload->>k.narrowed_by, e.ts_orig, i.ended_at
-           FROM core.events e
-           JOIN unnest($1::text[], $2::text[], $3::text[], $4::text[], $6::text[])
-             AS k(event_type, end_field, end_rule, narrowed_by, bounded_by)
-             ON k.event_type = e.event_type
-           CROSS JOIN LATERAL (
-             SELECT coalesce(core.interval_end(k.end_rule, e.ts_orig, e.payload->k.end_field),
-                             core.payload_time(e.payload->>k.bounded_by)) AS ended_at) i
-           WHERE e.id = ANY($5) AND e.event_type = ANY($1)
-             AND e.ts_orig IS NOT NULL AND (i.ended_at IS NULL OR i.ended_at > e.ts_orig)"#,
-        &kinds.event_types,
-        &kinds.end_fields,
-        &kinds.end_rules,
-        &kinds.narrowed_by as &[Option<String>],
-        events,
-        &kinds.bounded_by as &[Option<String>],
-    )
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }

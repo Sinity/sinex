@@ -164,3 +164,78 @@ async fn lifecycle_upgrade_refuses_divergent_installed_state(db: devkit::pg::Tes
         }
     );
 }
+
+#[devkit::test]
+async fn archive_position_upgrade_preserves_seeks_ordinals_and_normal_open(
+    db: devkit::pg::TestDatabase,
+) {
+    let url = db.url(None);
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    conn.execute(
+        "CREATE INDEX archive_changes_position ON audit.archive_changes (event_id, commit_seq DESC);
+         UPDATE sinex_schema.applied SET version=65;
+         INSERT INTO audit.archive_changes (event_id,commit_seq,archived,reason,operation_id)
+         SELECT md5(i::text)::uuid,n,n%2=1,CASE WHEN n%2=1 THEN 'archive' ELSE 'restore' END,
+                md5(n::text)::uuid
+         FROM generate_series(1,4096) i CROSS JOIN generate_series(1,4) n;
+         ANALYZE audit.archive_changes",
+    ).await.unwrap();
+    let history =
+        "SELECT md5(string_agg(c::text, ',' ORDER BY change_seq)) FROM audit.archive_changes c";
+    let before: String = sqlx::query_scalar(history)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        initialize(&mut conn, &KindPrefixes::default()).await,
+        Err(Error::UpgradeNeeded { found: 65 })
+    ));
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: 65,
+            to: VERSION
+        }
+    );
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    conn.close().await.unwrap();
+
+    let mut reopened = PgConnection::connect(&url).await.unwrap();
+    reopened
+        .execute("SET default_transaction_read_only = on")
+        .await
+        .unwrap();
+    assert_eq!(
+        initialize(&mut reopened, &KindPrefixes::default())
+            .await
+            .unwrap(),
+        Applied::Current { version: VERSION }
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(history)
+            .fetch_one(&mut reopened)
+            .await
+            .unwrap(),
+        before
+    );
+    let wrong: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM generate_series(1,4096) i CROSS JOIN generate_series(0,5) n
+         WHERE audit.is_archived_at(md5(i::text)::uuid,n) IS DISTINCT FROM (n IN (1,3))",
+    )
+    .fetch_one(&mut reopened)
+    .await
+    .unwrap();
+    assert_eq!(wrong, 0);
+    let plan: Value = sqlx::query_scalar(
+        "EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF)
+         SELECT archived FROM audit.archive_changes
+         WHERE event_id=md5('42')::uuid AND commit_seq<=3 ORDER BY commit_seq DESC LIMIT 1",
+    )
+    .fetch_one(&mut reopened)
+    .await
+    .unwrap();
+    let seek = &plan[0]["Plan"]["Plans"][0];
+    assert_eq!(seek["Scan Direction"], "Backward", "{plan}");
+    assert_eq!(seek["Actual Rows"].as_f64(), Some(1.0), "{plan}");
+}

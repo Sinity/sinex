@@ -1,8 +1,12 @@
 //! Archive history, the live count of each source, the live
 //! intervals and the ranges live outputs cover are written together.
 use crate::Result;
+use crate::admission::derived::DirtyInputs;
+use crate::admission::{DirtyKeys, KeyInput};
+use crate::live_intervals;
 use sinex_model::{ArchiveReason, DbCheck};
 use sqlx::PgConnection;
+use std::collections::{BTreeMap, HashMap};
 use uuid::Uuid;
 
 /// A non-event change receives a writer position, not an Event.
@@ -74,32 +78,105 @@ pub(crate) async fn archive_at(
     Ok(())
 }
 
-/// Take `events` out of the archive at `position`, under `operation`, and
-/// count them live again. Returns the events that were archived.
+/// Bound the materialized event columns and returned payloads to about
+/// one compressed batch. A whole chain can span many such reads.
+const RESTORE_GROUP: usize = 1024;
+
+/// Assign change ordinals before grouping by ID. Only history's RETURNING
+/// rows became live: a request can repeat an ID or include a live or
+/// tombstoned reading. The plan supplies their immutable types.
 pub(crate) async fn restore_at(
     conn: &mut PgConnection,
-    events: &[Uuid],
+    selected: &[(Uuid, &str)],
     position: i64,
     operation: Uuid,
-) -> Result<Vec<Uuid>> {
-    let restored = sqlx::query_scalar!(
-        r#"WITH restored AS (
-        INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason,operation_id)
-        SELECT event_id,$2,false,'restore',$3 FROM audit.archived WHERE event_id = ANY($1)
-        RETURNING event_id),
-      counted AS (
-        UPDATE core.source_counts c SET events = c.events + back.n
-        FROM (SELECT e.source, count(*) AS n FROM core.events e
-              WHERE e.id IN (SELECT event_id FROM restored) GROUP BY e.source) back
-        WHERE c.source = back.source)
-      SELECT event_id AS "event_id!" FROM restored"#,
-        events,
+    keys: &dyn DirtyKeys,
+) -> Result<BTreeMap<String, u64>> {
+    let events: Vec<_> = selected.iter().map(|(id, _)| *id).collect();
+    let mut restored = sqlx::query_scalar!(
+        "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason,operation_id)
+         SELECT event_id,$2,false,'restore',$3 FROM audit.archived WHERE event_id = ANY($1)
+         RETURNING event_id",
+        &events,
         position,
         operation
     )
     .fetch_all(&mut *conn)
     .await?;
-    crate::live_intervals::restored(conn, &restored).await?;
+    if restored.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    restored.sort_unstable();
+    let mut counts = BTreeMap::new();
+    let types: HashMap<_, _> = selected.iter().copied().collect();
+    let intervals = live_intervals::declared();
+    let mut dirty = DirtyInputs::default();
+    for group in restored.chunks(RESTORE_GROUP) {
+        let mut kinds = Vec::new();
+        for id in group {
+            let kind = types[id];
+            *counts.entry(kind).or_insert(0) += 1;
+            kinds.push(kind);
+        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        let kinds: Vec<_> = kinds.into_iter().map(str::to_owned).collect();
+        let consumed: Vec<_> = kinds
+            .iter()
+            .filter(|kind| keys.reads_type(kind))
+            .cloned()
+            .collect();
+        let rows = live_intervals::insert!(
+            intervals,
+            r#"WITH readings AS MATERIALIZED (
+                 SELECT id, source, event_type, equivalence_key, material_id, record_offset,
+                        output_index, reading_order, record_hash, ts_orig,
+                        CASE WHEN event_type = ANY($10) OR (ts_orig IS NOT NULL AND event_type = ANY($1))
+                             THEN payload END AS payload
+                 FROM core.events
+                 WHERE id = ANY($6) AND id >= $7 AND id <= $8 AND event_type = ANY($9)
+               ), counted AS (
+                 UPDATE core.source_counts c SET events = c.events + back.n
+                 FROM (SELECT source, count(*) AS n FROM readings GROUP BY source) back
+                 WHERE c.source = back.source
+               ), keyed AS (
+                 INSERT INTO core.live_equivalence
+                   (source,event_type,equivalence_key,event_id,reading_order,record_hash)
+                 SELECT source,event_type,core.encode_equivalence_key(equivalence_key),id,reading_order,record_hash
+                 FROM readings WHERE equivalence_key IS NOT NULL
+               ), located AS (
+                 INSERT INTO core.live_locations
+                   (material_id,record_offset,event_type,output_index,event_id,reading_order,record_hash)
+                 SELECT material_id,record_offset,event_type,output_index,id,reading_order,record_hash
+                 FROM readings WHERE equivalence_key IS NULL
+               ), intervals AS ("#,
+            r#")
+               SELECT id AS "id!", event_type AS "event_type!", ts_orig, payload AS "payload!"
+               FROM readings WHERE event_type = ANY($10)"#,
+            group,
+            group[0],
+            group[group.len() - 1],
+            &kinds,
+            &consumed,
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in rows {
+            dirty.add(
+                &KeyInput {
+                    id: row.id,
+                    event_type: &row.event_type,
+                    ts_orig: row.ts_orig,
+                    payload: &row.payload,
+                },
+                keys,
+            );
+        }
+    }
     crate::status_readings::visibility_changed(conn, &restored, true).await?;
-    Ok(restored)
+    dirty.mark(conn, position, keys).await?;
+    Ok(counts
+        .into_iter()
+        .map(|(kind, n)| (kind.to_owned(), n))
+        .collect())
 }

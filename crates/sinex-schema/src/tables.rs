@@ -346,8 +346,8 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         FRAMES_BY_MATERIAL.into(),
         FRAMES_REFUSED_AT.into(),
         FRAMES_MALFORMED_BY_PRODUCER.into(),
-        // Every visibility change at its writer position, so an as-of read
-        // sees the visibility that held at that position.
+        // The unique pair also serves as-of reads: with event_id fixed,
+        // a backward scan finds the last change at or before the cut.
         format!("CREATE TABLE audit.archive_changes (
   change_seq bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   event_id uuid NOT NULL,
@@ -360,7 +360,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   UNIQUE (event_id, commit_seq),
   CHECK (archived = (reason <> 'restore'))
 )", archive_change_reason = c.archive_change_reason),
-        "CREATE INDEX archive_changes_position ON audit.archive_changes (event_id, commit_seq DESC)".into(),
         crate::lifecycle::ARCHIVE_OPERATION.into(),
         ARCHIVE_CHANGES_RESTORED.into(),
         EVENTS_FEED.into(),

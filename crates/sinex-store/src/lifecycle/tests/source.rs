@@ -353,3 +353,227 @@ async fn archive_reads_consumed_payloads_and_marks_unconsumed_output_keys(
     );
     assert_eq!(state(&mut writer, &child).await, "archived");
 }
+
+/// The first input's window starts just after the last input began. The
+/// latter can be found again only through its restored interval.
+#[derive(Default)]
+struct Overlap(std::sync::atomic::AtomicUsize);
+
+impl DirtyKeys for Overlap {
+    fn reads_type(&self, kind: &str) -> bool {
+        kind == CommandExecuted::EVENT_TYPE
+    }
+
+    fn keys(&self, input: &KeyInput<'_>) -> Vec<(String, Value)> {
+        assert_eq!(input.event_type, CommandExecuted::EVENT_TYPE);
+        if input.payload["native_id"] == "k2" {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        vec![("overlap".into(), input.payload["native_id"].clone())]
+    }
+
+    fn stores_inputs(&self, _: &str, _: &Value) -> bool {
+        true
+    }
+
+    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<crate::derivations::Window> {
+        if input.payload["native_id"] != "k1" {
+            return vec![];
+        }
+        let at = Timestamp::from_unix_secs(1_700_000_002).unwrap().0;
+        vec![crate::derivations::Window {
+            kinds: vec![crate::derivations::Kind {
+                event_type: CommandExecuted::EVENT_TYPE.into(),
+                contains: json!({"native_id": "k2"}),
+            }],
+            start: Some(at + time::Duration::microseconds(1)),
+            end: Some(at + time::Duration::seconds(1)),
+            intervals: vec![
+                sinex_model::clock::IntervalKind::of(CommandExecuted::EVENT_TYPE).unwrap(),
+            ],
+            range: None,
+            unknown_times: false,
+            before: vec![],
+            after: vec![],
+        }]
+    }
+}
+
+#[devkit::test]
+async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = context(&db).await;
+    sqlx::query("SELECT remove_compression_policy('core.events')")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut root = reading("commands", 1, 1, MaterialId::new(), 0);
+    root.id =
+        sinex_model::EventId(Uuid::parse_str("017f0000-0000-7000-8000-000000000001").unwrap());
+    let mut roots: Vec<_> = (1..=1023)
+        .map(|n| source_reading("locations", n, "01800000-0000-7000-8000-"))
+        .collect();
+    roots.push(root.clone());
+    admit(&mut conn, &batch(roots.clone())).await;
+    let mut child = derived("commands", 2, &[&root]);
+    child.id =
+        sinex_model::EventId(Uuid::parse_str("01810000-0000-7000-8000-000000000001").unwrap());
+    admit(&mut conn, &batch(vec![child.clone()])).await;
+    sqlx::query("SELECT compress_chunk(chunk) FROM show_chunks('core.events') chunks(chunk)")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    let scope = events(&roots.iter().collect::<Vec<_>>());
+    let archived = operate(&mut conn, Act::Archive, scope.clone(), 1024).await;
+    assert!(matches!(archived, Ended::Ok { .. }));
+    let op = begin(&mut conn, Act::Restore, "test", scope).await.unwrap();
+    let keys = Overlap::default();
+    let Ended::Ok { operation, counts } = run_on(&mut conn, &op, Progress::default(), 1024, &keys)
+        .await
+        .unwrap()
+    else {
+        panic!("restore refused")
+    };
+    assert_eq!(operation, op.id);
+    assert_eq!(
+        counts.restored,
+        [
+            (LogEntry::EVENT_TYPE.into(), 1023),
+            (CommandExecuted::EVENT_TYPE.into(), 2)
+        ]
+        .into()
+    );
+    let seq = op.start_seq + 1;
+    assert_eq!(crate::commit_log::latest(&mut conn).await.unwrap(), seq);
+    let moved: (i64, i64, i64) = sqlx::query_as(
+        "SELECT count(*), count(DISTINCT event_id), max(change_seq)-min(change_seq)+1
+         FROM audit.archive_changes WHERE operation_id=$1 AND commit_seq=$2 AND NOT archived",
+    )
+    .bind(operation.0)
+    .bind(seq)
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(moved, (1025, 1025, 1025));
+    let sources: Vec<(String, i64)> =
+        sqlx::query_as("SELECT source,events FROM core.source_counts ORDER BY source")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        sources,
+        [("commands".into(), 2), ("locations".into(), 1023)]
+    );
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM core.live_locations").await,
+        1023
+    );
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM core.live_equivalence").await,
+        2
+    );
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM core.live_intervals").await,
+        2
+    );
+    assert_eq!(
+        keys.0.into_inner(),
+        2,
+        "one direct input and one overlapping neighbour"
+    );
+    let marked: Vec<(Value, i64, Uuid)> = sqlx::query_as(
+        "SELECT d.key,d.last_dirty_seq,i.event_id FROM derivation.dirty d
+         JOIN derivation.inputs i ON i.derivation=d.derivation AND i.key_hash=md5(d.key::text)::uuid
+         ORDER BY d.key",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        marked,
+        [
+            (json!("k1"), seq, root.id.0),
+            (json!("k2"), seq, child.id.0)
+        ]
+    );
+    assert_state_order(&mut conn).await;
+}
+
+#[devkit::test]
+async fn restore_applies_only_returned_ids_even_on_retry(db: devkit::pg::TestDatabase) {
+    let mut conn = context(&db).await;
+    let [archived, live, erased] =
+        [1, 2, 3].map(|n| source_reading("mixed", n, "01800000-0000-7000-8000-"));
+    admit(
+        &mut conn,
+        &batch(vec![archived.clone(), live.clone(), erased.clone()]),
+    )
+    .await;
+    operate(&mut conn, Act::Archive, events(&[&archived, &erased]), 16).await;
+    operate(&mut conn, Act::Tombstone, events(&[&erased]), 16).await;
+    let selected = [&live, &archived, &erased, &archived].map(|e| (e.id.0, e.event_type.as_str()));
+    let mut tx = conn.begin().await.unwrap();
+    let seq = position(&mut tx).await.unwrap();
+    let op = OperationId::new();
+    for expected in [[(LogEntry::EVENT_TYPE.into(), 1)].into(), BTreeMap::new()] {
+        assert_eq!(
+            restore_at(&mut tx, &selected, seq, op.0, &TextKeys)
+                .await
+                .unwrap(),
+            expected
+        );
+    }
+    tx.commit().await.unwrap();
+    assert_eq!(state(&mut conn, &archived).await, "live");
+    assert_eq!(state(&mut conn, &live).await, "live");
+    assert_eq!(state(&mut conn, &erased).await, "tombstoned");
+    assert_eq!(
+        count(
+            &mut conn,
+            "SELECT events FROM core.source_counts WHERE source='mixed'"
+        )
+        .await,
+        2
+    );
+    let dirty: Vec<(Value, i64)> =
+        sqlx::query_as("SELECT key,last_dirty_seq FROM derivation.dirty")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(dirty, [(json!({"text":"synthetic source 1"}), seq)]);
+    let restored: Vec<(Uuid, Uuid, i64)> = sqlx::query_as(
+        "SELECT event_id,operation_id,commit_seq FROM audit.archive_changes WHERE NOT archived",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(restored, [(archived.id.0, op.0, seq)]);
+}
+
+#[devkit::test]
+async fn restore_refuses_two_readings_of_one_physical_slot_across_sources(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = context(&db).await;
+    let first = source_reading("first", 1, "01800000-0000-7000-8000-");
+    let mut second = source_reading("second", 2, "01800000-0000-7000-8000-");
+    second.origin = first.origin.clone();
+    for event in [&first, &second] {
+        admit(&mut conn, &batch(vec![event.clone()])).await;
+        operation(&operate(&mut conn, Act::Archive, events(&[event]), 16).await);
+    }
+    let before = crate::commit_log::latest(&mut conn).await.unwrap();
+    let both = events(&[&first, &second]);
+    let op = begin(&mut conn, Act::Restore, "test", both).await.unwrap();
+    let preview = compare(&mut conn, &op, 16).await.unwrap();
+    assert_eq!(preview.counts.restored[LogEntry::EVENT_TYPE], 2);
+    assert_eq!(preview.refusals.len(), 1);
+    assert_eq!(preview.refusals[0].related_event, Some(second.id.0));
+    let ended = run_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
+        .await
+        .unwrap();
+    assert!(matches!(ended, Ended::Refused(r) if r == preview.refusals));
+    assert_eq!(crate::commit_log::latest(&mut conn).await.unwrap(), before);
+}

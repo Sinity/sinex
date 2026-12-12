@@ -26,8 +26,8 @@
 //! Keys dirtied by an operation are held until it ends, so no aggregate is
 //! derived between two of its batches.
 use crate::admission::{
-    DirtyKeys, KeyInput, archive_at, live_chain, mark_dirty, mark_inputs_dirty,
-    mark_selected_dirty, position, remove_live, restore_at,
+    DirtyKeys, archive_at, live_chain, mark_dirty, mark_selected_dirty, position, remove_live,
+    restore_at,
 };
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
@@ -1000,10 +1000,10 @@ async fn plan_restore(
              JOIN audit.archived a ON a.event_id = c.child
                AND ((chain.operation IS NOT NULL AND a.operation_id = chain.operation)
                  OR (chain.operation IS NULL AND a.operation_id IS NULL AND a.archived_seq = chain.seq)))
-           SELECT DISTINCT e.id, e.event_type, e.parents,
-             EXISTS (SELECT 1 FROM derivation.outputs o WHERE o.event_id = e.id) AS "keyed!"
-           FROM chain CROSS JOIN LATERAL (
-             SELECT e.id, e.event_type, e.parents FROM core.events e WHERE e.id = chain.id OFFSET 0) e"#,
+           SELECT m.id AS "id!",
+             ARRAY(SELECT parent FROM core.event_parents_of(m.id)) AS "parents!",
+             EXISTS (SELECT 1 FROM derivation.outputs o WHERE o.event_id = m.id) AS "keyed!"
+           FROM (SELECT DISTINCT id FROM chain) m"#,
         roots
     )
     .fetch_all(&mut *conn)
@@ -1014,10 +1014,7 @@ async fn plan_restore(
     loop {
         let before = held.len();
         for r in &rows {
-            if r.parents
-                .as_ref()
-                .is_some_and(|parents| parents.iter().any(|p| held.contains(p)))
-            {
+            if r.parents.iter().any(|p| held.contains(p)) {
                 held.insert(r.id);
             }
         }
@@ -1025,88 +1022,94 @@ async fn plan_restore(
             break;
         }
     }
-    let restoring: Vec<Uuid> = rows
+    let mut restoring: Vec<Uuid> = rows
         .iter()
         .filter(|r| !held.contains(&r.id))
         .map(|r| r.id)
         .collect();
+    restoring.sort_unstable();
+    let mut members = Vec::with_capacity(restoring.len());
     let leaving: Vec<Uuid> = leaving.iter().copied().collect();
     let mut refusals = Vec::new();
-    // Another reading of the same record is live, or two of this batch's
-    // readings are of the same record.
+    // Only the record conflict check needs event columns. Return each
+    // member's type here, including members with several blockers.
     for r in sqlx::query!(
-        r#"WITH members AS (
+        r#"WITH members AS MATERIALIZED (
              SELECT e.id, e.source, e.event_type, e.equivalence_key, e.material_id, e.record_offset, e.output_index
-             FROM core.events e WHERE e.id = ANY($1))
-           SELECT m.id AS "id!", coalesce(k.event_id, l.event_id) AS "other!" FROM members m
-           LEFT JOIN core.live_equivalence k ON m.equivalence_key IS NOT NULL AND k.source = m.source
-             AND k.event_type = m.event_type AND k.equivalence_key = core.encode_equivalence_key(m.equivalence_key)
-           LEFT JOIN core.live_locations l ON m.equivalence_key IS NULL AND l.material_id = m.material_id
-             AND l.record_offset = m.record_offset AND l.event_type = m.event_type AND l.output_index = m.output_index
-           WHERE coalesce(k.event_id, l.event_id) IS NOT NULL AND coalesce(k.event_id, l.event_id) <> m.id
-             AND NOT (coalesce(k.event_id, l.event_id) = ANY($2))
-           UNION ALL
-           SELECT a.id, b.id FROM members a JOIN members b ON a.id < b.id
-             AND a.source = b.source AND a.event_type = b.event_type
-             AND ((a.equivalence_key IS NOT NULL AND a.equivalence_key = b.equivalence_key)
-               OR (a.equivalence_key IS NULL AND b.equivalence_key IS NULL AND a.material_id = b.material_id
-                   AND a.record_offset = b.record_offset AND a.output_index = b.output_index))"#,
+             FROM core.events e WHERE e.id = ANY($1) AND e.id >= $3 AND e.id <= $4
+           ), conflicts AS (
+             SELECT m.id, coalesce(k.event_id, l.event_id) AS other FROM members m
+             LEFT JOIN core.live_equivalence k ON m.equivalence_key IS NOT NULL AND k.source = m.source
+               AND k.event_type = m.event_type AND k.equivalence_key = core.encode_equivalence_key(m.equivalence_key)
+             LEFT JOIN core.live_locations l ON m.equivalence_key IS NULL AND l.material_id = m.material_id
+               AND l.record_offset = m.record_offset AND l.event_type = m.event_type AND l.output_index = m.output_index
+             WHERE coalesce(k.event_id, l.event_id) <> m.id
+               AND NOT (coalesce(k.event_id, l.event_id) = ANY($2))
+             UNION ALL
+             SELECT a.id, b.id FROM members a JOIN members b ON a.id < b.id
+               AND a.source = b.source AND a.event_type = b.event_type
+               AND a.equivalence_key = b.equivalence_key
+             UNION ALL
+             -- A keyless location occupies one slot even across sources.
+             SELECT a.id, b.id FROM members a JOIN members b ON a.id < b.id
+               AND a.equivalence_key IS NULL AND b.equivalence_key IS NULL
+               AND a.material_id = b.material_id AND a.record_offset = b.record_offset
+               AND a.event_type = b.event_type AND a.output_index = b.output_index
+           )
+           SELECT m.id AS "id!", m.event_type AS "event_type!", c.others AS "others?"
+           FROM members m LEFT JOIN (
+             SELECT id, array_agg(other) AS others FROM conflicts GROUP BY id
+           ) c USING (id)"#,
         &restoring,
         &leaving,
+        restoring.first(),
+        restoring.last(),
     )
     .fetch_all(&mut *conn)
     .await?
     {
-        refusals.push(Refusal {
-            member: r.id,
-            related_event: Some(r.other),
-            reason: format!(
-                "another reading of the record, {}, is live; archive it first",
-                r.other
-            ),
-        });
+        members.push(Member { id: r.id, event_type: r.event_type });
+        for other in r.others.unwrap_or_default() {
+            refusals.push(Refusal {
+                member: r.id,
+                related_event: Some(other),
+                reason: format!(
+                    "another reading of the record, {other}, is live; archive it first"
+                ),
+            });
+        }
     }
-    // A parent that would not be live after the move. A keyed output derived
-    // again needs its parents live too, unless they are derived again with it.
-    let checked: Vec<Uuid> = rows
+    // A keyed output needs its parents live too, unless they are derived
+    // again with it. Only parents outside the restore need live head probes.
+    let (children, parents): (Vec<_>, Vec<_>) = rows
         .iter()
-        .filter(|r| {
-            !held.contains(&r.id)
-                || !r
-                    .parents
-                    .as_ref()
-                    .is_some_and(|parents| parents.iter().any(|p| held.contains(p)))
-        })
-        .map(|r| r.id)
-        .collect();
-    for r in sqlx::query!(
-        r#"SELECT e.id AS "id!", p.parent AS "parent!" FROM core.events e, unnest(e.parents) p(parent)
-           WHERE e.id = ANY($1) AND NOT (p.parent = ANY($3))
-             AND (p.parent = ANY($2) OR NOT (
-               EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = p.parent)
-               OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = p.parent)))"#,
-        &checked,
-        &leaving,
-        &restoring,
-    )
-    .fetch_all(&mut *conn)
-    .await?
-    {
-        refusals.push(Refusal {
-            member: r.id,
-            related_event: Some(r.parent),
-            reason: format!("its parent {} would not be live", r.parent),
-        });
+        .filter(|r| !r.parents.iter().any(|p| held.contains(p)))
+        .flat_map(|r| r.parents.iter().map(|p| (r.id, *p)))
+        .filter(|(_, p)| restoring.binary_search(p).is_err())
+        .unzip();
+    if !parents.is_empty() {
+        for r in sqlx::query!(
+            r#"SELECT p.id AS "id!", p.parent AS "parent!"
+               FROM unnest($1::uuid[], $2::uuid[]) p(id, parent)
+               WHERE p.parent = ANY($3) OR NOT (
+                 EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = p.parent)
+                 OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = p.parent))"#,
+            &children,
+            &parents,
+            &leaving,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        {
+            refusals.push(Refusal {
+                member: r.id,
+                related_event: Some(r.parent),
+                reason: format!("its parent {} would not be live", r.parent),
+            });
+        }
     }
     Ok(Plan {
-        members: rows
-            .iter()
-            .filter(|r| !held.contains(&r.id))
-            .map(|r| Member {
-                id: r.id,
-                event_type: r.event_type.clone(),
-            })
-            .collect(),
+        members,
         live: Vec::new(),
         derived_again: held.into_iter().collect(),
         refusals,
@@ -1116,6 +1119,13 @@ async fn plan_restore(
 struct Applied {
     counts: Counts,
     remove: Vec<String>,
+}
+
+fn selected_members(members: &[Member]) -> Vec<(Uuid, &str)> {
+    members
+        .iter()
+        .map(|member| (member.id, member.event_type.as_str()))
+        .collect()
 }
 
 async fn archive_members(
@@ -1128,10 +1138,7 @@ async fn archive_members(
     if members.is_empty() {
         return Ok(());
     }
-    let selected: Vec<_> = members
-        .iter()
-        .map(|member| (member.id, member.event_type.as_str()))
-        .collect();
+    let selected = selected_members(members);
     let ids: Vec<_> = members.iter().map(|member| member.id).collect();
     mark_selected_dirty(conn, &selected, seq, keys, None).await?;
     archive_at(conn, &ids, seq, ArchiveReason::Archive, None, Some(op.id.0)).await?;
@@ -1147,7 +1154,6 @@ async fn apply(
     keys: &dyn DirtyKeys,
 ) -> Result<Applied> {
     let mut counts = Counts::default();
-    let members: Vec<Uuid> = planned.members.iter().map(|m| m.id).collect();
     let by_kind = |into: &mut BTreeMap<String, u64>| {
         for m in &planned.members {
             *into.entry(m.event_type.clone()).or_default() += 1;
@@ -1160,39 +1166,8 @@ async fn apply(
             by_kind(&mut counts.archived);
         }
         Phase::Restore => {
-            restore_at(conn, &members, seq, op.id.0).await?;
-            sqlx::query!(
-                r#"INSERT INTO core.live_equivalence(source,event_type,equivalence_key,event_id,reading_order,record_hash)
-                   SELECT source,event_type,core.encode_equivalence_key(equivalence_key),id,reading_order,record_hash
-                   FROM core.events WHERE id = ANY($1) AND equivalence_key IS NOT NULL"#,
-                &members
-            )
-            .execute(&mut *conn)
-            .await?;
-            sqlx::query!(
-                r#"INSERT INTO core.live_locations(material_id,record_offset,event_type,output_index,event_id,reading_order,record_hash)
-                   SELECT material_id,record_offset,event_type,output_index,id,reading_order,record_hash
-                   FROM core.events WHERE id = ANY($1) AND equivalence_key IS NULL"#,
-                &members
-            )
-            .execute(&mut *conn)
-            .await?;
-            let rows = sqlx::query!(
-                "SELECT id, event_type, ts_orig, payload FROM core.events WHERE id = ANY($1)",
-                &members
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            let inputs: Vec<KeyInput<'_>> = rows
-                .iter()
-                .map(|r| KeyInput {
-                    id: r.id,
-                    event_type: &r.event_type,
-                    ts_orig: r.ts_orig,
-                    payload: &r.payload,
-                })
-                .collect();
-            mark_inputs_dirty(conn, &inputs, seq, keys).await?;
+            let selected = selected_members(&planned.members);
+            counts.restored = restore_at(conn, &selected, seq, op.id.0, keys).await?;
             let output_keys = sqlx::query!(
                 "SELECT DISTINCT derivation, key FROM derivation.outputs WHERE event_id = ANY($1)",
                 &planned.derived_again
@@ -1209,9 +1184,9 @@ async fn apply(
             )
             .await?;
             counts.derived_again += planned.derived_again.len() as u64;
-            by_kind(&mut counts.restored);
         }
         Phase::Tombstone => {
+            let members: Vec<Uuid> = planned.members.iter().map(|m| m.id).collect();
             remove.extend(bytes::tombstone_events(conn, &members, op.id, seq).await?);
             counts.bytes_removed += remove.len() as u64;
             by_kind(&mut counts.tombstoned);

@@ -753,34 +753,42 @@ pub(crate) async fn store_inputs(
     Ok(())
 }
 
-/// Mark the keys read from these inputs, including existing outputs whose
-/// semantic range the input crosses. Both admission and archival use this path.
-pub(crate) async fn mark_inputs_dirty(
-    conn: &mut PgConnection,
-    inputs: &[KeyInput<'_>],
-    seq: i64,
-    keys: &dyn DirtyKeys,
-) -> Result<usize> {
-    let mut dirty = Vec::new();
-    let mut stored = Vec::new();
-    let mut ranges = Vec::new();
-    // keys.keys maps a selected input to every registered producer target;
-    // sharing a read never narrows that complete producer/version mapping.
-    let mut nearby = std::collections::HashMap::<crate::derivations::Window, usize>::new();
-    let mut repeated_marks = 0;
-    for input in inputs {
+/// Extract effects while each group of payloads is in memory. A restore
+/// can release those payloads, then read neighbours against
+/// the complete set of restored heads and intervals.
+#[derive(Default)]
+pub(super) struct DirtyInputs {
+    direct: Vec<(String, Value)>,
+    stored: Vec<(String, Value, Uuid)>,
+    ranges: Vec<AffectedRange>,
+    nearby: std::collections::HashMap<crate::derivations::Window, usize>,
+}
+
+impl DirtyInputs {
+    pub(super) fn add(&mut self, input: &KeyInput<'_>, keys: &dyn DirtyKeys) {
         for (derivation, key) in keys.keys(input) {
             if keys.stores_inputs(&derivation, &key) {
-                stored.push((derivation.clone(), key.clone(), input.id));
+                self.stored
+                    .push((derivation.clone(), key.clone(), input.id));
             }
-            dirty.push((derivation, key));
+            self.direct.push((derivation, key));
         }
-        ranges.extend(keys.affected_ranges(input));
+        self.ranges.extend(keys.affected_ranges(input));
         for query in keys.nearby_inputs(input) {
-            if let Some(marks) = nearby.get(&query) {
-                repeated_marks += *marks;
-                continue;
-            }
+            *self.nearby.entry(query).or_default() += 1;
+        }
+    }
+
+    pub(super) async fn mark(
+        self,
+        conn: &mut PgConnection,
+        seq: i64,
+        keys: &dyn DirtyKeys,
+    ) -> Result<usize> {
+        let mut dirty = self.direct;
+        let mut repeated_marks = 0;
+        for (query, offers) in self.nearby {
+            // A shared window still offers each input to every producer.
             let before = dirty.len();
             for selected in crate::derivations::read_window(conn, &query).await? {
                 dirty.extend(keys.keys(&KeyInput {
@@ -790,14 +798,26 @@ pub(crate) async fn mark_inputs_dirty(
                     payload: &selected.event.payload,
                 }));
             }
-            nearby.insert(query, dirty.len() - before);
+            repeated_marks += (offers - 1) * (dirty.len() - before);
         }
+        dirty.extend(crate::output_ranges::affected_keys(conn, self.ranges).await?);
+        store_inputs(conn, self.stored).await?;
+        // The admission outcome counts offered marks, including repeated offers.
+        Ok(mark_dirty(conn, dirty, seq).await? + repeated_marks)
     }
-    dirty.extend(crate::output_ranges::affected_keys(conn, ranges).await?);
-    store_inputs(conn, stored).await?;
-    // Outcome counts describe offered marks, including repeated input offers;
-    // the affected-target union and its stored rows remain unchanged.
-    Ok(mark_dirty(conn, dirty, seq).await? + repeated_marks)
+}
+
+pub(super) async fn mark_inputs_dirty(
+    conn: &mut PgConnection,
+    inputs: &[KeyInput<'_>],
+    seq: i64,
+    keys: &dyn DirtyKeys,
+) -> Result<usize> {
+    let mut dirty = DirtyInputs::default();
+    for input in inputs {
+        dirty.add(input, keys);
+    }
+    dirty.mark(conn, seq, keys).await
 }
 
 /// Keys a batch is computing now, with their derivation: their own outputs
@@ -870,7 +890,7 @@ pub(crate) async fn mark_selected_dirty(
         .collect();
     read.sort_unstable();
     read.dedup();
-    let mut rows = Vec::with_capacity(read.len());
+    let mut dirty = DirtyInputs::default();
     for group in read.chunks(KEY_INPUTS_PER_READ) {
         let ids: Vec<Uuid> = group.iter().map(|(id, _)| *id).collect();
         let mut kinds: Vec<String> = group.iter().map(|(_, kind)| (*kind).to_owned()).collect();
@@ -878,30 +898,30 @@ pub(crate) async fn mark_selected_dirty(
         kinds.dedup();
         // Planned afresh with its arrays, like the other reads by event ID,
         // so chunks and batches are pruned by this group's values.
-        rows.extend(
-            sqlx::query_as::<_, (Uuid, String, Option<time::OffsetDateTime>, Value)>(
-                "SELECT e.id, e.event_type, e.ts_orig, e.payload FROM core.events e
-                 WHERE e.id = ANY($1) AND e.id >= $2 AND e.id <= $3 AND e.event_type = ANY($4)",
-            )
-            .bind(&ids)
-            .bind(ids[0])
-            .bind(ids[ids.len() - 1])
-            .bind(&kinds)
-            .persistent(false)
-            .fetch_all(&mut *conn)
-            .await?,
-        );
+        let rows = sqlx::query_as::<_, (Uuid, String, Option<time::OffsetDateTime>, Value)>(
+            "SELECT e.id, e.event_type, e.ts_orig, e.payload FROM core.events e
+             WHERE e.id = ANY($1) AND e.id >= $2 AND e.id <= $3 AND e.event_type = ANY($4)",
+        )
+        .bind(&ids)
+        .bind(ids[0])
+        .bind(ids[ids.len() - 1])
+        .bind(&kinds)
+        .persistent(false)
+        .fetch_all(&mut *conn)
+        .await?;
+        for (id, event_type, ts_orig, payload) in rows {
+            dirty.add(
+                &KeyInput {
+                    id,
+                    event_type: &event_type,
+                    ts_orig,
+                    payload: &payload,
+                },
+                keys,
+            );
+        }
     }
-    let inputs: Vec<_> = rows
-        .iter()
-        .map(|(id, event_type, ts_orig, payload)| KeyInput {
-            id: *id,
-            event_type,
-            ts_orig: *ts_orig,
-            payload,
-        })
-        .collect();
-    let mut marked = mark_inputs_dirty(conn, &inputs, seq, keys).await?;
+    let mut marked = dirty.mark(conn, seq, keys).await?;
     // A key may come from a request or a semantic join rather than from the
     // output's fields. Being the key of an existing output also makes it dirty.
     let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();

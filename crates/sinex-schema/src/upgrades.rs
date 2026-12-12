@@ -150,6 +150,10 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::Sql {
+        name: "one_archive_position_index",
+        statements: || vec!["DROP INDEX IF EXISTS audit.archive_changes_position".into()],
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

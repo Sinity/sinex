@@ -102,6 +102,7 @@ Restore (archived → live) is the inverse of archive: it moves back the chains 
 
 - **Scope**: an archive operation (undoing it), or a reference, query or material over archived readings. The chain restored with a reading is the set of readings that left the live set in the same operation as that reading, across all of that operation's batches.
 - **Refused while a different reading of the same record is live.** Archive that reading first; then the restore succeeds. (ruling 2026-03-11, codex:019cda9e-1b28-7ab0-af6c-f0eb8e602dcd@2026-03-11T15:17Z).
+- A batch also refuses two readings that would occupy the same live slot. For keyless readings, material, offset, kind and output index identify that slot even when the sources differ.
 - **Also refused** for a tombstoned member, and for a member whose parent would not be live after the move. Refusal is per batch, as for archive.
 - **Keyed aggregates are not restored as rows.** Derived readings that are keyed aggregates (a day's figures, an episode) and request-made derived events (keyed `query:<hash>`) get their keys marked dirty, and the derivation produces new readings from what is live after the restore. Re-deriving from what is live is a new derivation, and the old aggregate reading stays archived.
 
@@ -153,6 +154,7 @@ Undo, archive, restore and replay are everyday features; tombstoning is the rare
 
 ### Cost
 
+- Restore follows the stored lineage edges and checks record conflicts before writing history. The writer then groups only the IDs returned by the history insert, in ID order. Each group shares one event read across source counts, both [live key tables](admission.md#liveness), intervals and dirty inputs. Only interval kinds and registered consumers need payloads. Coverage and class-specific fusion counts use their own indexes on those same IDs. Neighbour windows run after every group has restored its live rows. The groups share the batch's commit position and do not change its history ordinals.
 - A `core.event_children(parent, child)` table, written at admission and never compressed, serves descendant walks, per-event replacement and fused membership. Archive selects each complete live chain once and uses that selection for dirty keys, archive history and live membership removal. Membership checks and payload reads are driven by selected IDs; derived source counts use their live source metadata. The registered keyed derivations determine which selected kinds require payload reads. The keys whose outputs a selected member belongs to are marked dirty, including kinds without a current consumer. Payload lookups for consumed kinds still inspect TimescaleDB's compressed batch metadata.
 - A keyed aggregate's parents are its recorded read ranges ([hierarchy](events.md#hierarchy)), and `event_children` holds one row per range, so a day figure over millions of inputs costs one row per range, not one per input. The walk from an event finds the aggregates whose ranges contain it.
 - State is recorded at the granularity the operation names: a material's status, then per-event rows only below it. A transition costs in proportion to the materials and derived events it touches, never to all events.
@@ -253,6 +255,8 @@ Archiving moves no data, so archiving years of data costs what its state rows co
 - A replay's new readings carry the replay operation as their run, so its undo finds what it admitted.
 
 ## As-of reads
+
+The unique index on `(event_id, commit_seq)` supports both directions. A backward seek finds the latest transition through the requested position. A forward seek finds the first later transition when a snapshot needs to distinguish missing history.
 
 At commit position S an event is seen when `commit_seq ≤ S` and its last archive change at or before S, if any, left it live. A tombstoned reading appears in an as-of read as its skeleton. (ruling 2025-07, aistudio:Sinex - #3 grand discussion:56). The syntax is in [query](query.md).
 

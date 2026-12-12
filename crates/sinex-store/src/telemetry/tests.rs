@@ -207,23 +207,20 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
     )
     .await
     .unwrap();
-    let mut tx = conn.begin().await.unwrap();
-    let archived = crate::admission::position(&mut tx).await.unwrap();
-    crate::admission::archive_at(
-        &mut tx,
-        &[id],
-        archived,
-        sinex_model::ArchiveReason::Archive,
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    let restored = crate::admission::position(&mut tx).await.unwrap();
-    crate::admission::restore_at(&mut tx, &[id], restored, uuid::Uuid::now_v7())
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+    use sinex_model::lifecycle::Act;
+    for act in [Act::Archive, Act::Restore] {
+        let ended = crate::lifecycle::move_events(
+            &mut conn,
+            act,
+            vec![sinex_model::EventId(id)],
+            &crate::NoDerivations,
+        )
+        .await;
+        assert!(
+            matches!(ended, crate::lifecycle::Ended::Ok { .. }),
+            "{ended:?}"
+        );
+    }
     let readings = read(
         &mut conn,
         None,

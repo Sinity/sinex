@@ -71,7 +71,7 @@ pub(crate) async fn assert_commit_log(conn: &mut PgConnection) {
     let archive_mismatches = count(
         conn,
         "WITH latest AS (SELECT DISTINCT ON(event_id) event_id,archived FROM audit.archive_changes
-             ORDER BY event_id,commit_seq DESC)
+             ORDER BY event_id DESC,commit_seq DESC)
          SELECT count(*) FROM latest l FULL JOIN audit.archived a USING(event_id)
          WHERE coalesce(l.archived,false) <> (a.event_id IS NOT NULL)
            AND NOT EXISTS (SELECT 1 FROM core.event_tombstones t WHERE t.event_id = coalesce(l.event_id, a.event_id))",
