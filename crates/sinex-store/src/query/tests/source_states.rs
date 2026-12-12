@@ -101,7 +101,7 @@ async fn admit(conn: &mut crate::AdmissionContext, events: Vec<Event>) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
 }
 

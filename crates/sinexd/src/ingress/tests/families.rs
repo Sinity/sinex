@@ -223,6 +223,142 @@ async fn two_authenticated_hosts_share_family_definitions_and_preserve_raw_copie
     );
 }
 #[devkit::test]
+async fn refused_frames_record_only_owned_in_range_coordinates_once(db: devkit::pg::TestDatabase) {
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([
+            ("host-a".into(), grant("example", true)),
+            ("host-b".into(), grant("example", false)),
+        ]),
+    )
+    .await;
+    let raw = declaration("example.raw", true);
+    let registered = h
+        .send(
+            "host-a",
+            &Ingress::RegisterKinds {
+                frame: "definitions".into(),
+                declarations: vec![raw.clone()],
+            },
+        )
+        .await;
+    assert_eq!(registered.refusal(), None);
+    let mine = material(&h, "host-a").await;
+    let sibling = material(&h, "host-b").await;
+    let (foreign, frame) = h.material_for("phone", "unrelated", b"other bytes");
+    assert_eq!(h.send("phone", &frame).await.refusal(), None);
+    let failure = |material, record_offset| ProducerFailure {
+        location: RecordLocation {
+            material,
+            record_offset,
+        },
+        reason: "parser refused".into(),
+    };
+    let outside = b"captured source\n".len() as u64 + 1;
+    let invalid = [
+        failure(sibling, 0),
+        failure(foreign, 2),
+        failure(MaterialId::new(), 0),
+        failure(mine, outside),
+        failure(mine, u64::MAX),
+    ];
+    for (i, offered) in invalid.iter().enumerate() {
+        let only_invalid = Ingress::Events {
+            source: Some(test_source("example")),
+            frame: format!("misleading/events/{mine}/{i}"),
+            events: vec![],
+            failures: vec![offered.clone()],
+        };
+        let refused = h.send("host-a", &only_invalid).await;
+        assert_eq!(
+            refused.refusal().unwrap().0,
+            FrameRefusal::Malformed,
+            "{refused:?}"
+        );
+        assert_eq!(h.recorded_failures(&refused.frame).await, 0);
+        assert_eq!(h.send("host-a", &only_invalid).await, refused);
+    }
+
+    let mut offered = event(&raw.kind, mine, "local", "record");
+    offered.location.as_mut().unwrap().record_offset = 1;
+    let mut invalid_header = offered.clone();
+    invalid_header.kind.name.push_str(".\0");
+    let mut denied = offered.clone();
+    denied.class = Class::Guarded;
+    let unauthorized = Ingress::Events {
+        source: Some(test_source("example")),
+        frame: "unauthorized".into(),
+        events: vec![invalid_header.clone(), denied],
+        failures: vec![],
+    };
+    assert_eq!(
+        h.send("host-a", &unauthorized).await.refusal().unwrap().0,
+        FrameRefusal::Configuration
+    );
+    assert_eq!(h.recorded_failures("unauthorized").await, 0);
+    let mut failures = invalid.to_vec();
+    failures.extend([failure(mine, 1), failure(mine, 3), failure(mine, 3)]);
+    let mixed = Ingress::Write {
+        source: Some(test_source("example")),
+        frame: "opaque".into(),
+        planned_read: sinex_model::planned_read::PlannedRead::new(0),
+        replace: None,
+        events: vec![offered.clone()],
+        failures,
+    };
+    let refused = h.send("host-a", &mixed).await;
+    assert_eq!(
+        refused.refusal().unwrap().0,
+        FrameRefusal::Content,
+        "{refused:?}"
+    );
+    assert_eq!(h.send("host-a", &mixed).await, refused);
+    assert_eq!(h.recorded_failures("opaque").await, 2);
+    let rows: Vec<(Uuid, i64, bool)> = sqlx::query_as(
+        "SELECT f.material_id, f.record_offset, f.xmin = journal.xmin
+         FROM raw.failures f CROSS JOIN core.ingress_frames journal
+         WHERE journal.producer='host-a' AND journal.frame='opaque'
+         ORDER BY f.record_offset",
+    )
+    .fetch_all(&h.reads)
+    .await
+    .unwrap();
+    assert_eq!(rows, [(mine.0, 1, true), (mine.0, 3, true)]);
+    // A header refusal happens before event construction. It must still
+    // use the same writer check for each original coordinate.
+    let early = Ingress::Events {
+        source: Some(test_source("example")),
+        frame: format!("early/events/{sibling}/0"),
+        events: vec![invalid_header],
+        failures: invalid.to_vec(),
+    };
+    let refused = h.send("host-a", &early).await;
+    assert_eq!(refused.refusal().unwrap().0, FrameRefusal::Content);
+    assert_eq!(h.recorded_failures(&refused.frame).await, 1);
+    assert_eq!(h.send("host-a", &early).await, refused);
+    let rows: Vec<(Uuid, i64)> = sqlx::query_as(
+        "SELECT material_id, record_offset FROM raw.failures ORDER BY record_offset",
+    )
+    .fetch_all(&h.reads)
+    .await
+    .unwrap();
+    assert_eq!(rows, [(mine.0, 1), (mine.0, 1), (mine.0, 3)]);
+    assert_eq!(h.count("SELECT count(*) FROM core.events").await, 0);
+    assert_eq!(
+        h.count("SELECT count(*) FROM core.producer_orders").await,
+        0
+    );
+    let corrected = Ingress::Events {
+        source: Some(test_source("example")),
+        frame: "corrected".into(),
+        events: vec![offered],
+        failures: vec![],
+    };
+    assert_eq!(h.send("host-a", &corrected).await.admitted().len(), 1);
+    assert_eq!(h.count("SELECT reading_order FROM core.events").await, 0);
+}
+
+#[devkit::test]
 async fn historical_material_family_is_unknown_until_explicitly_mapped(
     db: devkit::pg::TestDatabase,
 ) {

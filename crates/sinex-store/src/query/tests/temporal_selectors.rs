@@ -38,7 +38,7 @@ async fn adjacent_ticks(conn: &mut crate::AdmissionContext) -> Vec<Uuid> {
     .collect();
     let ids = events.iter().map(|event| event.id.0).collect();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {
@@ -325,7 +325,7 @@ async fn marks(conn: &mut crate::AdmissionContext) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
 }
 

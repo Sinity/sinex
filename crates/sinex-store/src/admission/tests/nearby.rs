@@ -75,7 +75,7 @@ impl DirtyKeys for Neighbours {
 }
 async fn mark(conn: &mut crate::AdmissionContext, events: Vec<Event>) -> i64 {
     let mut tx = conn.begin().await.unwrap();
-    let outcome = tx.admit(&batch(events), &Neighbours).await.unwrap();
+    let outcome = tx.admit_fixture(&batch(events), &Neighbours).await.unwrap();
     tx.commit().await.unwrap();
     let position = crate::query::current_seq(conn).await.unwrap();
     assert_eq!(outcome.commit_seq.unwrap().1, position);
@@ -247,7 +247,7 @@ async fn shared_neighbour_window_marks_every_producer_version_target(db: devkit:
     admit_one(&mut conn, &batch(vec![command(1, "A", 4, false, false)])).await;
     let mut tx = conn.begin().await.unwrap();
     let outcome = tx
-        .admit(
+        .admit_fixture(
             &batch(vec![command(200, "trigger", 200, true, false)]),
             &TwoProducers,
         )

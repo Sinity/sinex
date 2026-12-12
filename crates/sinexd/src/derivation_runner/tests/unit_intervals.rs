@@ -16,7 +16,7 @@ fn journal(kind: &str, seconds: u64, mut payload: Value) -> Event {
     (sinex_model::event_types::find(kind).unwrap().build)(
         &payload,
         "machine.journald",
-        location(seconds),
+        location(0),
         ReadingOrder(0),
         *blake3::hash(payload.to_string().as_bytes()).as_bytes(),
         Class::Open,

@@ -36,7 +36,10 @@ fn imported(command: &str, n: u64) -> Event {
     .unwrap()
 }
 
-fn api_batch(events: Vec<Event>) -> Batch {
+async fn api_batch(conn: &mut PgConnection, events: Vec<Event>) -> Batch {
+    crate::fixture_materials::register(conn, &events)
+        .await
+        .unwrap();
     Batch {
         run: RunId::new(),
         kind: BatchKind::Api { actor: "t".into() },
@@ -92,12 +95,12 @@ async fn wait_until(conn: &mut PgConnection, n: i64) {
     panic!("the read model did not catch up to {n}");
 }
 
-async fn submit(handle: &WriterHandle, range: std::ops::Range<u64>) {
+async fn submit(conn: &mut PgConnection, handle: &WriterHandle, range: std::ops::Range<u64>) {
     for i in range {
         handle
             .submit(
                 Priority::Live,
-                api_batch(vec![imported(&format!("c{i}"), i)]),
+                api_batch(conn, vec![imported(&format!("c{i}"), i)]).await,
             )
             .await
             .unwrap();
@@ -124,7 +127,7 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
         None,
         commits_tx,
     ));
-    submit(&handle, 0..3).await;
+    submit(&mut check, &handle, 0..3).await;
 
     let start_reader = |commits: watch::Receiver<u64>| {
         let url = url.clone();
@@ -147,14 +150,14 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
     let (stop, reader) = start_reader(commits.clone());
     wait_until(&mut check, 3).await;
     // Woken by commits, not by polling: a commit while it runs is picked up.
-    submit(&handle, 3..4).await;
+    submit(&mut check, &handle, 3..4).await;
     wait_until(&mut check, 4).await;
     stop.send(true).unwrap();
     reader.await.unwrap().unwrap();
 
     // Events committed while the reader is down are handled after it
     // restarts, and the earlier ones are not handled again.
-    submit(&handle, 4..6).await;
+    submit(&mut check, &handle, 4..6).await;
     let (stop, reader) = start_reader(commits.clone());
     wait_until(&mut check, 6).await;
     stop.send(true).unwrap();
@@ -178,9 +181,8 @@ async fn tombstoned_events_never_reach_consumers(db: devkit::pg::TestDatabase) {
     let tombstoned = secret.id;
     let keep_id = keep.id;
     let mut tx = connection.begin().await.unwrap();
-    tx.admit(&api_batch(vec![secret, keep]), &sinex_store::NoDerivations)
-        .await
-        .unwrap();
+    let batch = api_batch(&mut tx, vec![secret, keep]).await;
+    tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     for act in [Act::Archive, Act::Tombstone] {
         let scope = Scope::Events {
@@ -313,9 +315,8 @@ async fn admit_one_at_a_time(
 ) {
     for event in events {
         let mut tx = conn.begin().await.unwrap();
-        tx.admit(&api_batch(vec![event]), &sinex_store::NoDerivations)
-            .await
-            .unwrap();
+        let batch = api_batch(&mut tx, vec![event]).await;
+        tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
         tx.commit().await.unwrap();
     }
 }
@@ -413,9 +414,8 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
     let later = imported("cargo check", 1);
     let later_id = later.id.0;
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&api_batch(vec![later]), &sinex_store::NoDerivations)
-        .await
-        .unwrap();
+    let batch = api_batch(&mut tx, vec![later]).await;
+    tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     let (stop, mut progress, reader) = start();
     tokio::time::timeout(Duration::from_secs(15), async {
@@ -540,12 +540,8 @@ async fn maintenance_batches_immediate_backlog_and_flushes_small_tail(
     let url = db.url(None);
     let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
-        &api_batch((0..10_001).map(|n| imported("cargo", n)).collect()),
-        &sinex_store::NoDerivations,
-    )
-    .await
-    .unwrap();
+    let batch = api_batch(&mut tx, (0..10_001).map(|n| imported("cargo", n)).collect()).await;
+    tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     drop(conn);
     let conn = PgConnection::connect(&url).await.unwrap();
@@ -596,12 +592,8 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
     for n in 0u64..200_000 {
         command.push_str(blake3::hash(&n.to_le_bytes()).to_hex().as_str());
     }
-    tx.admit(
-        &api_batch(vec![imported(&command, 0), imported("tail", 1)]),
-        &sinex_store::NoDerivations,
-    )
-    .await
-    .unwrap();
+    let batch = api_batch(&mut tx, vec![imported(&command, 0), imported("tail", 1)]).await;
+    tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     let first = commit_log::after(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES)
         .await

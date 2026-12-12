@@ -430,7 +430,7 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
             .id
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {
@@ -537,7 +537,7 @@ async fn a_fenced_interval_reaches_no_window_after_its_fence(db: devkit::pg::Tes
     assert_eq!(fenced_run.payload["ended_at"], Value::Null);
     let (fenced_id, open_id) = (fenced_run.id, open_run.id);
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {

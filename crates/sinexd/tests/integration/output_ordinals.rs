@@ -1,4 +1,6 @@
 //! One parser record keeps every output through admission and citation reads.
+#[path = "../../../sinex-store/tests/support/source.rs"]
+mod synthetic;
 use serde_json::{Value, json};
 use sinex_model::{
     Batch, BatchKind, Class, MaterialId, ReadingOrder, RecordLocation, RecordOutcome, RunId,
@@ -102,9 +104,7 @@ async fn one_record_keeps_more_than_65535_outputs_and_their_citations(
     let ids: Vec<_> = events.iter().map(|e| e.id.0).collect();
     let b = Batch {
         run: RunId::new(),
-        kind: BatchKind::Api {
-            actor: "fixture".into(),
-        },
+        kind: BatchKind::Source(Box::new(synthetic::progress(material, &bytes))),
         records: std::mem::take(&mut outputs),
         archive: vec![],
     };

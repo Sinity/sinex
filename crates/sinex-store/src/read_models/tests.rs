@@ -170,7 +170,7 @@ pub(crate) async fn admit_search_kinds(
         })
         .collect();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {
@@ -355,7 +355,7 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
         .unwrap()
         .id;
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &sinex_model::Batch {
             run: sinex_model::RunId::new(),
             kind: sinex_model::BatchKind::Api {
@@ -459,7 +459,7 @@ async fn long_text_is_indexed_in_pieces(db: devkit::pg::TestDatabase) {
         .collect();
     let (large, small) = (events[0].id, events[1].id);
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &sinex_model::Batch {
             run: sinex_model::RunId::new(),
             kind: sinex_model::BatchKind::Api {

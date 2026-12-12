@@ -85,7 +85,7 @@ fn focus(window: &str, secs: i64) -> Event {
             title: Some(window.into()),
         },
         "wm.hyprland",
-        location(u64::try_from(secs).unwrap()),
+        location(0),
         ReadingOrder(0),
         *blake3::hash(format!("{window}{secs}").as_bytes()).as_bytes(),
         Class::Open,
@@ -138,7 +138,19 @@ impl World {
         }
     }
 
+    async fn prepare(&self, events: &[Event]) {
+        let mut conn = PgConnection::connect(&self.url).await.unwrap();
+        crate::fixture_materials::register(&mut conn, events)
+            .await
+            .unwrap();
+    }
+
     async fn admit(&self, events: Vec<Event>) {
+        self.prepare(&events).await;
+        self.admit_registered(events).await;
+    }
+
+    async fn admit_registered(&self, events: Vec<Event>) {
         let batch = Batch {
             run: RunId::new(),
             kind: BatchKind::Api {

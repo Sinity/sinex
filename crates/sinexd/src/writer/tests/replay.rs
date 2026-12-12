@@ -15,14 +15,12 @@ fn sequence(batches: Vec<Batch>) -> ReplaySequence {
 #[devkit::test]
 async fn disconnected_queued_replay_never_admits_its_prepared_events(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = <PgConnection as Connection>::connect(&url).await.unwrap();
+    let mut connection = <PgConnection as Connection>::connect(&url).await.unwrap();
+    let [offered] = batches(&mut connection, ["disconnected-replay"]).await;
     let (handle, mut queues) = channels();
     let replay_handle = handle.clone();
-    let replaying = tokio::spawn(async move {
-        replay_handle
-            .replay(sequence(vec![batch("disconnected-replay")]))
-            .await
-    });
+    let replaying =
+        tokio::spawn(async move { replay_handle.replay(sequence(vec![offered])).await });
     // Receive the queued job before disconnecting its caller. Put that
     // same job back, then run the real writer after cancellation is certain.
     let job = queues.derived.recv().await.unwrap();
@@ -58,7 +56,12 @@ async fn disconnected_queued_replay_never_admits_its_prepared_events(db: devkit:
 #[devkit::test]
 async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = <PgConnection as Connection>::connect(&url).await.unwrap();
+    let mut connection = <PgConnection as Connection>::connect(&url).await.unwrap();
+    let [early, mut refused, live] = batches(
+        &mut connection,
+        ["prepared-before-refusal", "refused", "live-after-refusal"],
+    )
+    .await;
     let (handle, queues) = channels();
     let writer = tokio::spawn(run(
         url.clone(),
@@ -67,11 +70,10 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay(db: devkit:
         Arc::new(sinex_store::NoDerivations),
         None,
     ));
-    let mut refused = batch("refused");
     if let RecordOutcome::Events { events, .. } = &mut refused.records[0] {
         events[0].payload["command"] = serde_json::json!("nul\u{0}");
     }
-    let request = sequence(vec![batch("prepared-before-refusal"), refused]);
+    let request = sequence(vec![early, refused]);
     let operation = request.operation;
     assert!(matches!(
         handle.replay(request).await,
@@ -97,11 +99,7 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay(db: devkit:
         0
     );
     assert_eq!(
-        handle
-            .submit(Priority::Live, batch("live-after-refusal"))
-            .await
-            .unwrap()
-            .admitted,
+        handle.submit(Priority::Live, live).await.unwrap().admitted,
         1
     );
     drop(handle);

@@ -300,7 +300,7 @@ async fn records_of_a_material_registered_with_the_batch_are_not_looked_up(
         &mut writer,
         &registering(
             material,
-            vec![sampled(material, 0, 90), sampled(material, 16, 88)],
+            vec![sampled(material, 0, 90), sampled(material, 4, 88)],
         ),
     )
     .await;

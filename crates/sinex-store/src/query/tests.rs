@@ -135,7 +135,7 @@ async fn admit_commands_at(
             archive: vec![],
         };
         let mut tx = conn.begin().await.unwrap();
-        tx.admit(&batch, &NoDerivations).await.unwrap();
+        tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
         tx.commit().await.unwrap();
     }
     ids
@@ -1143,7 +1143,7 @@ async fn commands_show_each_occurrence_once(db: devkit::pg::TestDatabase) {
             archive: vec![],
         };
         let mut tx = conn.begin().await.unwrap();
-        tx.admit(&batch, &NoDerivations).await.unwrap();
+        tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
         tx.commit().await.unwrap();
     }
     let commands = ask(

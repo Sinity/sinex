@@ -17,17 +17,16 @@ async fn a_second_transaction_waits_for_the_first_to_commit(db: devkit::pg::Test
     let mut second = crate::AdmissionContext::connect(&url).await.unwrap();
     let mut observer = PgConnection::connect(&url).await.unwrap();
 
-    let mut held = first.begin().await.unwrap();
-    let early = held
-        .admit(&batch(vec![keyed("s", 1, 1, 1)]), &NoDerivations)
+    let a = keyed("s", 1, 1, 1);
+    let b = keyed("s", 2, 1, 1);
+    crate::fixtures::register(&mut first, [&a, &b])
         .await
         .unwrap();
+    let mut held = first.begin().await.unwrap();
+    let early = held.admit(&batch(vec![a]), &NoDerivations).await.unwrap();
     let late = tokio::spawn(async move {
         let mut tx = second.begin().await.unwrap();
-        let out = tx
-            .admit(&batch(vec![keyed("s", 2, 1, 1)]), &NoDerivations)
-            .await
-            .unwrap();
+        let out = tx.admit(&batch(vec![b]), &NoDerivations).await.unwrap();
         tx.commit().await.unwrap();
         out
     });

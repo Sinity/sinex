@@ -79,7 +79,11 @@ async fn context(db: &devkit::pg::TestDatabase) -> AdmissionContext {
 
 async fn admit(conn: &mut AdmissionContext, b: &Batch) -> Outcome {
     let mut tx = conn.begin().await.unwrap();
-    let outcome = tx.admit(b, &NoDerivations).await.unwrap();
+    let outcome = match b.kind {
+        BatchKind::Source(_) | BatchKind::Ingress(_) => tx.admit(b, &NoDerivations).await,
+        _ => tx.admit_fixture(b, &NoDerivations).await,
+    }
+    .unwrap();
     tx.commit().await.unwrap();
     outcome
 }

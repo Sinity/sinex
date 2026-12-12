@@ -41,22 +41,41 @@ fn batch(tag: &str) -> Batch {
     }
 }
 
+// Prepare the inputs before queueing anything. Priority and cancellation
+// tests depend on submission doing no database work before the writer runs.
+async fn batches<const N: usize>(
+    conn: &mut PgConnection,
+    tags: [impl AsRef<str>; N],
+) -> [Batch; N] {
+    let batches = tags.map(|tag| batch(tag.as_ref()));
+    crate::fixture_materials::register(conn, batches.iter().flat_map(Batch::events))
+        .await
+        .unwrap();
+    batches
+}
+
 #[devkit::test]
 async fn live_batches_go_before_queued_bulk_work(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+    let mut connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
         .unwrap();
+    let bulk = batches(
+        &mut connection,
+        std::array::from_fn::<_, 5, _>(|i| format!("bulk{i}")),
+    )
+    .await;
+    let [live_batch] = batches(&mut connection, ["live"]).await;
     let (handle, queues) = channels();
     let mut waits = Vec::new();
-    for i in 0..5 {
+    for item in bulk {
         let h = handle.clone();
-        waits.push(tokio::spawn(async move {
-            h.submit(Priority::Bulk, batch(&format!("bulk{i}"))).await
-        }));
+        waits.push(tokio::spawn(
+            async move { h.submit(Priority::Bulk, item).await },
+        ));
     }
     let h = handle.clone();
-    let live = tokio::spawn(async move { h.submit(Priority::Live, batch("live")).await });
+    let live = tokio::spawn(async move { h.submit(Priority::Live, live_batch).await });
     // Everything is queued before the writer starts.
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     let writer = tokio::spawn(run(
@@ -80,9 +99,10 @@ async fn live_batches_go_before_queued_bulk_work(db: devkit::pg::TestDatabase) {
 #[devkit::test]
 async fn a_refused_batch_does_not_stop_the_writer(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+    let mut connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
         .unwrap();
+    let [mut bad, good] = batches(&mut connection, ["x", "ok"]).await;
     let (handle, queues) = channels();
     let writer = tokio::spawn(run(
         url,
@@ -91,7 +111,6 @@ async fn a_refused_batch_does_not_stop_the_writer(db: devkit::pg::TestDatabase) 
         Arc::new(sinex_store::NoDerivations),
         None,
     ));
-    let mut bad = batch("x");
     if let RecordOutcome::Events { events, .. } = &mut bad.records[0] {
         events[0].payload["command"] = serde_json::json!("nul\u{0}");
     }
@@ -100,11 +119,7 @@ async fn a_refused_batch_does_not_stop_the_writer(db: devkit::pg::TestDatabase) 
         Err(WriteError::InvalidData(code)) if code == "22P05"
     ));
     assert_eq!(
-        handle
-            .submit(Priority::Live, batch("ok"))
-            .await
-            .unwrap()
-            .admitted,
+        handle.submit(Priority::Live, good).await.unwrap().admitted,
         1
     );
     drop(handle);
@@ -117,15 +132,21 @@ async fn a_refused_batch_does_not_stop_the_writer(db: devkit::pg::TestDatabase) 
 #[devkit::test]
 async fn a_stalled_writer_makes_producers_wait_and_loses_nothing(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+    let mut connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
         .unwrap();
+    const N: usize = DEPTH * 10;
+    let bulk = batches(
+        &mut connection,
+        std::array::from_fn::<_, N, _>(|i| format!("b{i}")),
+    )
+    .await;
     let (handle, queues) = channels();
-    let n = DEPTH * 10;
-    let waits: Vec<_> = (0..n)
-        .map(|i| {
+    let waits: Vec<_> = bulk
+        .into_iter()
+        .map(|item| {
             let h = handle.clone();
-            tokio::spawn(async move { h.submit(Priority::Bulk, batch(&format!("b{i}"))).await })
+            tokio::spawn(async move { h.submit(Priority::Bulk, item).await })
         })
         .collect();
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -149,7 +170,7 @@ async fn a_stalled_writer_makes_producers_wait_and_loses_nothing(db: devkit::pg:
             "one commit_seq per batch"
         );
     }
-    assert_eq!(seqs.len(), n);
+    assert_eq!(seqs.len(), N);
     drop(handle);
     writer.await.unwrap();
 }
@@ -176,9 +197,14 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
 ) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let url = db.url(None);
-    let connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+    let mut connection = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
         .await
         .unwrap();
+    let [revoked, cancel, retry] = batches(
+        &mut connection,
+        ["revoked", "cancel-before-commit", "unrelated retry"],
+    )
+    .await;
     let (handle, queues) = channels();
     let unlock = crate::material_access::sealing::Unlock::new(
         sinex_sealing::Identity::generate(),
@@ -190,7 +216,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
     let queued = tokio::spawn(async move {
         h.submit_checked(
             Priority::Bulk,
-            batch("revoked"),
+            revoked,
             Arc::new(move || check_unlock.check()),
             None,
         )
@@ -213,7 +239,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
     let result = handle
         .submit_checked(
             Priority::Bulk,
-            batch("cancel-before-commit"),
+            cancel,
             Arc::new(move || {
                 if checked.fetch_add(1, Ordering::SeqCst) == 0 {
                     Ok(())
@@ -240,11 +266,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
         "revoked queued work and canceled uncommitted events remain absent"
     );
     assert_eq!(
-        handle
-            .submit(Priority::Live, batch("unrelated retry"))
-            .await
-            .unwrap()
-            .admitted,
+        handle.submit(Priority::Live, retry).await.unwrap().admitted,
         1
     );
     drop(handle);
@@ -496,6 +518,28 @@ async fn source_content_refusals_keep_material_failures_and_advance_the_cursor(
             .await
             .unwrap();
     assert_eq!(cursor["offset"], 7);
+    // A valid envelope cannot lend its coordinates to an invalid event.
+    for bad_kind in [false, true] {
+        let mut mismatched = source("mismatched", 1, 12);
+        if let RecordOutcome::Events { events, .. } = &mut mismatched.records[0] {
+            if let Origin::Record { location, .. } = &mut events[0].origin {
+                location.material = MaterialId::new();
+            }
+            if bad_kind {
+                events[0].event_type = "synthetic.unknown".into();
+            }
+        }
+        assert!(matches!(
+            handle
+                .submit_source(Priority::Live, mismatched, Arc::new(|| Ok(())), None)
+                .await,
+            Err(WriteError::Refused(_))
+        ));
+    }
+    let state: (Value, i64) = sqlx::query_as(
+        "SELECT cursor, (SELECT count(*) FROM raw.failures) FROM raw.positions WHERE binding='synthetic-refusal'",
+    ).fetch_one(&mut reader).await.unwrap();
+    assert_eq!(state, (cursor, 1));
     // Bypass the native builder deliberately: this exercises PostgreSQL's
     // final data-refusal boundary for an outside offered payload.
     let mut nul = source("placeholder", 8, 15);
@@ -567,9 +611,10 @@ async fn temporary_database_errors_remain_retryable(db: devkit::pg::TestDatabase
         WriteError::from(sinex_store::Error::from(invalid)),
         WriteError::InvalidData(_)
     ));
+    let [after] = batches(&mut conn, ["after-timeout"]).await;
     let outcome = admit_batch(
         &mut conn,
-        &Admit::plain(Arc::new(batch("after-timeout"))),
+        &Admit::plain(Arc::new(after)),
         &sinex_store::NoDerivations,
         None,
     )
@@ -683,6 +728,11 @@ async fn reconnect_reclaims_and_reloads_privacy(db: devkit::pg::TestDatabase) {
         .fetch_one(&mut connection)
         .await
         .unwrap();
+    let [warm, lost, reconnected] = batches(
+        &mut connection,
+        ["warm", "lost connection", "new connection"],
+    )
+    .await;
     let (handle, queues) = channels();
     let writer = tokio::spawn(run(
         url.clone(),
@@ -691,7 +741,7 @@ async fn reconnect_reclaims_and_reloads_privacy(db: devkit::pg::TestDatabase) {
         Arc::new(sinex_store::NoDerivations),
         None,
     ));
-    handle.submit(Priority::Live, batch("warm")).await.unwrap();
+    handle.submit(Priority::Live, warm).await.unwrap();
     let mut changes = PgConnection::connect(&url).await.unwrap();
     sinex_store::privacy::set_source_class(&mut changes, "t", sinex_model::Class::Guarded, "test")
         .await
@@ -701,16 +751,8 @@ async fn reconnect_reclaims_and_reloads_privacy(db: devkit::pg::TestDatabase) {
         .execute(&mut changes)
         .await
         .unwrap();
-    assert!(
-        handle
-            .submit(Priority::Live, batch("lost connection"))
-            .await
-            .is_err()
-    );
-    let outcome = handle
-        .submit(Priority::Live, batch("new connection"))
-        .await
-        .unwrap();
+    assert!(handle.submit(Priority::Live, lost).await.is_err());
+    let outcome = handle.submit(Priority::Live, reconnected).await.unwrap();
     let class: String = sqlx::query_scalar("SELECT class FROM core.events WHERE id=$1")
         .bind(outcome.admitted_ids[0].0)
         .fetch_one(&mut changes)
@@ -757,6 +799,11 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         .await
         .unwrap();
     let before = std::fs::read(root.path().join("segments/current.hb")).unwrap();
+    let [during, after] = batches(
+        &mut conn,
+        ["while-second-hold-is-open", "after-last-release"],
+    )
+    .await;
     let (handle, queues) = channels();
     let writer = tokio::spawn(run(
         url.clone(),
@@ -781,19 +828,13 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         .await
         .unwrap();
     handle.backup_release(one.id, "operator").await.unwrap();
-    handle
-        .submit(Priority::Live, batch("while-second-hold-is-open"))
-        .await
-        .unwrap();
+    handle.submit(Priority::Live, during).await.unwrap();
     assert_eq!(
         &std::fs::read(root.path().join("segments/current.hb")).unwrap()[..before.len()],
         before
     );
     handle.backup_release(two.id, "operator").await.unwrap();
-    handle
-        .submit(Priority::Live, batch("after-last-release"))
-        .await
-        .unwrap();
+    handle.submit(Priority::Live, after).await.unwrap();
     let status: String = sqlx::query_scalar("SELECT status FROM core.blobs WHERE hash=$1")
         .bind(&name)
         .fetch_one(&mut conn)

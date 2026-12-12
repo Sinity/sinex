@@ -250,7 +250,7 @@ async fn segment_copy_keeps_holes_and_the_hold_state_while_the_writer_advances(
         writer
             .submit(
                 crate::writer::Priority::Live,
-                live_batch("after-hold-admission"),
+                live_batch(&blobs, "after-hold-admission"),
             )
             .await
     })
@@ -410,7 +410,8 @@ async fn stopping_preparation_never_publishes_an_artifact(db: devkit::pg::TestDa
     );
 }
 
-fn live_batch(text: &str) -> sinex_model::Batch {
+fn live_batch(blobs: &sinex_store::Blobs, text: &str) -> sinex_model::Batch {
+    blobs.put(text.as_bytes()).unwrap();
     use sinex_model::{
         Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
         RecordOutcome, RunId, Timestamp,
@@ -439,9 +440,10 @@ fn live_batch(text: &str) -> sinex_model::Batch {
     .unwrap();
     Batch {
         run: RunId::new(),
-        kind: BatchKind::Api {
-            actor: "operator".into(),
-        },
+        kind: BatchKind::Source(Box::new(crate::fixture_source::progress(
+            event.location().unwrap().0.material,
+            text.as_bytes(),
+        ))),
         records: vec![RecordOutcome::Events {
             location: None,
             events: vec![event],
@@ -1000,7 +1002,7 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
     ));
     for command in ["cargo build --release", "git rebase origin/master"] {
         let outcome = writer
-            .submit(crate::writer::Priority::Live, live_batch(command))
+            .submit(crate::writer::Priority::Live, live_batch(&blobs, command))
             .await
             .unwrap();
         assert_eq!(outcome.admitted, 1);

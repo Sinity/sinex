@@ -10,7 +10,16 @@ async fn request_retry_after_restart_returns_committed_identity_without_second_e
     let mut receipt = None;
     let mut operation = None;
     for attempt in 0..2 {
-        let connection = sqlx::PgConnection::connect(&url).await.unwrap();
+        let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+        let [offered] = batches(
+            &mut connection,
+            [if attempt == 0 {
+                "first"
+            } else {
+                "must not commit"
+            }],
+        )
+        .await;
         let (handle, queues) = channels();
         let writer = tokio::spawn(run(
             url.clone(),
@@ -38,11 +47,7 @@ async fn request_retry_after_restart_returns_committed_identity_without_second_e
         let done = handle
             .submit_request(
                 Priority::Live,
-                batch(if attempt == 0 {
-                    "first"
-                } else {
-                    "must not commit"
-                }),
+                offered,
                 RequestStep {
                     operation: accepted.operation,
                     index: 0,
@@ -71,7 +76,8 @@ async fn request_retry_after_restart_returns_committed_identity_without_second_e
 #[devkit::test]
 async fn failed_request_response_rolls_back_effect_and_receipt(db: devkit::pg::TestDatabase) {
     let url = db.url(None);
-    let connection = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut connection = sqlx::PgConnection::connect(&url).await.unwrap();
+    let [offered] = batches(&mut connection, ["rollback"]).await;
     let (handle, queues) = channels();
     let writer = tokio::spawn(run(
         url.clone(),
@@ -92,7 +98,7 @@ async fn failed_request_response_rolls_back_effect_and_receipt(db: devkit::pg::T
     let result = handle
         .submit_request(
             Priority::Live,
-            batch("rollback"),
+            offered,
             RequestStep {
                 operation: accepted.operation,
                 index: 0,

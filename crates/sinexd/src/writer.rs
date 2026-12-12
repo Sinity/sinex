@@ -1227,10 +1227,13 @@ async fn admit_batch(
         }
         Err(error) => {
             tx.rollback().await?;
-            // An unsealed input requires a new material, rather than a
-            // failed record attached to the old source cursor.
-            let may_record =
-                admit.record_refusals && !matches!(error, sinex_store::Error::Unsealed(_));
+            // Neither a missing seal nor a bad citation gives us the
+            // evidence needed to advance this source cursor.
+            let may_record = admit.record_refusals
+                && !matches!(
+                    error,
+                    sinex_store::Error::Unsealed(_) | sinex_store::Error::InvalidCitation(_)
+                );
             let error = WriteError::from(error);
             if may_record
                 && let Some(reason) = error.content_refusal()
@@ -1352,9 +1355,18 @@ fn refused_source(batch: &Batch, reason: &str) -> Option<Batch> {
     }
     let mut failed = batch.clone();
     for record in &mut failed.records {
-        if let sinex_model::RecordOutcome::Events { location, .. } = record {
+        if let sinex_model::RecordOutcome::Events { location, events } = record {
+            // Validation can fail before admission checks the event origins.
+            // Never charge an unrelated enclosing record for such a refusal.
+            let location = (*location)?;
+            if events
+                .iter()
+                .any(|e| e.location().map(|(l, _)| l) != Some(location))
+            {
+                return None;
+            }
             *record = sinex_model::RecordOutcome::Failure {
-                location: (*location)?,
+                location,
                 reason: format!("content refused: {reason}"),
             };
         }
@@ -1396,7 +1408,9 @@ impl From<sinex_store::Error> for WriteError {
         }
         match error {
             Error::RequestConflict => Self::RequestConflict,
-            Error::KeyOwnership | Error::LifecycleGrant => Self::Unauthorized(error.to_string()),
+            Error::KeyOwnership | Error::LifecycleGrant | Error::MaterialSource => {
+                Self::Unauthorized(error.to_string())
+            }
             Error::StaleCheckpoint => Self::Stale("signal checkpoint changed".into()),
             Error::ArchiveFirst(outputs) => Self::ArchiveFirst(outputs),
             Error::Blob(hashed_blobs::Error::Refused(_) | hashed_blobs::Error::Corrupt { .. }) => {
@@ -1411,7 +1425,9 @@ impl From<sinex_store::Error> for WriteError {
                 Self::StorageRefused(error.to_string())
             }
             Error::Blob(_) => Self::Unavailable(error.to_string()),
-            Error::Invalid(_) | Error::Schema(sinex_schema::Error::Declaration(_)) => {
+            Error::Invalid(_)
+            | Error::InvalidCitation(_)
+            | Error::Schema(sinex_schema::Error::Declaration(_)) => {
                 Self::Refused(error.to_string())
             }
             Error::Unsealed(_) => Self::Refused(error.to_string()),

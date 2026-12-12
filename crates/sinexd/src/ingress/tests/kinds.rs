@@ -700,7 +700,21 @@ async fn producer_replay_replaces_repeat_readings_and_rolls_back_invalid_later_b
     next.kind.version = 10;
     next.payload_schema.as_mut().unwrap()["properties"]["count"] = json!({"type":"integer"});
     next.payload_schema.as_mut().unwrap()["required"] = json!(["id", "text", "count"]);
-    let h = Harness::start_with_source(db, "example", vec![d.clone(), next.clone()]).await;
+    let mut write = test_write("example", vec![d.clone(), next.clone()]);
+    let mut upgraded = write.source_declarations[0].clone();
+    upgraded.source.version += 1;
+    write.source_declarations.push(upgraded.clone());
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([(
+            "example".into(),
+            fetch::Grants {
+                write: Some(write),
+                ..Default::default()
+            },
+        )]),
+    )
+    .await;
     assert_eq!(
         h.send(
             "example",
@@ -730,8 +744,17 @@ async fn producer_replay_replaces_repeat_readings_and_rolls_back_invalid_later_b
         None
     );
     let selection = scope(&h, material).await;
+    let wrong_version = Ingress::Events {
+        source: Some(upgraded.source.clone()),
+        frame: "wrong-version".into(),
+        events: vec![event(&d, material, "retagged", 11)],
+        failures: vec![],
+    };
+    let refused = h.send("example", &wrong_version).await;
+    assert_eq!(refused.refusal().unwrap().0, FrameRefusal::Configuration);
+    assert_eq!(h.recorded_failures("wrong-version").await, 0);
     let sequence = ProducerReplay {
-        source: test_source("example"),
+        source: upgraded.source,
         operation: sinex_model::OperationId::new(),
         root: selection.root,
         materials: selection.materials,
@@ -760,6 +783,36 @@ async fn producer_replay_replaces_repeat_readings_and_rolls_back_invalid_later_b
     assert_eq!(ack, h.send("example", &replay).await);
     assert_eq!(h.count("SELECT count(*) FROM core.events e WHERE source='example' AND payload->>'text'='new' AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)").await,1);
     let current = scope(&h, material).await;
+    let mut outside = sequence.clone();
+    outside.operation = sinex_model::OperationId::new();
+    outside.expected_live_hash = current.expected_live_hash.clone();
+    outside.batches[0].events[0].payload["text"] = json!("must roll back");
+    let mut later = event(&d, material, "outside", 1);
+    later.location.as_mut().unwrap().record_offset = 5;
+    outside.batches.push(ReplayBatch {
+        events: vec![later],
+        failures: vec![],
+    });
+    let invalid_offset = Ingress::ReplaySequence {
+        frame: "outside-replacement".into(),
+        sequence: Box::new(outside),
+    };
+    let refused = h.send("example", &invalid_offset).await;
+    assert_eq!(refused.refusal().unwrap().0, FrameRefusal::Content);
+    assert!(
+        refused
+            .refusal()
+            .unwrap()
+            .1
+            .contains("outside its material")
+    );
+    assert_eq!(h.send("example", &invalid_offset).await, refused);
+    assert_eq!(h.count("SELECT count(*) FROM raw.failures").await, 0);
+    assert_eq!(h.count("SELECT count(*) FROM core.events").await, 2);
+    assert_eq!(
+        scope(&h, material).await.expected_live_hash,
+        current.expected_live_hash
+    );
     let mut invalid = sequence.clone();
     invalid.operation = sinex_model::OperationId::new();
     invalid.expected_live_hash = current.expected_live_hash.clone();

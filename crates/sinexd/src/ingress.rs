@@ -197,6 +197,10 @@ impl Ingest {
             Err(check)
         } else if let Some(reason) = configuration {
             Err(Check::Configuration(reason))
+        } else if let Ok(Ingress::Events { events, .. } | Ingress::Write { events, .. }) = &decoded
+            && let Err(check) = self.authorize_events(producer, events)
+        {
+            Err(check)
         } else {
             match &decoded {
                 Err(check) => Err(check.clone()),
@@ -231,7 +235,7 @@ impl Ingest {
                     failures,
                     ..
                 }) => self
-                    .events(producer, source.as_ref(), events, failures, false)
+                    .events(producer, source.as_ref(), events, failures)
                     .await
                     .map(|records| (None, records)),
                 Ok(Ingress::Write {
@@ -248,7 +252,7 @@ impl Ingest {
                         }
                         writer_read = Some(self.check_planned_read(producer, planned_read).await?);
                         let records = self
-                            .events(producer, source.as_ref(), events, failures, false)
+                            .events(producer, source.as_ref(), events, failures)
                             .await?;
                         match replace {
                             Some(replace) => {
@@ -276,43 +280,11 @@ impl Ingest {
             Ok((progress, records)) => Batch {
                 run,
                 kind: BatchKind::Ingress(Box::new(IngressFrame {
-                    content_hash: Some(content_hash.clone()),
-                    built_in_source: built_in_source(details).cloned(),
-                    source_fingerprint: built_in_source(details).and_then(|source| {
-                        self.grants
-                            .get(producer)?
-                            .write
-                            .as_ref()?
-                            .source_declarations
-                            .iter()
-                            .find(|decl| &decl.source == source)
-                            .map(|decl| decl.fingerprint())
-                    }),
-                    host: self
-                        .grants
-                        .get(producer)
-                        .and_then(|grant| grant.write.as_ref())
-                        .and_then(|write| write.host.clone()),
-                    family: self
-                        .grants
-                        .get(producer)
-                        .and_then(|grant| grant.write.as_ref())
-                        .map(|write| write.family.clone()),
-                    write_kind_prefixes: self
-                        .grants
-                        .get(producer)
-                        .and_then(|grant| grant.write.as_ref())
-                        .map(|write| write.kind_prefixes.clone())
-                        .unwrap_or_default(),
                     assign_orders: assigned_orders(details, &records),
-                    producer: producer.to_owned(),
-                    frame: name.clone(),
                     material: progress,
-                    refusal: None,
                     declarations,
-                    source: frame_source(details),
-                    event_types: frame_event_types(details),
                     replace: replacement,
+                    ..empty_frame(producer, &name)
                 })),
                 records,
                 archive: vec![],
@@ -320,11 +292,9 @@ impl Ingest {
             Err(Check::Unavailable(error)) => {
                 return Err(Error::new(command_surface::FailureKind::NotRunning, error));
             }
-            Err(check) => self.refusal(run, producer, &name, details, check).await?,
+            Err(check) => Self::refusal(run, producer, &name, details, check)?,
         };
-        if let BatchKind::Ingress(frame) = &mut batch.kind {
-            frame.content_hash = Some(content_hash.clone());
-        }
+        self.bind_frame(&mut batch, details, &content_hash);
         let precondition = if let Some(remainder) = writer_read
             && let BatchKind::Ingress(frame) = &batch.kind
             && frame.refusal.is_none()
@@ -360,10 +330,8 @@ impl Ingest {
             if let Some(stored) = self.stored(producer, &name).await? {
                 return self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok());
             }
-            let mut refused = self.refusal(run, producer, &name, details, check).await?;
-            if let BatchKind::Ingress(frame) = &mut refused.kind {
-                frame.content_hash = Some(content_hash.clone());
-            }
+            let mut refused = Self::refusal(run, producer, &name, details, check)?;
+            self.bind_frame(&mut refused, details, &content_hash);
             match self.writer.submit(Priority::Live, refused).await {
                 Ok(_) | Err(WriteError::Refused(_)) => {}
                 Err(error) => return Err(error.into()),
@@ -424,8 +392,39 @@ impl Ingest {
         }
     }
 
-    async fn refusal(
-        &mut self,
+    // The same authenticated scope reaches the writer for readings and
+    // proposed failure locations. A configuration refusal need not have a
+    // registered source, so it carries only diagnostic names.
+    fn bind_frame(&self, batch: &mut Batch, offered: Option<&Ingress>, hash: &str) {
+        let BatchKind::Ingress(frame) = &mut batch.kind else {
+            unreachable!()
+        };
+        frame.content_hash = Some(hash.to_owned());
+        frame.source = frame_source(offered);
+        frame.event_types = frame_event_types(offered);
+        if frame.refusal.is_some() && batch.records.is_empty() {
+            return;
+        }
+        frame.built_in_source = built_in_source(offered).cloned();
+        if let Some(write) = self
+            .grants
+            .get(&frame.producer)
+            .and_then(|grant| grant.write.as_ref())
+        {
+            frame.family = Some(write.family.clone());
+            frame.host = write.host.clone();
+            frame.write_kind_prefixes = write.kind_prefixes.clone();
+            frame.source_fingerprint = frame.built_in_source.as_ref().and_then(|source| {
+                write
+                    .source_declarations
+                    .iter()
+                    .find(|decl| &decl.source == source)
+                    .map(|decl| decl.fingerprint())
+            });
+        }
+    }
+
+    fn refusal(
         run: RunId,
         producer: &str,
         name: &str,
@@ -443,10 +442,6 @@ impl Ingest {
             }
         };
         let mut batch = refusal(run, producer, name, kind, reason.clone());
-        if let BatchKind::Ingress(details) = &mut batch.kind {
-            details.source = frame_source(frame);
-            details.event_types = frame_event_types(frame);
-        }
         if kind == FrameRefusal::Content
             && let Some(
                 Ingress::Events {
@@ -462,26 +457,8 @@ impl Ingest {
                 .filter_map(|e| e.location)
                 .chain(failures.iter().map(|f| f.location))
                 .collect();
-            let ids: Vec<_> = locations.iter().map(|l| l.material.0).collect();
-            let known = sinex_store::material_bytes::registered(&mut self.conn, &ids).await?;
-            let named = frame
-                .and_then(|frame| frame.frame().rsplit_once("/events/"))
-                .and_then(|(_, suffix)| suffix.split('/').next())
-                .and_then(|name| Uuid::parse_str(name).ok());
-            if let Some(material) = named {
-                let registered_by_producer =
-                    commit_log::producer_material_registered(&mut self.conn, producer, material)
-                        .await?;
-                if registered_by_producer {
-                    for location in &mut locations {
-                        location.material = sinex_model::MaterialId(material);
-                    }
-                } else {
-                    locations.clear();
-                }
-            } else {
-                locations.retain(|location| known.contains(&location.material.0));
-            }
+            // These are only candidates. The writer resolves them against
+            // the authenticated producer and source in the refusal transaction.
             locations.sort_by_key(|l| (l.material.0, l.record_offset));
             locations.dedup();
             batch.records = locations
@@ -879,21 +856,28 @@ impl Ingest {
         Ok(())
     }
 
+    // Authorize the entire offer before a bad header, planned read or payload
+    // can turn any of its record coordinates into proposed failures.
+    fn authorize_events(&self, producer: &str, events: &[ProducerEvent]) -> Result<(), Check> {
+        for event in events {
+            write_access::event(&self.grants, producer, &event.kind.name, event.class)
+                .map_err(|error| Check::Configuration(error.to_string()))?;
+        }
+        Ok(())
+    }
+
     async fn events(
         &mut self,
         producer: &str,
         source: Option<&sinex_model::SourceRef>,
         events: &[ProducerEvent],
         failures: &[ProducerFailure],
-        replay: bool,
     ) -> Result<Vec<RecordOutcome>, Check> {
         let family = write_access::write(&self.grants, producer)
             .map_err(|error| Check::Configuration(error.to_string()))?
             .family
             .clone();
         for event in events {
-            write_access::event(&self.grants, producer, &event.kind.name, event.class)
-                .map_err(|error| Check::Configuration(error.to_string()))?;
             // A bad identifier is a permanent content failure, not a transient
             // database outage. PostgreSQL text parameters cannot contain NUL.
             if event.kind.name.contains('\0') {
@@ -955,59 +939,6 @@ impl Ingest {
             return Err(Check::Configuration(
                 "material readings require an explicit registered source".into(),
             ));
-        }
-        // Every cited material must be registered first.
-        let mut cited: Vec<Uuid> = events
-            .iter()
-            .filter_map(|e| e.location.map(|l| l.material.0))
-            .chain(failures.iter().map(|f| f.location.material.0))
-            .collect();
-        cited.sort_unstable();
-        cited.dedup();
-        if !cited.is_empty() {
-            let known = sinex_store::material_bytes::registered(&mut self.conn, &cited)
-                .await
-                .map_err(|e| Check::Unavailable(e.to_string()))?;
-            if let Some(missing) = cited.iter().find(|m| !known.contains(m)) {
-                return Err(Check::Refused(format!(
-                    "events cite material {missing}, which is not registered; send its material frame first"
-                )));
-            }
-        }
-        if let Some(source) = source {
-            let receipts = sinex_store::producer_reads::material_receipts(&mut self.conn, &cited)
-                .await
-                .map_err(|error| Check::Unavailable(error.to_string()))?;
-            for material in &cited {
-                if !receipts.iter().any(|receipt| {
-                    receipt.material == *material
-                        && receipt.family.as_deref() == Some(family.as_str())
-                }) {
-                    return Err(Check::Refused("the family that wrote the material is unknown or another family; explicit mapping is required for historical material".into()));
-                }
-                if !receipts.iter().any(|receipt| {
-                    receipt.material == *material && receipt.matches_source(&family, source, replay)
-                }) {
-                    return Err(Check::Configuration("material and event sources differ or the historical material source is unknown".into()));
-                }
-            }
-        }
-        let sizes = sinex_store::material_bytes::lengths(&mut self.conn, &cited)
-            .await
-            .map_err(|e| Check::Unavailable(e.to_string()))?;
-        for location in events
-            .iter()
-            .filter_map(|e| e.location)
-            .chain(failures.iter().map(|f| f.location))
-        {
-            if sizes.get(&location.material.0).is_none_or(|length| {
-                i64::try_from(location.record_offset)
-                    .map_or(true, |record_offset| record_offset > *length)
-            }) {
-                return Err(Check::Refused(
-                    "record location is outside its material".into(),
-                ));
-            }
         }
         let mut records = Vec::with_capacity(events.len());
         for (i, e) in events.iter().enumerate() {
@@ -1241,25 +1172,32 @@ fn record_hash(event_type: &str, payload: &Value) -> [u8; 32] {
     *hasher.finalize().as_bytes()
 }
 
+fn empty_frame(producer: &str, frame: &str) -> IngressFrame {
+    IngressFrame {
+        content_hash: None,
+        built_in_source: None,
+        source_fingerprint: None,
+        host: None,
+        family: None,
+        write_kind_prefixes: vec![],
+        assign_orders: vec![],
+        producer: producer.to_owned(),
+        frame: frame.to_owned(),
+        material: None,
+        refusal: None,
+        source: None,
+        event_types: vec![],
+        declarations: vec![],
+        replace: None,
+    }
+}
+
 fn refusal(run: RunId, producer: &str, frame: &str, kind: FrameRefusal, reason: String) -> Batch {
     Batch {
         run,
         kind: BatchKind::Ingress(Box::new(IngressFrame {
-            content_hash: None,
-            built_in_source: None,
-            source_fingerprint: None,
-            host: None,
-            family: None,
-            write_kind_prefixes: vec![],
-            assign_orders: vec![],
-            producer: producer.to_owned(),
-            frame: frame.to_owned(),
-            material: None,
             refusal: Some((kind, reason.replace('\0', "\\0"))),
-            source: None,
-            event_types: vec![],
-            declarations: vec![],
-            replace: None,
+            ..empty_frame(producer, frame)
         })),
         records: vec![],
         archive: vec![],

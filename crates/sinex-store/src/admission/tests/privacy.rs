@@ -56,7 +56,7 @@ fn batch(run: RunId, events: Vec<Event>) -> Batch {
 
 async fn admit_one(conn: &mut crate::AdmissionContext, b: &Batch) -> Outcome {
     let mut tx = conn.begin().await.unwrap();
-    let out = tx.admit(b, &NoDerivations).await.unwrap();
+    let out = tx.admit_fixture(b, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     out
 }

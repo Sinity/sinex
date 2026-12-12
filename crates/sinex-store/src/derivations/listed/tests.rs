@@ -63,7 +63,7 @@ async fn listed_targets_are_paged_live_transformed_and_keep_unknown_times(
     .await
     .unwrap();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     crate::lifecycle::move_events(
         &mut conn,

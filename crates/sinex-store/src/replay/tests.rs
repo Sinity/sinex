@@ -63,7 +63,7 @@ async fn diff_names_changed_added_removed_and_counts_unchanged(db: devkit::pg::T
     let m = MaterialId::new();
     let first = OperationId::new();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &batch(
             vec![
                 reading(m, "same", "ls"),
@@ -82,7 +82,7 @@ async fn diff_names_changed_added_removed_and_counts_unchanged(db: devkit::pg::T
     let operation = OperationId::new();
     let mut tx = conn.begin().await.unwrap();
     let out = tx
-        .admit(
+        .admit_fixture(
             &batch(
                 vec![
                     reading(m, "same", "ls"),

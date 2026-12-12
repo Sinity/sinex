@@ -13,7 +13,7 @@ async fn output_beyond_sql_range_is_refused_before_any_event_is_written(
     }
     let b = batch(vec![event]);
     let mut tx = conn.begin().await.unwrap();
-    let error = tx.admit(&b, &NoDerivations).await.unwrap_err();
+    let error = tx.admit_fixture(&b, &NoDerivations).await.unwrap_err();
     assert!(
         error.to_string().contains("output index beyond i64"),
         "{error}"

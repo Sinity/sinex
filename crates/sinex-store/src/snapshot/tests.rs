@@ -53,7 +53,10 @@ async fn snapshot_reads_selected_classes_and_checks_registered_definitions(
     };
     let mut tx = conn.begin().await.unwrap();
     assert_eq!(
-        tx.admit(&batch, &NoDerivations).await.unwrap().admitted,
+        tx.admit_fixture(&batch, &NoDerivations)
+            .await
+            .unwrap()
+            .admitted,
         8192
     );
     tx.commit().await.unwrap();

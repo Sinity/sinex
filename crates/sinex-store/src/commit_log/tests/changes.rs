@@ -51,7 +51,9 @@ async fn admit(conn: &mut crate::AdmissionContext, events: Vec<Event>) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &crate::NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &crate::NoDerivations)
+        .await
+        .unwrap();
     tx.commit().await.unwrap();
 }
 fn tuple(entry: &crate::commit_log::CommittedChange) -> Option<(i64, Uuid, &'static str)> {

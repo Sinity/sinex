@@ -43,8 +43,11 @@ Producer positions and unacknowledged journals use the same encoding and one syn
 The original positive material receipt supplies both the recorded source in
 the reply and the writer's recorded scope used for the grant check. Continuing
 at a returned offset requires current permission for the next page. Ingress
-and replay match family and source together on one positive receipt. Material
-inventory reports each accepted registration's own source and version.
+checks current grants. The writer checks that a positive material receipt
+matches the authenticated producer, family, source name and version together.
+Replay may use another allowed version of that source and must cover even
+parts that yield no readings. Material inventory reports each accepted
+registration's own source and version.
 
 **Event outcomes** are the admission function's: admitted, repeated, superseded, older, removed, failed, superseded-in-batch, and dropped as `superseded_input`, with the committed position and the event IDs Sinex assigned. A producer is told success only after commit.
 
@@ -97,18 +100,23 @@ The producer client is the Rust implementation of this contract, in the `sinex-t
 
 ## Refusals
 
-**A refusal never stalls capture.** Because material bytes are acknowledged before the events that cite them, every refusal has a stored material to point at, and the producer's binding can move on.
+**A content refusal can advance capture when the bytes are known.** For an
+events or write frame the writer checks the material and offset supplied by
+each reading or parser failure. A frame name identifies a retry and supplies
+no record coordinates. Only locations on live materials with a matching
+receipt and an offset through the decoded length, inclusive, qualify.
 
 | Refusal | What happens |
 |---|---|
-| content refusal of an events frame (a reading the registry or admission refuses) | becomes a record failure on that material, tied to its bytes; the binding advances past it |
+| content refusal with attributable records | the journal and one failure per distinct valid location commit together, and the binding advances |
+| content refusal of an events or write frame without an attributable record | recorded as malformed with no record failures, and the binding retains the frame |
 | byte mismatch (bytes that do not match their digest) | resent from the producer's spool; a repeated mismatch is recorded as a failure |
-| protocol version or configuration mismatch | refused at connect, before any frame is accepted |
+| protocol version or configuration mismatch | refused at connect or on the affected frame without recording a parser failure |
 | malformed frame | a code defect: refused and reported as an error |
 
-- A fixed parser or kind version re-reads the materials that carry refusals by replay; nothing is held back waiting for the fix.
+- A fixed parser or kind version can replay the materials that carry record failures.
 - The refusal rate per source and kind is a status figure ([status](interfaces.md#status)).
-- **There is no dead-letter store.** A refused reading already has its bytes stored and its failure recorded against them, so a second place for it would only hold a copy.
+- **There is no dead-letter store.** Attributable failures point to retained bytes. The producer keeps an unresolved malformed frame in its own journal.
 
 ## The confirmed stream
 

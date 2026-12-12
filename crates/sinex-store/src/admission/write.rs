@@ -7,7 +7,7 @@ use super::derived::{archive_chains, computed_keys, mark_inputs_dirty};
 use super::{DirtyKeys, KeyInput, Outcome};
 use crate::Error;
 use crate::Result;
-use sinex_model::{Batch, Event, EventPayload, RecordOutcome, SourceProgress};
+use sinex_model::{Batch, Event, EventPayload, SourceProgress};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -278,37 +278,28 @@ pub(super) async fn insert_admitted(
     Ok(())
 }
 
-/// Record the batch's failed records; returns how many.
-pub(super) async fn record_failures(conn: &mut PgConnection, batch: &Batch) -> Result<usize> {
-    let failures: Vec<(Uuid, i64, &str)> = batch
-        .records
-        .iter()
-        .filter_map(|r| match r {
-            RecordOutcome::Failure { location, reason } => Some((
-                location.material.0,
-                i64::try_from(location.record_offset).unwrap_or(i64::MAX),
-                reason.as_str(),
-            )),
-            RecordOutcome::Events { .. } => None,
-        })
-        .collect();
+/// Only locations checked in the admission transaction reach this write.
+pub(super) async fn record_failures(
+    conn: &mut PgConnection,
+    run: sinex_model::RunId,
+    failures: &[super::citations::Failure<'_>],
+) -> Result<()> {
     if !failures.is_empty() {
-        let materials: Vec<Uuid> = failures.iter().map(|f| f.0).collect();
-        let record_offsets: Vec<i64> = failures.iter().map(|f| f.1).collect();
-        let reasons: Vec<String> = failures.iter().map(|f| f.2.to_owned()).collect();
+        let materials: Vec<Uuid> = failures.iter().map(|f| f.material).collect();
+        let record_offsets: Vec<i64> = failures.iter().map(|f| f.offset).collect();
+        let reasons: Vec<String> = failures.iter().map(|f| f.reason.to_owned()).collect();
         sqlx::query!(
             r#"INSERT INTO raw.failures (material_id, record_offset, reason, run_id)
                SELECT * , $4::uuid FROM unnest($1::uuid[], $2::bigint[], $3::text[])"#,
             &materials,
             &record_offsets,
             &reasons,
-            batch.run.0,
+            run.0,
         )
         .execute(&mut *conn)
         .await?;
-        return Ok(failures.len());
     }
-    Ok(0)
+    Ok(())
 }
 
 /// Save the source's cursor and carried parser state with the events they

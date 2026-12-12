@@ -1784,7 +1784,7 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
 }
 
 #[devkit::test]
-async fn content_failures_use_the_named_material_and_missing_locations_are_malformed(
+async fn content_failures_use_the_offered_material_and_missing_locations_are_malformed(
     db: devkit::pg::TestDatabase,
 ) {
     let h = Harness::start(db).await;
@@ -1805,7 +1805,7 @@ async fn content_failures_use_the_named_material_and_missing_locations_are_malfo
         (
             "unknown-material",
             imported(MaterialId::new(), 0, "synthetic"),
-            FrameRefusal::Content,
+            FrameRefusal::Malformed,
         ),
         ("wrong-material", wrong_location, FrameRefusal::Content),
         ("no-location", no_location, FrameRefusal::Malformed),
@@ -1859,20 +1859,20 @@ async fn content_failures_use_the_named_material_and_missing_locations_are_malfo
             "{ack:?}"
         );
     }
-    assert_eq!(h.count("SELECT count(*) FROM raw.failures").await, 4);
+    assert_eq!(h.count("SELECT count(*) FROM raw.failures").await, 3);
     assert_eq!(
         h.count(&format!(
             "SELECT count(*) FROM raw.failures WHERE material_id = '{first}'"
         ))
         .await,
-        4
+        2
     );
     assert_eq!(
         h.count(&format!(
             "SELECT count(*) FROM raw.failures WHERE material_id = '{second}'"
         ))
         .await,
-        0
+        1
     );
     assert_eq!(h.count("SELECT count(*) FROM core.events").await, 0);
     let accepted = h
@@ -1888,7 +1888,7 @@ async fn content_failures_use_the_named_material_and_missing_locations_are_malfo
         .await;
     assert_eq!(accepted.refusal(), None, "{accepted:?}");
     assert_eq!(accepted.admitted().len(), 1);
-    assert_eq!(h.count("SELECT count(*) FROM raw.failures").await, 4);
+    assert_eq!(h.count("SELECT count(*) FROM raw.failures").await, 3);
 }
 
 #[devkit::test]

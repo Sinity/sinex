@@ -49,7 +49,7 @@ async fn admit(writer: &mut AdmissionContext, event: Event) -> EventId {
         archive: vec![],
     };
     let mut tx = writer.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     id
 }

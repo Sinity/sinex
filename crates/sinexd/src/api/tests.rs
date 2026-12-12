@@ -86,6 +86,9 @@ async fn admit(w: &World, texts: &[&str], from: i64) {
 }
 
 async fn submit_events(w: &World, events: Vec<Event>) -> i64 {
+    crate::fixture_materials::register(&mut w.reads.acquire().await.unwrap(), &events)
+        .await
+        .unwrap();
     let mut pending = events;
     while !pending.is_empty() {
         let ids: std::collections::BTreeSet<_> = pending.iter().map(|event| event.id).collect();
@@ -950,6 +953,9 @@ async fn sealed_values_need_the_unlocked_operator_and_die_with_their_key(
     {
         let mut conn = w.reads.acquire().await.unwrap();
         let wrapped = sinex_sealing::wrap(&key, &identity.to_public()).unwrap();
+        crate::fixture_materials::register(&mut conn, [&e])
+            .await
+            .unwrap();
         sealed::store_key(&mut conn, material, &key.key_ref, &wrapped)
             .await
             .unwrap();

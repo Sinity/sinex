@@ -52,7 +52,13 @@ async fn implausible_times_are_kept_and_labelled(db: devkit::pg::TestDatabase) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    assert_eq!(tx.admit(&batch, &NoDerivations).await.unwrap().admitted, 4);
+    assert_eq!(
+        tx.admit_fixture(&batch, &NoDerivations)
+            .await
+            .unwrap()
+            .admitted,
+        4
+    );
     tx.commit().await.unwrap();
 
     let all = ask(
@@ -108,7 +114,7 @@ async fn events_name_their_producer_version(db: devkit::pg::TestDatabase) {
             archive: vec![],
         };
         let mut tx = conn.begin().await.unwrap();
-        tx.admit(&batch, &NoDerivations).await.unwrap();
+        tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
         tx.commit().await.unwrap();
     }
     let a = ask(
@@ -160,7 +166,13 @@ async fn telemetry_payloads_use_the_callers_class_grants(db: devkit::pg::TestDat
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    assert_eq!(tx.admit(&batch, &NoDerivations).await.unwrap().admitted, 1);
+    assert_eq!(
+        tx.admit_fixture(&batch, &NoDerivations)
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
     tx.commit().await.unwrap();
     let answer = ask(&mut conn, "telemetry | fields payload").await;
     assert_eq!(column(&answer, "payload"), [json!({"withheld": "guarded"})]);
@@ -240,7 +252,10 @@ async fn telemetry_uses_admission_commit_order_and_visibility(db: devkit::pg::Te
     for admitted in [1, 0] {
         let mut tx = conn.begin().await.unwrap();
         assert_eq!(
-            tx.admit(&batch, &NoDerivations).await.unwrap().admitted,
+            tx.admit_fixture(&batch, &NoDerivations)
+                .await
+                .unwrap()
+                .admitted,
             admitted
         );
         tx.commit().await.unwrap();
@@ -322,7 +337,7 @@ async fn focus_alias_marks_withheld_fields(db: devkit::pg::TestDatabase) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     let withheld = json!({"withheld": "guarded"});
     let answer = ask(&mut conn, "focus").await;

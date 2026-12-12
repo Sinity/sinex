@@ -99,6 +99,10 @@ pub enum Error {
     Blob(#[from] hashed_blobs::Error),
     #[error("{0}")]
     Invalid(String),
+    #[error("{0}")]
+    InvalidCitation(String),
+    #[error("material and event sources differ or the historical material source is unknown")]
+    MaterialSource,
     #[error("a live reading identity is already in use outside the offered key")]
     KeyOwnership,
     #[error("{0}")]
@@ -134,3 +138,7 @@ impl From<std::io::Error> for Error {
         Self::Blob(error.into())
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/support/materials.rs"]
+mod fixtures;

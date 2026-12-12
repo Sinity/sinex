@@ -25,6 +25,7 @@ use sqlx::PgConnection;
 use uuid::Uuid;
 
 mod archive;
+mod citations;
 mod classify;
 mod derived;
 mod kinds;
@@ -34,6 +35,7 @@ pub mod replacement;
 mod write;
 
 pub(crate) use archive::{archive_at, live_chain, position, remove_live, restore_at};
+pub use citations::producer_replay_materials;
 pub use derived::{ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork};
 pub(crate) use derived::{mark_dirty, mark_inputs_dirty, mark_selected_dirty};
 pub(crate) use register::observed;
@@ -298,20 +300,38 @@ pub(crate) async fn admit(
     let started = std::time::Instant::now();
     let registered: Option<&sinex_model::SourceProgress> = match &batch.kind {
         BatchKind::Source(progress) => Some(progress),
-        BatchKind::Ingress(frame) => frame.material.as_ref(),
+        BatchKind::Ingress(frame) => {
+            if let Some(progress) = &frame.material
+                && progress.source != frame.built_in_source
+            {
+                return Err(crate::Error::MaterialSource);
+            }
+            frame.material.as_ref()
+        }
         BatchKind::Derived { .. }
         | BatchKind::Api { .. }
         | BatchKind::Replay { .. }
         | BatchKind::ProducerReplay(_) => None,
     };
     let derived = derived::batch_scope(batch)?;
-    let mut new_materials = Vec::new();
-    if let Some(progress) = registered {
-        new_materials.extend(register::source(conn, progress).await?);
+    let new = if let Some(progress) = registered {
         if let Some(material) = &progress.material {
             required_blobs.insert(material.blob.clone());
         }
-    }
+        register::source(conn, progress).await?
+    } else {
+        None
+    };
+    let mut events: Vec<Event> = batch.events().cloned().collect();
+    let mut declarations = kinds::prepare(conn, batch, &mut events).await?;
+    let failures = citations::check(
+        conn,
+        batch,
+        new,
+        &events,
+        provenance.source_version.is_some(),
+    )
+    .await?;
     outcome.timings.insert("registration", started.elapsed());
     let started = std::time::Instant::now();
     for request in &batch.archive {
@@ -329,9 +349,6 @@ pub(crate) async fn admit(
     }
 
     outcome.timings.insert("replay_archive", started.elapsed());
-    let mut events: Vec<Event> = batch.events().cloned().collect();
-    let mut declarations = kinds::prepare(conn, batch, &mut events).await?;
-    register::built_in_inputs(conn, batch, &events).await?;
     let started = std::time::Instant::now();
     apply_privacy(conn, cache, batch, &mut events).await?;
     orders::assign(conn, batch, &mut events).await?;
@@ -377,24 +394,11 @@ pub(crate) async fn admit(
         let classified = classify::stage_and_classify(
             conn,
             &events,
-            &new_materials,
+            new.map(|m| m.id.0).as_slice(),
             select_outputs,
             &mut outcome,
         )
         .await?;
-        let known_materials = classified
-            .admit
-            .iter()
-            .chain(classified.confirmed.iter().map(|(ord, _)| ord))
-            .filter_map(|&ord| {
-                events[usize::try_from(ord).expect("ord is an event index")].location()
-            })
-            .map(|(location, _)| location.material.0)
-            .filter(|id| !new_materials.contains(id))
-            .collect::<std::collections::BTreeSet<_>>();
-        let known_materials = known_materials.into_iter().collect::<Vec<_>>();
-        archive::require_live_materials(conn, &known_materials, "admitting readings from it")
-            .await?;
         match &batch.kind {
             BatchKind::Ingress(frame) => {
                 replacement::check_classified(conn, frame.replace.as_ref(), &events, &classified)
@@ -485,7 +489,8 @@ pub(crate) async fn admit(
     }
     outcome.timings.insert("derived", started.elapsed());
     let started = std::time::Instant::now();
-    outcome.failures = write::record_failures(conn, batch).await?;
+    write::record_failures(conn, batch.run, &failures).await?;
+    outcome.failures = failures.len();
     if let BatchKind::Source(progress) = &batch.kind {
         write::save_position(conn, progress).await?;
     }
@@ -493,6 +498,7 @@ pub(crate) async fn admit(
         register::frame(
             conn,
             frame,
+            &batch.records,
             &outcome,
             frame_number.expect("named frame reserved its frame number"),
         )

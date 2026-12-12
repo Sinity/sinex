@@ -32,7 +32,7 @@ async fn known_fields_merge_in_one_batch_and_supply_dirty_keys(db: devkit::pg::T
     let older = watched(None, 0);
     let mut tx = conn.begin().await.unwrap();
     let out = tx
-        .admit(
+        .admit_fixture(
             &batch(vec![newer.clone(), other.clone(), second, older]),
             &Titles,
         )

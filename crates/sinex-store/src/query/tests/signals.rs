@@ -214,7 +214,13 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    assert_eq!(tx.admit(&batch, &NoDerivations).await.unwrap().admitted, 1);
+    assert_eq!(
+        tx.admit_fixture(&batch, &NoDerivations)
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
     tx.commit().await.unwrap();
     let seq = current_seq(&mut conn).await.unwrap();
     let answer = standing_query(
@@ -248,7 +254,7 @@ async fn admit_signal_fixture(conn: &mut crate::AdmissionContext, event: Event) 
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    let result = tx.admit(&batch, &NoDerivations).await.unwrap();
+    let result = tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     result
 }

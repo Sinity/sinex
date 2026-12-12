@@ -136,7 +136,9 @@ impl From<Error> for Failure {
             Error::Database(error) => database_failure(&error),
             Error::Schema(error) => schema_failure(error),
             Error::Blob(error) => blob_failure(&error),
-            Error::Invalid(message) => Failure::new(FailureKind::BadValue, message),
+            Error::Invalid(message) | Error::InvalidCitation(message) => {
+                Failure::new(FailureKind::BadValue, message)
+            }
             Error::NotFound(message) => Failure::new(FailureKind::NotFound, message),
             Error::RequestConflict => {
                 Failure::new(FailureKind::Conflict, error.to_string()).with_code("request_conflict")
@@ -152,6 +154,7 @@ impl From<Error> for Failure {
             Error::Unsealed(_)
             | Error::PrivacyChangeRefused(_)
             | Error::LifecycleGrant
+            | Error::MaterialSource
             | Error::KeyOwnership => Failure::new(FailureKind::Refused, error.to_string()),
         }
     }

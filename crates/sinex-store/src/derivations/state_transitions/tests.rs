@@ -57,7 +57,7 @@ fn focus(seconds: i64, scope: Option<&str>, subject: Option<&str>, class: Option
 }
 async fn admit(conn: &mut AdmissionContext, events: Vec<Event>) {
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {

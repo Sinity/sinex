@@ -80,6 +80,9 @@ async fn lifecycle(conn: &mut PgConnection, act: Act, events: Vec<EventId>) -> (
 
 async fn admit(conn: &mut sinex_store::AdmissionContext, b: Batch) {
     let mut tx = conn.begin().await.unwrap();
+    crate::fixture_materials::register(&mut tx, b.events())
+        .await
+        .unwrap();
     tx.admit(&b, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
 }

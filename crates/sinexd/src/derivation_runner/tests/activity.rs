@@ -20,7 +20,7 @@ pub(super) fn physical(start: i64) -> Event {
     Event::build(
         &payload,
         "synthetic.input",
-        location(start as u64),
+        location(0),
         ReadingOrder(0),
         *blake3::hash(&serde_json::to_vec(&payload).unwrap()).as_bytes(),
         Class::Open,

@@ -104,10 +104,31 @@ async fn interrupted_writer_rolls_back_after_disconnect_and_allows_exact_frame_r
     .execute(&mut observer)
     .await
     .unwrap();
-    let committed = shutdown_batch("acknowledged");
+    let root = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.load(&mut observer).await.unwrap();
+    let offered = |tag: &str| {
+        let mut batch = shutdown_batch(tag);
+        let id = batch
+            .events()
+            .next()
+            .unwrap()
+            .location()
+            .unwrap()
+            .0
+            .material;
+        let sinex_model::BatchKind::Ingress(frame) = &mut batch.kind else {
+            unreachable!()
+        };
+        blobs.put(tag.as_bytes()).unwrap();
+        frame.material = Some(crate::fixture_source::progress(id, tag.as_bytes()));
+        batch
+    };
+    let committed = offered("acknowledged");
     let mut connection = writer::claim(connect(&url, "sinex.test").await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
     let mut tx = connection.begin().await.unwrap();
     let acknowledged = tx.admit(&committed, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
@@ -150,11 +171,19 @@ async fn interrupted_writer_rolls_back_after_disconnect_and_allows_exact_frame_r
         let (handle, queues) = writer::channels();
         let mut tasks = Tasks::default();
         let database = url.clone();
+        let store = blobs.clone();
         tasks.spawn("writer", async move {
-            writer::run(database, connection, queues, Arc::new(NoDerivations), None).await;
+            writer::run(
+                database,
+                connection,
+                queues,
+                Arc::new(NoDerivations),
+                Some(store),
+            )
+            .await;
             Ok(())
         });
-        let pending = shutdown_batch(if detects_disconnect {
+        let pending = offered(if detects_disconnect {
             "held-new"
         } else {
             "held-old"
@@ -227,7 +256,8 @@ async fn interrupted_writer_rolls_back_after_disconnect_and_allows_exact_frame_r
         blocker.close().await.unwrap();
         let mut fresh = writer::claim(connect(&url, "sinex.test").await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .with_blobs(Some(blobs.clone()));
         let mut tx = fresh.begin().await.unwrap();
         let retried = tx.admit(&pending, &NoDerivations).await.unwrap();
         assert_eq!(retried.admitted, 1);

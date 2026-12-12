@@ -377,3 +377,17 @@ impl<'c> sqlx::Executor<'c> for &'c mut AdmissionContext {
         (&mut self.connection).describe(sql)
     }
 }
+
+#[cfg(test)]
+impl AdmissionTransaction<'_> {
+    /// Tests of later processing supply synthetic readings without an
+    /// acquisition. Register their inputs before using normal admission.
+    pub(crate) async fn admit_fixture(
+        &mut self,
+        batch: &Batch,
+        keys: &dyn DirtyKeys,
+    ) -> Result<Outcome> {
+        crate::fixtures::register(self.connection(), batch.events()).await?;
+        self.admit(batch, keys).await
+    }
+}

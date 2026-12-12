@@ -18,6 +18,12 @@ mod diagnostics;
 mod dirty_keys;
 mod document_text;
 mod error;
+#[cfg(test)]
+#[path = "../../sinex-store/tests/support/materials.rs"]
+mod fixture_materials;
+#[cfg(test)]
+#[path = "../../sinex-store/tests/support/source.rs"]
+mod fixture_source;
 mod ingress;
 mod library;
 mod lifecycle;

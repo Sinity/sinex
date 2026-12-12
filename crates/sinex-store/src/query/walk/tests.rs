@@ -95,7 +95,7 @@ fn batch(events: Vec<Event>) -> Batch {
 async fn insert(conn: &mut AdmissionContext, event: Event) {
     let mut tx = conn.begin().await.unwrap();
     assert_eq!(
-        tx.admit(&batch(vec![event]), &NoDerivations)
+        tx.admit_fixture(&batch(vec![event]), &NoDerivations)
             .await
             .unwrap()
             .admitted,
@@ -152,6 +152,15 @@ fn depths(rows: &[Json]) -> BTreeMap<Uuid, u64> {
         "every reachable event appears once"
     );
     result
+}
+
+async fn remove_material(conn: &mut PgConnection, material: MaterialId) {
+    // Simulate a missing historical link after normal admission.
+    sqlx::query("DELETE FROM raw.materials WHERE id=$1")
+        .bind(material.0)
+        .execute(conn)
+        .await
+        .unwrap();
 }
 
 #[devkit::test]
@@ -271,7 +280,9 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let root = source(Class::Guarded);
     let root_id = root.id;
+    let material = root.location().unwrap().0.material;
     insert(&mut conn, root).await;
+    remove_material(&mut conn, material).await;
     let child = derived(&[root_id], "guarded child");
     let child_id = child.id;
     insert(&mut conn, child).await;
@@ -377,6 +388,23 @@ async fn trace_and_show_read_selected_events_in_compressed_history(db: devkit::p
         unreachable!("source fixture has a material")
     };
     let material = location.material;
+    let blob = format!("blake3:{}", "01".repeat(32));
+    sqlx::query("INSERT INTO core.blobs(hash,size,status) VALUES ($1,0,'present')")
+        .bind(&blob)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO raw.materials(id,blob,length,manifest,parser,parser_version)
+         SELECT $1::uuid,$2,0,'{}'::jsonb,'fixture-parser',1
+         UNION ALL
+         SELECT uuidv7(),$2,0,'{}'::jsonb,'fixture-parser',1 FROM generate_series(1,4096)",
+    )
+    .bind(material.0)
+    .bind(&blob)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     insert(&mut conn, root).await;
     let child = derived(&[root_id], "selected child");
     let child_id = child.id;
@@ -392,7 +420,9 @@ async fn trace_and_show_read_selected_events_in_compressed_history(db: devkit::p
     insert(&mut conn, leaf).await;
     let unrelated_root = source(Class::Open);
     let unrelated_id = unrelated_root.id;
+    let unrelated_material = unrelated_root.location().unwrap().0.material;
     insert(&mut conn, unrelated_root).await;
+    remove_material(&mut conn, unrelated_material).await;
     let (source, kind, key, payload) = &child_lookup;
     sqlx::query("INSERT INTO derivation.outputs (derivation, key, event_id) VALUES ($1, $2, $3)")
         .bind(source)
@@ -441,23 +471,6 @@ async fn trace_and_show_read_selected_events_in_compressed_history(db: devkit::p
             .unwrap(),
         8196
     );
-    let blob = format!("blake3:{}", "01".repeat(32));
-    sqlx::query("INSERT INTO core.blobs(hash,size,status) VALUES ($1,0,'present')")
-        .bind(&blob)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    sqlx::query(
-        "INSERT INTO raw.materials(id,blob,length,manifest,parser,parser_version)
-         SELECT $1::uuid,$2,0,'{}'::jsonb,'fixture-parser',1
-         UNION ALL
-         SELECT uuidv7(),$2,0,'{}'::jsonb,'fixture-parser',1 FROM generate_series(1,4096)",
-    )
-    .bind(material.0)
-    .bind(&blob)
-    .execute(&mut *conn)
-    .await
-    .unwrap();
     let compressed: i64 =
         sqlx::query_scalar("SELECT count(compress_chunk(c)) FROM show_chunks('core.events') AS c")
             .fetch_one(&mut *conn)

@@ -106,7 +106,7 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>)>) -> Batch {
 
 async fn admit_computed(conn: &mut crate::AdmissionContext, batch: &Batch) -> Outcome {
     let mut tx = conn.begin().await.unwrap();
-    let out = tx.admit(batch, &Ranges).await.unwrap();
+    let out = tx.admit_fixture(batch, &Ranges).await.unwrap();
     tx.commit().await.unwrap();
     out
 }

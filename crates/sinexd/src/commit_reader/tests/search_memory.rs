@@ -34,9 +34,8 @@ async fn search_page(conn: &mut sinex_store::AdmissionContext) -> commit_log::Pa
         })
         .collect();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&api_batch(events), &sinex_store::NoDerivations)
-        .await
-        .unwrap();
+    let batch = api_batch(&mut tx, events).await;
+    tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     commit_log::after(conn, 0, PAGE, sinex_store::PAGE_BYTES)
         .await

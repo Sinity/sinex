@@ -240,7 +240,7 @@ async fn external_validation_and_rules_apply_on_every_writer_route(db: devkit::p
         batch.kind = kind;
         let mut tx = conn.begin().await.unwrap();
         let error = tx
-            .admit(&batch, &NoDerivations)
+            .admit_fixture(&batch, &NoDerivations)
             .await
             .unwrap_err()
             .to_string();
@@ -499,7 +499,7 @@ async fn exact_versions_never_select_another_versions_schema(db: devkit::pg::Tes
         };
         let mut tx = conn.begin().await.unwrap();
         assert!(
-            tx.admit(&batch(vec![make(invalid)]), &NoDerivations)
+            tx.admit_fixture(&batch(vec![make(invalid)]), &NoDerivations)
                 .await
                 .is_err()
         );
@@ -553,7 +553,7 @@ async fn a_saved_rust_declaration_needs_the_exact_executable_validator(
     reading.kind_version = 9;
     let mut tx = conn.begin().await.unwrap();
     let error = tx
-        .admit(&batch(vec![reading]), &NoDerivations)
+        .admit_fixture(&batch(vec![reading]), &NoDerivations)
         .await
         .unwrap_err();
     assert!(error.to_string().contains("validator_unavailable"));

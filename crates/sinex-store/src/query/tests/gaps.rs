@@ -199,7 +199,7 @@ async fn admission_runs_do_not_prove_gaps_and_drift_keeps_recorded_changes(
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     sqlx::query("INSERT INTO core.runs (id,name,host,started_at,ended_at) VALUES ($1,'synthetic','synthetic','2026-09-14T08:30:00Z','2026-09-14T08:45:00Z')").bind(batch.run.0).execute(&mut conn).await.unwrap();
     let a = ask(
@@ -345,7 +345,7 @@ async fn spanning_session(conn: &mut crate::AdmissionContext) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -425,7 +425,7 @@ async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     let cut = current_seq(&mut conn).await.unwrap();
     let q = format!("gaps where source = {source} | sort by start | as of seq {cut}");

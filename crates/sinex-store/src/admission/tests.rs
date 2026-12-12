@@ -62,7 +62,11 @@ fn batch(events: Vec<Event>) -> Batch {
 
 async fn admit_one(conn: &mut crate::AdmissionContext, b: &Batch) -> Outcome {
     let mut tx = conn.begin().await.unwrap();
-    let out = tx.admit(b, &NoDerivations).await.unwrap();
+    let out = match b.kind {
+        BatchKind::Source(_) | BatchKind::Ingress(_) => tx.admit(b, &NoDerivations).await,
+        _ => tx.admit_fixture(b, &NoDerivations).await,
+    }
+    .unwrap();
     tx.commit().await.unwrap();
     out
 }
@@ -415,6 +419,9 @@ async fn events_and_progress_commit_together(db: devkit::pg::TestDatabase) {
     };
     let mut good = batch(vec![keyed("s", 1, 1, 1)]);
     good.kind = BatchKind::Source(Box::new(progress(10)));
+    crate::fixtures::register(&mut conn, good.events())
+        .await
+        .unwrap();
     admit_one(&mut conn, &good).await;
 
     // A payload the database refuses (NUL inside jsonb) fails the whole batch:
@@ -424,7 +431,7 @@ async fn events_and_progress_commit_together(db: devkit::pg::TestDatabase) {
     let mut bad = batch(vec![keyed("s", 3, 1, 1), bad_event]);
     bad.kind = BatchKind::Source(Box::new(progress(20)));
     let mut tx = conn.begin().await.unwrap();
-    assert!(tx.admit(&bad, &NoDerivations).await.is_err());
+    assert!(tx.admit_fixture(&bad, &NoDerivations).await.is_err());
     tx.rollback().await.unwrap();
 
     let cursor = crate::positions::load(&mut conn, "b")
@@ -471,7 +478,7 @@ async fn admitted_and_archived_readings_mark_dirty_keys(db: devkit::pg::TestData
     let events = vec![keyed("s", 1, 1, 1), keyed("s", 2, 1, 1)];
     let target = events[0].id;
     let mut tx = conn.begin().await.unwrap();
-    let out = tx.admit(&batch(events), &ByDay).await.unwrap();
+    let out = tx.admit_fixture(&batch(events), &ByDay).await.unwrap();
     tx.commit().await.unwrap();
     // One stored payload per event, so one key per event (docs/privacy.md:
     // "Stored payloads stay raw"; there is no second, transformed payload).
@@ -785,9 +792,14 @@ fn outcomes_add_all_counts_positions_and_ids() {
     );
 }
 
+mod citations;
+#[path = "../../tests/support/source.rs"]
+mod synthetic;
+
 fn producer_offer(name: &str, event: Event, assign: bool) -> Batch {
     let producer = event.source.clone();
     let assign_orders = if assign { vec![event.id] } else { vec![] };
+    let material = synthetic::progress(event.location().unwrap().0.material, b"synthetic");
     let mut batch = batch(vec![event]);
     batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
         content_hash: None,
@@ -799,7 +811,7 @@ fn producer_offer(name: &str, event: Event, assign: bool) -> Batch {
         assign_orders,
         producer,
         frame: name.into(),
-        material: None,
+        material: Some(material),
         refusal: None,
         declarations: vec![],
         source: None,
@@ -872,7 +884,9 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
             assign_orders: vec![event.id],
             producer: "atuin".into(),
             frame: name.into(),
-            material: None,
+            material: refusal
+                .is_none()
+                .then(|| synthetic::progress(event.location().unwrap().0.material, b"synthetic")),
             refusal,
             declarations: vec![],
             source: Some("atuin".into()),
@@ -1090,7 +1104,7 @@ async fn private_stage_discards_payloads_at_commit_and_reopens_from_template(
     let first = keyed("private-stage", 1, 1, 1);
     let mut tx = writer.begin().await.unwrap();
     assert_eq!(
-        tx.admit(&batch(vec![first]), &NoDerivations)
+        tx.admit_fixture(&batch(vec![first]), &NoDerivations)
             .await
             .unwrap()
             .admitted,

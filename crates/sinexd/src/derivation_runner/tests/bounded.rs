@@ -241,6 +241,8 @@ async fn complete_keys_yield_the_writer_to_live_admission(db: devkit::pg::TestDa
         w.count(head).await,
         read,
     );
+    let incoming = zsh("incoming", 10, 2);
+    w.prepare(std::slice::from_ref(&incoming)).await;
     let mut writing = Box::pin(compute.submit(replacement, 2, usize::MAX));
     assert!(futures::poll!(tokio::task::unconstrained(writing.as_mut())).is_pending());
     // A Bulk acknowledgement follows the first queued Derived write. The
@@ -261,8 +263,7 @@ async fn complete_keys_yield_the_writer_to_live_admission(db: devkit::pg::TestDa
         .unwrap();
     assert_eq!(live_commands(&w).await, ["new-first", "old-all"]);
     assert!(futures::poll!(tokio::task::unconstrained(writing.as_mut())).is_pending());
-    let incoming = zsh("incoming", 10, 2);
-    let mut live = Box::pin(w.admit(vec![incoming]));
+    let mut live = Box::pin(w.admit_registered(vec![incoming]));
     assert!(futures::poll!(tokio::task::unconstrained(live.as_mut())).is_pending());
     let (written, ()) = tokio::join!(writing, live);
     written.unwrap();
@@ -362,6 +363,8 @@ async fn a_large_replacement_archives_in_transactions_with_live_admission_betwee
     let computed_at = w.count(head).await;
     let replacement = computed_commands(&[("all", &["new"])], &parent, computed_at, read);
     // One transaction archives at most two previous outputs here.
+    let incoming = zsh("incoming", 10, 2);
+    w.prepare(std::slice::from_ref(&incoming)).await;
     let mut writing = Box::pin(compute.submit(replacement, 2, usize::MAX));
     assert!(futures::poll!(tokio::task::unconstrained(writing.as_mut())).is_pending());
     // The batch is refused whole: nothing of the key changed.
@@ -373,7 +376,7 @@ async fn a_large_replacement_archives_in_transactions_with_live_admission_betwee
     assert_eq!(live_commands(&w).await.len(), 4);
     assert_eq!(w.count(dirty_mark).await, computed_at);
     assert!(futures::poll!(tokio::task::unconstrained(writing.as_mut())).is_pending());
-    let mut live = Box::pin(w.admit(vec![zsh("incoming", 10, 2)]));
+    let mut live = Box::pin(w.admit_registered(vec![incoming]));
     assert!(futures::poll!(tokio::task::unconstrained(live.as_mut())).is_pending());
     let (written, ()) = tokio::join!(writing, live);
     written.unwrap();

@@ -3,19 +3,6 @@ use sqlx::{Connection, Executor};
 
 /// Run the real storage APIs over one fixture.
 async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
-    let receipts = material_receipts(conn, ids).await.unwrap();
-    let scopes = receipts
-        .iter()
-        .map(|receipt| {
-            serde_json::json!([
-                receipt.material,
-                receipt.producer,
-                receipt.family,
-                receipt.source_name,
-                receipt.source_version
-            ])
-        })
-        .collect::<Vec<_>>();
     let scope_a = sinex_model::SourceRef {
         name: "example.source".into(),
         version: 3,
@@ -24,35 +11,32 @@ async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
         name: "other.source".into(),
         version: 4,
     };
-    assert!(
-        receipts
-            .iter()
-            .any(|receipt| receipt.matches_source("family-a", &scope_a, false))
-    );
-    assert!(
-        receipts
-            .iter()
-            .any(|receipt| receipt.matches_source("family-b", &scope_b, false))
-    );
-    assert!(
-        !receipts
-            .iter()
-            .any(|receipt| receipt.matches_source("family-a", &scope_b, false))
-    );
-    let upgraded = sinex_model::SourceRef {
-        version: 5,
-        ..scope_a
-    };
-    assert!(
-        !receipts
-            .iter()
-            .any(|receipt| receipt.matches_source("family-a", &upgraded, false))
-    );
-    assert!(
-        receipts
-            .iter()
-            .any(|receipt| receipt.matches_source("family-a", &upgraded, true))
-    );
+    let parts = &ids[..1];
+    use crate::admission::producer_replay_materials;
+    for (producer, family, source, expected) in [
+        ("p", "family-a", &scope_a, true),
+        ("q", "family-b", &scope_b, true),
+        ("p", "family-a", &scope_b, false),
+        ("q", "family-a", &scope_a, false),
+        ("p", "family-b", &scope_b, false),
+        (
+            "p",
+            "family-a",
+            &sinex_model::SourceRef {
+                version: 5,
+                ..scope_a.clone()
+            },
+            true,
+        ),
+    ] {
+        assert_eq!(
+            producer_replay_materials(conn, producer, family, source, parts)
+                .await
+                .unwrap(),
+            expected,
+            "{producer} {family} {source:?}"
+        );
+    }
     let unknown = family_unknown(conn, "p", ids, "family-a").await.unwrap();
     let origin = material_origin(conn, ids[0]).await.unwrap().map(|origin| {
         serde_json::json!({
@@ -64,7 +48,7 @@ async fn reads(conn: &mut PgConnection, ids: &[Uuid]) -> serde_json::Value {
     });
     let refusals = crate::diagnostics::ingress_refusals(conn).await.unwrap();
     let errors = crate::diagnostics::producer_errors(conn).await.unwrap();
-    serde_json::json!({"scopes":scopes,"unknown":unknown,"origin":origin,"refusals":refusals,"errors":errors})
+    serde_json::json!({"unknown":unknown,"origin":origin,"refusals":refusals,"errors":errors})
 }
 
 #[devkit::test]
@@ -74,6 +58,7 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
         SELECT 'p','success-'||n,uuidv7(),'{\"result\":\"admitted\"}','unrelated','unrelated.source',1
         FROM generate_series(1,8192)n").await.unwrap();
     let ids = [Uuid::from_u128(1), Uuid::from_u128(2)];
+    crate::fixtures::materials(&mut setup, &ids).await.unwrap();
     sqlx::query("INSERT INTO core.ingress_frames(producer,frame,material_id,outcome,refusal,family,write_kind_prefixes,source_name,source_version,received_at) VALUES
         ('p','unknown-origin',$1,'{\"result\":\"refused\",\"kind\":\"malformed\",\"source\":null,\"event_types\":[]}','old unknown',NULL,NULL,NULL,NULL,now()-interval '2 days'),
         ('p','first-frame',$1,'{\"result\":\"admitted\"}',NULL,'family-a',ARRAY['example.'],'example.source',3,now()),
@@ -96,13 +81,6 @@ async fn ack_lookups_and_diagnostics_report_only_relevant_frames(db: devkit::pg:
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let mut tx = conn.begin().await.unwrap();
     let found = reads(&mut tx, &ids).await;
-    assert_eq!(
-        found["scopes"],
-        serde_json::json!([
-            [ids[0], "p", "family-a", "example.source", 3],
-            [ids[0], "q", "family-b", "other.source", 4]
-        ])
-    );
     assert_eq!(found["unknown"], true);
     assert_eq!(
         found["origin"],

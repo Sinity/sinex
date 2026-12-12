@@ -100,7 +100,7 @@ async fn rolled_back_rules_do_not_survive_in_the_cache(db: devkit::pg::TestDatab
     privacy::add_rule(&mut tx, &rule("s", "aborted", Action::Classify))
         .await
         .unwrap();
-    tx.admit(&batch(vec![keyed("s", 2, 1, 1)]), &NoDerivations)
+    tx.admit_fixture(&batch(vec![keyed("s", 2, 1, 1)]), &NoDerivations)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -131,7 +131,7 @@ async fn hash_initialization_commits_before_a_failed_admission(db: devkit::pg::T
         .unwrap();
     let event = keyed("s", 1, 1, 1);
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch(vec![event.clone()]), &NoDerivations)
+    tx.admit_fixture(&batch(vec![event.clone()]), &NoDerivations)
         .await
         .unwrap();
     tx.rollback().await.unwrap();
@@ -232,7 +232,7 @@ async fn a_rolled_back_cache_is_refreshed_even_when_visible_versions_match(
     )
     .await
     .unwrap();
-    tx.admit(&batch(vec![keyed("s", 1, 1, 1)]), &NoDerivations)
+    tx.admit_fixture(&batch(vec![keyed("s", 1, 1, 1)]), &NoDerivations)
         .await
         .unwrap();
     tx.rollback().await.unwrap();

@@ -48,14 +48,9 @@ async fn live_binding_precedes_derived_manual_stage_is_bulk(db: devkit::pg::Test
         let binding = b.name.clone();
         let (handle, mut queues) = channels();
         let h = handle.clone();
-        let derived = tokio::spawn(async move {
-            h.submit(
-                Priority::Derived,
-                batch(&format!("queued-derived-{mode:?}")),
-            )
-            .await
-            .unwrap()
-        });
+        let [offered] = batches(&mut writer_connection, [format!("queued-derived-{mode:?}")]).await;
+        let derived =
+            tokio::spawn(async move { h.submit(Priority::Derived, offered).await.unwrap() });
         let queued = queues.derived.recv().await.unwrap();
         handle.derived.send(queued).await.unwrap();
         let h = handle.clone();

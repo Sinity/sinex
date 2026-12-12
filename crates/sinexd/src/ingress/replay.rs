@@ -221,16 +221,16 @@ pub(crate) async fn check_scope(
         .iter()
         .map(|material| material.id.0)
         .collect::<Vec<_>>();
-    let receipts = sinex_store::producer_reads::material_receipts(conn, &material_ids)
-        .await
-        .map_err(|error| Check::Unavailable(error.to_string()))?;
-    if material_ids.iter().any(|id| {
-        !receipts.iter().any(|receipt| {
-            receipt.material == *id
-                && receipt.producer == request.producer
-                && receipt.matches_source(&request.family, &sequence.source, true)
-        })
-    }) {
+    if !sinex_store::admission::producer_replay_materials(
+        conn,
+        &request.producer,
+        &request.family,
+        &sequence.source,
+        &material_ids,
+    )
+    .await
+    .map_err(|error| Check::Unavailable(error.to_string()))?
+    {
         return Err(Check::Configuration(
             "replay cannot relabel a material source or invent a historical material source".into(),
         ));
@@ -504,13 +504,13 @@ impl Ingest {
         let mut read_materials = BTreeSet::new();
         let mut failed_records = Vec::new();
         for batch in &s.batches {
+            self.authorize_events(&request.producer, &batch.events)?;
             let records = self
                 .events(
                     &request.producer,
                     Some(&request.sequence.source),
                     &batch.events,
                     &batch.failures,
-                    true,
                 )
                 .await?;
             for record in &records {

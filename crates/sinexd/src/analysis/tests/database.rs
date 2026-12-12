@@ -109,6 +109,10 @@ impl World {
     }
 
     async fn admit(&self, events: Vec<Event>) {
+        let mut conn = PgConnection::connect(&self.url).await.unwrap();
+        crate::fixture_materials::register(&mut conn, &events)
+            .await
+            .unwrap();
         let batch = Batch {
             run: RunId::new(),
             kind: BatchKind::Api {

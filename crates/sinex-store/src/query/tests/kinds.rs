@@ -56,7 +56,7 @@ async fn points(conn: &mut crate::AdmissionContext, d: &KindDeclaration) {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&b, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&b, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
 }
 
@@ -125,7 +125,7 @@ async fn mixed_payloads(conn: &mut crate::AdmissionContext) -> [Uuid; 3] {
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     ids.try_into().unwrap()
 }
@@ -365,7 +365,7 @@ async fn dynamic_json_uses_stored_row_types_without_losing_scalar_spelling(
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&batch, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     for (condition, want) in [
         ("payload.value = 001", vec!["leading", "one"]),
@@ -439,7 +439,7 @@ async fn dynamic_json_uses_stored_row_types_without_losing_scalar_spelling(
         archive: vec![],
     };
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(&late, &NoDerivations).await.unwrap();
+    tx.admit_fixture(&late, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
     let mut stored: Vec<_> = ask(
         &mut conn,

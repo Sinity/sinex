@@ -43,7 +43,10 @@ fn reading(key: u32, content: u32) -> Event {
     .unwrap()
 }
 
-fn batch(events: Vec<Event>) -> Batch {
+async fn batch(read: &mut PgConnection, events: Vec<Event>) -> Batch {
+    crate::fixture_materials::register(read, &events)
+        .await
+        .unwrap();
     Batch {
         run: RunId::new(),
         kind: BatchKind::Api { actor: "t".into() },
@@ -80,7 +83,10 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
     let mut events: Vec<_> = (1..=3).map(|key| reading(key, key)).collect();
     events.sort_by_key(|event| event.id.0);
     let ids: Vec<_> = events.iter().map(|event| event.id.0).collect();
-    writer.submit(Priority::Live, batch(events)).await.unwrap();
+    writer
+        .submit(Priority::Live, batch(&mut read, events).await)
+        .await
+        .unwrap();
     let scope = Scope::Source {
         source: "ops".into(),
         after: None,
@@ -161,7 +167,7 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
     }
     drop(client);
     writer
-        .submit(Priority::Live, batch(vec![reading(4, 4)]))
+        .submit(Priority::Live, batch(&mut read, vec![reading(4, 4)]).await)
         .await
         .unwrap();
     assert_eq!(live(&mut read).await, 1);
@@ -234,7 +240,11 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
     writer
         .submit(
             Priority::Live,
-            batch(readings.into_iter().map(|(_, event)| event).collect()),
+            batch(
+                &mut read,
+                readings.into_iter().map(|(_, event)| event).collect(),
+            )
+            .await,
         )
         .await
         .unwrap();
@@ -327,7 +337,10 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
         .unwrap();
     assert!(matches!(first.step, Step::Moved { done: false, .. }));
     writer
-        .submit(Priority::Live, batch(vec![reading(conflict_key, 99)]))
+        .submit(
+            Priority::Live,
+            batch(&mut read, vec![reading(conflict_key, 99)]).await,
+        )
         .await
         .unwrap();
     // A restarted reader can still hold the zero from before that first batch.
@@ -368,7 +381,7 @@ async fn operations_run_in_writer_batches_and_resume(db: devkit::pg::TestDatabas
     ));
     let readings: Vec<Event> = (0..600).map(|k| reading(k, k)).collect();
     writer
-        .submit(Priority::Live, batch(readings.clone()))
+        .submit(Priority::Live, batch(&mut read, readings.clone()).await)
         .await
         .unwrap();
     let source = Scope::Source {
@@ -409,7 +422,10 @@ async fn operations_run_in_writer_batches_and_resume(db: devkit::pg::TestDatabas
     let operation: uuid::Uuid = serde_json::from_value(archived["operation"].clone()).unwrap();
     let blocker = reading(599, 9999);
     writer
-        .submit(Priority::Live, batch(vec![blocker.clone()]))
+        .submit(
+            Priority::Live,
+            batch(&mut read, vec![blocker.clone()]).await,
+        )
         .await
         .unwrap();
     let scope = Scope::Operation {
@@ -476,7 +492,7 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
     ));
     let readings: Vec<_> = (0..600).map(|k| reading(k, k)).collect();
     writer
-        .submit(Priority::Live, batch(readings.clone()))
+        .submit(Priority::Live, batch(&mut read, readings.clone()).await)
         .await
         .unwrap();
     let op = lifecycle::begin(
@@ -539,7 +555,7 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
     let new = reading(9999, 9999);
     let new_id = new.id.0;
     let admitted = writer
-        .submit(Priority::Live, batch(vec![new]))
+        .submit(Priority::Live, batch(&mut read, vec![new]).await)
         .await
         .unwrap();
     assert!(admitted.commit_seq.unwrap().0 > op.start_seq);
@@ -564,7 +580,7 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
     let tail = reading(10000, 10000);
     let tail_id = tail.id.0;
     writer
-        .submit(Priority::Live, batch(vec![tail]))
+        .submit(Priority::Live, batch(&mut read, vec![tail]).await)
         .await
         .unwrap();
     let op = lifecycle::begin(

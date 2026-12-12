@@ -20,6 +20,16 @@ One transaction admits a batch:
 6. writes dirty keys, record failures, cursors, carry and reader memory, frame acknowledgments and the operation row;
 7. checks cancellation once more, then commits.
 
+Before archiving or assigning reading orders, the writer checks the record
+origin of every offered event, including repeats, and the locations of failed
+and removed records. Each must cite a registered live material at a decoded
+byte offset from zero through its length, inclusive. Replay also checks every
+material in scope. Keyed built-in readings require an immutable input.
+The writer uses the facts it just inserted for a new material and looks up
+other distinct material IDs in pages of 256 within the same transaction.
+A repeated registration still needs that lookup. An invalid citation refuses
+the batch, including its progress and any registrations.
+
 A caller that planned its batch against committed state supplies a
 precondition, which the writer runs inside this transaction before
 admitting the batch. The general one is a planned read: a commit position and
@@ -69,7 +79,7 @@ the admitted population or changing class inheritance.
 - **Cursors commit with what they cover** and never move past data that was neither admitted nor recorded as failed.
 - **A transient database or transport failure** is retryable with committed progress unchanged; it is never reported as a parse failure or as an empty success.
 - **An all-suppressed or empty poll** still saves its legitimate progress.
-- Refusals of frames from outside producers become record failures on their material and never stall capture; see [producers.md](producers.md).
+- The writer records an outside producer's content refusal against each distinct, attributable record in the same transaction as the frame refusal. A frame with no attributable record cannot advance the binding this way. See [producers.md](producers.md).
 
 ## Commit log and positions
 

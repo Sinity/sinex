@@ -45,55 +45,18 @@ pub struct MaterialReceipt {
     pub source_version: Option<i64>,
 }
 
-impl MaterialReceipt {
-    pub fn matches_source(
-        &self,
-        family: &str,
-        source: &sinex_model::SourceRef,
-        replay: bool,
-    ) -> bool {
-        self.family.as_deref() == Some(family)
-            && self.source_name.as_deref() == Some(source.name.as_str())
-            && (replay || self.source_version == Some(i64::from(source.version)))
-    }
-}
-
 /// A material page uses its original positive receipt for both authority and
 /// source metadata. Later receipts cannot supply either field for this read.
 pub async fn material_origin(conn: &mut PgConnection, id: Uuid) -> Result<Option<MaterialReceipt>> {
-    Ok(receipts(conn, &[id], Some(1)).await?.into_iter().next())
-}
-
-pub async fn material_receipts(
-    conn: &mut PgConnection,
-    ids: &[Uuid],
-) -> Result<Vec<MaterialReceipt>> {
-    receipts(conn, ids, None).await
-}
-
-async fn receipts(
-    conn: &mut PgConnection,
-    ids: &[Uuid],
-    per_material: Option<i64>,
-) -> Result<Vec<MaterialReceipt>> {
-    if ids.is_empty() {
-        return Ok(Vec::new());
-    }
     Ok(sqlx::query_as!(
         MaterialReceipt,
-        r#"SELECT requested.id AS "material!", f.producer, f.family, f.write_kind_prefixes,
-                  f.source_name, f.source_version
-           FROM unnest($1::uuid[]) requested(id)
-           CROSS JOIN LATERAL (
-               SELECT producer, family, write_kind_prefixes, source_name, source_version
-               FROM core.ingress_frames
-               WHERE material_id=requested.id AND refusal IS NULL
-               ORDER BY number LIMIT $2
-           ) f"#,
-        ids,
-        per_material
+        r#"SELECT material_id AS "material!", producer, family, write_kind_prefixes,
+                  source_name, source_version
+           FROM core.ingress_frames
+           WHERE material_id=$1 AND refusal IS NULL ORDER BY number LIMIT 1"#,
+        id
     )
-    .fetch_all(conn)
+    .fetch_optional(conn)
     .await?)
 }
 

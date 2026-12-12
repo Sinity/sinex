@@ -3,7 +3,10 @@
 use super::*;
 use crate::Error;
 use crate::commit_log::{FrameOutcome, FrameResult};
-use sinex_model::{InputId, ObservationId, RevisionChange, RevisionId, SourceProgress, Timestamp};
+use sinex_model::{
+    FrameRefusal, InputId, ObservationId, RecordOutcome, RevisionChange, RevisionId,
+    SourceProgress, Timestamp,
+};
 use sqlx::types::Json;
 use std::collections::BTreeSet;
 
@@ -12,7 +15,10 @@ use std::collections::BTreeSet;
 /// Bytes are already in the content store, so they exist before any row refers
 /// to them. Returns the material when this transaction is the one that
 /// registered it.
-pub(super) async fn source(conn: &mut PgConnection, p: &SourceProgress) -> Result<Option<Uuid>> {
+pub(super) async fn source<'a>(
+    conn: &mut PgConnection,
+    p: &'a SourceProgress,
+) -> Result<Option<&'a sinex_model::MaterialRef>> {
     if let Some(material) = &p.material
         && material_matches(conn, &p.binding, &p.input, material).await? == Some(false)
     {
@@ -30,7 +36,7 @@ pub(super) async fn source(conn: &mut PgConnection, p: &SourceProgress) -> Resul
     let Some(m) = &p.material else {
         return Ok(None);
     };
-    Ok(material(conn, input, revision, m).await?.then_some(m.id.0))
+    Ok(material(conn, input, revision, m).await?.then_some(m))
 }
 
 /// Upsert the input, record the observation, and open a revision when the
@@ -204,11 +210,12 @@ async fn material(
 pub(super) async fn frame(
     conn: &mut PgConnection,
     frame: &sinex_model::IngressFrame,
+    records: &[RecordOutcome],
     outcome: &Outcome,
     number: i64,
 ) -> Result<()> {
     let admitted: Vec<Uuid> = outcome.admitted_ids.iter().map(|id| id.0).collect();
-    let recorded = Json(outcome.frame_outcome(frame));
+    let recorded = Json(outcome.frame_outcome(frame, records));
     sqlx::query!(
         r#"INSERT INTO core.ingress_frames (producer, frame, material_id, admitted, outcome, refusal, commit_seq, family, write_kind_prefixes, number, source_name, source_version, source_fingerprint, producer_host)
            OVERRIDING SYSTEM VALUE VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)"#,
@@ -404,10 +411,25 @@ pub(super) async fn provenance(
 
 impl Outcome {
     /// What the frame's row records of this admission.
-    fn frame_outcome(&self, frame: &sinex_model::IngressFrame) -> FrameOutcome {
+    fn frame_outcome(
+        &self,
+        frame: &sinex_model::IngressFrame,
+        records: &[RecordOutcome],
+    ) -> FrameOutcome {
         let result = match &frame.refusal {
             Some((kind, _)) => FrameResult::Refused {
-                kind: *kind,
+                // No proposed location survived the writer's check. The
+                // producer must retain this frame for diagnosis.
+                kind: if *kind == FrameRefusal::Content
+                    && self.failures == 0
+                    && records
+                        .iter()
+                        .any(|r| matches!(r, RecordOutcome::Failure { .. }))
+                {
+                    FrameRefusal::Malformed
+                } else {
+                    *kind
+                },
                 failures: self.failures,
                 source: frame.source.clone(),
                 event_types: frame.event_types.clone(),
@@ -425,47 +447,4 @@ impl Outcome {
             result,
         }
     }
-}
-
-/// Keyed readings of built-in sources cite materials and inputs registered by the daemon.
-/// Their field keys remain the keys the kind declares, independent of which
-/// captured copy supplied the reading.
-pub(crate) async fn built_in_inputs(
-    conn: &mut PgConnection,
-    batch: &Batch,
-    events: &[Event],
-) -> Result<()> {
-    let built_in = match &batch.kind {
-        BatchKind::Source(progress) => progress.source.as_ref(),
-        BatchKind::Ingress(frame) => frame.built_in_source.as_ref(),
-        BatchKind::ProducerReplay(replay) => Some(&replay.source),
-        BatchKind::Replay { source, .. } => source.as_ref(),
-        _ => None,
-    };
-    if built_in.is_none() {
-        return Ok(());
-    }
-    let ids = events
-        .iter()
-        .filter_map(|event| match &event.origin {
-            Origin::Record { location, .. } if event.equivalence_key.is_some() => {
-                Some(location.material.0)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    let registered: BTreeSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
-        "SELECT id FROM raw.materials WHERE id=ANY($1) AND input_id IS NOT NULL",
-    )
-    .bind(&ids)
-    .fetch_all(conn)
-    .await?
-    .into_iter()
-    .collect();
-    if ids.iter().any(|id| !registered.contains(id)) {
-        return Err(Error::Invalid(
-            "built-in source reading has no daemon-registered immutable input".into(),
-        ));
-    }
-    Ok(())
 }

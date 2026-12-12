@@ -92,7 +92,7 @@ async fn admit_fixture(
         })
         .collect();
     let mut tx = conn.begin().await.unwrap();
-    tx.admit(
+    tx.admit_fixture(
         &Batch {
             run: RunId::new(),
             kind: BatchKind::Api {
