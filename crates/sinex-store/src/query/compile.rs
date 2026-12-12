@@ -91,13 +91,13 @@ impl Compiled {
         ));
         // Cast the retained value, never the table's primary key. An indexed
         // point lookup then suffices for an ordinary subject. A pair or a
-        // group has a compound identity in its rendered form.
+        // group has a compound identity.
         let membership = if plan
             .stages
             .iter()
             .any(|s| matches!(s, Stage::Join(_) | Stage::Group(_)))
         {
-            r#"q."_row_identity" = s.identity"#
+            identity::retained_membership(plan)
         } else {
             match plan.source.table() {
                 Table::Sources => r#"q."_id" = s.identity"#,
@@ -110,6 +110,7 @@ impl Compiled {
                 | Table::Runs
                 | Table::Operations => r#"q."_id" = s.identity::uuid"#,
             }
+            .to_owned()
         };
         answer
             .append(self.answer)
@@ -1129,7 +1130,7 @@ impl<'c> Compiler<'c> {
             exact_times: state.exact_times.clone(),
             ordinal: state.ordinal.clone(),
         };
-        let mut keys = Vec::new();
+        let mut identity_keys = Vec::new();
         let mut select = Vec::new();
         let mut names = Vec::new();
         let mut group_names = BTreeMap::new();
@@ -1139,11 +1140,11 @@ impl<'c> Compiler<'c> {
             if kind.is_exact_time() {
                 exact_times.insert(k.column());
             }
-            keys.push(sql.clone());
             let mut c = sql;
             let alias = self.alias("c");
             group_names.insert(k.column(), alias.clone());
             c.push(format!(" AS {}", quote(&alias)));
+            identity_keys.push((alias, kind));
             select.push(c);
             names.push(k.column());
         }
@@ -1168,8 +1169,8 @@ impl<'c> Compiler<'c> {
             .push(format!(") {gr}"));
         // By position: a key's parameters (zone, day start) are
         // separate placeholders each time they are written.
-        if !keys.is_empty() {
-            let positions: Vec<String> = (1..=keys.len()).map(|i| i.to_string()).collect();
+        if !identity_keys.is_empty() {
+            let positions: Vec<String> = (1..=identity_keys.len()).map(|i| i.to_string()).collect();
             f.push(" GROUP BY ").push(positions.join(", "));
         }
         if let Some(fill) = &g.fill {
@@ -1177,22 +1178,9 @@ impl<'c> Compiler<'c> {
             group_names.insert("coverage".into(), "coverage".into());
             names.push("coverage".into());
         }
-        let identity_keys = g
-            .keys
-            .iter()
-            .map(|key| {
-                let name = key.column();
-                let value = format!("g_identity.{}", quote(&group_names[&name]));
-                if exact_times.contains(&name) {
-                    time_text(&value)
-                } else {
-                    value
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(", ");
+        let identity = identity::group(&identity_keys);
         let mut identified = SqlFragment::text(format!(
-            "SELECT g_identity.*, jsonb_build_array({identity_keys})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\", false AS \"_reach_unindexed\" FROM ("
+            "SELECT g_identity.*, ({identity})::text AS \"_id\", NULL::uuid AS \"_event_id\", NULL::timestamptz AS \"_t\", NULL::timestamptz AS \"_s\", NULL::timestamptz AS \"_e\", true AS \"_inclusive\", false AS \"_has_span\", false AS \"_reach_unindexed\" FROM ("
         ));
         identified.append(f).push(") g_identity");
         state.rel = identified;
@@ -1629,3 +1617,5 @@ impl<'c> Compiler<'c> {
         Ok(parts)
     }
 }
+
+mod identity;
