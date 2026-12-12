@@ -12,6 +12,7 @@ mod plan;
 mod read_as;
 mod refinement;
 mod requirements;
+pub use requirements::ReadDependencies;
 pub mod saved;
 pub mod syntax;
 pub mod tables;

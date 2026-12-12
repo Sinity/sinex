@@ -6,6 +6,31 @@ use query_language::{
 };
 use std::collections::BTreeMap;
 
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Availability {
+    pub tombstoned: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<MetadataPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search_text: Option<crate::read_models::ProjectionPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub embeddings: Option<crate::read_models::ProjectionPosition>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub graph: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct MetadataPosition {
+    pub epoch: i64,
+    pub head: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_sources: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub coverage_version: Option<i64>,
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Metadata {
@@ -14,7 +39,7 @@ struct Metadata {
     seq: i64,
     total: i64,
     key_types: Vec<String>,
-    availability: Json,
+    availability: Availability,
 }
 pub(super) struct Cursor {
     pub declarations: Vec<(sinex_model::KindRef, String)>,
@@ -23,7 +48,7 @@ pub(super) struct Cursor {
     pub total: i64,
     pub key_types: Vec<String>,
     pub after: OrderPosition,
-    pub availability: Json,
+    pub availability: Availability,
     pub ctx: Context,
 }
 fn invalid() -> Error {
@@ -75,7 +100,7 @@ impl Cursor {
         total: i64,
         key_types: Vec<String>,
         after: OrderPosition,
-        availability: Json,
+        availability: Availability,
     ) -> Result<String> {
         let m = Metadata {
             declarations: ctx

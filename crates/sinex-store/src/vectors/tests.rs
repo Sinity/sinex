@@ -313,3 +313,82 @@ async fn vector_grants_and_read_model_rollback_follow_the_source_parent(
             .is_err()
     );
 }
+
+#[devkit::test]
+async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDatabase) {
+    use crate::query::{Page, current_seq, run};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let documents = [
+        target("query", Class::Open),
+        target("far", Class::Open),
+        target("near", Class::Open),
+    ];
+    let [query, far, near] = documents.each_ref().map(|event| event.id);
+    admit(&mut conn, documents.to_vec()).await;
+    let (reference, _) = embedding(&mut conn, query, vec![1.0, 0.0]).await;
+    embedding(&mut conn, far, vec![-1.0, 0.0]).await;
+    initialize(&mut conn).await.unwrap();
+    let indexed = current_seq(&mut conn).await.unwrap();
+    embedding(&mut conn, near, vec![0.8, 0.6]).await;
+    let head = current_seq(&mut conn).await.unwrap();
+    let context = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let text = format!(
+        "events where event_type = operator_log.entry AND similar:sinex:ev/{} | fields id",
+        reference.0
+    );
+    let first = run(&mut conn, &text, None, &context, &Page::first(2))
+        .await
+        .unwrap();
+    assert_eq!(first.total, 3);
+    assert_eq!(first.rows, [json!({"id":query}), json!({"id":far})]);
+    let next = Page::after(&first);
+    // Text catch-up cannot affect a projection of vector-ranked IDs.
+    crate::read_models::tests::catch_up_search_text(&mut conn)
+        .await
+        .unwrap();
+    let suffix = run(&mut conn, &text, None, &context, &next).await.unwrap();
+    assert_eq!(suffix.rows, [json!({"id":near})]);
+    let plain = "events where event_type = operator_log.entry | sort by id | fields id";
+    let plain_first = run(&mut conn, plain, None, &context, &Page::first(1))
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let page = crate::commit_log::after(&mut tx, indexed, 100, i64::MAX)
+        .await
+        .unwrap();
+    assert_eq!(page.up_to, Some(head));
+    apply(&mut tx, &page.events).await.unwrap();
+    crate::commit_log::set_consumer_position(&mut tx, CONSUMER, head)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let fresh = run(&mut conn, &text, None, &context, &Page::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        fresh.rows,
+        [json!({"id":query}), json!({"id":near}), json!({"id":far})]
+    );
+    let result = run(&mut conn, &text, None, &context, &next).await;
+    assert!(
+        matches!(result, Err(Error::StaleCursor)),
+        "continued with {:?}",
+        result.map(|page| (page.total, page.rows))
+    );
+
+    let plain_rest = run(&mut conn, plain, None, &context, &Page::after(&plain_first))
+        .await
+        .unwrap();
+    assert_eq!(plain_rest.total, 3);
+    assert_eq!(plain_rest.rows.len(), 2);
+
+    let rebuilt = run(&mut conn, &text, None, &context, &Page::first(1))
+        .await
+        .unwrap();
+    rebuild(&mut conn).await.unwrap();
+    let next = Page::after(&rebuilt);
+    assert!(matches!(
+        run(&mut conn, &text, None, &context, &next).await,
+        Err(Error::StaleCursor)
+    ));
+}

@@ -637,3 +637,30 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
         }
     }
 }
+
+#[devkit::test]
+async fn standing_and_paged_queries_validate_nested_vector_references(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = admit_commands(&mut conn, &[("synthetic", "/")]).await;
+    let seq = current_seq(&mut conn).await.unwrap();
+    let text = format!(
+        "commands | join (commands where similar:sinex:ev/{}) on id = id | fields id",
+        ids[0].0
+    );
+    let paged = run(&mut conn, &text, None, &ctx(), &Page::default())
+        .await
+        .unwrap_err();
+    let standing = standing_query(&mut conn, &text, &ctx(), seq)
+        .await
+        .unwrap_err();
+    for error in [paged, standing] {
+        assert!(
+            matches!(&error, Error::Invalid(message) if message=="embedding_reference_unavailable"),
+            "{error}"
+        );
+    }
+}

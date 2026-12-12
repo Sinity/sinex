@@ -54,9 +54,7 @@ pub async fn standing_query(
             "signal query position is outside the archive".into(),
         ));
     }
-    if let Some(reference) = bound.similar_reference()? {
-        crate::vectors::validate_reference(conn, reference, seq).await?;
-    }
+    validate_references(conn, &bound.read_dependencies(seq == head), seq).await?;
     let live = bound
         .source
         .alias()

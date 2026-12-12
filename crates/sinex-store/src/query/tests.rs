@@ -145,6 +145,22 @@ fn ctx() -> Context {
     Context::utc("2026-09-15T00:00:00Z".parse().unwrap())
 }
 
+impl Page {
+    pub(crate) fn first(size: u64) -> Self {
+        Self {
+            size: Some(size),
+            cursor: None,
+        }
+    }
+
+    pub(crate) fn after(first: &QueryPage) -> Self {
+        Self {
+            size: None,
+            cursor: Some(first.page.cursor.clone().expect("another page")),
+        }
+    }
+}
+
 async fn ask(conn: &mut PgConnection, text: &str) -> QueryPage {
     ask_page(conn, text, Page::default()).await
 }

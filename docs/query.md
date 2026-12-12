@@ -317,9 +317,20 @@ keep their original position.
   at a different version. An unrelated change leaves the cursor usable.
   A tombstone or a grant change can invalidate a cursor even at a fixed
   event position. Stored recall continuations cite one immutable pack and a
-  row coordinate. The current event cursor pins the event position and
-  checks tombstones, but does not yet cover every projection and joined
-  metadata dependency.
+  row coordinate.
+- The bound plan identifies reads of search text, supplied vectors and
+  mutable metadata throughout the expanded question. Text and vector
+  positions are independent and stop at the pinned event cut. Indexing
+  later events leaves a complete cut usable. Catch-up within it or a rebuild
+  of a used index requires a fresh query. Ordinary event fields still see
+  the full event cut during indexing, including under `OR` and `NOT`.
+- Mutable relations share a write epoch, so a write to another relation
+  in that epoch can require a restart. Failure attribution also depends on
+  binding ownership. Current source health uses the coverage declaration
+  and the original query clock, including for `failed_24h`. Explicit historical
+  source reads use recorded evidence independently of current policy.
+  Retained subjects fix membership and order. A continuation still checks
+  dependencies of displayed values, such as a run's status.
 
 - **Four budgets stay apart:**
 

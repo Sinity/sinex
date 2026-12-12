@@ -1,38 +1,225 @@
-//! Keep the physical values read by enclosing matches, including hidden ones.
+//! Inputs of a bound relation, including hidden values read by enclosing matches.
 use super::*;
 use std::collections::BTreeSet;
+
+/// Mutable inputs in addition to the common event cut and visibility policy.
+/// These are discovered after saved queries and field origins are resolved.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ReadDependencies {
+    pub metadata: bool,
+    pub coverage_version: bool,
+    pub binding_sources: bool,
+    pub search_text: bool,
+    pub embeddings: BTreeSet<uuid::Uuid>,
+}
+
+// Keep relation boundaries explicit. A join's left key belongs to this
+// relation. Its right key and pick operands are required inner columns.
+enum Input<'a> {
+    Field(&'a FieldRef),
+    Join(&'a Join),
+    Words,
+    Similar(uuid::Uuid),
+}
+
+fn operand(value: &Operand, visit: &mut impl FnMut(Input<'_>)) {
+    value.visit_fields(&mut |field| visit(Input::Field(field)));
+}
+
+fn join_inputs(join: &Join, visit: &mut impl FnMut(Input<'_>)) {
+    if let JoinOn::Key { left, .. } = &join.on {
+        visit(Input::Field(left));
+    }
+    visit(Input::Join(join));
+}
+
+impl Expr {
+    fn visit_inputs(&self, visit: &mut impl FnMut(Input<'_>)) {
+        query_language::depth::deeper(|| match self {
+            Expr::And(items) | Expr::Or(items) => items.iter().for_each(|e| e.visit_inputs(visit)),
+            Expr::Not(e) => e.visit_inputs(visit),
+            Expr::Order(join) => join_inputs(join, visit),
+            Expr::Compare { lhs, rhs, .. } => {
+                operand(lhs, visit);
+                if let Value::Operand(rhs) = rhs {
+                    operand(rhs, visit);
+                }
+            }
+            Expr::Exists(value)
+            | Expr::Within { lhs: value, .. }
+            | Expr::Truth { operand: value, .. }
+            | Expr::FieldWords { operand: value, .. } => operand(value, visit),
+            Expr::Words(_) => visit(Input::Words),
+            Expr::Similar { reference } => visit(Input::Similar(*reference)),
+            Expr::Overlaps { .. } => {}
+        })
+    }
+}
+
+impl Stage {
+    fn visit_inputs(&self, visit: &mut impl FnMut(Input<'_>)) {
+        match self {
+            Stage::Where(e) => e.visit_inputs(visit),
+            Stage::Join(join) => join_inputs(join, visit),
+            Stage::GroupFirst { keys, .. } | Stage::Fields(keys) => {
+                for key in keys {
+                    operand(key, visit);
+                }
+            }
+            Stage::Sort(keys) => {
+                for key in keys {
+                    if let SortBy::Operand(value) = &key.key {
+                        operand(value, visit);
+                    }
+                }
+            }
+            Stage::Group(group) => {
+                for key in &group.keys {
+                    operand(key, visit);
+                }
+                for agg in &group.aggregates {
+                    if let Some(value) = &agg.argument {
+                        operand(value, visit);
+                    }
+                }
+            }
+            Stage::AsOf(_) | Stage::Limit(_) => {}
+        }
+    }
+}
+
+impl Plan {
+    fn visit_inputs(&self, visit: &mut impl FnMut(Input<'_>)) {
+        if let Some(filter) = &self.filter {
+            filter.visit_inputs(visit);
+        }
+        for stage in &self.stages {
+            stage.visit_inputs(visit);
+        }
+    }
+
+    /// Columns needed in this relation's SQL scope. Nested relations have their own scope.
+    pub fn visit_fields(&self, visit: &mut impl FnMut(&FieldRef)) {
+        self.visit_inputs(&mut |input| {
+            if let Input::Field(field) = input {
+                visit(field);
+            }
+        });
+    }
+
+    pub fn has_as_of(&self) -> bool {
+        self.stages
+            .iter()
+            .any(|stage| matches!(stage, Stage::AsOf(_)))
+    }
+
+    /// Historical source observations, including an explicit cut at the head,
+    /// read recorded evidence without current health or policy.
+    pub fn read_dependencies(&self, at_head: bool) -> ReadDependencies {
+        let mut reads = ReadDependencies::default();
+        reads.relation(self, at_head, false);
+        reads
+    }
+
+    /// The accepted identities supply membership and order. Mutable fields
+    /// and aggregates are still evaluated when a page is read.
+    pub fn retained_dependencies(&self, at_head: bool) -> ReadDependencies {
+        let mut reads = ReadDependencies::default();
+        reads.relation(self, at_head, true);
+        reads
+    }
+}
+
+impl ReadDependencies {
+    fn relation(&mut self, plan: &Plan, at_head: bool, retained: bool) {
+        let current = at_head && !plan.has_as_of();
+        let table = plan.source.table();
+        self.metadata |= match table {
+            Table::Events | Table::Archive | Table::Drift | Table::Gaps => false,
+            Table::Sources => current,
+            Table::Runs | Table::Materials | Table::Failures => true,
+            // The fields exposed on an individual operation are immutable.
+            Table::Operations => {
+                !retained || plan.stages.iter().any(|s| matches!(s, Stage::Group(_)))
+            }
+        };
+        // Recall also renders the latest native row per source, independent
+        // of the display projection. Ranked native rows include a snippet.
+        let recall = matches!(
+            plan.source,
+            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
+        );
+        if recall
+            || !plan
+                .stages
+                .iter()
+                .any(|s| matches!(s, Stage::Fields(_) | Stage::Group(_)))
+        {
+            self.search_text |= plan.ranked;
+            for name in table.default_fields() {
+                self.field(
+                    table.field(name).expect("declared default field").id,
+                    current,
+                );
+            }
+        }
+        plan.visit_inputs(&mut |input| self.input(input, current, plan.ranked));
+        if let Source::RecallLast {
+            filter: Some(filter),
+        } = &plan.source
+        {
+            filter.visit_inputs(&mut |input| self.input(input, at_head, false));
+        }
+    }
+
+    fn field(&mut self, id: FieldId, current: bool) {
+        match id {
+            FieldId::Event(EventField::Text) => self.search_text = true,
+            FieldId::Event(
+                EventField::Host | EventField::Producer | EventField::ProducerVersion,
+            ) => self.metadata = true,
+            FieldId::Failure(FailureField::Source) => self.binding_sources = true,
+            FieldId::Source(SourceField::State | SourceField::Reason | SourceField::LastError)
+                if current =>
+            {
+                self.coverage_version = true
+            }
+            FieldId::Source(SourceField::RecordFailures | SourceField::Failed24h) if current => {
+                self.binding_sources = true
+            }
+            _ => {}
+        }
+    }
+
+    fn input(&mut self, input: Input<'_>, current: bool, ranked: bool) {
+        match input {
+            Input::Words => self.search_text = true,
+            Input::Similar(reference) => {
+                self.embeddings.insert(reference);
+            }
+            Input::Field(FieldRef::Field(field)) => self.field(field.id, current),
+            Input::Field(FieldRef::BuiltIn(BuiltInField::Snippet)) => self.search_text |= ranked,
+            Input::Field(_) => {}
+            Input::Join(join) => {
+                query_language::depth::deeper(|| self.relation(&join.inner, current, false));
+                let inner_current = current && !join.inner.has_as_of();
+                for column in &join.columns {
+                    if join.required.binary_search(&column.column()).is_ok() {
+                        operand(column, &mut |input| {
+                            self.input(input, inner_current, join.inner.ranked)
+                        });
+                    }
+                }
+            }
+        }
+    }
+}
 
 pub(super) fn keep_match_columns(query: &mut Plan) {
     requirements(query, &[]);
 }
 
 fn requirements(query: &mut Plan, extra: &[String]) {
-    fn operand(value: &Operand, out: &mut BTreeSet<String>) {
-        value.visit_fields(&mut |field| {
-            if let Some(name) = field.name().strip_prefix("match.") {
-                out.insert(name.to_owned());
-            }
-        });
-    }
-    fn expression(value: &Expr, out: &mut BTreeSet<String>) {
-        query_language::depth::deeper(|| match value {
-            Expr::And(values) | Expr::Or(values) => {
-                values.iter().for_each(|value| expression(value, out))
-            }
-            Expr::Not(value) => expression(value, out),
-            Expr::Compare { lhs, rhs, .. } => {
-                operand(lhs, out);
-                if let Value::Operand(rhs) = rhs {
-                    operand(rhs, out);
-                }
-            }
-            Expr::Exists(value)
-            | Expr::Within { lhs: value, .. }
-            | Expr::Truth { operand: value, .. }
-            | Expr::FieldWords { operand: value, .. } => operand(value, out),
-            _ => {}
-        })
-    }
     fn assign(join: &mut Join, names: &mut BTreeSet<String>, pair: bool) {
         let mut produced = join
             .columns
@@ -67,42 +254,19 @@ fn requirements(query: &mut Plan, extra: &[String]) {
                 if let Some(join) = value.exposed_order_mut() {
                     assign(join, &mut names, false);
                 }
-                // Conditions read the input's matched row, before this filter exposes
-                // a replacement. Their requirements belong to earlier producers.
-                expression(value, &mut names);
             }
-            Stage::Join(join) => {
-                assign(join, &mut names, true);
-                if let JoinOn::Key { left, .. } = &join.on {
-                    if let Some(name) = left.name().strip_prefix("match.") {
-                        names.insert(name.to_owned());
-                    }
-                }
-            }
-            Stage::GroupFirst { keys, .. } | Stage::Fields(keys) => {
-                for key in keys {
-                    operand(key, &mut names);
-                }
-            }
-            Stage::Sort(values) => {
-                for value in values {
-                    if let SortBy::Operand(value) = &value.key {
-                        operand(value, &mut names);
-                    }
-                }
-            }
-            Stage::Group(value) => {
-                for value in &value.keys {
-                    operand(value, &mut names);
-                }
-                for value in &value.aggregates {
-                    if let Some(value) = &value.argument {
-                        operand(value, &mut names);
-                    }
-                }
-            }
+            Stage::Join(join) => assign(join, &mut names, true),
             _ => {}
         }
+        // Conditions read the input's matched row, before this stage exposes
+        // a replacement. Their requirements belong to earlier producers.
+        stage.visit_inputs(&mut |input| {
+            if let Input::Field(field) = input
+                && let Some(name) = field.name().strip_prefix("match.")
+            {
+                names.insert(name.to_owned());
+            }
+        });
     }
     if let Some(value) = &mut query.filter {
         if let Some(join) = value.exposed_order_mut() {

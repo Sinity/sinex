@@ -8,8 +8,8 @@ use super::sql::{Param, SqlFragment};
 use crate::{Error, Result};
 use sinex_query::text::{like_escape, regex_escape};
 use sinex_query::{
-    AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, JoinOn, Op,
-    Operand, OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
+    AggFn, Alias, BuiltInField, Context, Expr, FieldRef, FieldType, Join, JoinKind, Op, Operand,
+    OrderingOp, Plan, SortBy, Source, Stage, Table, TimeFn, TimePoint, Value, Words,
 };
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -384,29 +384,6 @@ fn op_sql(op: Op) -> &'static str {
 }
 
 /// Every row field an expression names (not inside joins).
-fn expr_fields(e: &Expr, out: &mut Vec<FieldRef>) {
-    query_language::depth::deeper(|| match e {
-        Expr::Truth { operand, .. } | Expr::FieldWords { operand, .. } => {
-            operand_fields(operand, out)
-        }
-        Expr::And(items) | Expr::Or(items) => {
-            for item in items {
-                expr_fields(item, out);
-            }
-        }
-        Expr::Not(a) => expr_fields(a, out),
-        Expr::Order(join) => join_fields(join, out),
-        Expr::Compare { lhs, rhs, .. } => {
-            operand_fields(lhs, out);
-            if let Value::Operand(rhs) = rhs {
-                operand_fields(rhs, out);
-            }
-        }
-        Expr::Exists(lhs) | Expr::Within { lhs, .. } => operand_fields(lhs, out),
-        Expr::Words(_) | Expr::Overlaps { .. } | Expr::Similar { .. } => {}
-    })
-}
-
 fn operand_fields(operand: &Operand, out: &mut Vec<FieldRef>) {
     operand.visit_fields(&mut |field| out.push(field.clone()));
 }
@@ -417,12 +394,6 @@ fn exposes_matched_row(expression: &Expr) -> bool {
         Expr::And(items) | Expr::Or(items) => items.iter().any(exposes_matched_row),
         _ => false,
     })
-}
-
-fn join_fields(join: &Join, out: &mut Vec<FieldRef>) {
-    if let JoinOn::Key { left, .. } = &join.on {
-        out.push(left.clone());
-    }
 }
 
 fn column_name(f: &FieldRef) -> String {
@@ -499,7 +470,7 @@ impl<'c> Compiler<'c> {
     /// Compile a whole query into its numbered answer.
     pub(crate) fn compile(&mut self, q: &Plan) -> Result<Compiled> {
         let inherited = self.source_history;
-        self.source_history |= q.stages.iter().any(|stage| matches!(stage, Stage::AsOf(_)));
+        self.source_history |= q.has_as_of();
         let result = self.compile_query(q);
         self.source_history = inherited;
         result
@@ -679,43 +650,7 @@ impl<'c> Compiler<'c> {
             .flat_map(|a| a.fields.iter().map(|f| f.name.to_owned()))
             .collect();
         let mut needed = output.clone();
-        if let Some(filter) = &q.filter {
-            expr_fields(filter, &mut needed);
-        }
-        for s in &q.stages {
-            match s {
-                Stage::Where(e) => expr_fields(e, &mut needed),
-                Stage::Join(join) => join_fields(join, &mut needed),
-                Stage::Fields(operands) => {
-                    for operand in operands {
-                        operand_fields(operand, &mut needed);
-                    }
-                }
-                Stage::Sort(keys) => {
-                    for k in keys {
-                        if let SortBy::Operand(o) = &k.key {
-                            operand_fields(o, &mut needed);
-                        }
-                    }
-                }
-                Stage::GroupFirst { keys, .. } => {
-                    for key in keys {
-                        operand_fields(key, &mut needed);
-                    }
-                }
-                Stage::Group(g) => {
-                    for k in &g.keys {
-                        operand_fields(k, &mut needed);
-                    }
-                    for agg in &g.aggregates {
-                        if let Some(argument) = &agg.argument {
-                            operand_fields(argument, &mut needed);
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
+        q.visit_fields(&mut |field| needed.push(field.clone()));
         let snippet_requested = needed
             .iter()
             .any(|field| matches!(field, FieldRef::BuiltIn(BuiltInField::Snippet)));

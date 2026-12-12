@@ -34,7 +34,9 @@ pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
-use sinex_query::{AsOf, Context, Expr, FieldRef, Operand, Plan, Source, Stage, Table, read_as};
+use sinex_query::{
+    AsOf, Context, Expr, FieldRef, Operand, Plan, ReadDependencies, Source, Stage, Table, read_as,
+};
 use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
@@ -465,11 +467,13 @@ async fn run_in_snapshot(
         ctx.catalog = Some(sinex_query::QueryCatalog::new(declarations.into_values()));
     }
     let mut programmatic = None;
-    if let (Some(operation), Some(input)) = (operation, input.as_ref())
-        && position.is_none()
-    {
+    if let (Some(operation), Some(input)) = (operation, input.as_ref()) {
         let explicit = sinex_query::template::identity(operation)?;
-        if explicit != sinex_query::template::identity(input)? {
+        if let Some((id, _)) = population {
+            // Different accepted requests can retain different ordered identities
+            // at the same event cut, even when their authored text is identical.
+            programmatic = Some(serde_json::json!([id, explicit]).to_string());
+        } else if explicit != sinex_query::template::identity(input)? {
             programmatic = Some(explicit.to_string());
         }
     }
@@ -583,9 +587,6 @@ async fn run_in_snapshot(
             "as-of position is outside the known archive".into(),
         ));
     }
-    if let Some(reference) = query.similar_reference()? {
-        crate::vectors::validate_reference(tx, reference, seq).await?;
-    }
     if matches!(query.source, Source::Walk { .. })
         && (query.filter.is_some() || !query.stages.is_empty())
     {
@@ -593,13 +594,12 @@ async fn run_in_snapshot(
             "provenance walks do not support query stages; use a separate event query".into(),
         ));
     }
-    let mut availability = availability(tx, query).await?;
-    if population.is_some() {
-        availability
-            .as_object_mut()
-            .expect("availability object")
-            .remove("metadata");
-    }
+    let subjects = population.map(|_| accepted_subjects(query));
+    let dependencies = match &subjects {
+        Some(subjects) => subjects.retained_dependencies(seq == current),
+        None => query.read_dependencies(seq == current),
+    };
+    let availability = availability(tx, &dependencies, seq, current).await?;
     let mut read = ReadPage {
         question,
         ctx,
@@ -611,6 +611,10 @@ async fn run_in_snapshot(
         availability,
         accepted_count: population.map(|(_, count)| count),
     };
+    if !matches!(query.source, Source::Walk { .. }) {
+        read.check_availability()?;
+        validate_references(tx, &dependencies, seq).await?;
+    }
     let table = match &query.source {
         Source::Table { alias: Some(a), .. } => a.name.to_string(),
         Source::Table { table, .. } => table.name().to_string(),
@@ -631,8 +635,7 @@ async fn run_in_snapshot(
                 } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
                 _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
             };
-            read.availability["graph"] =
-                serde_json::json!(cursor::digest(&serde_json::json!(rows))?);
+            read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
             read.check_availability()?;
             let total = rows.len() as i64;
             let columns = rows
@@ -710,20 +713,15 @@ async fn run_in_snapshot(
             )
         }
         Source::Table { .. } => {
-            read.check_availability()?;
-            let compiled = if let Some((operation, _)) = population {
-                let subjects = accepted_subjects(query);
-                compile_query(tx, &read.ctx, read.seq, &subjects)
-                    .await?
-                    .accepted_population(operation)
-            } else {
-                compile_query(tx, &read.ctx, read.seq, query).await?
-            };
+            let executed = subjects.as_ref().unwrap_or(query);
+            let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
+            if let Some((operation, _)) = population {
+                compiled = compiled.accepted_population(operation);
+            }
             let rendered = render_page(compiled, &read)?;
             page_of(tx, rendered, table, text, query, &read, None).await?
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
-            read.check_availability()?;
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq).await?;
             let as_events = Plan {
                 source: Source::Table {
@@ -781,15 +779,81 @@ async fn run_in_snapshot(
     })
 }
 
-/// Mutable metadata has one atomic write epoch; event rows use their commit
-/// position and only tombstoning invalidates their continuations.
-async fn availability(conn: &mut PgConnection, query: &Plan) -> Result<Json> {
-    let mut policy:Json=sqlx::query_scalar("SELECT jsonb_build_object('tombstoned',coalesce((SELECT value FROM core.counters WHERE name='tombstoned'),0))").fetch_one(&mut *conn).await?;
-    if matches!(query.source,Source::Table{table,..} if !table.is_events()) {
-        let metadata:Json=sqlx::query_scalar("SELECT jsonb_build_object('epoch',(SELECT value FROM core.counters WHERE name='query_metadata'),'head',(SELECT value FROM core.counters WHERE name='commit_seq'))").fetch_one(conn).await?;
-        policy["metadata"] = metadata;
+async fn validate_references(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+    seq: i64,
+) -> Result<()> {
+    for reference in &reads.embeddings {
+        crate::vectors::validate_reference(conn, *reference, seq).await?;
     }
-    Ok(policy)
+    Ok(())
+}
+
+/// Consumer writes and positions commit together. Once indexed through the
+/// event cut, later progress cannot add text or rank to a visible reading.
+async fn availability(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+    seq: i64,
+    head: i64,
+) -> Result<cursor::Availability> {
+    use crate::read_models::projection_position;
+    use sinex_model::{EventPayload, event_types::coverage::SourceCoverage};
+    let tombstoned = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='tombstoned'")
+        .fetch_optional(&mut *conn)
+        .await?
+        .unwrap_or(0);
+    let metadata = if reads.metadata {
+        let epoch =
+            sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='query_metadata'")
+                .fetch_one(&mut *conn)
+                .await?;
+        // Neither the small binding directory nor kind declarations are
+        // covered by query_metadata. Only their queried values matter.
+        let binding_sources = if reads.binding_sources {
+            let sources = sqlx::query_scalar!(r#"SELECT coalesce(jsonb_object_agg(binding, source), '{}'::jsonb) AS "sources!" FROM raw.bindings"#)
+                .fetch_one(&mut *conn).await?;
+            Some(cursor::digest(&sources)?)
+        } else {
+            None
+        };
+        let coverage_version = if reads.coverage_version {
+            sqlx::query_scalar!(
+                "SELECT max(version) FROM registry.event_types WHERE name=$1",
+                SourceCoverage::EVENT_TYPE
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        } else {
+            None
+        };
+        Some(cursor::MetadataPosition {
+            epoch,
+            head,
+            binding_sources,
+            coverage_version,
+        })
+    } else {
+        None
+    };
+    let search_text = if reads.search_text {
+        Some(projection_position(conn, crate::read_models::SEARCH_TEXT, seq).await?)
+    } else {
+        None
+    };
+    let embeddings = if reads.embeddings.is_empty() {
+        None
+    } else {
+        Some(projection_position(conn, crate::vectors::CONSUMER, seq).await?)
+    };
+    Ok(cursor::Availability {
+        tombstoned,
+        metadata,
+        search_text,
+        embeddings,
+        graph: None,
+    })
 }
 
 /// One authenticated question and immutable read position.
@@ -801,7 +865,7 @@ struct ReadPage {
     seq: i64,
     size: u64,
     prior: Option<cursor::Cursor>,
-    availability: Json,
+    availability: cursor::Availability,
     accepted_count: Option<i64>,
 }
 impl ReadPage {

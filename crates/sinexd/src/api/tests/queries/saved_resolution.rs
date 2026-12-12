@@ -242,3 +242,50 @@ async fn watch_authoring_resolves_named_relations_within_an_inline_query(
         text
     );
 }
+
+#[devkit::test]
+async fn continuation_tracks_search_in_a_saved_relation(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let search = "events where event_type = command.executed AND needle";
+    save_question(&w, "matches", search, &[]).await.unwrap();
+    let first = command("needle first", 0);
+    let second = command("needle second", 1);
+    let third = command("needle third", 2);
+    let ids = [first.id, second.id, third.id];
+    admit_events(&w, vec![first, second]).await;
+
+    // Hold off the index writer while allowing both event admission and search reads.
+    let mut lock = w.reads.begin().await.unwrap();
+    sqlx::query("LOCK TABLE core.search_text IN SHARE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let mut advanced = w.read_models.subscribe();
+    let head = submit_events(&w, vec![third]).await;
+    let direct = format!("{search} {PAIR}");
+    let nested = format!("{EVENTS} | join (query:matches) on id = id {PAIR}");
+    let mut continuations = vec![];
+    for text in [&direct, &nested] {
+        let (_, answer) = query(&w, OPERATOR, text, Some(1), None).await;
+        let page = &answer["value"]["population"];
+        assert_eq!(page["total"], 2, "{answer}");
+        assert_eq!(page["rows"], json!([{"id":ids[0]}]));
+        continuations.push((text, page["page"]["cursor"].as_str().unwrap().to_owned()));
+    }
+    lock.rollback().await.unwrap();
+    while sinex_store::query::follow_position(&mut w.reads.acquire().await.unwrap())
+        .await
+        .unwrap()
+        < head
+    {
+        advanced.changed().await.unwrap();
+    }
+    for (text, cursor) in continuations {
+        assert_eq!(
+            rows(&w, OPERATOR, text).await,
+            json!([{"id":ids[0]},{"id":ids[1]},{"id":ids[2]}])
+        );
+        let (_, stale) = query(&w, OPERATOR, text, Some(1), Some(&cursor)).await;
+        assert_eq!(stale["error"]["kind"], "stale_cursor", "{stale}");
+    }
+}

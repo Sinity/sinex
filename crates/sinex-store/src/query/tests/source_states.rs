@@ -379,6 +379,8 @@ async fn historical_sources_use_admitted_evidence_and_current_grants(db: devkit:
          | sort by source | as of seq {position}"
     );
     let mut reader = PgConnection::connect(&url).await.unwrap();
+    set_grants(&mut reader, "guarded").await.unwrap();
+    let first = ask_page(&mut reader, &text, Page::first(1)).await;
     set_grants(&mut reader, "").await.unwrap();
     let before = ask(&mut reader, &text).await;
     assert_eq!(
@@ -427,10 +429,127 @@ async fn historical_sources_use_admitted_evidence_and_current_grants(db: devkit:
     assert_eq!(granted.rows.len(), 2);
     assert_eq!(granted.rows[1]["source"], "test.protected");
     assert_eq!(granted.rows[1]["events"], 1);
+    let rest = ask_page(&mut reader, &text, Page::after(&first)).await;
+    assert_eq!(rest.total, 2);
+    assert_eq!(rest.rows, granted.rows[1..]);
     set_grants(&mut reader, "").await.unwrap();
     assert_eq!(ask(&mut reader, &text).await.rows, before.rows);
     let gap = ask(&mut reader, &format!("gaps | as of seq {position}")).await;
     assert_eq!(gap.total, 0);
+}
+
+#[devkit::test]
+async fn continuation_checks_coverage_version_only_for_health(db: devkit::pg::TestDatabase) {
+    use sinex_model::EventPayload;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    write_sources(
+        &mut conn,
+        &[
+            source("test.anchor", Expectation::OnDemand),
+            source("test.missing", Expectation::OnDemand),
+        ],
+    )
+    .await
+    .unwrap();
+    admit(
+        &mut conn,
+        vec![coverage(
+            "test.missing",
+            CoverageState::Missing,
+            Some("fixture"),
+            Timestamp::from_unix_secs(1_700_000_000).unwrap(),
+        )],
+    )
+    .await;
+    let names =
+        "sources where source = (test.anchor | test.missing) | sort by source | fields source";
+    let health = format!("{names},state");
+    let plain = ask_page(&mut conn, names, Page::first(1)).await;
+    let first = ask_page(&mut conn, &health, Page::first(1)).await;
+    assert_eq!(ask(&mut conn, &health).await.rows[1]["state"], "stalled");
+
+    // Model a new bundled coverage declaration without changing existing ones.
+    let mut kind = sinex_schema::kinds::all(&mut conn)
+        .await
+        .unwrap()
+        .into_values()
+        .filter(|d| d.kind.name == SourceCoverage::EVENT_TYPE)
+        .max_by_key(|d| d.kind.version)
+        .unwrap();
+    kind.kind.version += 1;
+    sqlx::query("INSERT INTO registry.event_types
+        SELECT (jsonb_populate_record(k, jsonb_build_object('version', version + 1, 'definition_hash', $1::text))).*
+        FROM registry.event_types k WHERE name=$2 ORDER BY version DESC LIMIT 1")
+        .bind(kind.definition_hash()).bind(SourceCoverage::EVENT_TYPE).execute(&mut *conn).await.unwrap();
+    assert_eq!(
+        ask(&mut conn, &health).await.rows[1]["state"],
+        "unavailable"
+    );
+    assert!(matches!(
+        run(&mut conn, &health, None, &ctx(), &Page::after(&first)).await,
+        Err(Error::StaleCursor)
+    ));
+    assert_eq!(
+        ask_page(&mut conn, names, Page::after(&plain)).await.rows,
+        [json!({"source":"test.missing"})]
+    );
+}
+
+async fn record_failure(conn: &mut PgConnection) {
+    sqlx::raw_sql(
+        "INSERT INTO raw.bindings(binding,source,input,settings) VALUES ('test.clock','test.clock','fixture','{}');
+         INSERT INTO raw.inputs(id,binding,kind,locator,host) VALUES (uuidv7(),'test.clock','file','fixture','fixture');
+         INSERT INTO core.blobs(hash,size,status) VALUES ('blake3:' || repeat('01',32),0,'present');
+         INSERT INTO raw.materials(id,input_id,blob,length,manifest,parser,parser_version)
+           SELECT uuidv7(),id,'blake3:' || repeat('01',32),0,'{}','fixture',1 FROM raw.inputs WHERE binding='test.clock';
+         INSERT INTO raw.failures(material_id,record_offset,reason,run_id,failed_at)
+           SELECT id,0,'fixture',uuidv7(),'2023-11-13T22:18:00Z' FROM raw.materials WHERE parser='fixture';"
+    ).execute(conn).await.unwrap();
+}
+
+#[devkit::test]
+async fn continuation_tracks_the_binding_of_a_failure(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    write_sources(
+        &mut conn,
+        &[
+            source("test.anchor", Expectation::OnDemand),
+            source("test.clock", Expectation::OnDemand),
+        ],
+    )
+    .await
+    .unwrap();
+    record_failure(&mut conn).await;
+    let counts = "sources | sort by source | fields source,record_failures";
+    let names = "sources | sort by source | fields source";
+    let page = Page::first(1);
+    let first = ask_page(&mut conn, counts, page.clone()).await;
+    assert_eq!(first.rows[0]["record_failures"], 0);
+    let plain = ask_page(&mut conn, names, page).await;
+    let mut binding = crate::bindings::load(&mut conn, "test.clock")
+        .await
+        .unwrap()
+        .unwrap();
+    binding.source = "test.anchor".into();
+    crate::bindings::save(&mut conn, &binding).await.unwrap();
+    assert_eq!(
+        column(&ask(&mut conn, counts).await, "record_failures"),
+        [json!(1), json!(0)]
+    );
+    let next = Page::after(&first);
+    assert!(matches!(
+        run(&mut conn, counts, None, &ctx(), &next).await,
+        Err(Error::StaleCursor)
+    ));
+    let next = Page::after(&plain);
+    assert_eq!(
+        ask_page(&mut conn, names, next).await.rows,
+        [json!({"source":"test.clock"})]
+    );
 }
 
 #[devkit::test]
@@ -440,33 +559,51 @@ async fn current_source_health_uses_the_bound_clock(db: devkit::pg::TestDatabase
         .unwrap();
     write_sources(
         &mut writer,
-        &[source(
-            "test.clock",
-            Expectation::Continuous {
-                silent_after: Duration::from_secs(300),
-            },
-        )],
+        &[
+            source("test.anchor", Expectation::OnDemand),
+            source(
+                "test.clock",
+                Expectation::Continuous {
+                    silent_after: Duration::from_secs(300),
+                },
+            ),
+        ],
     )
     .await
     .unwrap();
     let at = Timestamp::from_unix_secs(1_700_000_000).unwrap();
     admit(&mut writer, vec![reading("test.clock", at)]).await;
-    let text = "sources where source = test.clock | fields state";
+    record_failure(&mut writer).await;
+    let text = "sources | sort by source | fields source,state,failed_24h";
     let before = Context::utc("2023-11-14T22:15:00Z".parse().unwrap());
     let after = Context::utc("2023-11-14T22:20:00Z".parse().unwrap());
+    let anchor = json!({"source":"test.anchor","state":"unavailable","failed_24h":0});
+    let recent = json!({"source":"test.clock","state":"capturing","failed_24h":1});
+    let original = run(&mut writer, text, None, &before, &Page::default())
+        .await
+        .unwrap();
+    assert_eq!(original.rows, [anchor.clone(), recent]);
+    let first = run(&mut writer, text, None, &before, &Page::first(1))
+        .await
+        .unwrap();
+    assert_eq!(first.total, 2);
+    assert_eq!(first.rows, original.rows[..1]);
+    let next = run(&mut writer, text, None, &after, &Page::after(&first))
+        .await
+        .unwrap();
+    assert_eq!(next.resolved.now, before.now.to_string());
+    assert_eq!(next.total, 2);
+    assert_eq!(next.rows, original.rows[1..]);
+    assert!(next.page.cursor.is_none());
+    let fresh = run(&mut writer, text, None, &after, &Page::default())
+        .await
+        .unwrap();
     assert_eq!(
-        run(&mut writer, text, None, &before, &Page::default())
-            .await
-            .unwrap()
-            .rows,
-        [json!({"state":"capturing"})]
-    );
-    assert_eq!(
-        run(&mut writer, text, None, &after, &Page::default())
-            .await
-            .unwrap()
-            .rows,
-        [json!({"state":"stalled"})]
+        fresh.rows,
+        [
+            anchor,
+            json!({"source":"test.clock","state":"stalled","failed_24h":0})
+        ]
     );
 }
 
