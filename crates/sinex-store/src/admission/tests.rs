@@ -802,7 +802,7 @@ fn producer_offer(name: &str, event: Event, assign: bool) -> Batch {
     let material = synthetic::progress(event.location().unwrap().0.material, b"synthetic");
     let mut batch = batch(vec![event]);
     batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
-        content_hash: None,
+        body: Default::default(),
         built_in_source: None,
         source_fingerprint: None,
         host: None,
@@ -875,7 +875,10 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
             vec![event.clone()]
         });
         batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
-            content_hash: Some(format!("blake3:{name}")),
+            body: sinex_model::FrameBody {
+                hash: Some(format!("blake3:{name}")),
+                length: Some(20),
+            },
             built_in_source: None,
             source_fingerprint: None,
             host: None,
@@ -932,7 +935,10 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
             (
                 "admitted",
                 FrameOutcome {
-                    content_hash: Some("blake3:admitted".into()),
+                    body: sinex_model::FrameBody {
+                        hash: Some("blake3:admitted".into()),
+                        length: Some(20)
+                    },
                     result: FrameResult::Admitted {
                         counts: first.counts(),
                         commit_range: first.commit_seq,
@@ -943,7 +949,10 @@ async fn stored_frame_outcome_decodes(db: devkit::pg::TestDatabase) {
             (
                 "refused",
                 FrameOutcome {
-                    content_hash: Some("blake3:refused".into()),
+                    body: sinex_model::FrameBody {
+                        hash: Some("blake3:refused".into()),
+                        length: Some(20)
+                    },
                     result: FrameResult::Refused {
                         kind: sinex_model::FrameRefusal::Content,
                         failures: 0,
@@ -1003,7 +1012,7 @@ async fn built_in_sources_keep_labels_and_transport_provenance_on_first_insert(
             _ => unreachable!(),
         };
         b.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
-            content_hash: None,
+            body: Default::default(),
             built_in_source: Some(declaration.source.clone()),
             source_fingerprint: Some(declaration.fingerprint()),
             host: Some("attested-host".into()),

@@ -31,7 +31,7 @@ pub mod time_settings;
 
 pub use accounting::Accounting;
 pub use batch::{
-    AdmissionCounts, ArchiveReason, ArchiveRequest, Batch, BatchKind, DerivationHistory,
+    AdmissionCounts, ArchiveReason, ArchiveRequest, Batch, BatchKind, DerivationHistory, FrameBody,
     FrameRefusal, FrameReplacement, IngressFrame, InputRef, MaterialRef, ObservationFacts,
     ProducerReplayReadings, ReaderMemory, RecordOutcome, ReplayScope, RevisionChange,
     SourceProgress, SourceRef, WrappedDataKey,

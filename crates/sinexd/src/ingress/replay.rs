@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
 pub(crate) struct CheckedReplay {
-    pub content_hash: String,
+    pub body: sinex_model::FrameBody,
     pub host: Option<String>,
     pub family: String,
     pub write_kind_prefixes: Vec<String>,
@@ -154,10 +154,7 @@ pub(crate) async fn recorded(
     .await
     .map_err(|e| Check::Unavailable(e.to_string()))?;
     if let Some(frame) = frames.first() {
-        if frame
-            .content_hash()
-            .is_some_and(|hash| hash != request.content_hash)
-        {
+        if frame.outcome.body.conflicts_with(&request.body) {
             return Err(Check::Refused("frame_body_conflict".into()));
         }
         if let Some(reason) = &frame.refusal {
@@ -386,7 +383,7 @@ pub(crate) async fn finish(
         &ids,
         last,
         number,
-        &request.content_hash,
+        &request.body,
         &request.sequence.source,
         &declaration.fingerprint(),
         request.host.as_deref(),
@@ -403,13 +400,13 @@ impl Ingest {
         frame: &str,
         run: RunId,
         sequence: ProducerReplay,
-        content_hash: String,
+        body: sinex_model::FrameBody,
     ) -> Result<Acknowledgment> {
         self.built_in_declaration(producer, &sequence.source)
             .await?;
         let write = write_access::write(&self.grants, producer)?;
         let request = CheckedReplay {
-            content_hash,
+            body,
             host: write.host.clone(),
             family: write.family.clone(),
             write_kind_prefixes: write.kind_prefixes.clone(),
@@ -456,7 +453,7 @@ impl Ingest {
                             Priority::Live,
                             frozen_refusal(
                                 refusal(run, producer, frame, kind, reason),
-                                &request.content_hash,
+                                &request.body,
                             ),
                         )
                         .await?;
@@ -478,10 +475,7 @@ impl Ingest {
                 self.writer
                     .submit(
                         Priority::Live,
-                        frozen_refusal(
-                            refusal(run, producer, frame, kind, reason),
-                            &request.content_hash,
-                        ),
+                        frozen_refusal(refusal(run, producer, frame, kind, reason), &request.body),
                     )
                     .await?;
             }
@@ -590,9 +584,9 @@ impl Ingest {
     }
 }
 
-fn frozen_refusal(mut batch: Batch, hash: &str) -> Batch {
+fn frozen_refusal(mut batch: Batch, body: &sinex_model::FrameBody) -> Batch {
     if let BatchKind::Ingress(frame) = &mut batch.kind {
-        frame.content_hash = Some(hash.into());
+        frame.body = body.clone();
     }
     batch
 }

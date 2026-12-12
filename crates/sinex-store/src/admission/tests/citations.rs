@@ -10,7 +10,7 @@ fn ingress(source: &SourceRef) -> IngressFrame {
         host: None,
         write_kind_prefixes: vec!["command".into()],
         frame: "opaque".into(),
-        content_hash: None,
+        body: Default::default(),
         assign_orders: vec![],
         material: None,
         refusal: None,

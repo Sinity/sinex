@@ -88,10 +88,28 @@ pub struct ProducerReplayReadings {
     pub assign_orders: Vec<crate::EventId>,
 }
 
+/// Identity of the decoded frame, whether sent directly or in chunks.
+/// Older outcomes may lack the length or both fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameBody {
+    #[serde(rename = "content_hash")]
+    pub hash: Option<String>,
+    #[serde(rename = "content_length", skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+}
+
+impl FrameBody {
+    /// A retry must agree on every recorded fact. No length can be
+    /// recovered from an older digest after the transport bytes are gone.
+    pub fn conflicts_with(&self, other: &Self) -> bool {
+        matches!((&self.hash, &other.hash), (Some(a), Some(b)) if a != b)
+            || matches!((self.length, other.length), (Some(a), Some(b)) if a != b)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct IngressFrame {
-    /// Digest of the frame's JSON bytes as the producer sent them.
-    pub content_hash: Option<String>,
+    pub body: FrameBody,
     pub built_in_source: Option<SourceRef>,
     pub source_fingerprint: Option<String>,
     pub host: Option<String>,

@@ -58,7 +58,7 @@ fn shutdown_batch(tag: &str) -> sinex_model::Batch {
     Batch {
         run: RunId::new(),
         kind: BatchKind::Ingress(Box::new(IngressFrame {
-            content_hash: Some(blake3::hash(tag.as_bytes()).to_hex().to_string()),
+            body: sinex_protocol::Ingress::body_identity(None, tag.as_bytes()),
             built_in_source: None,
             source_fingerprint: None,
             host: None,
