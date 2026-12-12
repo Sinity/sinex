@@ -173,6 +173,9 @@ impl Compilation {
 /// The tests `test` runs under nextest.
 #[derive(Args, Debug, Default, Clone)]
 pub(crate) struct TestRun {
+    /// Keep Cargo incremental state for repeated edits to the selected tests.
+    #[arg(long)]
+    pub(crate) incremental: bool,
     /// How many tests run at once (nextest's `--test-threads`, also
     /// `--jobs` and `-j`). Without it, `NEXTEST_TEST_THREADS` applies. The
     /// run records the count that applied.

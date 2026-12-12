@@ -118,6 +118,19 @@ fn options_with_values_keep_their_values() {
 }
 
 #[devkit::test]
+fn incremental_applies_only_to_the_requested_build() {
+    let ordinary = options(&["-p", "sinexd"]);
+    let incremental = options(&["--incremental", "-p", "sinexd"]);
+    assert_eq!(incremental.args, ordinary.args);
+    assert!(ordinary.env.is_empty());
+    assert_eq!(incremental.env, [("CARGO_INCREMENTAL".into(), "1".into())]);
+
+    let passthrough = options(&["--", "--incremental"]);
+    assert!(passthrough.env.is_empty());
+    assert_eq!(passthrough.args, ["--locked", "--", "--incremental"]);
+}
+
+#[devkit::test]
 fn a_build_jobs_value_stays_with_its_flag_before_a_test_name() {
     let got = options(&["--build-jobs", "1", "session_socket"]);
     assert_eq!(
