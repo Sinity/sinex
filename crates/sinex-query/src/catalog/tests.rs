@@ -145,7 +145,7 @@ fn each_query_and_join_binds_to_its_selected_saved_kinds() {
     number.kind.name = "example.number".into();
     let mut ctx = Context::utc("2026-10-27T15:00:00Z".parse().unwrap());
     ctx.catalog = Some(QueryCatalog::new([text, number]));
-    let query = crate::bind("events where event_type = example.text AND payload.value = 7 | join near (events where event_type = example.number AND payload.value = 7 | fields payload.value) within 5m | fields payload.value", &ctx).unwrap();
+    let query = crate::bind("events where event_type = example.text AND payload.value = 7 | join near (events where event_type = example.number AND payload.value = 7 | fields payload.value) within 5m | fields payload.value, match.payload.value", &ctx).unwrap();
     assert!(query.stages.iter().any(|stage| matches!(stage, Stage::Fields(fields) if matches!(&fields[0], Operand::Field(FieldRef::Payload { ty: FieldType::Text, .. })))));
     let inner = query
         .stages

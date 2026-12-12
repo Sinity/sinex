@@ -586,6 +586,9 @@ async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase
     }
     let discarded = "commands | sort by when | fields id, text | fields id";
     let overwritten = first_row(&mut conn, discarded, 3).await;
+    let inner =
+        "commands | join (commands | fields id, text) on id = id | sort by when | fields id";
+    let inner_page = first_row(&mut conn, inner, 3).await;
     let counted = ask(
         &mut conn,
         "commands | sort by when | limit 2 | fields text | count",
@@ -608,8 +611,10 @@ async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase
             .unwrap()
             .contains("needle")
     );
-    let reduced = ask_page(&mut conn, discarded, overwritten).await;
-    assert_eq!(column(&reduced, "id"), [json!(ids[1].0), json!(ids[2].0)]);
+    for (text, page) in [(discarded, overwritten), (inner, inner_page)] {
+        let reduced = ask_page(&mut conn, text, page).await;
+        assert_eq!(column(&reduced, "id"), [json!(ids[1].0), json!(ids[2].0)]);
+    }
     let rest = ask_page(&mut conn, plain, unaffected).await;
     assert_eq!(rest.total, 3);
     assert_eq!(column(&rest, "id"), [json!(ids[1].0), json!(ids[2].0)]);

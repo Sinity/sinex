@@ -71,6 +71,9 @@ fn matched_values_follow_their_producer_and_its_own_scope() {
     assert_eq!(join.required, ["key"]);
     for text in [
         base.to_owned(),
+        format!("{base} | sort by match.x | fields id"),
+        "events where near (events | fields text) within 5m".into(),
+        "events where near (events | fields text) within 5m | fields id, match.text".into(),
         format!("{base} | fields match.x as saved | fields saved"),
         "events where near (events) within 5m pick first by text | fields id".into(),
         "events | join (events) on id = id | fields match.text as saved | fields saved".into(),
@@ -79,6 +82,10 @@ fn matched_values_follow_their_producer_and_its_own_scope() {
     }
     for text in [
         "events | join (events) on id = id | fields id, match.text as saved | fields id",
+        "events | join (events | fields id, text) on id = id | fields id",
+        "events | join (events | fields id, text) on id = id | count",
+        "events where near (events | fields text) within 5m | fields id",
+        "events where NOT near (events | fields text) within 5m",
         "events | join (events) on id = id | join (events | fields id, source as text) on id = id | fields match.text",
     ] {
         assert!(!q(text).read_dependencies(true).search_text, "{text}");
