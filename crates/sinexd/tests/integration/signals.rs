@@ -257,7 +257,7 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
         "deliveries cite their parents, never an independent source copy"
     );
     // Each delivery cites its rule and the mark it matched.
-    let cited:i64=sqlx::query_scalar("SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND d.parents && ARRAY(SELECT id FROM core.events WHERE event_type='signal.rule') AND d.parents && ARRAY(SELECT id FROM core.events WHERE event_type='operator.mark')").fetch_one(&mut conn).await.unwrap();
+    let cited:i64=sqlx::query_scalar("SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND core.event_parent_ids(d.id) && ARRAY(SELECT id FROM core.events WHERE event_type='signal.rule') AND core.event_parent_ids(d.id) && ARRAY(SELECT id FROM core.events WHERE event_type='operator.mark')").fetch_one(&mut conn).await.unwrap();
     assert_eq!(cited, 4);
     process.stop().await;
 }

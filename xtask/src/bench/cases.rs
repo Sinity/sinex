@@ -171,7 +171,7 @@ pub(super) fn run(events: u64, parent: &Path) -> Result<(), String> {
     )?;
     let derived = query(
         &cluster,
-        "SELECT json_build_object('events',count(*),'missing_parents',count(*) FILTER(WHERE EXISTS(SELECT 1 FROM unnest(e.parents) p(id) WHERE NOT EXISTS(SELECT 1 FROM core.events parent WHERE parent.id=p.id)))) FROM core.events e WHERE e.parents IS NOT NULL",
+        "SELECT json_build_object('events',count(*),'missing_parents',count(*) FILTER(WHERE EXISTS(SELECT 1 FROM unnest(core.event_parent_ids(e.id)) p(id) WHERE NOT EXISTS(SELECT 1 FROM core.events parent WHERE parent.id=p.id)))) FROM core.events e WHERE e.material_id IS NULL",
     )?;
     if derived["events"].as_u64().unwrap_or(0) == 0
         || derived["missing_parents"].as_u64() != Some(0)

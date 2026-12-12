@@ -610,7 +610,7 @@ async fn derived_set(w: &World) -> BTreeMap<String, i64> {
                   '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '<id>', 'g'),
                   count(*)
            FROM core.events e
-           WHERE e.parents IS NOT NULL
+           WHERE e.material_id IS NULL
              AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
                OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id))
            GROUP BY 1"#,
@@ -698,7 +698,7 @@ async fn derive_all(w: &World) {
 async fn assert_merged_window(w: &World, parents: &[uuid::Uuid]) {
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let spans: Vec<(Value, Vec<uuid::Uuid>)> = sqlx::query_as(
-        "SELECT e.payload, e.parents FROM core.events e
+        "SELECT e.payload, core.event_parent_ids(e.id) AS parents FROM core.events e
          JOIN core.live_equivalence l ON l.event_id = e.id
          WHERE e.source = 'activitywatch.windows' AND e.event_type = 'window.span'
            AND (e.payload->>'span_id')::bigint IN (0, $1)",
@@ -741,7 +741,7 @@ async fn every_derivation_gives_the_same_outputs_at_once_and_piece_by_piece(
     // Every derivation in the derivations produced something from this world.
     let mut conn = PgConnection::connect(&once.url).await.unwrap();
     let producers: Vec<String> =
-        sqlx::query_scalar("SELECT DISTINCT source FROM core.events WHERE parents IS NOT NULL")
+        sqlx::query_scalar("SELECT DISTINCT source FROM core.events WHERE material_id IS NULL")
             .fetch_all(&mut conn)
             .await
             .unwrap();

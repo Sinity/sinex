@@ -246,7 +246,7 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
             .await
             .unwrap();
     let parent: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM core.event_children WHERE child=$1 AND parent=$2)",
+        "SELECT EXISTS(SELECT 1 FROM core.event_parents_of($1) WHERE parent=$2)",
     )
     .bind(delivery)
     .bind(

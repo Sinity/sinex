@@ -108,7 +108,7 @@ async fn days_by_version(w: &World) -> Vec<(String, String)> {
 }
 
 /// Inputs counted by more than one live output of `test.days`.
-const COUNTED_TWICE: &str = "SELECT count(*) FROM (SELECT p FROM core.events e, unnest(e.parents) p
+const COUNTED_TWICE: &str = "SELECT count(*) FROM (SELECT p FROM core.events e, unnest(core.event_parent_ids(e.id)) p
      WHERE e.source = 'test.days' AND EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
      GROUP BY p HAVING count(*) > 1) twice";
 
@@ -267,7 +267,7 @@ async fn derived_dump(w: &World) -> Vec<(uuid::Uuid, String, String)> {
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     sqlx::query_as(
         "SELECT e.id, e.event_type, e.payload::text FROM core.events e
-         WHERE e.parents IS NOT NULL
+         WHERE e.material_id IS NULL
            AND (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
              OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id))
          ORDER BY e.id",

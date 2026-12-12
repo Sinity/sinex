@@ -16,7 +16,7 @@ One transaction admits a batch:
 2. registers material references and extents;
 3. checks kinds, schemas, origin, time and parents (each parent live, not tombstoned);
 4. ranks the batch by [record identity and reading order](events.md#identity), then classifies each winner against the live reading and records any later confirmations;
-5. inserts events, each carrying its commit position, `event_children` rows and live-table rows; writes archive changes with their chains and material status;
+5. stores the admitted readings' [parents](#storing-parents), inserts events with their commit positions and writes live membership, archive changes and material status;
 6. writes dirty keys, record failures, cursors, carry and reader memory, frame acknowledgments and the operation row;
 7. checks cancellation once more, then commits.
 
@@ -61,8 +61,33 @@ original parent order, duplicate references and event identities are preserved.
 Fresh parameter-aware reads bound compressed-columnar planning without limiting
 the admitted population or changing class inheritance.
 
-
 **Outcomes** returned to the caller, per row or per batch: `admitted`, `repeated`, `superseded`, `older`, `removed`, `failed`, `superseded_in_batch`, dropped outputs (`superseded_input`, an output whose parent was archived meanwhile), the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
+
+### Storing parents
+
+The writer puts each derived reading's ordered parent IDs in `core.parent_block`.
+It records the block IDs in order in `core.event_parent_block`, keyed by child
+and slot. Both tables are ordinary PostgreSQL tables. Walks in either
+direction can use them without reading compressed events.
+
+A list ends a block after 2,048 IDs at most. After 256 IDs the writer can
+end it earlier at a boundary chosen from the current UUID. Inserting an
+early observation can therefore leave later blocks unchanged. The hash
+index finds candidates for sharing. The writer compares the entire ordered
+array, including repeats, before reusing a block. Reconstruction concatenates
+members in slot order. A membership index finds the blocks that contain
+a parent, and a reverse index finds the children using those blocks.
+
+Admission writes the list before its event. An insert guard requires the
+first slot for every derived event. A deferred guard on that slot requires
+a derived child when the transaction commits. Source observations need
+only the material and record offset pair.
+
+The upgrade from schema 68 checks each ordered list against the distinct
+edges before retiring both old representations. It keeps the distinct
+parents of older tombstones in UUID order. A disagreement rolls the
+transaction back. PostgreSQL can keep bytes of the dropped column in old
+tuples until it rewrites those tuples. Logical backups omit the column.
 
 ### One writer
 
@@ -104,7 +129,7 @@ PostgreSQL with TimescaleDB is the one transactional store.
 - `ts_orig` accepts NULL, both PostgreSQL infinities and finite timestamps through `294247-01-01 23:59:59.999999 UTC`. Later finite timestamps exceed the range supported by TimescaleDB chunk skipping and the database refuses them at insertion, including through restore SQL.
 - Day queries over months of compressed chunks, and archive, restore, replay and tombstone on them, stay within the [targets](#performance).
 - No foreign key points into a hypertable; admission checks references.
-- **What each event writes** beyond its row: the primary key on `id`, `(event_type, ts_orig)` for kind and time questions, the commit-order index `(commit_seq, id)` that every commit-order reader follows, and a block-range index on `(material_id, record_offset)`, since materials are UUIDv7 and record offsets ascend within a material, so storage order follows record location. Per-source and all-kind time questions read `(event_type, ts_orig)` ranges, chunk skipping on `ts_orig`, and the per-source and per-run counters; events carry no per-source, plain time or per-run index. Derived events also write one edge per distinct parent ID to the lineage table in the same transaction. The ordered parent list stays on the reading.
+- **What each event writes** beyond its row: the primary key on `id`, `(event_type, ts_orig)` for kind and time questions, the commit-order index `(commit_seq, id)` that every commit-order reader follows, and a block-range index on `(material_id, record_offset)`, since materials are UUIDv7 and record offsets ascend within a material, so storage order follows record location. Per-source and all-kind time questions read `(event_type, ts_orig)` ranges, chunk skipping on `ts_orig`, and the per-source and per-run counters; events carry no per-source, plain time or per-run index. Derived events reference [shared parent blocks](#storing-parents) in the same transaction.
 - No DML touches a compressed chunk except tombstoning, which clears payloads. Archive and restore leave event rows alone: they change liveness and the archive changes, not the event rows.
 - A tombstone deletes its events chunk by chunk, each statement bounded by the first and last ID it deletes. On a compressed chunk TimescaleDB decompresses the batches that hold a row between a delete's bounds, so there the tombstone deletes in groups of consecutive IDs and decompresses only the batches that hold its events, however far apart their IDs are. A group holds at most a hundred events, which keeps each statement within TimescaleDB's limit on rows decompressed by one statement; the limit is not raised. A chunk that is not compressed takes one statement.
 - Activity aggregates bucket and select on `ts_orig`, and group only by bounded dimensions.

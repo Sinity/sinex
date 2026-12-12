@@ -352,11 +352,12 @@ async fn giant_event_metadata_travels_as_a_reference_and_completes(db: devkit::p
             Confirmed::PositionComplete { commit_seq: 2 }
         ]
     );
-    let stored: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT parents FROM core.events WHERE id=$1")
-        .bind(id.0)
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
+    let stored: Vec<uuid::Uuid> =
+        sqlx::query_scalar("SELECT core.event_parent_ids(id) FROM core.events WHERE id=$1")
+            .bind(id.0)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
     assert_eq!(
         stored,
         parents.iter().map(|id| id.0).collect::<Vec<_>>(),

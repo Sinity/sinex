@@ -110,7 +110,7 @@ async fn daemon_samples_admission_and_failures_through_public_commands() {
         broken, 0,
         "every daemon sample has material and a commit position"
     );
-    let activity: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events e WHERE e.parents && ARRAY(SELECT id FROM core.events WHERE event_type='sinex.telemetry')").fetch_one(&mut conn).await.unwrap();
+    let activity: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events e WHERE core.event_parent_ids(e.id) && ARRAY(SELECT id FROM core.events WHERE event_type='sinex.telemetry')").fetch_one(&mut conn).await.unwrap();
     assert_eq!(
         activity, 0,
         "self observation is not operator activity input"

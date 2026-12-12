@@ -42,7 +42,8 @@ async fn replay(w: &World, event: &Event) -> Event {
     again
 }
 
-const LIVE_CHILD_OF_ARCHIVED: &str = "SELECT count(*) FROM core.events e, unnest(e.parents) p
+const LIVE_CHILD_OF_ARCHIVED: &str =
+    "SELECT count(*) FROM core.events e, unnest(core.event_parent_ids(e.id)) p
      WHERE (EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
          OR EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id))
        AND NOT EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = p)
@@ -115,7 +116,7 @@ async fn a_key_computed_from_an_input_archived_meanwhile_is_computed_again(
     d.catch_up().await.unwrap();
     assert_eq!(w.count(LIVE_CHILD_OF_ARCHIVED).await, 0);
     let cites_newer = format!(
-        "SELECT count(*) FROM core.events e WHERE e.source = 'test.count' AND e.parents = ARRAY['{}'::uuid]
+        "SELECT count(*) FROM core.events e WHERE e.source = 'test.count' AND core.event_parent_ids(e.id) = ARRAY['{}'::uuid]
          AND EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)",
         newer.id.0
     );

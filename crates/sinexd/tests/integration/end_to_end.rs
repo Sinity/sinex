@@ -320,12 +320,20 @@ async fn an_event_has_exactly_one_origin() {
     let mut c = t.connect().await;
     for (material, parents) in [
         ("gen_random_uuid()", "ARRAY[gen_random_uuid()]"),
-        ("NULL", "NULL"),
-        ("NULL", "ARRAY[]::uuid[]"),
+        ("NULL::uuid", "NULL::uuid[]"),
+        ("NULL::uuid", "ARRAY[]::uuid[]"),
     ] {
+        // A missing parent list is refused at insertion. A list paired with
+        // a material event is refused when both writes are complete.
         let sql = format!(
-            "INSERT INTO core.events (id, event_type, source, run_id, material_id, record_offset, parents, ts_quality, commit_seq, payload, reading_order, record_hash)
-             SELECT uuidv7(), event_type, source, run_id, {material}, CASE WHEN {material} IS NULL THEN NULL ELSE 0 END, {parents}, ts_quality, commit_seq, payload, reading_order, record_hash FROM core.events LIMIT 1"
+            "DO $$ DECLARE child uuid := uuidv7(); material uuid := {material};
+             BEGIN
+               IF {parents} IS NOT NULL THEN
+                 PERFORM core.store_event_parents(child, {parents});
+               END IF;
+               INSERT INTO core.events (id, event_type, source, run_id, material_id, record_offset, ts_quality, commit_seq, payload, reading_order, record_hash)
+               SELECT child, event_type, source, run_id, material, CASE WHEN material IS NULL THEN NULL ELSE 0 END, ts_quality, commit_seq, payload, reading_order, record_hash FROM core.events LIMIT 1;
+             END $$"
         );
         let err = sqlx::query(&sql).execute(&mut c).await.unwrap_err();
         assert!(
@@ -335,7 +343,8 @@ async fn an_event_has_exactly_one_origin() {
     }
     let both_or_neither = scalar(
         &mut c,
-        "SELECT count(*) FROM core.events WHERE (material_id IS NULL) = (parents IS NULL)",
+        "SELECT count(*) FROM core.events e
+         WHERE (e.material_id IS NULL) = (core.event_parent_ids(e.id) IS NULL)",
     )
     .await;
     assert_eq!(both_or_neither, 0);
@@ -1247,7 +1256,7 @@ impl Target {
 async fn derived(conn: &mut PgConnection) -> BTreeMap<String, i64> {
     let rows = sqlx::query(
         r#"SELECT e.event_type || ' ' || e.payload::text AS k, count(*) AS n FROM core.events e
-           WHERE e.parents IS NOT NULL
+           WHERE e.material_id IS NULL
              AND e.id IN (SELECT event_id FROM core.live_equivalence UNION ALL SELECT event_id FROM core.live_locations)
            GROUP BY 1"#,
     )
@@ -1367,7 +1376,7 @@ async fn every_parent_resolves_and_committed_first() {
     t.derive();
     let mut c = t.connect().await;
     let run_time: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.events WHERE parents IS NOT NULL AND ts_orig >= $1::timestamptz",
+        "SELECT count(*) FROM core.events WHERE material_id IS NULL AND ts_orig >= $1::timestamptz",
     )
     .bind(&started)
     .fetch_one(&mut c)
@@ -1379,20 +1388,20 @@ async fn every_parent_resolves_and_committed_first() {
     );
     let derived_n = scalar(
         &mut c,
-        "SELECT count(*) FROM core.events WHERE parents IS NOT NULL",
+        "SELECT count(*) FROM core.events WHERE material_id IS NULL",
     )
     .await;
     assert!(derived_n > 0);
     let missing = scalar(
         &mut c,
-        "SELECT count(*) FROM core.events e, unnest(e.parents) p
+        "SELECT count(*) FROM core.events e, unnest(core.event_parent_ids(e.id)) p
          WHERE NOT EXISTS (SELECT 1 FROM core.events x WHERE x.id = p)",
     )
     .await;
     assert_eq!(missing, 0, "every parent exists");
     let later = scalar(
         &mut c,
-        "SELECT count(*) FROM core.events e, unnest(e.parents) p JOIN core.events x ON x.id = p
+        "SELECT count(*) FROM core.events e, unnest(core.event_parent_ids(e.id)) p JOIN core.events x ON x.id = p
          WHERE x.commit_seq >= e.commit_seq",
     )
     .await;
@@ -1532,7 +1541,7 @@ async fn telemetry_samples_use_admission_replay_and_the_event_queries() {
     assert_eq!(scalar(&mut c, sample_readings).await, 6);
     assert_eq!(scalar(&mut c, committed).await, 6);
     let activity = "SELECT count(*) FROM core.events e WHERE e.event_type IN ('activity.window','activity.session','activity.span')
-        AND EXISTS (SELECT 1 FROM core.events t WHERE t.event_type = 'sinex.telemetry' AND t.id = ANY(e.parents))";
+        AND EXISTS (SELECT 1 FROM core.events t WHERE t.event_type = 'sinex.telemetry' AND t.id = ANY(core.event_parent_ids(e.id)))";
     assert_eq!(scalar(&mut c, activity).await, 0);
     consistent(&mut c).await;
 

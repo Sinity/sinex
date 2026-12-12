@@ -27,7 +27,7 @@ async fn state_closer_after_more_than_sixty_four_refreshes_is_not_lost(
     assert_eq!(after.len(), 2);
     assert_eq!(after[0].ended_at, Some(at(3 * 86400)));
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let parents:i64=sqlx::query_scalar("SELECT cardinality(parents)::bigint FROM core.events e WHERE event_type='state.interval' AND payload->>'interval_id'=$1 AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)")
+    let parents:i64=sqlx::query_scalar("SELECT cardinality(core.event_parent_ids(id))::bigint FROM core.events e WHERE event_type='state.interval' AND payload->>'interval_id'=$1 AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)")
         .bind(&after[0].interval_id).fetch_one(&mut conn).await.unwrap();
     assert_eq!(parents, 132);
     runner.end_runs().await.unwrap();
@@ -235,7 +235,7 @@ async fn interval_boundary_evidence_survives_derivation_admission_and_readback(
     ])
     .await;
     runner.catch_up().await.unwrap();
-    let rows = sqlx::query("SELECT id,ts_orig,ts_quality::text AS quality,payload,parents FROM core.events e WHERE event_type='state.interval' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY ts_orig")
+    let rows = sqlx::query("SELECT id,ts_orig,ts_quality::text AS quality,payload,core.event_parent_ids(id) AS parents FROM core.events e WHERE event_type='state.interval' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id) ORDER BY ts_orig")
         .fetch_all(&mut conn).await.unwrap();
     let intervals: Vec<StateInterval> = rows
         .iter()

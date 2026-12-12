@@ -59,7 +59,7 @@ async fn runner(w: &World) -> DerivationRunner {
     runner.clock = Some(at(2_000_000));
     runner
 }
-const LIVE_WITH_ARCHIVED_PARENT: &str = "SELECT count(*) FROM core.events e JOIN core.event_children c ON c.child = e.id
+const LIVE_WITH_ARCHIVED_PARENT: &str = "SELECT count(*) FROM core.events e CROSS JOIN LATERAL core.event_parents_of(e.id) c
     JOIN audit.archived a ON a.event_id = c.parent WHERE NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)";
 
 #[devkit::test]
@@ -293,7 +293,7 @@ async fn snapshot_replacement_archives_omitted_calls_and_turns(db: devkit::pg::T
     runner.catch_up().await.unwrap();
     assert_eq!(w.live::<WorkAct>().await.len(), 3);
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let acts:Vec<Vec<uuid::Uuid>>=sqlx::query_scalar("SELECT parents FROM core.events WHERE event_type='work.act' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=core.events.id)").fetch_all(&mut conn).await.unwrap();
+    let acts:Vec<Vec<uuid::Uuid>>=sqlx::query_scalar("SELECT core.event_parent_ids(id) FROM core.events WHERE event_type='work.act' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=core.events.id)").fetch_all(&mut conn).await.unwrap();
     assert!(acts.iter().all(|parents| parents == &[full.id.0]));
     w.admit(vec![snapshot("a", "task", &[0], 2)]).await;
     assert!(w.live::<WorkAct>().await.is_empty());

@@ -18,7 +18,7 @@ pub(super) async fn validate(w: &World) {
         .await
         .unwrap();
     let packs: Vec<(Value, Vec<uuid::Uuid>, String, i64)> = sqlx::query_as(
-        "SELECT e.payload,e.parents,e.class,e.commit_seq FROM core.events e
+        "SELECT e.payload,core.event_parent_ids(e.id) AS parents,e.class,e.commit_seq FROM core.events e
          WHERE e.source='context.packs' AND e.event_type='context.pack'
            AND EXISTS(SELECT 1 FROM core.live_equivalence l WHERE l.event_id=e.id)",
     )

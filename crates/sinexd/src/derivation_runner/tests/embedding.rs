@@ -62,7 +62,7 @@ async fn supplied_vectors_derive_rank_and_recompute_with_source_parents(
     assert_eq!(kept[0].supplied, supplied_id);
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let (reference, parents, class): (uuid::Uuid, Vec<uuid::Uuid>, String) = sqlx::query_as(
-        "SELECT id,parents,class FROM core.events WHERE event_type='text.embedding'",
+        "SELECT id,core.event_parent_ids(id) AS parents,class FROM core.events WHERE event_type='text.embedding'",
     )
     .fetch_one(&mut conn)
     .await
@@ -101,5 +101,5 @@ async fn supplied_vectors_derive_rank_and_recompute_with_source_parents(
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].vector, changed.vector);
     assert_eq!(outputs[0].supplied, updated_id);
-    assert_eq!(w.count("SELECT count(*) FROM core.events e JOIN core.event_children c ON c.child=e.id JOIN audit.archived a ON a.event_id=c.parent WHERE NOT EXISTS(SELECT 1 FROM audit.archived b WHERE b.event_id=e.id)").await,0);
+    assert_eq!(w.count("SELECT count(*) FROM core.events e CROSS JOIN LATERAL core.event_parents_of(e.id) c JOIN audit.archived a ON a.event_id=c.parent WHERE NOT EXISTS(SELECT 1 FROM audit.archived b WHERE b.event_id=e.id)").await,0);
 }

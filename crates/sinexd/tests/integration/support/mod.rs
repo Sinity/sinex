@@ -48,11 +48,11 @@ pub(crate) async fn assert_commit_log(conn: &mut PgConnection) {
         conn,
         "WITH RECURSIVE replaced_descendants(commit_seq,event_id) AS (
              SELECT a.commit_seq,edge.child FROM audit.archive_changes a
-             JOIN core.event_children edge ON edge.parent=a.event_id
+             CROSS JOIN LATERAL core.event_children_of(a.event_id) edge
              WHERE a.reason='newer_reading' AND a.archived
              UNION
              SELECT d.commit_seq,edge.child FROM replaced_descendants d
-             JOIN core.event_children edge ON edge.parent=d.event_id)
+             CROSS JOIN LATERAL core.event_children_of(d.event_id) edge)
          SELECT count(*) FROM audit.archive_changes a
          WHERE a.commit_seq < 1
             OR a.commit_seq > (SELECT value FROM core.counters WHERE name='commit_seq')

@@ -1582,7 +1582,7 @@ async fn derived_state(conn: &mut PgConnection) -> (BTreeMap<String, i64>, i64) 
                   '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}', '<id>', 'g') AS k,
                   count(*) AS n
            FROM core.events e
-           WHERE e.parents IS NOT NULL
+           WHERE e.material_id IS NULL
              AND e.id IN (SELECT event_id FROM core.live_equivalence UNION ALL SELECT event_id FROM core.live_locations)
            GROUP BY 1"#,
     )
@@ -1595,7 +1595,7 @@ async fn derived_state(conn: &mut PgConnection) -> (BTreeMap<String, i64>, i64) 
         .collect();
     let derived = scalar(
         conn,
-        "SELECT count(*) FROM core.events WHERE parents IS NOT NULL",
+        "SELECT count(*) FROM core.events WHERE material_id IS NULL",
     )
     .await;
     (live, derived)
@@ -1621,7 +1621,7 @@ async fn derive_survives(ready: Option<&str>, lock_sql: &str) {
     let mut c = target.connect().await;
     let orphans = scalar(
         &mut c,
-        "SELECT count(*) FROM core.events e, unnest(e.parents) p
+        "SELECT count(*) FROM core.events e, unnest(core.event_parent_ids(e.id)) p
          WHERE NOT EXISTS (SELECT 1 FROM core.events x WHERE x.id = p AND x.commit_seq < e.commit_seq)",
     )
     .await;

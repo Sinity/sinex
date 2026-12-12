@@ -119,7 +119,7 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
     )
     .await;
     let citing_archived: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = ANY(d.parents))",
+        "SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = ANY(core.event_parent_ids(d.id)))",
     )
     .fetch_one(&mut conn)
     .await
@@ -129,7 +129,7 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
         "the delivery cites the replayed reading"
     );
     let citing_mark: i64 = sqlx::query_scalar(
-        "SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND d.parents && ARRAY(SELECT id FROM core.events WHERE event_type='operator.mark')",
+        "SELECT count(*) FROM core.events d WHERE d.event_type='signal.delivery' AND core.event_parent_ids(d.id) && ARRAY(SELECT id FROM core.events WHERE event_type='operator.mark')",
     )
     .fetch_one(&mut conn)
     .await
@@ -301,7 +301,7 @@ async fn held_threshold(archive_second: bool) {
     }
     assert_eq!((deliveries, withdrawn), (1, 0));
     let (payload, parents): (Value, Vec<uuid::Uuid>) = sqlx::query_as(
-        "SELECT payload,parents FROM core.events WHERE event_type='signal.delivery'",
+        "SELECT payload,core.event_parent_ids(id) AS parents FROM core.events WHERE event_type='signal.delivery'",
     )
     .fetch_one(&mut conn)
     .await
@@ -351,6 +351,6 @@ async fn disjoint_groups_cite_only_their_own_mark_readings() {
     )
     .await;
     process.stop().await;
-    let cited: Vec<String> = sqlx::query_scalar("SELECT p.payload->>'text' FROM core.events d JOIN core.events p ON p.id=ANY(d.parents) WHERE d.event_type='signal.delivery' AND p.event_type='operator.mark'").fetch_all(&mut conn).await.unwrap();
+    let cited: Vec<String> = sqlx::query_scalar("SELECT p.payload->>'text' FROM core.events d JOIN core.events p ON p.id=ANY(core.event_parent_ids(d.id)) WHERE d.event_type='signal.delivery' AND p.event_type='operator.mark'").fetch_all(&mut conn).await.unwrap();
     assert_eq!(cited, ["new group"]);
 }

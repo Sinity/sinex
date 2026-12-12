@@ -242,7 +242,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         decisions(&mut conn).await,
         vec![json!({"decision":"show","send_away":false})]
     );
-    let cited:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.events d JOIN core.event_children c ON c.child=d.id JOIN core.events r ON r.id=c.parent WHERE d.event_type='signal.delivery' AND r.event_type='signal.report')").fetch_one(&mut conn).await.unwrap();
+    let cited:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.events d CROSS JOIN LATERAL core.event_parents_of(d.id) c JOIN core.events r ON r.id=c.parent WHERE d.event_type='signal.delivery' AND r.event_type='signal.report')").fetch_one(&mut conn).await.unwrap();
     assert!(
         cited,
         "a forwarded delivery cites the report that carried it"
@@ -321,7 +321,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
     .await;
     process.stop().await;
     let cited: Vec<uuid::Uuid> = sqlx::query_scalar(
-        "SELECT parents FROM core.events WHERE event_type='signal.delivery' ORDER BY commit_seq DESC LIMIT 1"
+        "SELECT core.event_parent_ids(id) FROM core.events WHERE event_type='signal.delivery' ORDER BY commit_seq DESC LIMIT 1"
     ).fetch_one(&mut conn).await.unwrap();
     assert_eq!(
         cited,

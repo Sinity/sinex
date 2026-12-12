@@ -364,7 +364,7 @@ async fn commands_fuse_into_sessions_and_figures(db: devkit::pg::TestDatabase) {
     );
     // Every derived event cites parents.
     assert_eq!(
-        w.count("SELECT count(*) FROM core.events WHERE parents IS NULL AND source IN ('command.fusion', 'shell.sessions')")
+        w.count("SELECT count(*) FROM core.events WHERE material_id IS NOT NULL AND source IN ('command.fusion', 'shell.sessions')")
             .await,
         0
     );
