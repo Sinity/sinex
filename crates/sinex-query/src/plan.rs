@@ -62,7 +62,7 @@ fn plan(
     let mut query = planner
         .query(bound.query(), &NodePath::default(), source, false)?
         .query;
-    super::requirements::keep_match_columns(&mut query);
+    super::requirements::keep_required_columns(&mut query);
     Ok(query)
 }
 

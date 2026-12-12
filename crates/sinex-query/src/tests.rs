@@ -779,6 +779,7 @@ fn curation_fields_bind_without_shadowing_core_fields() {
 }
 
 mod expressions;
+mod requirements;
 
 mod depth {
     use super::*;

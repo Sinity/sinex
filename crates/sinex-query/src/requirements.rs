@@ -215,95 +215,69 @@ impl ReadDependencies {
     }
 }
 
-pub(super) fn keep_match_columns(query: &mut Plan) {
+/// Resolve every authored operand before discarding unused projection values.
+/// Keep the stage itself: it fixes the incoming order and consumes a pending limit.
+pub(super) fn keep_required_columns(query: &mut Plan) {
     requirements(query, &[]);
 }
 
+// A JSON text cast can deliberately refuse a non-string, even inside another
+// expression. It is not interchangeable with a missing value.
+fn can_refuse(value: &Operand) -> bool {
+    query_language::depth::deeper(|| match value {
+        Operand::Text(arg) => matches!(arg.field_type(), Ok(FieldType::Json)) || can_refuse(arg),
+        Operand::Arithmetic { left, right, .. } | Operand::Glob { left, right } => {
+            can_refuse(left) || can_refuse(right)
+        }
+        Operand::CaseEqual { left, right, value } => {
+            can_refuse(left) || can_refuse(right) || can_refuse(value)
+        }
+        Operand::Named { operand, .. }
+        | Operand::Length(operand)
+        | Operand::Absolute(operand)
+        | Operand::Literal {
+            value: Value::Operand(operand),
+            ..
+        } => can_refuse(operand),
+        Operand::Field(_) | Operand::TimeFn(..) | Operand::Literal { .. } => false,
+    })
+}
+
 fn requirements(query: &mut Plan, extra: &[String]) {
-    fn assign(join: &mut Join, names: &mut BTreeSet<String>, pair: bool) {
-        let mut produced = join
-            .columns
-            .iter()
-            .map(Operand::column)
-            .collect::<BTreeSet<_>>();
-        if matches!(
-            join.on,
-            JoinOn::Order {
-                within_secs: Some(_),
-                ..
-            }
-        ) || (pair && matches!(join.on, JoinOn::Order { .. }))
-        {
-            produced.insert("distance".into());
-        }
-        join.required = names.intersection(&produced).cloned().collect();
-        names.retain(|name| !produced.contains(name));
-        if let JoinOn::Key { right, .. } = &join.on {
-            join.required.push(right.name());
-        }
-    }
-    let mut names = extra
-        .iter()
-        .filter_map(|name| name.strip_prefix("match.").map(str::to_owned))
-        .collect::<BTreeSet<_>>();
-    // Work back to the producer of each matched column. A later join
-    // overwrites the names it exposes, while other input fields survive.
+    // Each inner relation also declares its own display columns. A match
+    // can additionally request hidden slots for keys, picks and outer uses.
+    let mut display = true;
+    let mut names = extra.iter().cloned().collect::<BTreeSet<_>>();
     for stage in query.stages.iter_mut().rev() {
         match stage {
-            Stage::Where(value) => {
-                if let Some(join) = value.exposed_order_mut() {
-                    assign(join, &mut names, false);
+            Stage::Fields(columns) => {
+                if !display {
+                    columns.retain(|column| names.contains(&column.column()) || can_refuse(column));
                 }
+                display = false;
+                names.clear();
             }
-            Stage::Join(join) => assign(join, &mut names, true),
+            Stage::Group(_) => {
+                display = false;
+                names.clear();
+            }
+            Stage::Where(value) => condition(value, &mut names),
+            Stage::Join(join) => {
+                assign(join, &mut names, true);
+                inner(join);
+            }
             _ => {}
         }
-        // Conditions read the input's matched row, before this stage exposes
-        // a replacement. Their requirements belong to earlier producers.
+        // All operands read the same input scope, before any output of this
+        // stage shadows an earlier projection or match.
         stage.visit_inputs(&mut |input| {
-            if let Input::Field(field) = input
-                && let Some(name) = field.name().strip_prefix("match.")
-            {
-                names.insert(name.to_owned());
+            if let Input::Field(FieldRef::Output(column)) = input {
+                names.insert(column.name().to_owned());
             }
         });
     }
     if let Some(value) = &mut query.filter {
-        if let Some(join) = value.exposed_order_mut() {
-            assign(join, &mut names, false);
-        }
-    }
-
-    fn inner(join: &mut Join) {
-        let mut pick = BTreeSet::new();
-        for key in &join.pick {
-            if let SortBy::Operand(value) = &key.key {
-                value.visit_fields(&mut |field| {
-                    let name = field.name();
-                    if !matches!(
-                        name.as_str(),
-                        "match.id" | "match.distance" | "match.coarse"
-                    ) {
-                        pick.insert(name);
-                    }
-                });
-            }
-        }
-        join.required.extend(pick);
-        join.required.sort();
-        join.required.dedup();
-        requirements(&mut join.inner, &join.required);
-    }
-    fn nested(value: &mut Expr) {
-        query_language::depth::deeper(|| match value {
-            Expr::Order(join) => inner(join),
-            Expr::And(items) | Expr::Or(items) => items.iter_mut().for_each(nested),
-            Expr::Not(value) => nested(value),
-            _ => {}
-        })
-    }
-    if let Some(filter) = &mut query.filter {
-        nested(filter);
+        condition(value, &mut names);
     }
     if let Source::RecallLast {
         filter: Some(filter),
@@ -311,11 +285,56 @@ fn requirements(query: &mut Plan, extra: &[String]) {
     {
         nested(filter);
     }
-    for stage in &mut query.stages {
-        match stage {
-            Stage::Where(value) => nested(value),
-            Stage::Join(join) => inner(join),
-            _ => {}
+}
+
+fn condition(value: &mut Expr, names: &mut BTreeSet<String>) {
+    if let Some(join) = value.exposed_order_mut() {
+        assign(join, names, false);
+    }
+    nested(value);
+}
+
+fn nested(value: &mut Expr) {
+    query_language::depth::deeper(|| match value {
+        Expr::Order(join) => inner(join),
+        Expr::And(items) | Expr::Or(items) => items.iter_mut().for_each(nested),
+        Expr::Not(value) => nested(value),
+        _ => {}
+    })
+}
+
+fn assign(join: &mut Join, names: &mut BTreeSet<String>, pair: bool) {
+    if let JoinOn::Order { within_secs, .. } = &join.on
+        && (pair || within_secs.is_some())
+    {
+        names.remove("match.distance");
+    }
+    for column in &join.columns {
+        if names.is_empty() {
+            break;
+        }
+        let name = column.column();
+        if names.remove(&format!("match.{name}")) {
+            join.required.push(name);
         }
     }
+}
+
+fn inner(join: &mut Join) {
+    for key in &join.pick {
+        if let SortBy::Operand(value) = &key.key {
+            value.visit_fields(&mut |field| {
+                let name = field.name();
+                if !matches!(
+                    name.as_str(),
+                    "match.id" | "match.distance" | "match.coarse"
+                ) {
+                    join.required.push(name);
+                }
+            });
+        }
+    }
+    join.required.sort();
+    join.required.dedup();
+    query_language::depth::deeper(|| requirements(&mut join.inner, &join.required));
 }
