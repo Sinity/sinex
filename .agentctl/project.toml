@@ -20,7 +20,6 @@ exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
 pool = "compile"
 result = "exit"
 timeout_seconds = 1800
-scratch = "nvme"
 
 [operations.test]
 description = "All Rust tests under nextest; each database test clones the schema template"
@@ -30,7 +29,6 @@ result = "exit"
 # A contended initial build can take an hour; the complete test phase takes
 # about ten minutes. Individual nextest deadlines remain unchanged.
 timeout_seconds = 4500
-scratch = "tmpfs"
 cache = "none"
 
 [operations.catalog]
@@ -39,7 +37,6 @@ exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "db", "exec"
 pool = "compile"
 result = "exit"
 timeout_seconds = 1800
-scratch = "nvme"
 cache = "none"
 
 [operations.focused]
@@ -50,7 +47,6 @@ pool = "normal"
 result = "exit"
 # The outer budget includes compilation; individual test deadlines are unchanged.
 timeout_seconds = 3600
-scratch = "tmpfs"
 
 [operations.private_history]
 description = "Copied Atuin acceptance: interrupted admission, public queries and unchanged reread"
@@ -59,7 +55,6 @@ arguments = "required"
 pool = "normal"
 result = "exit"
 timeout_seconds = 900
-scratch = "tmpfs"
 cache = "none"
 
 [operations.package]
@@ -68,7 +63,6 @@ exec = ["nix", "build", "--no-link", ".#default", "--print-build-logs"]
 pool = "bulk"
 result = "exit"
 timeout_seconds = 2400
-scratch = "nvme"
 cache = "none"
 
 [operations.fmt]
@@ -78,7 +72,6 @@ exec = ["cargo", "fmt", "--all"]
 pool = "interactive"
 result = "exit"
 timeout_seconds = 300
-scratch = "nvme"
 cache = "none"
 
 [operations.lock]
@@ -88,7 +81,6 @@ arguments = "required"
 pool = "interactive"
 result = "exit"
 timeout_seconds = 300
-scratch = "nvme"
 cache = "none"
 
 [operations.exec]
@@ -98,7 +90,6 @@ arguments = "required"
 pool = "bulk"
 result = "exit"
 timeout_seconds = 1800
-scratch = "nvme"
 cache = "none"
 
 [operations.bench]
@@ -108,7 +99,6 @@ arguments = "required"
 pool = "measure"
 result = "exit"
 timeout_seconds = 14400
-scratch = "nvme"
 cache = "none"
 
 [operations.measure_run]
@@ -118,7 +108,6 @@ arguments = "required"
 pool = "measure"
 result = "exit"
 timeout_seconds = 28800
-scratch = "nvme"
 cache = "none"
 
 [operations.land_queue]
@@ -138,7 +127,6 @@ arguments = "required"
 pool = "compile"
 result = "exit"
 timeout_seconds = 1800
-scratch = "nvme"
 
 [operations.codex]
 description = "Run one Codex worker in this checkout: codex-worker <effort> <prompt-file> <output-schema> <output-dir> [model]"
@@ -156,7 +144,6 @@ arguments = "required"
 pool = "bulk"
 result = "exit"
 timeout_seconds = 7200
-scratch = "nvme"
 cache = "none"
 
 [operations.development]
@@ -166,7 +153,6 @@ arguments = "required"
 pool = "normal"
 result = "exit"
 timeout_seconds = 28800
-scratch = "nvme"
 cache = "none"
 
 [operations.coverage]
@@ -176,5 +162,4 @@ arguments = "required"
 pool = "bulk"
 result = "exit"
 timeout_seconds = 3600
-scratch = "nvme"
 cache = "none"
