@@ -14,8 +14,9 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sinex_model::clock::IntervalKind;
-pub use sinex_model::derivation::AffectedRange;
-use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
+use sinex_model::derivation::{
+    AffectedRange, InputQuery, InputRange, Kind, Neighbour, OutputRange,
+};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
 
@@ -59,21 +60,6 @@ pub(crate) fn overlapping(event_types: &[&str]) -> Vec<&'static IntervalKind> {
                 .unwrap_or_else(|| panic!("{event_type} is not a declared interval kind"))
         })
         .collect()
-}
-
-/// The time a stored output of a keyed derivation covers, by the payload
-/// fields that record it. The store keeps this range for every live output
-/// of the type, so the outputs an input's range overlaps are found by index.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutputRange {
-    pub output_type: &'static str,
-    pub start_field: &'static str,
-    pub end_field: &'static str,
-    /// A true field means the stored output is still open after its recorded end.
-    pub open_field: Option<&'static str>,
-    /// A stored output with no end stops overlapping after this field's
-    /// time: something later bounded it without ending it.
-    pub fence_field: Option<&'static str>,
 }
 
 /// Whether a key can still receive inputs. Joins take closed inputs only;

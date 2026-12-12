@@ -1,5 +1,6 @@
-//! What a keyed derivation asks to read. Only the store resolves ranges
-//! that depend on live events, in the same snapshot as the read.
+//! What a keyed derivation reads and what time its outputs cover.
+//! Only the store resolves input ranges that depend on live events, in the
+//! same snapshot as the read.
 use crate::clock::IntervalKind;
 use crate::state_transition::SubjectField;
 use crate::{Event, Timestamp, TokenLifetime};
@@ -224,4 +225,17 @@ pub struct Neighbour {
     pub per: Option<&'static str>,
     pub count: u32,
     pub lifetime: Option<TokenLifetime>,
+}
+
+/// The time a stored output of a keyed derivation covers, by the payload
+/// fields that record it. The store indexes this range for live outputs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OutputRange {
+    pub output_type: &'static str,
+    pub start_field: &'static str,
+    pub end_field: &'static str,
+    /// A true field means the stored output is still open after its recorded end.
+    pub open_field: Option<&'static str>,
+    /// A stored output with no end stops overlapping after this field's time.
+    pub fence_field: Option<&'static str>,
 }

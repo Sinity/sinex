@@ -54,8 +54,8 @@ pub mod waiting_histories;
 pub mod writer_lock;
 
 pub use admission::{
-    AffectedRange, ComputedKey, DerivedScope, DirtyKeys, KeyInput, NoDerivations, Outcome,
-    OutputRange, ReadMark, RefusedInput, RefusedWork,
+    ComputedKey, DerivedScope, DirtyKeys, KeyInput, NoDerivations, Outcome, ReadMark, RefusedInput,
+    RefusedWork,
 };
 pub use blobs::Blobs;
 pub use blobs::Verified;

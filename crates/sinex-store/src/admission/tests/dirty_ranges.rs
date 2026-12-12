@@ -2,6 +2,7 @@
 //! live output covers, kept when it is admitted and dropped when it is
 //! archived, independently of how much a derivation has stored.
 use super::*;
+use sinex_model::derivation::OutputRange;
 use std::collections::BTreeSet;
 
 const NAME: &str = "fixture.dirty_ranges";
@@ -19,15 +20,17 @@ impl DirtyKeys for Ranges {
     fn keys(&self, _: &KeyInput<'_>) -> Vec<(String, Value)> {
         vec![]
     }
-    fn output_ranges(&self) -> Vec<crate::OutputRange> {
-        vec![crate::OutputRange {
-            derivation: NAME,
-            output_type: KIND,
-            start_field: "start",
-            end_field: "end",
-            open_field: Some("open"),
-            fence_field: Some("fence"),
-        }]
+    fn output_ranges(&self, derivation: &str) -> &'static [OutputRange] {
+        match derivation {
+            NAME => &[OutputRange {
+                output_type: KIND,
+                start_field: "start",
+                end_field: "end",
+                open_field: Some("open"),
+                fence_field: Some("fence"),
+            }],
+            _ => &[],
+        }
     }
     fn affected_ranges(&self, input: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
         let (start, end) = match input.payload.get("asked") {

@@ -20,6 +20,7 @@
 //! The caller commits; events and progress are then saved together.
 use crate::{Result, privacy};
 use serde_json::Value;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::{ArchiveRequest, Batch, BatchKind, Event, EventId, Origin, ReadingOrder};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -49,24 +50,6 @@ pub struct KeyInput<'a> {
     pub payload: &'a Value,
 }
 
-/// The time a stored output of a keyed derivation covers, by the payload
-/// fields that record it. Admission keeps this range for every live output
-/// of the type a batch of the derivation's keys admits
-/// (`derivation.outputs`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutputRange {
-    pub derivation: &'static str,
-    pub output_type: &'static str,
-    pub start_field: &'static str,
-    pub end_field: &'static str,
-    /// A true field means the stored output is still open after its recorded end.
-    pub open_field: Option<&'static str>,
-    /// A stored output with no end stops overlapping after this field's time.
-    pub fence_field: Option<&'static str>,
-}
-
-pub use sinex_model::derivation::AffectedRange;
-
 /// The key functions of the keyed derivations, supplied by the daemon, which
 /// owns the derivation registry. Admission marks every returned key dirty.
 pub trait DirtyKeys: Send + Sync {
@@ -83,9 +66,9 @@ pub trait DirtyKeys: Send + Sync {
     fn stores_inputs(&self, _derivation: &str, _key: &Value) -> bool {
         false
     }
-    /// What the outputs named by [`DirtyKeys::affected_ranges`] cover.
-    fn output_ranges(&self) -> Vec<OutputRange> {
-        Vec::new()
+    /// What this derivation's outputs named by [`DirtyKeys::affected_ranges`] cover.
+    fn output_ranges(&self, _derivation: &str) -> &'static [OutputRange] {
+        &[]
     }
     fn affected_ranges(&self, _: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
         Vec::new()

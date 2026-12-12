@@ -1,4 +1,5 @@
 use super::*;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::activity::{ActivityMember, ActivitySession, ActivityWindow};
 
 /// The break threshold groups presence envelopes, without adding focus time.
@@ -57,7 +58,7 @@ impl Keyed for ActivitySessions {
         "journal.entry",
     ];
     const OUTPUTS: &'static [&'static str] = &["activity.session"];
-    const OUTPUT_RANGES: &'static [crate::OutputRange] = &[crate::OutputRange {
+    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
         output_type: "activity.session",
         start_field: "started_at",
         end_field: "ended_at",
@@ -109,7 +110,7 @@ impl Keyed for ActivitySessions {
             .only("scope", input.payload.get("scope")?.clone()),
         )
     }
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<crate::AffectedRange> {
+    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
         // Sessions read absence, not focus.
         if !relevant(input.event_type, input.payload)
             || FOCUS.admits(input.event_type, input.payload)
@@ -125,7 +126,7 @@ impl Keyed for ActivitySessions {
                     .get("ended_at")
                     .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok())
                     .unwrap_or(start);
-                vec![crate::AffectedRange {
+                vec![AffectedRange {
                     key_field: None,
                     output_type: "activity.session",
                     start: selection_time(start.unix_ns() - gap),

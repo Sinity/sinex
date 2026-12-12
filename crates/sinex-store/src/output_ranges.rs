@@ -2,8 +2,9 @@
 //! a visible output covers, from the derivation's declared payload fields.
 //! Two indexes find overlapping and open outputs without reading payloads.
 use crate::Result;
-use crate::admission::{AffectedRange, DirtyKeys};
+use crate::admission::DirtyKeys;
 use serde_json::Value;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
@@ -23,18 +24,14 @@ pub(crate) async fn join_outputs(
     if outputs.is_empty() {
         return Ok(());
     }
-    let declared: Vec<_> = declared
-        .output_ranges()
-        .into_iter()
-        .filter(|range| range.derivation == derivation)
-        .collect();
-    let text = |field: fn(&crate::OutputRange) -> &'static str| -> Vec<String> {
+    let declared = declared.output_ranges(derivation);
+    let text = |field: fn(&OutputRange) -> &'static str| -> Vec<String> {
         declared
             .iter()
             .map(|range| field(range).to_owned())
             .collect()
     };
-    let optional = |field: fn(&crate::OutputRange) -> Option<&'static str>| -> Vec<Option<String>> {
+    let optional = |field: fn(&OutputRange) -> Option<&'static str>| -> Vec<Option<String>> {
         declared
             .iter()
             .map(|range| field(range).map(str::to_owned))

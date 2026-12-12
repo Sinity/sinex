@@ -1,10 +1,9 @@
 //! Rebuild a window span from the current readings of its native rows.
 use crate::derived_event::derived;
-use crate::{
-    AffectedRange, Computed, Env, InputQuery, InputRange, KeyView, Keyed, Kind, OutputRange,
-};
+use crate::{Computed, Env, InputQuery, InputRange, KeyView, Keyed, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::desktop::{WindowRow, WindowSpan};
 use sinex_model::{Event, RecordState, Timestamp};
 

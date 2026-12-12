@@ -24,11 +24,9 @@
 //! identified by its starting reading's record location: its end moves as
 //! later readings arrive, its start does not.
 use crate::derived_event::derived;
-use crate::{
-    AffectedRange, Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind,
-    Neighbour, OutputRange,
-};
+use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind, Neighbour};
 use serde_json::Value;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, StateInterval};
 use sinex_model::state_transition::{self, SubjectField};
 use sinex_model::{Event, EventPayload, Origin, Timestamp};

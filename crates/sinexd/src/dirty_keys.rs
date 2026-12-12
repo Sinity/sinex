@@ -3,15 +3,15 @@
 use serde_json::Value;
 use sinex_derivations::{AnyKeyed, Env, KeyView};
 use sinex_model::Timestamp;
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::time_settings::TimeSettings;
-use sinex_store::{DirtyKeys, KeyInput, OutputRange};
+use sinex_store::{DirtyKeys, KeyInput};
 use std::collections::HashMap;
 use std::sync::Arc;
 
 pub(crate) struct Registered {
     by_input: HashMap<&'static str, Vec<Arc<dyn AnyKeyed>>>,
     by_name: HashMap<&'static str, Arc<dyn AnyKeyed>>,
-    output_ranges: Vec<OutputRange>,
     time_settings: TimeSettings,
 }
 
@@ -19,10 +19,8 @@ impl Registered {
     pub(crate) fn new(derivations: &[Arc<dyn AnyKeyed>], time_settings: TimeSettings) -> Self {
         let mut by_input = HashMap::<_, Vec<_>>::new();
         let mut by_name = HashMap::new();
-        let mut output_ranges = Vec::new();
         for d in derivations {
-            let name = d.name();
-            by_name.insert(name, d.clone());
+            by_name.insert(d.name(), d.clone());
             for kind in d
                 .inputs_types()
                 .iter()
@@ -34,19 +32,10 @@ impl Registered {
                     readers.push(d.clone());
                 }
             }
-            output_ranges.extend(d.output_ranges().iter().map(|range| OutputRange {
-                derivation: name,
-                output_type: range.output_type,
-                start_field: range.start_field,
-                end_field: range.end_field,
-                open_field: range.open_field,
-                fence_field: range.fence_field,
-            }));
         }
         Self {
             by_input,
             by_name,
-            output_ranges,
             time_settings,
         }
     }
@@ -84,13 +73,13 @@ impl DirtyKeys for Registered {
             .get(derivation)
             .is_some_and(|d| d.stores_inputs(key))
     }
-    fn output_ranges(&self) -> Vec<OutputRange> {
-        self.output_ranges.clone()
+    fn output_ranges(&self, derivation: &str) -> &'static [OutputRange] {
+        self.by_name
+            .get(derivation)
+            .map(|d| d.output_ranges())
+            .unwrap_or_default()
     }
-    fn affected_ranges(
-        &self,
-        event: &KeyInput<'_>,
-    ) -> Vec<(&'static str, sinex_store::AffectedRange)> {
+    fn affected_ranges(&self, event: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
         let Some(readers) = self.by_input.get(event.event_type) else {
             return Vec::new();
         };

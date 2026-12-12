@@ -3,11 +3,9 @@
 use crate::activity::{SECOND, cite, union_seconds};
 use crate::derived_event::derived;
 use crate::observed::{REST, is_sleep, sleep_kinds};
-use crate::{
-    AffectedRange, Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind,
-    OutputRange,
-};
+use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind};
 use serde_json::{Value, json};
+use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{activity::Agency, work::*};
 use sinex_model::record::stable;
 use sinex_model::{Event, Timestamp};
