@@ -246,6 +246,39 @@ async fn dirty_output_ranges_mark_overlapping_keys_and_their_boundaries(
             "end_boundary"
         ])
     );
+    // A batch can mix unrestricted lookups and touching requests for
+    // different keys. The last stretch must not extend the earlier ones.
+    let ask = |label: Option<&'static str>, start, end| {
+        (
+            NAME,
+            AffectedRange {
+                output_type: KIND,
+                key_field: label.map(|value| ("label", value)),
+                start: at(start),
+                end: at(end),
+            },
+        )
+    };
+    let found = crate::output_ranges::affected_keys(
+        &mut probe,
+        vec![
+            ask(None, 3, 3),
+            ask(Some("no_end"), 10, 13),
+            ask(Some("start_boundary"), 12, 13),
+            ask(Some("future_open"), 12, 13),
+            ask(Some("after"), 13, 36),
+        ],
+    )
+    .await
+    .unwrap();
+    let names = found
+        .into_iter()
+        .map(|(_, key)| key["label"].as_str().unwrap().to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        names,
+        labels(&["after", "before", "end_boundary", "no_end", "open"])
+    );
 }
 
 /// What bounds an output with no end, and bounds recorded or asked in the

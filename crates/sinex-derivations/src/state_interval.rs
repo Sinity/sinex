@@ -31,6 +31,7 @@ use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, State
 use sinex_model::state_transition::{self, SubjectField};
 use sinex_model::{Event, EventPayload, Origin, Timestamp};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Interruption {
@@ -42,20 +43,24 @@ pub enum Interruption {
 
 impl Interruption {
     /// The neighbour query that finds the next interruption of this kind.
-    fn neighbour(self) -> Neighbour {
+    fn neighbour(self) -> &'static Neighbour {
+        // Classification runs for every event in a fold, including all
+        // ordinary transitions. Build the two predicates once.
+        static SUSPEND: LazyLock<Neighbour> = LazyLock::new(|| Neighbour {
+            kinds: vec![Kind::all("sleep.started")],
+            per: Some("host"),
+            count: 1,
+            lifetime: None,
+        });
+        static AFK: LazyLock<Neighbour> = LazyLock::new(|| Neighbour {
+            kinds: vec![Kind::only("presence.span", &[("status", "afk")])],
+            per: Some("scope"),
+            count: 1,
+            lifetime: None,
+        });
         match self {
-            Self::Suspend => Neighbour {
-                kinds: vec![Kind::all("sleep.started")],
-                per: Some("host"),
-                count: 1,
-                lifetime: None,
-            },
-            Self::Afk => Neighbour {
-                kinds: vec![Kind::only("presence.span", &[("status", "afk")])],
-                per: Some("scope"),
-                count: 1,
-                lifetime: None,
-            },
+            Self::Suspend => &SUSPEND,
+            Self::Afk => &AFK,
         }
     }
 
@@ -519,7 +524,7 @@ impl Keyed for StateIntervals {
         let start = env.time_settings.day_start(day).ok()?;
         let end = env.time_settings.day_end(day).ok()?;
         let kinds: Vec<_> = r.event_types.iter().map(|kind| Kind::all(kind)).collect();
-        let interruptions: Vec<_> = r.ended_by.iter().map(|f| f.neighbour()).collect();
+        let interruptions: Vec<_> = r.ended_by.iter().map(|f| f.neighbour().clone()).collect();
         let mut inputs = kinds.clone();
         for kind in interruptions.iter().flat_map(|n| &n.kinds) {
             if !inputs.iter().any(|k| k.event_type == kind.event_type) {
