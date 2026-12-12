@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 use sinex_model::EventId;
+use sinex_store::signals::Inputs;
 
 fn config(desktop: bool) -> Config {
     serde_json::from_value(json!({
@@ -72,7 +73,17 @@ fn delivery(
                 start: 1,
                 end: None,
                 origin: ::signals::Origin::Source,
-                evidence: json!({"text": "synthetic"}),
+                evidence: if product == PRODUCT {
+                    json!(Evidence {
+                        result: json!({"text": "synthetic"}),
+                        inputs: Some(Inputs {
+                            parents: vec![],
+                            read: mark()
+                        }),
+                    })
+                } else {
+                    json!({"text": "synthetic"})
+                },
             }],
             trigger,
             channel,
@@ -93,20 +104,23 @@ fn delivery(
     }
 }
 
-fn state() -> Checkpoint {
+fn calendar() -> ::signals::DayCalendar {
     let day = query_language::time::DaySetting::new(
         jiff::tz::TimeZone::get("UTC").unwrap(),
         jiff::civil::Time::constant(4, 0, 0, 0),
     )
     .unwrap();
+    ::signals::DayCalendar::new(day)
+}
+
+fn state() -> Checkpoint {
     Checkpoint {
         settings_identity: "synthetic".into(),
-        evaluator: ::signals::Evaluator::new(0, vec![], &::signals::DayCalendar::new(day)).unwrap(),
+        evaluator: ::signals::Evaluator::new(0, vec![], &calendar()).unwrap(),
         host: ::signals::HostPolicy::new(config(true).host_settings(), Default::default()),
         notifications: Default::default(),
         rules: Default::default(),
-        rows: Default::default(),
-        inputs: Default::default(),
+        withdrawn: Default::default(),
         open: Default::default(),
         outbox: Default::default(),
         forwarded: Default::default(),
@@ -142,23 +156,12 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
     let rule_event = own.event;
     state.rules.insert("grouped".into(), own);
     let selected = vec![EventId::new(), EventId::new()];
-    // The mark the row was first read under, older than the handoff's.
+    // Overlapping rows can have different read marks. Use the oldest one.
     let read = sinex_store::ReadMark {
         changes: 3,
         tombstoned: 0,
     };
-    state.inputs.insert(
-        "grouped".into(),
-        [(
-            "group-a".to_string(),
-            sinex_store::signals::Inputs {
-                parents: selected.clone(),
-                read,
-            },
-        )]
-        .into(),
-    );
-    let handed = delivery(
+    let mut handed = delivery(
         PRODUCT,
         "grouped",
         "group-a",
@@ -168,11 +171,34 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
         },
         false,
     );
+    handed.fired.basis[0].evidence = json!(Evidence {
+        result: json!({"count": 2}),
+        inputs: Some(Inputs {
+            parents: selected.clone(),
+            read
+        }),
+    });
+    let mut later = handed.fired.basis[0].clone();
+    later.occurrence.id = "group-b".into();
+    later.evidence = json!(Evidence {
+        result: json!({"count": 1}),
+        inputs: Some(Inputs {
+            parents: vec![selected[1]],
+            read: sinex_store::ReadMark {
+                changes: 4,
+                tombstoned: 0
+            }
+        }),
+    });
+    handed.fired.basis.insert(0, later);
     let (events, records) = hand_off(
         &config(true),
         &mut state,
         handoffs(vec![handed.clone()]),
-        mark(),
+        sinex_store::ReadMark {
+            changes: 5,
+            tombstoned: 0,
+        },
         Timestamp::from_unix_secs(1_800_000_000).unwrap(),
     )
     .unwrap();
@@ -186,9 +212,11 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
         events[0].1, read,
         "admitted under the mark its row was read with"
     );
-    // A passive notice owes no outlet, and the row left the answer.
+    assert_eq!(
+        events[0].0.payload["delivery"]["fired"]["basis"][1]["evidence"],
+        json!({"count":2})
+    );
     assert!(state.outbox.is_empty());
-    assert!(state.inputs.is_empty());
 }
 
 /// A forwarded firing is derived from the report reading that carried it;
@@ -258,7 +286,7 @@ fn each_decision_owes_the_outlet_it_names() {
         ::signals::Decision::Show { send_away: false },
         false,
     );
-    let written = delivery(
+    let mut written = delivery(
         PRODUCT,
         "written",
         "a",
@@ -308,6 +336,7 @@ fn each_decision_owes_the_outlet_it_names() {
     };
     assert_eq!(notice.delivery_id, shown.fired.id);
     assert!(notice.outlets.desktop && !notice.outlets.command);
+    written.fired.basis[0].evidence = json!({"text":"synthetic"});
     assert_eq!(
         state.outbox.get(written.id()),
         Some(&Pending::Value {
@@ -414,9 +443,8 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
 }
 
 /// A handoff whose cited readings no longer stand is withdrawn: no delivery
-/// event, no outlet work, one outcome saying its basis changed, and its rows'
-/// readings forgotten so the rules are read again. The others in the same step
-/// are untouched.
+/// event, no outlet work, one outcome saying its basis changed, and a fresh
+/// observation owed. The others in the same step are untouched.
 #[devkit::test]
 fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
     let mut state = state();
@@ -441,24 +469,6 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
         show,
         true,
     );
-    for (rule, delivery) in [("changed", &changed), ("kept", &kept)] {
-        let row = delivery.fired.basis[0].clone();
-        let occurrence = row.occurrence.id.clone();
-        state.rows.insert(
-            rule.into(),
-            std::collections::BTreeMap::from([(occurrence.clone(), row)]),
-        );
-        state.inputs.insert(
-            rule.into(),
-            std::collections::BTreeMap::from([(
-                occurrence,
-                sinex_store::signals::Inputs {
-                    parents: vec![EventId::new()],
-                    read: mark(),
-                },
-            )]),
-        );
-    }
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
     let (deliveries, mut records) = hand_off(
         &config(true),
@@ -471,16 +481,10 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
     assert_eq!(deliveries.len(), 2);
     assert!(state.outbox.contains_key(changed.id()));
     assert!(state.open.contains_key(changed.id()));
-    assert!(!rows_lack_inputs(&state));
-
-    let withdrawn = BTreeSet::from([changed.id().to_owned()]);
-    let deliveries = withdraw(&mut state, deliveries, &mut records, &withdrawn, at).unwrap();
-
-    // The withdrawn row's readings are forgotten, so the rules are read again
-    // and a re-fire cites readings selected afresh; the kept row's stay.
-    assert!(!state.inputs.contains_key("changed"));
-    assert!(state.inputs.contains_key("kept"));
-    assert!(rows_lack_inputs(&state));
+    assert!(state.withdrawn.is_empty());
+    state.withdrawn.insert(changed.id().to_owned());
+    let deliveries = withdraw(&mut state, deliveries, &mut records, at).unwrap();
+    assert_eq!(state.withdrawn, BTreeSet::from([changed.id().to_owned()]));
 
     let ids: Vec<String> = deliveries
         .iter()
@@ -508,4 +512,124 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
             }
         )]
     );
+}
+
+/// Old checkpoints stored a public projection and one entry per occurrence.
+/// Preserve an exact citation but never substitute that entry for a group
+/// crossing, or infer lineage from fields of the projection.
+#[devkit::test]
+async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_unknown_ones(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut state = state();
+    let own = rule("held", "notice");
+    let rule_id = own.event;
+    state.rules.insert("held".into(), own);
+    let exact = EventId::new();
+    let report = EventId::new();
+    let read = sinex_store::ReadMark {
+        changes: 2,
+        tombstoned: 0,
+    };
+    let projected = json!({"result":"visible", "inputs":{"parents":["display only"]}});
+    let mut expected_withdrawn = BTreeSet::new();
+    for occurrence in ["native", "group", "missing", "empty", "forwarded"] {
+        let forwarded = occurrence == "forwarded";
+        let mut fired = delivery(
+            if forwarded { "polylogue" } else { PRODUCT },
+            "held",
+            occurrence,
+            ::signals::Channel::Notice,
+            ::signals::Decision::Passive {
+                reason: ::signals::PassiveReason::RuleIsPassive,
+            },
+            false,
+        )
+        .fired;
+        fired.basis[0].evidence = projected.clone();
+        fired.basis[0].reference = format!("sinex:ev/{exact}");
+        match occurrence {
+            "group" => {
+                fired.basis[0].reference = evaluate::rule_reference("held");
+                expected_withdrawn.insert(fired.id.clone());
+            }
+            "missing" => {
+                expected_withdrawn.insert(fired.id.clone());
+            }
+            "empty" => fired.basis.clear(),
+            "forwarded" => {
+                state.forwarded.insert(
+                    fired.id.clone(),
+                    Forwarded {
+                        report,
+                        class: Class::Guarded,
+                    },
+                );
+            }
+            _ => {}
+        }
+        assert!(state.host.submit_fired(fired));
+    }
+    let mut legacy = json!(state);
+    legacy.as_object_mut().unwrap().remove("withdrawn");
+    legacy["rows"] = json!({});
+    legacy["evaluator"]["retractions"] = json!([[0, "refused-before-restart"]]);
+    legacy["inputs"] = json!({"held":{
+        "native":{"parents":[exact],"read":read},
+        "group":{"parents":[exact,EventId::new()],"read":read}
+    }});
+    sqlx::query(
+        "INSERT INTO core.signal_checkpoints (host,revision,state) VALUES ('fixture',1,$1)",
+    )
+    .bind(legacy)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let load = async |conn: &mut sqlx::PgConnection| {
+        sinex_store::signals::load(conn, "fixture")
+            .await
+            .unwrap()
+            .unwrap()
+            .checkpoint
+    };
+    let upgraded = load(&mut conn).await;
+    assert_eq!(upgraded.observed_seq, -1);
+    sinex_store::signals::save(&mut conn, "fixture", Some(1), &upgraded)
+        .await
+        .unwrap();
+    let mut state = load(&mut conn).await;
+    assert_eq!(
+        std::mem::take(&mut state.withdrawn),
+        BTreeSet::from(["refused-before-restart".into()])
+    );
+    let released = state.host.advance(2, &calendar());
+    let now = Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    let (events, mut records) = hand_off(&config(true), &mut state, released, mark(), now).unwrap();
+    let kept = withdraw(&mut state, events, &mut records, now).unwrap();
+    assert_eq!(kept.len(), 3);
+    for (event, used) in kept {
+        let fired = &event.payload["delivery"]["fired"];
+        let mut expected = match fired["trigger"]["occurrence"]["id"].as_str().unwrap() {
+            "native" => {
+                assert_eq!(used, read);
+                assert_eq!(fired["basis"][0]["evidence"], projected);
+                vec![rule_id, exact]
+            }
+            "forwarded" => {
+                assert_eq!(fired["basis"][0]["evidence"], projected);
+                vec![report]
+            }
+            "empty" => {
+                assert_eq!(fired["basis"], json!([]));
+                vec![rule_id]
+            }
+            other => panic!("unexpected delivery {other}"),
+        };
+        expected.sort_unstable();
+        assert_eq!(parents(&event), expected);
+    }
+    assert_eq!(state.withdrawn, expected_withdrawn);
+    assert_eq!(records.len(), 2);
+    assert!(state.outbox.is_empty());
 }

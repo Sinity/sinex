@@ -65,7 +65,7 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
             SELECT EXISTS(SELECT 1 FROM audit.archived WHERE event_id=original AND reason='replay') INTO replayed;
             FOR pending IN SELECT key,value FROM jsonb_each(NEW.state#>'{evaluator,pending}') LOOP
                 IF EXISTS(SELECT 1 FROM jsonb_array_elements(pending.value->'basis') basis
-                          WHERE basis#>>'{evidence,id}'=original::text) THEN
+                          WHERE basis#>>'{evidence,result,id}'=original::text) THEN
                     due := CASE WHEN replayed THEN (NEW.state#>>'{evaluator,now}')::bigint + 1
                                 ELSE 9223372036854775807 END;
                     NEW.state := jsonb_set(NEW.state, ARRAY['evaluator','pending',pending.key,'due'], to_jsonb(due));
@@ -87,12 +87,12 @@ async fn a_firing_whose_reading_was_replayed_is_withdrawn_then_cites_the_new_rea
     moment_note(&socket, "synthetic replayed occurrence");
     wait_scalar(
         &mut conn,
-        "SELECT count(*) FROM core.signal_checkpoints WHERE state->'inputs' <> '{}'::jsonb",
+        "SELECT count(*) FROM core.signal_checkpoints WHERE state#>'{evaluator,pending}' <> '{}'::jsonb",
         1,
     )
     .await;
     let held_due: Vec<i64> = sqlx::query_scalar(
-        "SELECT (pending.value->>'due')::bigint FROM core.signal_checkpoints checkpoint CROSS JOIN LATERAL jsonb_each(checkpoint.state#>'{evaluator,pending}') pending WHERE checkpoint.host='fixture' AND EXISTS (SELECT 1 FROM jsonb_array_elements(pending.value->'basis') basis JOIN core.events original ON original.id=(basis#>>'{evidence,id}')::uuid WHERE original.event_type='operator.mark' AND original.payload->>'text'='synthetic replayed occurrence')",
+        "SELECT (pending.value->>'due')::bigint FROM core.signal_checkpoints checkpoint CROSS JOIN LATERAL jsonb_each(checkpoint.state#>'{evaluator,pending}') pending WHERE checkpoint.host='fixture' AND EXISTS (SELECT 1 FROM jsonb_array_elements(pending.value->'basis') basis JOIN core.events original ON original.id=(basis#>>'{evidence,result,id}')::uuid WHERE original.event_type='operator.mark' AND original.payload->>'text'='synthetic replayed occurrence')",
     )
     .fetch_all(&mut conn)
     .await
@@ -195,4 +195,162 @@ async fn a_step_refused_for_a_changed_checkpoint_is_taken_again() {
     assert_eq!(withdrawn, 0, "a conflict is not a changed basis");
     process.running();
     process.stop().await;
+}
+
+/// Change attention in the fixture's checkpoint without clock-dependent quiet hours.
+async fn presence(conn: &mut PgConnection, presence: ::signals::Presence) {
+    let mut saved = sinex_store::signals::load(conn, "fixture")
+        .await
+        .unwrap()
+        .unwrap();
+    let host = &mut saved.checkpoint.host;
+    host.observe(host.now(), ::signals::AttentionInput::Presence { presence })
+        .unwrap();
+    sinex_store::signals::save(conn, "fixture", Some(saved.revision), &saved.checkpoint)
+        .await
+        .unwrap();
+}
+
+#[devkit::test]
+async fn held_threshold_cites_the_crossing_after_a_later_count_and_restart() {
+    held_threshold(false).await;
+}
+
+#[devkit::test]
+async fn archiving_the_second_contributor_withdraws_the_held_threshold() {
+    held_threshold(true).await;
+}
+
+async fn held_threshold(archive_second: bool) {
+    let db = devkit::pg::test_database().unwrap();
+    let database = db.url(None);
+    let nats = devkit::nats::test_nats().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let (process, socket, mut conn) =
+        quiet_daemon(&database, root, &nats, &["sinex.signals"]).await;
+    moment_note(&socket, "first");
+    let mut crossing = rule("crossing", "notice");
+    crossing["query"] = json!("events where event_type = operator.mark | count");
+    crossing["fires"] = json!({"on_threshold":{"value":1,"compare":">"}});
+    crossing["interrupt"] = json!(true);
+    ok(
+        &socket,
+        json!({"method":"watch","action":"add","name":"crossing","rule":crossing.to_string()}),
+    );
+    wait_scalar(&mut conn, ADOPTED, 1).await;
+    presence(&mut conn, ::signals::Presence::Away).await;
+    moment_note(&socket, "second");
+    wait_scalar(
+        &mut conn,
+        "SELECT count(*) FROM core.signal_checkpoints WHERE state#>'{host,pending}' <> '{}'::jsonb",
+        1,
+    )
+    .await;
+    moment_note(&socket, "third");
+    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints WHERE (state->>'observed_seq')::bigint >= (SELECT max(commit_seq) FROM core.events WHERE event_type='operator.mark')", 1).await;
+    if archive_second {
+        // The current count stays above one. Only the original crossing
+        // loses a contributor, so it must be withdrawn without firing again.
+        let second: uuid::Uuid = sqlx::query_scalar(
+            "SELECT id FROM core.events WHERE event_type='operator.mark' AND payload->>'text'='second'"
+        ).fetch_one(&mut conn).await.unwrap();
+        let request = json!({
+            "operation":"rows", "request_id":sinex_model::OperationId::new(), "deadline":null,
+            "arguments":{"selection":second.to_string(),"steps":[{"verb":"archive","all":true}]}
+        });
+        let reply = call_route_as(&socket, "/v1/rows", request, TOKEN);
+        assert_eq!(
+            reply["value"]["steps"][0]["outcome"]["status"], "done",
+            "{reply}"
+        );
+    }
+    process.stop().await;
+    presence(&mut conn, ::signals::Presence::Present).await;
+    let mut process = start(&database, &root.join("store"), root, &nats);
+    ready(&mut process, &socket).await;
+    if archive_second {
+        wait_scalar(&mut conn, WITHDRAWN, 1).await;
+        wait_scalar(
+            &mut conn,
+            "SELECT count(*) FROM core.signal_checkpoints WHERE state->'withdrawn' = '[]'::jsonb",
+            1,
+        )
+        .await;
+    } else {
+        wait_scalar(
+            &mut conn,
+            "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
+            1,
+        )
+        .await;
+    }
+    process.stop().await;
+    let deliveries: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type='signal.delivery'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let withdrawn: i64 = sqlx::query_scalar(WITHDRAWN)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    if archive_second {
+        assert_eq!((deliveries, withdrawn), (0, 1));
+        return;
+    }
+    assert_eq!((deliveries, withdrawn), (1, 0));
+    let (payload, parents): (Value, Vec<uuid::Uuid>) = sqlx::query_as(
+        "SELECT payload,parents FROM core.events WHERE event_type='signal.delivery'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let expected: Vec<uuid::Uuid> = sqlx::query_scalar("SELECT id FROM core.events WHERE event_type='signal.rule' OR (event_type='operator.mark' AND payload->>'text' IN ('first','second')) ORDER BY id").fetch_all(&mut conn).await.unwrap();
+    assert_eq!(expected.len(), 3);
+    let fired = &payload["delivery"]["fired"];
+    assert_eq!(fired["basis"][0]["evidence"], json!({"count":2}));
+    assert_eq!(fired["value"], 2.0);
+    for id in &expected {
+        assert!(!payload.to_string().contains(&id.to_string()));
+    }
+    assert_eq!(parents, expected);
+}
+
+#[devkit::test]
+async fn disjoint_groups_cite_only_their_own_mark_readings() {
+    let db = devkit::pg::test_database().unwrap();
+    let database = db.url(None);
+    let nats = devkit::nats::test_nats().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (process, socket, mut conn) =
+        quiet_daemon(&database, root.path(), &nats, &["sinex.signals"]).await;
+    for i in 0..16 {
+        moment_note(&socket, &format!("group-{i}"));
+        moment_note(&socket, &format!("group-{i}"));
+    }
+    let mut grouped = rule("grouped", "notice");
+    grouped["query"] = json!(
+        "events where event_type = operator.mark | group by payload.text | count | fields count"
+    );
+    ok(
+        &socket,
+        json!({"method":"watch","action":"add","name":"grouped","rule":grouped.to_string()}),
+    );
+    wait_scalar(&mut conn, ADOPTED, 1).await;
+    let (references, bytes): (i64, i32) = sqlx::query_as(
+        "SELECT sum(regexp_count(state::text, e.id::text)), max(octet_length(state::text)) FROM core.signal_checkpoints CROSS JOIN core.events e WHERE e.event_type='operator.mark'"
+    ).fetch_one(&mut conn).await.unwrap();
+    eprintln!("32 readings, 16 groups: {references} reading IDs in {bytes} checkpoint JSON bytes");
+    assert_eq!(references, 32, "one reading ID per disjoint contribution");
+    moment_note(&socket, "new group");
+    wait_scalar(
+        &mut conn,
+        "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
+        1,
+    )
+    .await;
+    process.stop().await;
+    let cited: Vec<String> = sqlx::query_scalar("SELECT p.payload->>'text' FROM core.events d JOIN core.events p ON p.id=ANY(d.parents) WHERE d.event_type='signal.delivery' AND p.event_type='operator.mark'").fetch_all(&mut conn).await.unwrap();
+    assert_eq!(cited, ["new group"]);
 }

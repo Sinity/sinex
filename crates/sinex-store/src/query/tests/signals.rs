@@ -83,7 +83,18 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
     .await
     .unwrap();
     assert_eq!(group.rows.len(), 4);
-    assert_eq!(group.parents.len(), 5);
+    // Projection hides cwd and every reading ID. Each group still carries
+    // exactly its own contributors, including both commands in /src/tide.
+    for (row, members) in group
+        .rows
+        .iter()
+        .zip([vec![3], vec![0, 4], vec![1], vec![2]])
+    {
+        let mut expected: Vec<_> = members.into_iter().map(|i| EventId(ids[i].0)).collect();
+        expected.sort_unstable();
+        assert_eq!(row.parents, expected);
+        assert_eq!(row.result, json!({"count": expected.len()}));
+    }
     assert!(group.rows.iter().all(|row| row.reference.is_none()));
     assert_eq!(
         group
@@ -181,7 +192,7 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    world(&mut conn).await;
+    let ids = world(&mut conn).await;
     let payload = sinex_model::event_types::signal::OutcomeRecorded {
         delivery_id: "fixture".into(),
         outcome: ::signals::Outcome::Shown,
@@ -202,6 +213,7 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
         Class::Open,
     )
     .unwrap();
+    let signal = event.id;
     let batch = Batch {
         run: RunId::new(),
         kind: BatchKind::Api {
@@ -238,7 +250,30 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
             .unwrap()
             .starts_with("signal.")
     }));
-    assert_eq!(answer.parents.len(), 10);
+    assert!(answer.rows.iter().all(|row| row.parents.len() == 5));
+    // An inner match also contributes to the outer reading, even when
+    // neither event ID appears in the projection.
+    let near = standing_query(
+        &mut conn,
+        "commands where near (events) within 0s | sort by when | fields command",
+        &ctx(),
+        seq,
+    )
+    .await
+    .unwrap();
+    assert_eq!(near.rows.len(), ids.len());
+    for (row, (fused, source)) in near.rows.iter().zip(ids) {
+        let mut expected = vec![EventId(fused), EventId(source)];
+        expected.sort_unstable();
+        let mut parents = row.parents.clone();
+        parents.sort_unstable();
+        assert_eq!(parents, expected);
+        assert_eq!(row.result.as_object().unwrap().len(), 1);
+    }
+    let trace = standing_query(&mut conn, &format!("trace {signal}"), &ctx(), seq)
+        .await
+        .unwrap();
+    assert!(trace.rows.is_empty());
 }
 
 async fn admit_signal_fixture(conn: &mut crate::AdmissionContext, event: Event) -> crate::Outcome {
@@ -547,7 +582,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     .await
     .unwrap();
     assert_eq!(answer.rows.len(), 1);
-    assert_eq!(answer.parents, kept);
+    assert_eq!(answer.rows[0].parents, kept);
     assert_eq!(answer.rows[0].result["app"], "fixture");
     let grouped = standing_query(
         &mut conn,
@@ -559,5 +594,46 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     .unwrap();
     assert_eq!(grouped.rows.len(), 1);
     assert_eq!(grouped.rows[0].result["count"], 1);
-    assert_eq!(grouped.parents, kept);
+    assert_eq!(grouped.rows[0].parents, kept);
+}
+
+#[devkit::test]
+async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = world(&mut conn).await;
+    let seq = current_seq(&mut conn).await.unwrap();
+    let empty = "commands where when in 2026-08";
+    let answer = standing_query(&mut conn, empty, &ctx(), seq).await.unwrap();
+    assert!(answer.complete && answer.rows.is_empty());
+    let count = standing_query(&mut conn, &format!("{empty} | count"), &ctx(), seq)
+        .await
+        .unwrap();
+    assert!(count.complete);
+    assert_eq!(count.rows.len(), 1);
+    assert_eq!(count.rows[0].result, json!({"count":0}));
+    assert!(count.rows[0].parents.is_empty());
+    let filled = standing_query(
+        &mut conn,
+        "commands where when in 2026-09 | group by day(when) | count | fill",
+        &ctx(),
+        seq,
+    )
+    .await
+    .unwrap();
+    assert_eq!(filled.rows.len(), 30);
+    let mut expected: Vec<_> = ids.into_iter().map(|(id, _)| EventId(id)).collect();
+    expected.sort_unstable();
+    for row in filled.rows {
+        if row.result["day"] == "2026-09-14" {
+            assert_eq!(row.parents, expected);
+        } else {
+            assert_eq!(row.result["coverage"], "no_data");
+            assert!(row.result["count"].is_null());
+            assert!(row.parents.is_empty());
+        }
+    }
 }

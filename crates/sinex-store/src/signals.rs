@@ -4,7 +4,9 @@ use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sinex_model::{Class, EventId, Timestamp};
 use sqlx::PgConnection;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+
+mod upgrade;
 
 /// A rule the evaluator runs, with the authored reading that declared it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,6 +38,14 @@ pub enum Pending {
     },
 }
 
+/// Private evaluator evidence. Only `result` leaves the checkpoint at handoff.
+/// A missing legacy basis is distinct from a known empty set of readings.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Evidence {
+    pub result: serde_json::Value,
+    pub inputs: Option<Inputs>,
+}
+
 /// The readings one matched row was computed from, and the read mark of the
 /// snapshot they were read in: a delivery is admitted under that mark, so an
 /// input archived since then is detected.
@@ -61,15 +71,9 @@ pub struct Checkpoint {
     pub host: ::signals::HostPolicy,
     pub notifications: ::signals::notifications::NotificationState,
     pub rules: BTreeMap<String, Rule>,
-    /// The latest complete rows of each rule, so a row keeps the start and
-    /// observation it was first seen with.
-    pub rows: BTreeMap<String, BTreeMap<String, ::signals::Row>>,
-    /// For each rule and occurrence, the readings its row was computed from
-    /// when first seen: the reading itself, or every reading a group or
-    /// aggregate selected. Kept while the row is in the answer or a held
-    /// firing cites it, so a delivery cites what it matched; forgotten when a
-    /// firing citing them is withdrawn, so the row is selected afresh.
-    pub inputs: BTreeMap<String, BTreeMap<String, Inputs>>,
+    /// Retract these refused handoffs at the next fresh observation, even
+    /// when the commit position hasn't moved. Earlier rows may be stale.
+    pub withdrawn: BTreeSet<String>,
     /// Handed-off current-state deliveries whose condition has not cleared:
     /// a released or cleared outcome refers back to them.
     pub open: BTreeMap<String, ::signals::Delivery>,
@@ -117,7 +121,7 @@ pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Option<Saved>> 
         Ok(Saved {
             revision: u64::try_from(revision)
                 .map_err(|_| Error::Invalid("negative signal checkpoint revision".into()))?,
-            checkpoint: serde_json::from_value(state)
+            checkpoint: upgrade::decode(state)
                 .map_err(|error| Error::Invalid(format!("signal checkpoint: {error}")))?,
         })
     })

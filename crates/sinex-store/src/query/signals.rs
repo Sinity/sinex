@@ -1,14 +1,15 @@
 //! Standing queries use the query binder and compiler and keep its complete order.
 use super::*;
-use serde::{Deserialize, Serialize};
 use sinex_model::{Class, EventId};
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug)]
 pub struct SignalRow {
     /// Compiler identity for groups and metadata, record coordinates or key for events.
     pub identity: String,
     pub reference: Option<String>,
     pub event: Option<EventId>,
+    /// Private contributors of this row, independent of the displayed fields.
+    pub parents: Vec<EventId>,
     pub observed: Option<sinex_model::Timestamp>,
     pub start: Option<sinex_model::Timestamp>,
     pub end: Option<sinex_model::Timestamp>,
@@ -22,7 +23,6 @@ pub struct SignalAnswer {
     pub reason: Option<String>,
     pub live: bool,
     pub read_as: i64,
-    pub parents: Vec<EventId>,
 }
 
 /// The caller supplies one repeatable read snapshot and the rule's current
@@ -75,70 +75,7 @@ pub async fn standing_query(
             None => selection.filter(),
         });
     }
-    // A delivery and its stored evaluation are observations of this mechanism,
-    // never new source data for another rule.
-    if bound.source.table().is_events() {
-        let exclude = Expr::Not(Box::new(Expr::Compare {
-            lhs: Operand::Field(FieldRef::Field(
-                Table::Events.field("event_type").expect("event type field"),
-            )),
-            op: sinex_query::Op::Prefix,
-            rhs: sinex_query::Value::Text("signal.".into()),
-        }));
-        let product_delivery = Expr::Exists(Operand::Field(FieldRef::Payload {
-            path: vec!["extra".into(), "signal_origin".into()],
-            ty: sinex_query::tables::FieldType::Json,
-        }));
-        let exclude = Expr::And(vec![exclude, Expr::Not(Box::new(product_delivery))]);
-        bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(vec![filter, exclude]),
-            None => exclude,
-        });
-    }
-    let exclude_metadata = match bound.source.table() {
-        Table::Runs => Some(("producer", "signals")),
-        Table::Materials => Some(("parser", "signals")),
-        Table::Sources => Some(("source", own_source)),
-        _ => None,
-    };
-    if let Some((field, value)) = exclude_metadata {
-        let exclude = Expr::Not(Box::new(Expr::Compare {
-            lhs: Operand::Field(FieldRef::Field(
-                bound
-                    .source
-                    .table()
-                    .field(field)
-                    .expect("declared metadata field"),
-            )),
-            op: sinex_query::Op::Eq,
-            rhs: sinex_query::Value::Text(value.into()),
-        }));
-        bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(vec![filter, exclude]),
-            None => exclude,
-        });
-    }
-    let mut parents = Vec::new();
-    if matches!(bound.source,Source::Table{table,..} if table.is_events()) {
-        let mut selector = bound.clone();
-        if let Some(group) = selector
-            .stages
-            .iter()
-            .position(|stage| matches!(stage, Stage::Group(_)))
-        {
-            selector.stages.truncate(group);
-        }
-        let (sql, params) = {
-            let compiled = super::compile_query(conn, &ctx, seq, &selector).await?;
-            let mut sql = SqlFragment::text("SELECT DISTINCT unnest(q.\"_parents\") FROM (");
-            sql.append(compiled.answer).push(") q");
-            sql.render()
-        };
-        let ids: Vec<uuid::Uuid> = sql::bind_scalar(sqlx::query_scalar(&sql), params)
-            .fetch_all(&mut *conn)
-            .await?;
-        parents = ids.into_iter().map(EventId).collect();
-    }
+    exclude_signals(&mut bound, own_source);
     let grouped = bound
         .stages
         .iter()
@@ -148,13 +85,20 @@ pub async fn standing_query(
         Source::Walk { walk, reference } => walk::walk_at(conn, *walk, reference, seq, head)
             .await?
             .into_iter()
-            .map(|row| serde_json::json!({"identity":row["id"],"row":row}))
+            // Walks bypass the SQL compiler and its source filters.
+            .filter(|row| {
+                !row["event_type"]
+                    .as_str()
+                    .is_some_and(|kind| kind.starts_with("signal."))
+                    && row["payload"]["extra"].get("signal_origin").is_none()
+            })
+            .map(|row| serde_json::json!({"identity":row["id"],"parents":[row["id"]],"row":row}))
             .collect(),
         _ => {
             let (sql, params) = {
                 let compiled = super::compile_query(conn, &ctx, seq, &bound).await?;
                 let mut sql = SqlFragment::text(format!(
-                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'row',{}) FROM (",
+                    "SELECT jsonb_build_object('identity',q.\"_row_identity\",'parents',q.\"_parents\",'row',{}) FROM (",
                     compiled.json_object()
                 ));
                 sql.append(compiled.answer).push(") q");
@@ -185,6 +129,8 @@ pub async fn standing_query(
             identity,
             reference: None,
             event: None,
+            parents: serde_json::from_value(value["parents"].take())
+                .map_err(|error| Error::Invalid(format!("signal row lineage: {error}")))?,
             observed: None,
             start: None,
             end: None,
@@ -256,6 +202,64 @@ pub async fn standing_query(
         reason: (!complete).then(|| "sealed_query_requires_available_plaintext".into()),
         live,
         read_as: seq,
-        parents,
     })
+}
+
+/// Both sides of a match can contribute readings to the result. Exclude
+/// the deliverer's own observations before filtering or grouping either side.
+fn exclude_signals(bound: &mut Plan, own_source: &str) {
+    let mut plans = vec![bound];
+    while let Some(plan) = plans.pop() {
+        exclude_source(plan, own_source);
+        let mut predicates: Vec<_> = plan.filter.iter_mut().collect();
+        for stage in &mut plan.stages {
+            match stage {
+                Stage::Join(join) => plans.push(&mut join.inner),
+                Stage::Where(filter) => predicates.push(filter),
+                _ => {}
+            }
+        }
+        while let Some(predicate) = predicates.pop() {
+            match predicate {
+                Expr::Order(join) => plans.push(&mut join.inner),
+                Expr::And(items) | Expr::Or(items) => predicates.extend(items),
+                Expr::Not(inner) => predicates.push(inner),
+                _ => {}
+            }
+        }
+    }
+}
+
+fn exclude_source(bound: &mut Plan, own_source: &str) {
+    use sinex_query::Op;
+    let table = bound.source.table();
+    let exclude = |field: &str, op, value: &str| {
+        Expr::Not(Box::new(Expr::Compare {
+            lhs: Operand::Field(FieldRef::Field(
+                table.field(field).expect("declared signal filter field"),
+            )),
+            op,
+            rhs: sinex_query::Value::Text(value.into()),
+        }))
+    };
+    let filter = match table {
+        table if table.is_events() => {
+            let product_delivery = Expr::Exists(Operand::Field(FieldRef::Payload {
+                path: vec!["extra".into(), "signal_origin".into()],
+                ty: sinex_query::tables::FieldType::Json,
+            }));
+            Expr::And(vec![
+                exclude("event_type", Op::Prefix, "signal."),
+                Expr::Not(Box::new(product_delivery)),
+            ])
+        }
+        Table::Runs => exclude("producer", Op::Eq, "signals"),
+        Table::Materials => exclude("parser", Op::Eq, "signals"),
+        Table::Sources => exclude("source", Op::Eq, own_source),
+        _ => return,
+    };
+    bound.filter = Some(match bound.filter.take() {
+        Some(prior) => Expr::And(vec![prior, filter]),
+        None => filter,
+    });
 }

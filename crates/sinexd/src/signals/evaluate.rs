@@ -3,7 +3,7 @@
 use super::*;
 use crate::Result;
 use sinex_model::event_types::signal::RuleWritten;
-use sinex_store::signals::Checkpoint;
+use sinex_store::signals::{Checkpoint, Evidence, Inputs};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Adopt the current authored rules and observe each one's complete answer at
@@ -45,8 +45,6 @@ pub(super) async fn evaluate(
     for (id, version) in removed {
         state.evaluator.withdraw(&version);
         state.rules.remove(&id);
-        state.rows.remove(&id);
-        state.inputs.remove(&id);
     }
     for (_, (event, written)) in active {
         let rule = written.active;
@@ -64,8 +62,6 @@ pub(super) async fn evaluate(
                     state.evaluator.withdraw(&prior.active.version);
                 }
                 state.evaluator.replace_rule(rule.clone(), now, calendar)?;
-                state.rows.remove(&key);
-                state.inputs.remove(&key);
                 state.rules.insert(
                     key.clone(),
                     sinex_store::signals::Rule {
@@ -121,18 +117,26 @@ pub(super) async fn evaluate(
             let state_rule = state.rules.get_mut(&key).expect("adopted above");
             state_rule.class = state_rule.class.max(answer.class);
             let rule_reference = rule_reference(&rule.rule.name);
-            let prior = state.rows.get(&key);
-            let inputs = state.inputs.entry(key.clone()).or_default();
+            if let [row] = answer.rows.as_slice()
+                && let Some(result) = row.result.as_object()
+            {
+                let mut numbers = result.values().filter_map(serde_json::Value::as_f64);
+                if let (Some(number), None) = (numbers.next(), numbers.next()) {
+                    value = Some(number);
+                }
+            }
+            // Only the public projection can supply a threshold sample.
+            if matches!(rule.rule.fires, ::signals::Fires::OnThreshold { .. }) && value.is_none() {
+                complete = false;
+            }
             for row in answer.rows {
-                inputs.entry(row.identity.clone()).or_insert_with(|| {
-                    sinex_store::signals::Inputs {
-                        parents: row
-                            .event
-                            .map_or_else(|| answer.parents.clone(), |event| vec![event]),
-                        read,
-                    }
-                });
-                let old = prior.and_then(|rows| rows.get(&row.identity));
+                let occurrence = ::signals::Occurrence {
+                    id: row.identity,
+                    // Source keys and record coordinates already tell
+                    // occurrences apart; a reread clock is not a new fact.
+                    period: "native".into(),
+                };
+                let old = state.evaluator.observed_row(&rule.version, &occurrence);
                 let start = row
                     .start
                     .map(millis)
@@ -147,44 +151,21 @@ pub(super) async fn evaluate(
                     .unwrap_or(now)
                     .min(now);
                 rows.push(::signals::Row {
-                    occurrence: ::signals::Occurrence {
-                        id: row.identity.clone(),
-                        // Source keys and record coordinates already tell
-                        // occurrences apart; a reread clock is not a new fact.
-                        period: "native".into(),
-                    },
+                    occurrence,
                     reference: row.reference.unwrap_or_else(|| rule_reference.clone()),
                     observed,
                     start,
                     end: row.end.map(millis).transpose()?,
                     origin: ::signals::Origin::Source,
-                    evidence: row.result,
+                    evidence: serde_json::to_value(Evidence {
+                        result: row.result,
+                        inputs: Some(Inputs {
+                            parents: row.parents,
+                            read,
+                        }),
+                    })?,
                 });
             }
-            if let [row] = rows.as_slice() {
-                let numbers: Vec<f64> = row
-                    .evidence
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|object| object.values())
-                    .filter_map(serde_json::Value::as_f64)
-                    .collect();
-                if let [number] = numbers.as_slice() {
-                    value = Some(*number);
-                }
-            }
-            // A threshold reads one number; any other answer shape leaves the
-            // rule incomplete rather than guessing a sample.
-            if matches!(rule.rule.fires, ::signals::Fires::OnThreshold { .. }) && value.is_none() {
-                complete = false;
-            }
-            state.rows.insert(
-                key.clone(),
-                rows.iter()
-                    .cloned()
-                    .map(|row| (row.occurrence.id.clone(), row))
-                    .collect(),
-            );
         }
         state.evaluator.observe(::signals::Evaluation {
             rule: rule.version,

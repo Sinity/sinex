@@ -292,6 +292,18 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
             .await
             .unwrap();
     assert_eq!(held, 2, "held while the producer is not up to date");
+    let original: uuid::Uuid = sqlx::query_scalar(
+        "SELECT id FROM core.events WHERE event_type='signal.report' ORDER BY commit_seq DESC LIMIT 1"
+    ).fetch_one(&mut conn).await.unwrap();
+    let duplicate = submit(
+        &polylogue,
+        &subjects,
+        "polylogue",
+        "duplicate",
+        vec![fired("session-c", now, true)],
+    )
+    .await;
+    assert!(duplicate.refusal().is_none(), "{duplicate:?}");
     let caught_up = submit(
         &polylogue,
         &subjects,
@@ -308,4 +320,12 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
     )
     .await;
     process.stop().await;
+    let cited: Vec<uuid::Uuid> = sqlx::query_scalar(
+        "SELECT parents FROM core.events WHERE event_type='signal.delivery' ORDER BY commit_seq DESC LIMIT 1"
+    ).fetch_one(&mut conn).await.unwrap();
+    assert_eq!(
+        cited,
+        [original],
+        "a duplicate keeps the first firing's report"
+    );
 }

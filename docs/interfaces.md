@@ -762,20 +762,35 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   configured command. Each attempt is recorded `unknown` and committed before the
   outlet runs, so an interrupted attempt is never run twice; an outlet still running at
   `outlet_timeout_ms` may have acted and stays unknown.
-- **Deliveries cite what fired.** A delivery's parents are the rule's reading (or the
-  forwarded report) and the readings each matched row was computed from when it was
-  first seen: the reading itself, or every reading a group selected. Replaying one of
-  those readings archives the delivery with the rest of the chain, like any derived
-  reading.
+- **Deliveries cite what fired.** A local delivery cites its rule and the union of
+  the readings that contributed to its matched rows. The query returns each row's
+  own contributors with its displayed values. The evaluator freezes them and the
+  read mark together at match time. For example, if a count crosses from one to
+  two and reaches three while the notice is held, it still cites the first two
+  readings. A group only cites members of that group. Replaying a cited reading
+  archives the delivery with the rest of the chain. Signal events and the
+  products' own captured notifications are excluded from watch inputs,
+  including nested matches and rows returned by provenance walks.
+  The private checkpoint keeps those inputs through delays and restarts. Only
+  the query projection appears as row evidence in delivery payloads and outlets.
+  A local delivery with an empty basis or no contributing readings cites just its rule.
+  Forwarded evidence stays as supplied and the delivery cites the first accepted
+  firing report, even if a duplicate arrives before release.
+  Older checkpoints kept the first answer's inputs per occurrence. On load,
+  Sinex refreshes current answers and preserves frozen event citations confirmed
+  by their immutable references. If the old checkpoint cannot establish a
+  match's inputs, including a group's exact members, the handoff is withdrawn
+  as `basis_changed`. Existing attempts and handed-off deliveries remain intact.
 - **A firing whose basis changed is withdrawn.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
   handing its firing off, the handoff is withdrawn: no delivery is recorded and no
   outlet runs, only an outcome `not_sent` with reason `basis_changed`. Its inputs were
   read under a policy or from readings that no longer hold, so it is never shown as
-  valid under the current ones. The evaluator retracts the firing and the rules are read
-  again: if the rule still finds the occurrence, it fires afresh under the same
-  delivery identity, citing the readings selected now; a threshold, change or daily
-  firing fires again only on a new crossing, change or day.
+  valid under the current ones. The next step reads the rules again even without a new
+  commit and retracts the firing at that observation. If the rule still finds
+  the occurrence, it fires afresh under the same delivery identity, citing the
+  readings selected now. Threshold, change and daily rules require a new
+  crossing, change or day.
   The current build checks the cited readings against the lifecycle. Policy-change
   withdrawal belongs to the output-time privacy design and is not built.
 - **Any producer may notify** (decided target, not built). A credentialed producer

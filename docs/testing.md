@@ -160,6 +160,21 @@ restoring the previous one, tombstoned events never become parents while
 replay and re-import create new readings normally, and as-of reads return
 what was live at that position ([lifecycle.md](lifecycle.md)).
 
+### Watch provenance
+
+For a disjoint grouping, provenance in one answer costs one reference per
+contributing reading. The integration fixture
+`disjoint_groups_cite_only_their_own_mark_readings` counts UUIDs across the
+saved checkpoint for a projected count over 32 marks in 16 groups. Before
+row-specific provenance it stored 512 references in 38,351 bytes of
+PostgreSQL `state::text`. With one answer in the evaluator it stored 32 in
+14,226 bytes. JSON length includes the rest of the checkpoint and can vary
+with the fixture. This measures reference duplication and serialized size
+only. Overlapping matches can share readings. Change baselines, current
+results and held firings can each retain their own snapshot. The evaluator
+still reads complete answers and ordinary event rows still fetch their
+record details individually.
+
 ## Crash tests
 
 Crash tests stop the process at the real durability boundaries and reopen

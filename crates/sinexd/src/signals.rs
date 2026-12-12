@@ -13,7 +13,7 @@ use sinex_model::event_types::signal::{
     DeliveryRecorded, OutcomeRecorded, ReportReceived, SignalRecord,
 };
 use sinex_model::{Class, EventPayload, Timestamp};
-use sinex_store::signals::{Checkpoint, Commit, Deliveries, Forwarded, Pending};
+use sinex_store::signals::{Checkpoint, Commit, Deliveries, Evidence, Forwarded, Pending};
 use sqlx::Connection;
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -175,8 +175,7 @@ async fn load(host: &Host<'_>, conn: &mut sqlx::PgConnection) -> Result<(Option<
             ),
             notifications: Default::default(),
             rules: Default::default(),
-            rows: Default::default(),
-            inputs: Default::default(),
+            withdrawn: Default::default(),
             open: Default::default(),
             outbox: Default::default(),
             forwarded: Default::default(),
@@ -218,7 +217,7 @@ async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
         .chain(state.host.next_due())
         .filter(|due| *due > state.evaluator.now())
         .min();
-    let reselect = rows_lack_inputs(&state);
+    let reselect = !state.withdrawn.is_empty();
     if revision.is_some()
         && resumed
         && !settings_changed
@@ -236,6 +235,11 @@ async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
     let read_mark = sinex_store::ReadMark::now(&mut tx).await?;
     if revision.is_none() || reselect || state.observed_seq != seq {
         evaluate::evaluate(api, &mut tx, &mut state, now, seq, read_mark, calendar).await?;
+        // An advance also visits the previous checkpoint instant. Retracting
+        // there would immediately fire again from the refused observation.
+        for id in std::mem::take(&mut state.withdrawn) {
+            state.evaluator.retract(&id, at)?;
+        }
     }
     absorb_reports(&mut tx, &mut state, seq).await?;
     tx.commit().await?;
@@ -248,8 +252,10 @@ async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
     }
     .map_err(Error::from)?;
     let (deliveries, mut records) = hand_off(config, &mut state, handoffs, read_mark, now)?;
-    let changed = changed_basis(&mut conn, &deliveries).await?;
-    let deliveries = withdraw(&mut state, deliveries, &mut records, &changed, now)?;
+    state
+        .withdrawn
+        .extend(changed_basis(&mut conn, &deliveries).await?);
+    let deliveries = withdraw(&mut state, deliveries, &mut records, now)?;
     let commit = Commit {
         host: api.host.clone(),
         class: Class::Guarded,
@@ -309,16 +315,20 @@ async fn absorb_reports(
                 continue;
             }
         }
-        if let ::signals::Report::Fired(fired) = &received.report {
-            state.forwarded.insert(
-                fired.id.clone(),
-                Forwarded {
-                    report: report.event,
-                    class: report.class,
-                },
-            );
+        if let ::signals::Report::Fired(fired) = received.report {
+            let id = fired.id.clone();
+            if state.host.submit_fired(*fired) {
+                state.forwarded.insert(
+                    id,
+                    Forwarded {
+                        report: report.event,
+                        class: report.class,
+                    },
+                );
+            }
+        } else {
+            state.host.absorb([received.report]);
         }
-        state.host.absorb([received.report]);
     }
     state.reports_seq = seq;
     Ok(())
@@ -341,7 +351,7 @@ fn hand_off(
     let mut deliveries = Vec::new();
     let mut records = Vec::new();
     let desktop = config.notifications.is_some();
-    for delivery in handoffs.deliveries {
+    'handoff: for mut delivery in handoffs.deliveries {
         let id = delivery.id().to_owned();
         let rule = &delivery.fired.trigger.rule;
         let own = (rule.product == PRODUCT)
@@ -357,30 +367,25 @@ fn hand_off(
                 )));
             }
         };
-        // The readings each matched row was computed from, under the read
-        // mark they were selected with.
-        let mut read = read_mark;
-        if let Some(inputs) = state.inputs.get(&rule.id).filter(|_| own.is_some()) {
-            let matched: Vec<_> = delivery
-                .fired
-                .basis
-                .iter()
-                .filter_map(|row| inputs.get(&row.occurrence.id))
-                .collect();
-            // The oldest mark, so admission checks every cited reading.
-            if let Some(oldest) = matched
-                .iter()
-                .map(|inputs| inputs.read)
-                .min_by_key(|read| (read.changes, read.tombstoned))
-            {
-                read = oldest;
+        // Strip private inputs before building the event, keeping an open
+        // delivery or constructing any outlet. Forwarded evidence is opaque.
+        let mut oldest: Option<sinex_store::ReadMark> = None;
+        if own.is_some() {
+            for row in &mut delivery.fired.basis {
+                let Evidence { result, inputs } = serde_json::from_value(row.evidence.take())?;
+                let Some(inputs) = inputs else {
+                    state.withdrawn.insert(id);
+                    continue 'handoff;
+                };
+                row.evidence = result;
+                parents.extend(inputs.parents);
+                oldest = oldest
+                    .into_iter()
+                    .chain([inputs.read])
+                    .min_by_key(|read| (read.changes, read.tombstoned));
             }
-            parents.extend(
-                matched
-                    .iter()
-                    .flat_map(|inputs| inputs.parents.iter().copied()),
-            );
         }
+        let read = oldest.unwrap_or(read_mark);
         parents.sort_unstable();
         parents.dedup();
         let recorded = DeliveryRecorded {
@@ -500,35 +505,13 @@ fn hand_off(
             );
         }
     }
-    // Inputs stay while their row is answered or a held firing cites it; a
-    // forwarded firing the host policy dropped needs no parent any more.
+    // A forwarded firing the host policy dropped no longer needs its report.
     let held: BTreeSet<&str> = state
         .host
         .held()
         .map(|held| held.fired.id.as_str())
         .collect();
     state.forwarded.retain(|id, _| held.contains(id.as_str()));
-    let cited: BTreeSet<(&str, &str)> = state
-        .host
-        .held()
-        .flat_map(|held| {
-            held.fired.basis.iter().map(|row| {
-                (
-                    held.fired.trigger.rule.id.as_str(),
-                    row.occurrence.id.as_str(),
-                )
-            })
-        })
-        .collect();
-    let rows = &state.rows;
-    for (rule, inputs) in &mut state.inputs {
-        inputs.retain(|occurrence, _| {
-            rows.get(rule)
-                .is_some_and(|rows| rows.contains_key(occurrence))
-                || cited.contains(&(rule.as_str(), occurrence.as_str()))
-        });
-    }
-    state.inputs.retain(|_, inputs| !inputs.is_empty());
     Ok((deliveries, records))
 }
 
@@ -559,78 +542,38 @@ fn delivery_id(event: &sinex_model::Event) -> Result<String> {
         .ok_or_else(|| Error::internal("a signal delivery lacks its identity"))
 }
 
-/// Withdraw handoffs whose basis changed: no delivery event and no outlet
-/// work, only an outcome saying why it was not sent. Admitting one would
-/// record a basis the current policy or lifecycle no longer holds. The
-/// evaluator retracts the firing, and the readings its rows cited are
-/// forgotten, so the next evaluation selects them afresh and the rule fires
-/// again from its current rows if it still finds them.
+/// A changed or unrecoverable basis leaves only a not-sent outcome. The
+/// checkpoint makes the next step read the rules again before retraction.
 fn withdraw(
     state: &mut Checkpoint,
     deliveries: Vec<(sinex_model::Event, sinex_store::ReadMark)>,
     records: &mut Vec<SignalRecord>,
-    changed: &BTreeSet<String>,
     now: Timestamp,
 ) -> Result<Vec<(sinex_model::Event, sinex_store::ReadMark)>> {
-    if changed.is_empty() {
+    if state.withdrawn.is_empty() {
         return Ok(deliveries);
     }
-    let at = state.evaluator.now();
     let mut kept = Vec::with_capacity(deliveries.len());
     for (event, read) in deliveries {
-        let id = delivery_id(&event)?;
-        if !changed.contains(&id) {
+        if !state.withdrawn.contains(&delivery_id(&event)?) {
             kept.push((event, read));
-            continue;
         }
-        let recorded: DeliveryRecorded = serde_json::from_value(event.payload)?;
-        let fired = &recorded.delivery.fired;
-        if let Some(inputs) = state.inputs.get_mut(&fired.trigger.rule.id) {
-            for row in &fired.basis {
-                inputs.remove(&row.occurrence.id);
-            }
-        }
-        state.evaluator.retract(&id, at)?;
-        state.outbox.remove(&id);
-        state.open.remove(&id);
     }
-    state.inputs.retain(|_, inputs| !inputs.is_empty());
     records.retain(|record| {
-        !matches!(record, SignalRecord::Outcome(recorded) if changed.contains(&recorded.delivery_id))
+        !matches!(record, SignalRecord::Outcome(recorded) if state.withdrawn.contains(&recorded.delivery_id))
     });
-    records.extend(changed.iter().map(|id| {
-        outcome(
+    for id in &state.withdrawn {
+        state.outbox.remove(id);
+        state.open.remove(id);
+        records.push(outcome(
             id,
             ::signals::Outcome::Attempt {
                 result: ::signals::DeliveryOutcome::NotSent(BASIS_CHANGED.into()),
             },
             now,
-        )
-    }));
+        ));
+    }
     Ok(kept)
-}
-
-/// A row of a readable rule without its cited readings: a withdrawn firing
-/// forgot them, so the rules are evaluated again before anything else is
-/// handed off. A rule that cannot be read now is evaluated again when its
-/// data changes.
-fn rows_lack_inputs(state: &Checkpoint) -> bool {
-    let unreadable: BTreeSet<String> = state
-        .evaluator
-        .incomplete()
-        .into_iter()
-        .filter(|version| version.product == PRODUCT)
-        .map(|version| version.id)
-        .collect();
-    state
-        .rows
-        .iter()
-        .filter(|(rule, _)| !unreadable.contains(*rule))
-        .any(|(rule, rows)| {
-            let inputs = state.inputs.get(rule);
-            rows.keys()
-                .any(|occurrence| inputs.is_none_or(|inputs| !inputs.contains_key(occurrence)))
-        })
 }
 
 fn outcome(delivery: &str, outcome: ::signals::Outcome, at: Timestamp) -> SignalRecord {
