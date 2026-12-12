@@ -167,7 +167,7 @@ fn unavailable(parent: &Event, session: &str, reducer: Option<u32>, reason: &str
             None,
             [(reason.into(), 1)].into(),
         )],
-        false,
+        None,
     )
 }
 
@@ -283,7 +283,7 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
                 Some(0),
                 [("retired".into(), 1)].into(),
             )],
-            false,
+            None,
         );
     }
     let sparse = snapshot
@@ -541,7 +541,7 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
         Some(untimed),
         reasons,
     ));
-    Computed::from_outputs(outputs, false)
+    Computed::from_outputs(outputs, None)
 }
 
 /// A session fact the producer sent, or `None` when it sent none. A fact in

@@ -239,16 +239,12 @@ impl Keyed for UnitIntervals {
         match key {
             UnitKey::Scope(scope) => {
                 let (outputs, waiting) = runs(scope, inputs);
-                let mut computed = Computed::from_outputs(outputs, waiting);
-                if computed.waiting {
-                    computed.woken_by = Some(
-                        serde_json::to_value(UnitKey::Boots(BootsKey {
-                            boots_of: scope.host.clone(),
-                        }))
-                        .expect("derivation keys serialize"),
-                    );
-                }
-                computed
+                let wait = waiting.then(|| {
+                    crate::Wait::on(UnitKey::Boots(BootsKey {
+                        boots_of: scope.host.clone(),
+                    }))
+                });
+                Computed::from_outputs(outputs, wait)
             }
             UnitKey::Boots(_) => Computed::default(),
         }

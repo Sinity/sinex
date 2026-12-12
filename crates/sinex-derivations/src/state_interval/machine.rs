@@ -180,14 +180,26 @@ pub(super) fn compute(key: &MachineKey, inputs: &[Event], env: &Env) -> Computed
             }
         }
     }
+    let in_day = |at: Timestamp| at >= from && at < until;
+    let wait = open
+        .filter(|event| in_day(event.ts_orig.at.unwrap()))
+        .map(|_| {
+            // The boot neighbour is read beyond the clock. Sleep ends are
+            // clock-capped, so an already stored resume may become visible
+            // on the next pass without a new mark for this day.
+            if state == "machine.suspend" {
+                crate::Wait::default()
+            } else {
+                crate::Wait::on(key)
+            }
+        });
     outputs.extend(open.map(|start| interval(start, None, None, state)));
-    // Neighbour intervals outside this key do not participate in its result,
-    // including a build failure for one of those discarded intervals.
-    outputs.retain(|(at, _)| *at >= from && *at < until);
-    let mut computed = Computed::from_outputs(outputs.into_iter().map(|(_, event)| event), false);
-    computed.waiting = computed.outputs.iter().any(|event| {
-        event.payload["ended_at"].is_null()
-            && event.payload.get("fenced_at").is_none_or(Value::is_null)
-    });
-    computed
+    // Neighbour intervals outside this key do not participate in its result.
+    Computed::from_outputs(
+        outputs
+            .into_iter()
+            .filter(|(at, _)| in_day(*at))
+            .map(|(_, event)| event),
+        wait,
+    )
 }

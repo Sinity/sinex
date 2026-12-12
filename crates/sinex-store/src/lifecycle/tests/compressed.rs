@@ -39,6 +39,27 @@ async fn compressed(conn: &mut PgConnection) -> (i64, i64) {
     total
 }
 
+async fn compress(conn: &mut PgConnection) {
+    // The compression policy's own job, unscheduled so the background
+    // scheduler cannot run it at the same time.
+    let job: i32 = sqlx::query_scalar(
+        "SELECT job_id FROM timescaledb_information.jobs
+         WHERE proc_name = 'policy_compression' AND hypertable_schema = 'core' AND hypertable_name = 'events'",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query("SELECT alter_job($1, scheduled => false)")
+        .bind(job)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    sqlx::query(&format!("CALL run_job({job})"))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+}
+
 #[devkit::test]
 async fn tombstone_across_compressed_days_decompresses_only_its_batches(
     db: devkit::pg::TestDatabase,
@@ -86,24 +107,7 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
     admit(&mut conn, &batch(readings.clone())).await;
     admit(&mut conn, &batch(outputs.clone())).await;
 
-    // The compression policy's own job, unscheduled so the background
-    // scheduler cannot run it at the same time.
-    let job: i32 = sqlx::query_scalar(
-        "SELECT job_id FROM timescaledb_information.jobs
-         WHERE proc_name = 'policy_compression' AND hypertable_schema = 'core' AND hypertable_name = 'events'",
-    )
-    .fetch_one(&mut *conn)
-    .await
-    .unwrap();
-    sqlx::query("SELECT alter_job($1, scheduled => false)")
-        .bind(job)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
-    sqlx::query(&format!("CALL run_job({job})"))
-        .execute(&mut *conn)
-        .await
-        .unwrap();
+    compress(&mut conn).await;
     assert_eq!(
         count(
             &mut conn,
@@ -145,9 +149,8 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
         (13, 51),
         "archiving changes no event row"
     );
-    // As in production, a statement that decompresses more rows than the
-    // limit fails; the two consecutive readings' batches hold eight.
-    sqlx::query("SET timescaledb.max_tuples_decompressed_per_dml_transaction = 8")
+    // Each compressed batch has at most four rows.
+    sqlx::query("SET timescaledb.max_tuples_decompressed_per_dml_transaction = 4")
         .execute(&mut *conn)
         .await
         .unwrap();
@@ -166,61 +169,124 @@ async fn tombstone_across_compressed_days_decompresses_only_its_batches(
     assert_eq!(compressed(&mut conn).await, (9, 36));
 }
 
-#[test]
-fn a_delete_covers_one_chunk_and_on_a_compressed_one_consecutive_ids() {
-    let id = |ms: u64, counter: u64, random: u32| {
-        Uuid::from_u128(
-            u128::from(ms) << 80
-                | 0x7 << 76
-                | 0b10 << 62
-                | u128::from(counter) << 32
-                | u128::from(random),
-        )
+#[devkit::test]
+async fn sparse_tombstone_within_one_uuid_prefix(db: devkit::pg::TestDatabase) {
+    let mut conn = context(&db).await;
+    let material = MaterialId::new();
+    // Four full batches in one segment. All IDs are in the same millisecond
+    // with the same upper 96 bits. With unknown event time, ID orders them.
+    let base = id_at(0, 0, 0).0.as_u128();
+    let readings: Vec<_> = (0..4000u64)
+        .map(|n| {
+            let mut event = Event::build(
+                &sinex_model::event_types::operator::LogEntry {
+                    written_at: None,
+                    label: None,
+                    text: format!("sample {n}"),
+                },
+                "sparse.log",
+                Origin::Record {
+                    location: RecordLocation {
+                        material,
+                        record_offset: n,
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(1),
+                *blake3::hash(&n.to_le_bytes()).as_bytes(),
+                Class::Open,
+            )
+            .unwrap();
+            event.id = sinex_model::EventId(Uuid::from_u128(base + u128::from(n)));
+            event
+        })
+        .collect();
+    // Repeated, unordered references still name two readings.
+    let scope = events(&[&readings[3990], &readings[10], &readings[10]]);
+    let missing = reading("absent", 0, 0, MaterialId::new(), 0);
+    let mixed = events(&[&readings[10], &missing, &readings[11]]);
+    let input = batch(readings);
+    sqlx::query("INSERT INTO core.runs (id, name, host) VALUES ($1, 'test', 'h')")
+        .bind(input.run.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    admit(&mut conn, &input).await;
+    compress(&mut conn).await;
+    assert_eq!(compressed(&mut conn).await, (4, 4000));
+    operate(&mut conn, Act::Archive, scope.clone(), 16).await;
+    let Ended::Refused(refusals) = operate(&mut conn, Act::Tombstone, mixed, 16).await else {
+        panic!("a missing reading and a live reading must refuse the whole request");
     };
-    // Chunks ending at 100 ms (compressed), 200 ms (not) and 300 ms
-    // (compressed).
-    let chunks = [(100, true), (200, false), (300, true)];
-    let ids = [
-        // Made one after the other; then one made later in the same
-        // millisecond, and one in the next.
-        id(5, 10, 7),
-        id(5, 10, 9),
-        id(5, 11, 3),
-        id(5, 12, 8),
-        id(5, 14, 0),
-        id(6, 0, 0),
-        // The second chunk starts at the first one's end.
-        id(100, 0, 0),
-        id(150, 9, 0),
-        id(199, 0, 0),
-        // The third chunk: two made one after the other.
-        id(200, 0, 1),
-        id(200, 1, 1),
-        // Past every chunk listed.
-        id(300, 0, 0),
-        id(300, 5, 0),
-    ];
-    assert_eq!(
-        bytes::delete_groups(&ids, &chunks),
-        [
-            &ids[..4],
-            &ids[4..5],
-            &ids[5..6],
-            &ids[6..9],
-            &ids[9..11],
-            &ids[11..12],
-            &ids[12..]
-        ]
+    assert_eq!(refusals.len(), 2);
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.member == missing.id.0 && r.reason == "no such reading")
     );
-    // A long stretch on a compressed chunk is split so no statement covers
-    // more than a hundred events; on a chunk that is not, it is one.
-    let long: Vec<Uuid> = (0..250).map(|n| id(5, n, 1)).collect();
-    let sizes = |chunks: &[(i64, bool)]| -> Vec<usize> {
-        bytes::delete_groups(&long, chunks)
-            .into_iter()
-            .map(<[Uuid]>::len)
-            .collect()
-    };
-    assert_eq!(sizes(&[(100, true)]), [100, 100, 50]);
-    assert_eq!(sizes(&[(100, false)]), [250]);
+    assert!(
+        refusals
+            .iter()
+            .any(|r| r.reason == "live; archive it first")
+    );
+    sqlx::query("SET timescaledb.max_tuples_decompressed_per_dml_transaction = 1000")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+
+    // Silently suppress the second skeleton. Both payload deletes and the
+    // first skeleton must roll back even though neither statement errors.
+    let op = begin(&mut conn, Act::Tombstone, "agent:test", scope)
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION pg_temp.skip_skeleton() RETURNS trigger LANGUAGE plpgsql AS
+           $$ BEGIN RETURN NULL; END $$;
+         CREATE TRIGGER skip_skeleton BEFORE INSERT ON core.event_tombstones
+           FOR EACH ROW WHEN (NEW.record_offset = 3990) EXECUTE FUNCTION pg_temp.skip_skeleton()",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let failed = run_on(&mut conn, &op, Progress::default(), 16, &NoDerivations).await;
+    assert!(matches!(failed, Err(Error::Invalid(_))), "{failed:?}");
+    sqlx::query("DROP TRIGGER skip_skeleton ON core.event_tombstones")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(compressed(&mut conn).await, (4, 4000));
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM core.event_tombstones").await,
+        0
+    );
+    assert_eq!(count(&mut conn, "SELECT events FROM core.runs").await, 4000);
+    assert!(saved_progress(&mut conn, op.id).await.unwrap().is_none());
+
+    let ended = run_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
+        .await
+        .unwrap();
+    assert!(matches!(ended, Ended::Ok { .. }), "{ended:?}");
+    assert_eq!(compressed(&mut conn).await, (2, 2000));
+    let gone: Vec<i64> = sqlx::query_scalar(
+        "SELECT record_offset FROM core.event_tombstones
+         WHERE operation_id=$1 ORDER BY record_offset",
+    )
+    .bind(op.id.0)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(gone, [10, 3990]);
+    assert_eq!(
+        count(&mut conn, "SELECT count(*) FROM core.events").await,
+        3998
+    );
+    assert_eq!(count(&mut conn, "SELECT events FROM core.runs").await, 3998);
+    assert_eq!(
+        count(
+            &mut conn,
+            "SELECT value FROM core.counters WHERE name='tombstoned'"
+        )
+        .await,
+        2
+    );
 }

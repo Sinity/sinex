@@ -229,6 +229,8 @@ fn closed_day_replaces_provisional_value_at_evaluation() {
         &inputs,
         &Env::at(closed, settings),
     );
+    assert_eq!(before.wait.unwrap().refresh_at, Some(request.ended_at));
+    assert!(after.wait.is_none());
     let before = before
         .outputs
         .iter()

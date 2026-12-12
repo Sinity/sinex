@@ -39,13 +39,12 @@ impl Registered {
             time_settings,
         }
     }
-}
 
-impl DirtyKeys for Registered {
-    fn reads_type(&self, kind: &str) -> bool {
-        self.by_input.contains_key(kind)
-    }
-    fn keys(&self, event: &KeyInput<'_>) -> Vec<(String, Value)> {
+    fn collect<I: IntoIterator>(
+        &self,
+        event: &KeyInput<'_>,
+        select: impl Fn(&dyn AnyKeyed, &KeyView<'_>, &Env) -> I,
+    ) -> Vec<I::Item> {
         let Some(readers) = self.by_input.get(event.event_type) else {
             return Vec::new();
         };
@@ -54,24 +53,36 @@ impl DirtyKeys for Registered {
             ts_orig: event.ts_orig.map(Timestamp),
             payload: event.payload,
         };
-        let env = Env {
-            now: Timestamp::now(),
-            time_settings: self.time_settings.clone(),
-            settings: Value::Null,
-        };
+        let env = Env::at(Timestamp::now(), self.time_settings.clone());
         readers
             .iter()
-            .flat_map(|d| {
-                d.keys_for(&view, &env)
-                    .into_iter()
-                    .map(move |k| (d.name().to_string(), k))
-            })
+            .flat_map(|d| select(d.as_ref(), &view, &env))
             .collect()
+    }
+}
+
+impl DirtyKeys for Registered {
+    fn reads_type(&self, kind: &str) -> bool {
+        self.by_input.contains_key(kind)
+    }
+    fn keys(&self, event: &KeyInput<'_>) -> Vec<(String, Value)> {
+        self.collect(event, |d, view, env| {
+            let name = d.name();
+            d.keys_for(view, env)
+                .into_iter()
+                .map(move |key| (name.to_owned(), key))
+        })
     }
     fn stores_inputs(&self, derivation: &str, key: &Value) -> bool {
         self.by_name
             .get(derivation)
             .is_some_and(|d| d.stores_inputs(key))
+    }
+    fn input_types(&self, derivation: &str) -> &'static [&'static str] {
+        self.by_name
+            .get(derivation)
+            .map(|d| d.inputs_types())
+            .unwrap_or_default()
     }
     fn output_ranges(&self, derivation: &str) -> &'static [OutputRange] {
         self.by_name
@@ -80,47 +91,16 @@ impl DirtyKeys for Registered {
             .unwrap_or_default()
     }
     fn affected_ranges(&self, event: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
-        let Some(readers) = self.by_input.get(event.event_type) else {
-            return Vec::new();
-        };
-        let view = KeyView {
-            event_type: event.event_type,
-            ts_orig: event.ts_orig.map(Timestamp),
-            payload: event.payload,
-        };
-        let env = Env {
-            now: Timestamp::now(),
-            time_settings: self.time_settings.clone(),
-            settings: Value::Null,
-        };
-        readers
-            .iter()
-            .flat_map(|d| {
-                d.affected_ranges(&view, &env)
-                    .into_iter()
-                    .map(move |range| (d.name(), range))
-            })
-            .collect()
+        self.collect(event, |d, view, env| {
+            let name = d.name();
+            d.affected_ranges(view, env)
+                .into_iter()
+                .map(move |range| (name, range))
+        })
     }
 
     fn nearby_inputs(&self, event: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
-        let Some(readers) = self.by_input.get(event.event_type) else {
-            return Vec::new();
-        };
-        let view = KeyView {
-            event_type: event.event_type,
-            ts_orig: event.ts_orig.map(Timestamp),
-            payload: event.payload,
-        };
-        let env = Env {
-            now: Timestamp::now(),
-            time_settings: self.time_settings.clone(),
-            settings: Value::Null,
-        };
-        readers
-            .iter()
-            .filter_map(|d| d.nearby_inputs(&view, &env))
-            .collect()
+        self.collect(event, |d, view, env| d.nearby_inputs(view, env))
     }
 }
 

@@ -144,6 +144,83 @@ pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result
     Ok(())
 }
 
+/// While the runner computed, admission checked changes against the old
+/// membership. Only this batch can have acquired new coverage, and only
+/// changes between its input snapshot and the writer lock need checking.
+/// Direct and neighbour marks already survive by sequence.
+pub(crate) async fn mark_concurrent_changes(
+    conn: &mut PgConnection,
+    keys: &dyn DirtyKeys,
+    derivation: &str,
+    computed: &[Value],
+    position: i64,
+    head: i64,
+) -> Result<usize> {
+    use futures::TryStreamExt;
+    let types: Vec<String> = keys
+        .input_types(derivation)
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+    if types.is_empty() {
+        return Ok(0);
+    }
+    // A busy writer should not have to buffer a long import to finish one
+    // segment. If the changes exceed one page, keep all its keys dirty.
+    let mut ranges = Vec::new();
+    let mut bytes = 0;
+    let mut changes = sqlx::query!(
+        r#"SELECT id AS "id!", event_type AS "event_type!", ts_orig, payload AS "payload!"
+           FROM core.events
+           WHERE commit_seq > $1 AND commit_seq <= $2 AND event_type = ANY($3)
+           UNION ALL
+           SELECT e.id, e.event_type, e.ts_orig, e.payload
+           FROM audit.archive_changes c
+           CROSS JOIN LATERAL (
+               SELECT id, event_type, ts_orig, payload FROM core.events
+               WHERE id = c.event_id AND event_type = ANY($3) OFFSET 0
+           ) e
+           WHERE c.commit_seq > $1 AND c.commit_seq <= $2
+           LIMIT $4"#,
+        position,
+        head,
+        &types,
+        i64::try_from(crate::admission::KEY_INPUTS_PER_READ + 1).unwrap(),
+    )
+    .fetch(&mut *conn);
+    let mut count = 0;
+    while let Some(row) = changes.try_next().await? {
+        if count == crate::admission::KEY_INPUTS_PER_READ || bytes >= crate::PAGE_BYTES {
+            drop(changes);
+            let dirty = computed
+                .iter()
+                .map(|key| (derivation.to_owned(), key.clone()))
+                .collect();
+            return crate::admission::mark_dirty(conn, dirty, head).await;
+        }
+        count += 1;
+        bytes += crate::payload_bytes(&row.payload);
+        let input = crate::KeyInput {
+            id: row.id,
+            event_type: &row.event_type,
+            ts_orig: row.ts_orig,
+            payload: &row.payload,
+        };
+        ranges.extend(
+            keys.affected_ranges(&input)
+                .into_iter()
+                .filter(|(name, _)| *name == derivation),
+        );
+    }
+    drop(changes);
+    let affected = affected_keys(conn, ranges).await?;
+    let dirty = affected
+        .into_iter()
+        .filter(|(_, key)| computed.contains(key))
+        .collect();
+    crate::admission::mark_dirty(conn, dirty, head).await
+}
+
 /// The keys with a live output that covers part of one of `ranges`: an output
 /// that starts no later than the range ends and ends no earlier than it
 /// starts, both bounds inclusive, or starts no later than the range ends and

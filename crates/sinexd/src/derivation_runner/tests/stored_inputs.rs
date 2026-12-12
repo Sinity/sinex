@@ -226,8 +226,7 @@ impl Keyed for Woken {
                 "open".into(),
                 inputs,
             )],
-            waiting: true,
-            woken_by: Some(json!({"wake": true})),
+            wait: Some(sinex_derivations::Wait::on(json!({"wake": true}))),
             error: None,
         }
     }

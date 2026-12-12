@@ -151,6 +151,6 @@ impl Keyed for MarkLinks {
                 ));
             }
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }

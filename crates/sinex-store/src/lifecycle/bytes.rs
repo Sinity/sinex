@@ -4,44 +4,27 @@
 //! event row, its search text, its embedding, its keyed output row and the
 //! bytes it owned beyond its material. Its confirmed-stream messages are
 //! erased by the publisher, which finds them through the skeleton.
-use crate::Result;
+use crate::{Error, Result};
 use sinex_model::OperationId;
 use sqlx::{Connection, PgConnection};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
-/// Tombstone `events`, all archived. Returns the stored bytes they owned that
+/// Tombstone `members`, all archived. Returns the stored bytes they owned that
 /// nothing else holds, marked for removal after commit. The batch has
 /// already reserved the search and vector indexes.
 pub(super) async fn tombstone_events(
     conn: &mut PgConnection,
-    events: &[Uuid],
+    members: &[super::Member],
     operation: OperationId,
     seq: i64,
 ) -> Result<Vec<String>> {
-    if events.is_empty() {
+    if members.is_empty() {
         return Ok(Vec::new());
     }
-    let mut ordered = events.to_vec();
+    let mut ordered: Vec<_> = members.iter().map(|member| member.id).collect();
     ordered.sort_unstable();
-    let (first, last) = (ordered.first(), ordered.last());
-    sqlx::query!(
-        r#"INSERT INTO core.event_tombstones (event_id, source, event_type, ts_orig, ts_quality, operation_id,
-             commit_seq, original_commit_seq, class, reason, material_id, record_offset, output_index, key_hash)
-           SELECT e.id, e.source, e.event_type, e.ts_orig, e.ts_quality, $2, $3, e.commit_seq, e.class,
-             a.reason, e.material_id, e.record_offset, e.output_index,
-             CASE WHEN e.equivalence_key IS NOT NULL
-               THEN encode(sha256(convert_to(e.equivalence_key, 'UTF8')), 'hex') END
-           FROM core.events e LEFT JOIN audit.archived a ON a.event_id = e.id
-           WHERE e.id = ANY($1) AND e.id >= $4 AND e.id <= $5"#,
-        events,
-        operation.0,
-        seq,
-        first,
-        last,
-    )
-    .execute(&mut *conn)
-    .await?;
+    let events = ordered.as_slice();
     sqlx::query!(
         "DELETE FROM core.search_text WHERE event_id = ANY($1)",
         events
@@ -68,29 +51,27 @@ pub(super) async fn tombstone_events(
     .await?;
     crate::status_readings::tombstoned(conn, events).await?;
     sqlx::query!(
-        r#"UPDATE core.runs r SET events = r.events - gone.n
-           FROM (SELECT run_id, count(*) AS n FROM core.events
-                 WHERE id = ANY($1) AND id >= $2 AND id <= $3 GROUP BY run_id) gone
-           WHERE r.id = gone.run_id"#,
-        events,
-        first,
-        last
-    )
-    .execute(&mut *conn)
-    .await?;
-    sqlx::query!(
         "SELECT set_config('sinex.tombstone_operation', $1, true)",
         operation.0.to_string()
     )
     .fetch_one(&mut *conn)
     .await?;
-    let deleted = delete_events(conn, &ordered).await?;
+    let runs = move_to_skeletons(conn, events, operation, seq).await?;
     sqlx::query!("SELECT set_config('sinex.tombstone_operation', '', true)")
         .fetch_one(&mut *conn)
         .await?;
     sqlx::query!(
+        r#"UPDATE core.runs r SET events = r.events - gone.n
+           FROM (SELECT run_id, count(*) AS n FROM unnest($1::uuid[]) AS u(run_id)
+                 GROUP BY run_id) gone
+           WHERE r.id = gone.run_id"#,
+        &runs
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
         "UPDATE core.counters SET value = value + $1 WHERE name = 'tombstoned'",
-        i64::try_from(deleted).expect("deleted count fits bigint"),
+        i64::try_from(runs.len()).expect("deleted count fits bigint"),
     )
     .execute(&mut *conn)
     .await?;
@@ -112,83 +93,58 @@ pub(super) async fn tombstone_events(
     Ok(remove)
 }
 
-/// Delete the event rows `ordered` names, given in ID order, one statement
-/// for each of `delete_groups`.
-async fn delete_events(conn: &mut PgConnection, ordered: &[Uuid]) -> Result<u64> {
-    // A chunk holds the IDs made before its end and not before its start,
-    // here in milliseconds, the precision of an ID's time. The caller has
-    // read these events in this transaction, and compression cannot finish
-    // a chunk while a reader's lock on it is held, so the states read here
-    // hold for the deletes.
-    let chunks: Vec<(i64, bool)> = sqlx::query!(
-        r#"SELECT (extract(epoch FROM range_end) * 1000)::bigint AS "end!", is_compressed AS "compressed!"
+/// Only rows actually deleted supply skeletons and run counts. Bound the
+/// DELETE itself: on compressed chunks TimescaleDB picks batches from the
+/// range before applying ANY. Even UUIDs sharing all but their low 32 bits
+/// can enclose unrelated events, so use identical bounds for a single ID.
+/// Heap-only chunks can still move all selected rows in one statement.
+async fn move_to_skeletons(
+    conn: &mut PgConnection,
+    events: &[Uuid],
+    operation: OperationId,
+    seq: i64,
+) -> Result<Vec<Uuid>> {
+    // The plan already read these rows. Its locks prevent compression
+    // finishing on their chunks before this transaction ends. Only group
+    // IDs when one known uncompressed chunk contains the entire range.
+    let heaps = sqlx::query!(
+        r#"SELECT (extract(epoch FROM range_start) * 1000)::bigint AS "start!",
+                  (extract(epoch FROM range_end) * 1000)::bigint AS "end!"
            FROM timescaledb_information.chunks
-           WHERE hypertable_schema = 'core' AND hypertable_name = 'events'
+           WHERE hypertable_schema = 'core' AND hypertable_name = 'events' AND NOT is_compressed
              AND range_end > uuid_extract_timestamp($1) AND range_start <= uuid_extract_timestamp($2)
            ORDER BY range_end"#,
-        ordered.first(),
-        ordered.last(),
+        events.first(),
+        events.last(),
     )
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|chunk| (chunk.end, chunk.compressed))
-    .collect();
-    let mut deleted = 0;
-    for group in delete_groups(ordered, &chunks) {
-        deleted += sqlx::query!(
-            "DELETE FROM core.events WHERE id = ANY($1) AND id >= $2 AND id <= $3",
+    .await?;
+    let millis = |id: &Uuid| (id.as_u128() >> 80) as i64;
+    let mut runs = Vec::with_capacity(events.len());
+    for group in events.chunk_by(|a, b| {
+        let i = heaps.partition_point(|chunk| chunk.end <= millis(a));
+        heaps
+            .get(i)
+            .is_some_and(|chunk| chunk.start <= millis(a) && millis(b) < chunk.end)
+    }) {
+        let moved = sqlx::query_file_scalar!(
+            "src/lifecycle/tombstone.sql",
             group,
             group.first(),
             group.last(),
+            operation.0,
+            seq
         )
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-    }
-    Ok(deleted)
-}
-
-/// TimescaleDB refuses a statement that decompresses more than 100,000 rows
-/// (`timescaledb.max_tuples_decompressed_per_dml_transaction`, which counts
-/// per statement). A batch holds at most 1,000 rows and an event is in one
-/// batch, so a delete of this many events stays within it.
-const EVENTS_PER_DELETE: usize = 100;
-
-/// Sorted `ids` split into the groups one delete statement each covers,
-/// bounded by its group's first and last ID. `chunks` are the events table's
-/// chunks that can hold them, in order, as (end in milliseconds of ID time,
-/// whether compressed).
-///
-/// On a compressed chunk TimescaleDB decompresses every batch that holds a
-/// row between a delete's bounds; the array of IDs narrows nothing. So a
-/// group stays within one chunk, and on a compressed chunk it has no other
-/// ID between its first and last and at most `EVENTS_PER_DELETE` members. IDs
-/// are UUIDv7 with a counter above 32 random bits, so two whose upper 96
-/// bits are equal or one apart were made one after the other; any other pair
-/// starts a new group. A chunk that is not compressed takes one group, as
-/// bounds decompress nothing there.
-pub(super) fn delete_groups<'a>(ids: &'a [Uuid], chunks: &[(i64, bool)]) -> Vec<&'a [Uuid]> {
-    let chunk_of = |id: &Uuid| {
-        let made = (id.as_u128() >> 80) as i64;
-        chunks.partition_point(|(end, _)| *end <= made)
-    };
-    let mut groups = Vec::new();
-    for in_chunk in ids.chunk_by(|a, b| chunk_of(a) == chunk_of(b)) {
-        if chunks
-            .get(chunk_of(&in_chunk[0]))
-            .is_none_or(|(_, compressed)| *compressed)
-        {
-            groups.extend(
-                in_chunk
-                    .chunk_by(|a, b| (b.as_u128() >> 32) - (a.as_u128() >> 32) <= 1)
-                    .flat_map(|consecutive| consecutive.chunks(EVENTS_PER_DELETE)),
-            );
-        } else {
-            groups.push(in_chunk);
+        .fetch_all(&mut *conn)
+        .await?;
+        if moved.len() != group.len() {
+            return Err(Error::Invalid(
+                "not every selected reading became a tombstone".into(),
+            ));
         }
+        runs.extend(moved);
     }
-    groups
+    Ok(runs)
 }
 
 pub(super) async fn mark_removing(conn: &mut PgConnection, blob: &str) -> Result<()> {

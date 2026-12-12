@@ -166,9 +166,7 @@ fn computed_commands(
         scopes.push(ComputedKey {
             key: json!(key),
             dirty_seq: position,
-            waiting: false,
-            refresh_at: None,
-            woken_by: None,
+            wait: None,
         });
         records.push(RecordOutcome::Events {
             location: None,

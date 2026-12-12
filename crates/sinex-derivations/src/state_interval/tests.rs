@@ -245,10 +245,10 @@ fn a_key_emits_what_starts_in_its_day_and_waits_on_open_states() {
         Some(at(day_end + 50)),
         "ended by the next day's first transition"
     );
-    assert!(!out.waiting);
+    assert!(out.wait.is_none());
 
     let open = StateIntervals.compute(&key("desktop.focus"), &inputs[..3], &env);
-    assert!(open.waiting, "the late focus has no end yet");
+    assert!(open.wait.is_some(), "the late focus has no end yet");
 }
 
 #[devkit::test]
@@ -367,7 +367,7 @@ fn a_transition_that_names_no_scope_opens_no_interval_and_its_day_does_not_wait(
         .collect();
     let unnamed_only = StateIntervals.compute(&key("desktop.focus"), &inputs, &env);
     assert!(unnamed_only.outputs.is_empty());
-    assert!(!unnamed_only.waiting, "nothing could close them");
+    assert!(unnamed_only.wait.is_none(), "nothing could close them");
 
     inputs.extend([
         focus(600, "0xa", "first"),
@@ -383,7 +383,7 @@ fn a_transition_that_names_no_scope_opens_no_interval_and_its_day_does_not_wait(
     assert_eq!(lifted.len(), 2, "{lifted:?}");
     assert_eq!(lifted[0].ended_at, Some(at(700)));
     assert_eq!(lifted[1].ended_at, Some(at(day_end + 50)));
-    assert!(!out.waiting);
+    assert!(out.wait.is_none());
 }
 
 #[devkit::test]
@@ -446,9 +446,9 @@ fn open_afk_span_clamped_at_creation() {
     );
     let inputs = [presence(0, 300, "afk"), presence(-86_400, 90, "afk")];
     let output = StateIntervals.compute(&key("desktop.activitywatch.afk"), &inputs, &env);
-    assert!(output.waiting);
+    assert!(output.wait.is_some());
     assert_eq!(
-        StateIntervals.refresh_at(&inputs, &output.outputs, &env),
+        output.wait.as_ref().and_then(|wait| wait.refresh_at),
         Some(at(300))
     );
     assert_eq!(output.outputs.len(), 1);
@@ -461,7 +461,7 @@ fn open_afk_span_clamped_at_creation() {
         ..env.clone()
     };
     let refreshed = StateIntervals.compute(&key("desktop.activitywatch.afk"), &inputs, &later);
-    assert!(refreshed.waiting);
+    assert!(refreshed.wait.is_some());
     assert_eq!(
         refreshed.outputs[0]
             .payload_as::<StateInterval>()
@@ -474,7 +474,7 @@ fn open_afk_span_clamped_at_creation() {
         ..env
     };
     let completed = StateIntervals.compute(&key("desktop.activitywatch.afk"), &inputs, &finished);
-    assert!(!completed.waiting);
+    assert!(completed.wait.is_none());
     assert_eq!(
         completed.outputs[0]
             .payload_as::<StateInterval>()
@@ -495,7 +495,7 @@ fn open_afk_span_clamped_at_creation() {
         Some(at(300))
     );
     assert_eq!(
-        StateIntervals.refresh_at(&inputs, &completed.outputs, &finished),
+        completed.wait.as_ref().and_then(|wait| wait.refresh_at),
         None
     );
     let before_start = Env {
@@ -508,12 +508,12 @@ fn open_afk_span_clamped_at_creation() {
         &future_inputs,
         &before_start,
     );
-    assert!(future.waiting);
+    assert!(future.wait.is_some());
     let interval = future.outputs[0].payload_as::<StateInterval>().unwrap();
     assert_eq!(interval.started_at, at(120));
     assert_eq!(interval.ended_at, Some(at(120)));
     assert_eq!(
-        StateIntervals.refresh_at(&future_inputs, &future.outputs, &before_start),
+        future.wait.as_ref().and_then(|wait| wait.refresh_at),
         Some(at(300))
     );
 }
