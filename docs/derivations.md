@@ -446,7 +446,8 @@ records share that key, the source-record fingerprint and full record
 coordinates settle the tie. A material UUID identifies one immutable
 capture across replay. Its timestamp supplies no source reading order.
 A same-subject refresh can introduce, change or clear the host for subsequent
-suspends. A host change is a cited refresh even when the label stays the same.
+suspends. Only a string names a host, both for routing and for the interval
+attribute. A host change is a cited refresh even when the label stays the same.
 No later record can supply a host for an earlier suspend. In particular, a
 different subject that closes an interval fixes its end even if another
 scope needs a longer read.

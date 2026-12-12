@@ -431,6 +431,39 @@ fn suspend_closes_open_focus_interval() {
 }
 
 #[devkit::test]
+fn only_a_string_host_routes_suspends_and_a_routing_refresh_is_a_parent() {
+    let env = Env::at(
+        at(120),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    for (before, after, host) in [
+        (json!(7), json!("7"), Some("7")),
+        (json!("7"), json!(7), None),
+    ] {
+        let mut first = focus(0, "window-a", "editor");
+        first.payload["host"] = before;
+        let mut refresh = focus(10, "window-a", "editor");
+        refresh.payload["host"] = after;
+        let stop = input("sleep.started", 20, json!({"host":"7"}));
+        let other = focus(30, "window-b", "browser");
+        let closer = if host.is_some() { &stop } else { &other };
+        let parents = vec![first.id, refresh.id, closer.id];
+        let end = closer.ts_orig.at;
+        let result =
+            StateIntervals.compute(&key("desktop.focus"), &[first, refresh, stop, other], &env);
+        let opening = result
+            .outputs
+            .iter()
+            .find(|e| e.ts_orig.at == Some(at(0)))
+            .unwrap();
+        let value = opening.payload_as::<StateInterval>().unwrap();
+        assert_eq!(value.ended_at, end);
+        assert_eq!(opening.origin, Origin::Derived { parents });
+        assert_eq!(value.attributes.get("host").map(String::as_str), host);
+    }
+}
+
+#[devkit::test]
 fn losing_a_host_on_refresh_changes_only_that_workspace_scope() {
     let mut first = workspace(0, 1);
     first.payload["host"] = json!("box");

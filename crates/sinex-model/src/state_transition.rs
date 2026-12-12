@@ -64,6 +64,12 @@ fn scope_name(payload: &Value) -> Option<&str> {
         .find_map(|field| payload.get(*field).and_then(Value::as_str))
 }
 
+/// Only a captured string names a host. Formatting other JSON as text would
+/// make a change in suspend routing disappear from the interval's parents.
+pub fn host(payload: &Value) -> Option<&str> {
+    payload.get("host")?.as_str()
+}
+
 /// At one instant the recorded sequence wins, then the record evidence.
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Order {
@@ -198,10 +204,7 @@ impl Transitions {
             Change::Observe {
                 name: scope(payload)?,
                 subject: subject(self.subjects, payload),
-                host: payload
-                    .get("host")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned),
+                host: host(payload).map(str::to_owned),
             }
         } else {
             let stop = Interruption::of(event_type, payload)?;
@@ -210,7 +213,7 @@ impl Transitions {
             }
             match stop {
                 Interruption::Afk => Change::Afk(scope(payload)?),
-                Interruption::Suspend => Change::Suspend(payload.get("host")?.as_str()?.to_owned()),
+                Interruption::Suspend => Change::Suspend(host(payload)?.to_owned()),
             }
         };
         Some(Step {

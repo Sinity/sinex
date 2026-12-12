@@ -197,7 +197,13 @@ fn project<'a>(rule: &IntervalRule, run: Run<&'a Event>) -> (StateInterval, Vec<
     let attributes_of = |event: &Event| -> BTreeMap<_, _> {
         rule.attributes
             .iter()
-            .filter_map(|f| scalar(&event.payload, f).map(|v| ((*f).to_owned(), v)))
+            .filter_map(|&field| {
+                let value = match field {
+                    "host" => state_transition::host(&event.payload).map(str::to_owned),
+                    _ => scalar(&event.payload, field),
+                }?;
+                Some((field.to_owned(), value))
+            })
             .collect()
     };
     let mut attributes = attributes_of(run.start);
