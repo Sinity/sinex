@@ -331,8 +331,8 @@ async fn an_event_has_exactly_one_origin() {
                IF {parents} IS NOT NULL THEN
                  PERFORM core.store_event_parents(child, {parents});
                END IF;
-               INSERT INTO core.events (id, event_type, source, run_id, material_id, record_offset, ts_quality, commit_seq, payload, reading_order, record_hash)
-               SELECT child, event_type, source, run_id, material, CASE WHEN material IS NULL THEN NULL ELSE 0 END, ts_quality, commit_seq, payload, reading_order, record_hash FROM core.events LIMIT 1;
+               INSERT INTO core.events (id, event_type, source, run_id, material_id, record_offset, ts_orig, ts_quality, commit_seq, payload, reading_order, record_hash)
+               SELECT child, event_type, source, run_id, material, CASE WHEN material IS NULL THEN NULL ELSE 0 END, ts_orig, ts_quality, commit_seq, payload, reading_order, record_hash FROM core.events LIMIT 1;
              END $$"
         );
         let err = sqlx::query(&sql).execute(&mut c).await.unwrap_err();
@@ -1858,6 +1858,12 @@ async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declaration
         .unwrap();
     let kinds = sinex_schema::kinds::all(&mut connection).await.unwrap();
     let current_catalog = sinex_schema::catalog(&mut connection).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../../sinex-schema/tests/fixtures/lineage-v68.sql"
+    ))
+    .execute(&mut connection)
+    .await
+    .unwrap();
     sqlx::raw_sql(
         "DROP VIEW event_types.clipboard_copied;
          ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
