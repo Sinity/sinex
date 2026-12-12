@@ -24,13 +24,19 @@ fn local_refs_unions_and_recursive_fields_have_owned_descriptions() {
         "names":{"type":"array","items":{"type":"string"}}
     },"$defs":{"Node":{"type":"object","properties":{"label":{"type":"string"},"next":{"$ref":"#/$defs/Node"}}}}}));
     let catalog = QueryCatalog::new([d]);
-    assert_eq!(catalog.fields["at"].ty, DataType::Time);
-    assert!(catalog.fields["at"].nullable);
-    assert_eq!(catalog.fields["node.label"].ty, DataType::Text);
-    assert_eq!(catalog.fields["node.next"].ty, DataType::Json);
-    assert_eq!(catalog.fields["mixed"].ty, DataType::Json);
+    assert_eq!(catalog.field(&["at".into()]).unwrap().ty, DataType::Time);
+    assert!(catalog.field(&["at".into()]).unwrap().nullable);
     assert_eq!(
-        catalog.fields["names"].ty,
+        catalog.field(&["node".into(), "label".into()]).unwrap().ty,
+        DataType::Text
+    );
+    assert_eq!(
+        catalog.field(&["node".into(), "next".into()]).unwrap().ty,
+        DataType::Json
+    );
+    assert_eq!(catalog.field(&["mixed".into()]).unwrap().ty, DataType::Json);
+    assert_eq!(
+        catalog.field(&["names".into()]).unwrap().ty,
         DataType::Array(Box::new(DataType::Text))
     );
 }
@@ -41,13 +47,19 @@ fn differing_versions_and_schemaless_values_stay_json() {
     let mut b = declaration(json!({"type":"object","properties":{"v":{"type":"integer"}}}));
     b.kind.version = 10;
     assert_eq!(
-        QueryCatalog::new([a.clone(), b]).fields["v"].ty,
+        QueryCatalog::new([a.clone(), b])
+            .field(&["v".into()])
+            .unwrap()
+            .ty,
         DataType::Json
     );
     let mut historical = KindDeclaration::historical(a.kind.name.clone());
     historical.kind.version = 1;
     assert_eq!(
-        QueryCatalog::new([a, historical]).fields["v"].ty,
+        QueryCatalog::new([a, historical])
+            .field(&["v".into()])
+            .unwrap()
+            .ty,
         DataType::Json
     );
 }
@@ -97,10 +109,13 @@ fn references_keep_sibling_fields_and_missing_versions_are_nullable() {
     );
     b.kind.version = 10;
     let catalog = QueryCatalog::new([a, b]);
-    assert_eq!(catalog.fields["base"].ty, DataType::Integer);
-    assert!(!catalog.fields["base"].nullable);
-    assert_eq!(catalog.fields["extra"].ty, DataType::Text);
-    assert!(catalog.fields["extra"].nullable);
+    assert_eq!(
+        catalog.field(&["base".into()]).unwrap().ty,
+        DataType::Integer
+    );
+    assert!(!catalog.field(&["base".into()]).unwrap().nullable);
+    assert_eq!(catalog.field(&["extra".into()]).unwrap().ty, DataType::Text);
+    assert!(catalog.field(&["extra".into()]).unwrap().nullable);
 }
 
 #[test]
@@ -185,9 +200,12 @@ fn integer_and_number_unions_keep_numeric_fields_and_array_items() {
         "value":{"anyOf":[{"type":"integer"},{"type":"number"}]},
         "values":{"type":"array","items":{"anyOf":[{"type":"integer"},{"type":"number"}]}}
     }}))]);
-    assert_eq!(catalog.fields["value"].ty, DataType::Number);
     assert_eq!(
-        catalog.fields["values"].ty,
+        catalog.field(&["value".into()]).unwrap().ty,
+        DataType::Number
+    );
+    assert_eq!(
+        catalog.field(&["values".into()]).unwrap().ty,
         DataType::Array(Box::new(DataType::Number))
     );
     let mut ctx = Context::utc("2026-10-27T15:00:00Z".parse().unwrap());
@@ -198,5 +216,43 @@ fn integer_and_number_unions_keep_numeric_fields_and_array_items() {
             &ctx
         )
         .is_ok()
+    );
+}
+
+#[test]
+fn an_extension_can_change_a_known_path_without_changing_the_bundled_type() {
+    let context = Context::utc("2026-10-27T15:00:00Z".parse().unwrap());
+    let mut extended = context.clone();
+    let extension =
+        declaration(json!({"type":"object","properties":{"command":{"type":"integer"}}}));
+    extended.catalog = Some(QueryCatalog::new(
+        sinex_model::event_types::declarations()
+            .iter()
+            .cloned()
+            .chain([extension]),
+    ));
+    let payload_type = |ctx: &Context, name: &str| {
+        let query = crate::bind(
+            &format!("events where event_type = {name} | fields payload.command"),
+            ctx,
+        )
+        .unwrap();
+        let Stage::Fields(fields) = &query.stages[0] else {
+            panic!("projection")
+        };
+        fields[0].field_type().unwrap()
+    };
+    assert_eq!(
+        payload_type(&extended, "example.reading"),
+        FieldType::Integer
+    );
+    assert_eq!(payload_type(&extended, "command.executed"), FieldType::Text);
+    assert_eq!(payload_type(&context, "command.executed"), FieldType::Text);
+    assert!(
+        crate::bind(
+            "events where event_type = example.reading | fields payload.command",
+            &context
+        )
+        .is_err()
     );
 }

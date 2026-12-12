@@ -4,9 +4,7 @@ use query_language::ast::{self as syntax, Condition, ConditionKind, Expression};
 use query_language::catalog::FieldKind;
 use query_language::scope::{FieldInfo, Origin, TypeRule};
 use serde_json::Value as Json;
-use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
-use std::sync::OnceLock;
 
 #[derive(Clone, Debug)]
 pub(super) struct PayloadField {
@@ -16,45 +14,34 @@ pub(super) struct PayloadField {
     pub(super) values: Option<Vec<String>>,
 }
 
-fn payload_fields(catalog: &QueryCatalog) -> Vec<PayloadField> {
-    catalog
-        .kinds
-        .iter()
-        .flat_map(|kind| {
-            kind.fields
-                .iter()
-                .flat_map(|fields| fields.values())
-                .map(move |field| PayloadField {
-                    event_type: kind.kind.name.clone(),
-                    path: field.path.clone(),
-                    ty: match &field.ty {
-                        catalog::DataType::Text => FieldType::Text,
-                        catalog::DataType::Integer => FieldType::Integer,
-                        catalog::DataType::Number => FieldType::Number,
-                        catalog::DataType::Bool => FieldType::Bool,
-                        catalog::DataType::Time => FieldType::Time,
-                        catalog::DataType::Array(item) if **item == catalog::DataType::Text => {
-                            FieldType::TextList
-                        }
-                        _ => FieldType::Json,
-                    },
-                    values: (!field.values.is_empty() && field.values.iter().all(Json::is_string))
-                        .then(|| {
-                            field
-                                .values
-                                .iter()
-                                .filter_map(Json::as_str)
-                                .map(str::to_owned)
-                                .collect()
-                        }),
-                })
-        })
-        .collect()
-}
-
-pub(super) fn bundled_fields() -> &'static [PayloadField] {
-    static FIELDS: OnceLock<Vec<PayloadField>> = OnceLock::new();
-    FIELDS.get_or_init(|| payload_fields(QueryCatalog::bundled()))
+impl PayloadField {
+    pub(super) fn new(event_type: &str, field: &catalog::FieldDescription) -> Self {
+        Self {
+            event_type: event_type.into(),
+            path: field.path.clone(),
+            ty: match &field.ty {
+                catalog::DataType::Text => FieldType::Text,
+                catalog::DataType::Integer => FieldType::Integer,
+                catalog::DataType::Number => FieldType::Number,
+                catalog::DataType::Bool => FieldType::Bool,
+                catalog::DataType::Time => FieldType::Time,
+                catalog::DataType::Array(item) if **item == catalog::DataType::Text => {
+                    FieldType::TextList
+                }
+                _ => FieldType::Json,
+            },
+            values: (!field.values.is_empty() && field.values.iter().all(Json::is_string)).then(
+                || {
+                    field
+                        .values
+                        .iter()
+                        .filter_map(Json::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                },
+            ),
+        }
+    }
 }
 
 pub(super) fn pattern_kinds(pattern: &str, ctx: Option<&Context>) -> BTreeSet<String> {
@@ -186,64 +173,45 @@ impl Conditions {
 }
 
 pub(super) struct Payloads<'a> {
-    catalog: Option<&'a QueryCatalog>,
-    fields: HashMap<String, Vec<Cow<'a, PayloadField>>>,
+    catalog: &'a QueryCatalog,
+    runtime: bool,
 }
 
 impl<'a> Payloads<'a> {
     pub(super) fn new(ctx: &'a Context) -> Self {
-        let fields = match &ctx.catalog {
-            Some(catalog) => payload_fields(catalog)
-                .into_iter()
-                .map(Cow::Owned)
-                .collect(),
-            None => bundled_fields()
-                .iter()
-                .map(Cow::Borrowed)
-                .collect::<Vec<_>>(),
-        };
-        let mut by_name: HashMap<String, Vec<_>> = HashMap::new();
-        for field in fields {
-            by_name
-                .entry(super::catalog::path_name(&field.path))
-                .or_default()
-                .push(field);
-        }
         Self {
-            catalog: ctx.catalog.as_ref(),
-            fields: by_name,
+            runtime: ctx.catalog.is_some(),
+            catalog: ctx
+                .catalog
+                .as_ref()
+                .unwrap_or_else(|| QueryCatalog::bundled()),
         }
     }
 
     pub(super) fn field(&self, name: &str, kinds: &Kinds) -> Result<FieldRef, QueryError> {
         let definitions = self.selected(name, kinds);
-        let path = self
-            .fields
-            .get(name)
-            .and_then(|fields| fields.first())
-            .map_or_else(
-                || name.split('.').map(str::to_owned).collect(),
-                |field| field.path.clone(),
-            );
+        let path = self.catalog.fields.get(name).map_or_else(
+            || name.split('.').map(str::to_owned).collect(),
+            |field| field.description.path.clone(),
+        );
         let dynamic = || {
             Ok(FieldRef::Payload {
                 path: path.clone(),
                 ty: FieldType::Json,
             })
         };
-        if self.catalog.is_some_and(|catalog| {
-            catalog.kinds.iter().any(|kind| {
-                kind.fields.is_none()
-                    && kinds
-                        .as_ref()
-                        .is_none_or(|names| names.contains(&kind.kind.name))
-            })
-        }) {
+        if self.runtime
+            && self
+                .catalog
+                .schemaless
+                .iter()
+                .any(|name| kinds.as_ref().is_none_or(|names| names.contains(name)))
+        {
             return dynamic();
         }
         let mut types = definitions.map(|field| field.ty);
         let Some(mut ty) = types.next() else {
-            return if self.catalog.is_some_and(|catalog| catalog.schemaless) {
+            return if self.runtime && !self.catalog.schemaless.is_empty() {
                 dynamic()
             } else {
                 Err(QueryError::new(format!(
@@ -258,7 +226,7 @@ impl<'a> Payloads<'a> {
             ) {
                 ty = FieldType::Number;
             } else if ty != other {
-                return if self.catalog.is_some() {
+                return if self.runtime {
                     dynamic()
                 } else {
                     Err(QueryError::new(format!(
@@ -275,11 +243,11 @@ impl<'a> Payloads<'a> {
         name: &str,
         kinds: &'b Kinds,
     ) -> impl Iterator<Item = &'b PayloadField> {
-        self.fields
+        self.catalog
+            .fields
             .get(name)
             .into_iter()
-            .flatten()
-            .map(Cow::as_ref)
+            .flat_map(|path| &path.alternatives)
             .filter(|field| {
                 kinds
                     .as_ref()

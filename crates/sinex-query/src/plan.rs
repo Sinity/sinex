@@ -18,8 +18,8 @@ pub(crate) use types::operand_type;
 
 pub fn bind(text: &str, ctx: &Context) -> Result<Plan, QueryError> {
     let catalog = super::syntax::catalog(ctx);
-    let input = super::syntax::parse_in(text, &catalog)?;
-    bind_in(&input, &catalog, ctx, None, false)
+    let input = super::syntax::parse_in(text, catalog)?;
+    bind_in(&input, catalog, ctx, None, false)
 }
 
 pub(super) fn bind_syntax(
@@ -28,7 +28,7 @@ pub(super) fn bind_syntax(
     source: Option<Source>,
     validating: bool,
 ) -> Result<Plan, QueryError> {
-    bind_in(input, &super::syntax::catalog(ctx), ctx, source, validating)
+    bind_in(input, super::syntax::catalog(ctx), ctx, source, validating)
 }
 
 fn bind_in(

@@ -111,8 +111,7 @@ pub(super) async fn capture(
         declarations: serde_json::to_value(
             ctx.catalog
                 .as_ref()
-                .map(|catalog| &catalog.declarations)
-                .cloned()
+                .map(|catalog| catalog.declarations.as_slice())
                 .unwrap_or_default(),
         )
         .map_err(|error| Error::Invalid(error.to_string()))?,

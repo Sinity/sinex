@@ -35,9 +35,7 @@ pub async fn standing_query(
     own_source: &str,
 ) -> Result<SignalAnswer> {
     let mut ctx = ctx.clone();
-    ctx.catalog = Some(sinex_query::QueryCatalog::new(
-        sinex_schema::kinds::all(conn).await?.into_values(),
-    ));
+    ctx.catalog = Some(catalog(conn, None).await?);
     let input = sinex_query::template::parse(text, &ctx)?;
     let mut bound = saved::resolve(conn, input).await?.bind(&ctx)?;
     let mut seq = seq;

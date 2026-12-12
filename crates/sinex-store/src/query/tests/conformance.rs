@@ -187,7 +187,8 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
         .filter(can_run)
         .collect();
     let normal_fixture = &cases[0].fixture[&v.outer];
-    let catalog = sinex_query::syntax::catalog(&ctx());
+    let context = ctx();
+    let catalog = sinex_query::syntax::catalog(&context);
     let text_db = devkit::pg::test_database().unwrap();
     for (database, normal) in [(db, true), (text_db, false)] {
         let mut conn = crate::AdmissionContext::connect(&database.url(None))
@@ -204,14 +205,14 @@ async fn shared_scalar_compiler_cases(db: devkit::pg::TestDatabase) {
         check_cases(
             &mut conn,
             cases,
-            &catalog,
+            catalog,
             &identities,
             (!normal).then_some("command"),
         )
         .await;
         if normal {
             let case = &compiler_cases::cases(&v)[0];
-            let text = query_language::format::format_query(&case.query, &catalog).unwrap();
+            let text = query_language::format::format_query(&case.query, catalog).unwrap();
             let mut changed = case.expected.clone();
             changed.rows[0].id = "changed".into();
             assert!(!answer_matches(&mut conn, &text, &changed, &identities, 1).await);
@@ -239,8 +240,9 @@ async fn check_prefix_fixture(db: devkit::pg::TestDatabase, cases: &[Case]) {
         .await
         .unwrap();
     let identities = admit_fixture(&mut conn, &rows, &v).await;
-    let catalog = sinex_query::syntax::catalog(&ctx());
-    check_cases(&mut conn, cases, &catalog, &identities, None).await;
+    let context = ctx();
+    let catalog = sinex_query::syntax::catalog(&context);
+    check_cases(&mut conn, cases, catalog, &identities, None).await;
 }
 
 #[devkit::test]
@@ -250,7 +252,8 @@ async fn shared_refusal_cases(db: devkit::pg::TestDatabase) {
     // Covered requires two values of the same semantic kind. Exercise the
     // execution refusal instead of the earlier incompatible-kind refusal.
     v.end = v.number.clone();
-    let catalog = sinex_query::syntax::catalog(&ctx());
+    let context = ctx();
+    let catalog = sinex_query::syntax::catalog(&context);
     for case in compiler_cases::cases(&v).into_iter().filter(|case| {
         matches!(
             case.name.as_str(),
@@ -262,7 +265,7 @@ async fn shared_refusal_cases(db: devkit::pg::TestDatabase) {
                 | "ql.rank.unranked-kept"
         )
     }) {
-        let text = query_language::format::format_query(&case.query, &catalog).unwrap();
+        let text = query_language::format::format_query(&case.query, catalog).unwrap();
         let error = run(&mut conn, &text, None, &ctx(), &Page::default())
             .await
             .unwrap_err();

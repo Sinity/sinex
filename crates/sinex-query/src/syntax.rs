@@ -2,15 +2,17 @@
 use super::{ALIASES, Context, FieldType, QueryCatalog, QueryError, Table};
 use query_language::catalog::{Catalog, Field, FieldKind, ReferenceForm, Unit};
 
-pub fn catalog(ctx: &Context) -> Catalog {
-    let declarations = ctx
-        .catalog
+pub fn catalog(ctx: &Context) -> &Catalog {
+    &ctx.catalog
         .as_ref()
-        .unwrap_or_else(|| QueryCatalog::bundled());
+        .unwrap_or_else(|| QueryCatalog::bundled())
+        .syntax
+}
+
+pub(super) fn vocabulary<'a>(names: impl Iterator<Item = &'a String> + Clone) -> Catalog {
     let payload = || {
-        declarations
-            .fields
-            .keys()
+        names
+            .clone()
             .map(|name| Field {
                 name: format!("payload.{name}"),
                 // The SQL extraction type depends on the kinds that can reach
@@ -148,7 +150,7 @@ pub fn field_kind(ty: FieldType) -> FieldKind {
     }
 }
 pub fn parse(text: &str, ctx: &Context) -> Result<query_language::ast::Query, QueryError> {
-    parse_in(text, &catalog(ctx))
+    parse_in(text, catalog(ctx))
 }
 
 pub fn parse_in(text: &str, catalog: &Catalog) -> Result<query_language::ast::Query, QueryError> {

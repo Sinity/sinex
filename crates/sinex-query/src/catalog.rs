@@ -1,8 +1,10 @@
 //! Owned field descriptions from one immutable declaration snapshot.
+use super::refinement::PayloadField;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sinex_model::{KindDeclaration, KindRef};
+use sinex_model::{KindDeclaration, KindRef, kinds::Definition};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, LazyLock};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -24,76 +26,152 @@ pub struct FieldDescription {
     pub values: Vec<Json>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct KindFields {
-    pub kind: KindRef,
-    pub fields: Option<BTreeMap<String, FieldDescription>>,
+/// A raw declaration can be inspected without constructing a query language.
+pub fn declaration_fields(declaration: &KindDeclaration) -> BTreeMap<String, FieldDescription> {
+    declaration
+        .payload_schema
+        .as_ref()
+        .map(|schema| describe(schema, schema, vec![], false, &mut BTreeSet::new()))
+        .unwrap_or_default()
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct QueryCatalog {
-    pub kinds: Vec<KindFields>,
+/// Each path has one aggregate description and the alternatives that kind
+/// predicates can select. An extension only changes paths it contributes to.
+#[derive(Clone, Debug)]
+pub(super) struct PathFields {
+    pub description: FieldDescription,
+    pub alternatives: Vec<PayloadField>,
+}
+
+/// The grammar and physical payload types belong to one immutable snapshot.
+#[derive(Clone, Debug)]
+pub struct QueryCatalog(Arc<CatalogData>);
+
+#[derive(Debug)]
+pub struct CatalogData {
     pub declarations: Vec<(KindRef, String)>,
-    pub fields: BTreeMap<String, FieldDescription>,
-    pub schemaless: bool,
+    pub(super) fields: BTreeMap<String, Arc<PathFields>>,
+    pub(super) schemaless: BTreeSet<String>,
+    pub(super) syntax: Arc<query_language::catalog::Catalog>,
+}
+
+impl std::ops::Deref for QueryCatalog {
+    type Target = CatalogData;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl QueryCatalog {
-    /// Bundled declarations are immutable for this executable. Their field
-    /// descriptions and definition hashes are computed once for all queries.
-    pub(super) fn bundled() -> &'static Self {
-        static CATALOG: std::sync::OnceLock<QueryCatalog> = std::sync::OnceLock::new();
-        CATALOG.get_or_init(|| Self::new(sinex_model::event_types::declarations().iter().cloned()))
+    pub fn bundled() -> &'static Self {
+        static CATALOG: LazyLock<QueryCatalog> = LazyLock::new(|| {
+            QueryCatalog::build(
+                None,
+                sinex_model::event_types::definitions()
+                    .values()
+                    .map(|(d, hash)| (*d, hash.clone())),
+            )
+        });
+        &CATALOG
     }
 
     pub fn new(declarations: impl IntoIterator<Item = KindDeclaration>) -> Self {
-        let mut catalog = Self::default();
-        let mut counts = BTreeMap::<String, usize>::new();
-        let mut total = 0;
-        for d in declarations {
-            total += 1;
-            catalog
-                .declarations
-                .push((d.kind.clone(), d.definition_hash()));
-            let Some(schema) = d.payload_schema else {
-                catalog.kinds.push(KindFields {
-                    kind: d.kind,
-                    fields: None,
-                });
-                catalog.schemaless = true;
-                continue;
-            };
-            let fields = describe(&schema, &schema, vec![], false, &mut BTreeSet::new());
-            catalog.kinds.push(KindFields {
-                kind: d.kind,
-                fields: Some(fields.clone()),
-            });
-            for (name, field) in fields {
-                *counts.entry(name.clone()).or_default() += 1;
-                match catalog.fields.get_mut(&name) {
+        Self::from_definitions(declarations.into_iter().map(Definition::new).collect())
+    }
+
+    /// Only a verified superset can extend the executable vocabulary. A
+    /// partial or different registry defines its own independent vocabulary.
+    pub fn from_definitions(mut definitions: Vec<Definition>) -> Self {
+        definitions.sort_unstable_by(|a, b| a.body().kind.cmp(&b.body().kind));
+        let compiled = sinex_model::event_types::definitions();
+        let matches = |d: &Definition| {
+            compiled
+                .get(&d.body().kind)
+                .is_some_and(|(_, hash)| hash == d.hash())
+        };
+        let contains_bundle = definitions
+            .iter()
+            .filter(|d| matches(d))
+            .map(|d| &d.body().kind)
+            .eq(compiled.keys().copied());
+        let base = if contains_bundle {
+            let bundled = Self::bundled();
+            if definitions.len() == compiled.len() {
+                return bundled.clone();
+            }
+            definitions.retain(|d| !matches(d));
+            Some(bundled)
+        } else {
+            None
+        };
+        Self::build(
+            base,
+            definitions.iter().map(|d| (d.body(), d.hash().to_owned())),
+        )
+    }
+
+    fn build<'a>(
+        base: Option<&Self>,
+        definitions: impl IntoIterator<Item = (&'a KindDeclaration, String)>,
+    ) -> Self {
+        let mut declarations = base
+            .map(|base| base.declarations.clone())
+            .unwrap_or_default();
+        let mut fields = base.map(|base| base.fields.clone()).unwrap_or_default();
+        let mut schemaless = base.map(|base| base.schemaless.clone()).unwrap_or_default();
+        for (d, hash) in definitions {
+            declarations.push((d.kind.clone(), hash));
+            if d.payload_schema.is_none() {
+                schemaless.insert(d.kind.name.clone());
+            }
+            for (name, field) in declaration_fields(d) {
+                let payload = PayloadField::new(&d.kind.name, &field);
+                match fields.get_mut(&name) {
                     None => {
-                        catalog.fields.insert(name, field);
+                        fields.insert(
+                            name,
+                            Arc::new(PathFields {
+                                description: field,
+                                alternatives: vec![payload],
+                            }),
+                        );
                     }
-                    Some(previous) => merge(previous, field),
+                    Some(previous) => {
+                        let previous = Arc::make_mut(previous);
+                        previous.alternatives.push(payload);
+                        merge(&mut previous.description, field);
+                    }
                 }
             }
         }
-        catalog.declarations.sort();
-        for (name, field) in &mut catalog.fields {
-            field.nullable |= counts[name] < total;
-        }
-        if catalog.schemaless {
-            for f in catalog.fields.values_mut() {
-                f.ty = DataType::Json;
-                f.nullable = true;
-                f.values.clear();
+        declarations.sort();
+        for path in fields.values_mut() {
+            if !schemaless.is_empty() {
+                let field = &mut Arc::make_mut(path).description;
+                field.ty = DataType::Json;
+                field.nullable = true;
+                field.values.clear();
+            } else if !path.description.nullable && path.alternatives.len() < declarations.len() {
+                Arc::make_mut(path).description.nullable = true;
             }
         }
-        catalog
+        // A superset changes the grammar only if it adds field names.
+        let syntax = match base {
+            Some(base) if fields.len() == base.fields.len() => base.syntax.clone(),
+            _ => Arc::new(super::syntax::vocabulary(fields.keys())),
+        };
+        Self(Arc::new(CatalogData {
+            declarations,
+            fields,
+            schemaless,
+            syntax,
+        }))
     }
 
     pub fn field(&self, path: &[String]) -> Option<&FieldDescription> {
-        self.fields.get(&path_name(path))
+        self.fields
+            .get(&path_name(path))
+            .map(|field| &field.description)
     }
 }
 
