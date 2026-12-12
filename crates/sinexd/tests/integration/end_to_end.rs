@@ -228,6 +228,7 @@ async fn scalar(conn: &mut PgConnection, sql: &str) -> i64 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Reading {
     id: uuid::Uuid,
+    order: i64,
     payload: String,
     ts_orig: Option<String>,
     hash: String,
@@ -236,7 +237,7 @@ struct Reading {
 async fn live(conn: &mut PgConnection) -> BTreeMap<String, Reading> {
     let rows = sqlx::query(
         r#"SELECT e.id, e.source || ' ' || e.event_type || ' ' || coalesce(e.equivalence_key, e.material_id::text || '@' || e.record_offset || '#' || e.output_index) AS k,
-                  e.payload::text AS p, e.ts_orig::text AS t, encode(e.record_hash, 'hex') AS h
+                  e.reading_order, e.payload::text AS p, e.ts_orig::text AS t, encode(e.record_hash, 'hex') AS h
            FROM core.events e
            WHERE e.event_type <> 'source.coverage' AND e.id IN (SELECT event_id FROM core.live_equivalence UNION ALL SELECT event_id FROM core.live_locations)"#,
     )
@@ -249,6 +250,7 @@ async fn live(conn: &mut PgConnection) -> BTreeMap<String, Reading> {
                 r.get::<String, _>("k"),
                 Reading {
                     id: r.get("id"),
+                    order: r.get("reading_order"),
                     payload: r.get("p"),
                     ts_orig: r.get("t"),
                     hash: r.get("h"),
@@ -281,18 +283,22 @@ async fn consistent(conn: &mut PgConnection) {
     )
     .await;
     assert_eq!(dangling, 0, "side tables point at live events");
+    // Identity and content agree exactly. Only the live comparison order
+    // can advance when a later acquisition confirms this same reading.
     let disagree = scalar(
         conn,
         "SELECT count(*) FROM core.live_locations l JOIN core.events e ON e.id = l.event_id
-         WHERE (e.material_id, e.record_offset, e.event_type, e.output_index, e.reading_order, e.record_hash)
-               IS DISTINCT FROM (l.material_id, l.record_offset, l.event_type, l.output_index, l.reading_order, l.record_hash)",
+         WHERE e.equivalence_key IS NOT NULL OR l.reading_order < e.reading_order
+            OR (e.material_id, e.record_offset, e.event_type, e.output_index, e.record_hash)
+               IS DISTINCT FROM (l.material_id, l.record_offset, l.event_type, l.output_index, l.record_hash)",
     )
     .await
         + scalar(
             conn,
             "SELECT count(*) FROM core.live_equivalence l JOIN core.events e ON e.id = l.event_id
-             WHERE (e.source, e.event_type, e.equivalence_key, e.reading_order, e.record_hash)
-                   IS DISTINCT FROM (l.source, l.event_type, core.decode_equivalence_key(l.equivalence_key), l.reading_order, l.record_hash)",
+             WHERE l.reading_order < e.reading_order
+                OR (e.source, e.event_type, e.equivalence_key, e.record_hash)
+                   IS DISTINCT FROM (l.source, l.event_type, core.decode_equivalence_key(l.equivalence_key), l.record_hash)",
         )
         .await;
     assert_eq!(disagree, 0, "side tables agree with core.events");
@@ -431,6 +437,16 @@ async fn delivering_everything_twice_changes_nothing() {
     assert!(
         differ.is_empty() && extra.is_empty(),
         "re-delivery changed live readings: {differ:#?}; new keys {extra:#?}"
+    );
+    assert_eq!(
+        scalar(
+            &mut c,
+            "SELECT count(*) FROM core.live_equivalence l JOIN core.events e ON e.id = l.event_id
+             WHERE l.reading_order > e.reading_order AND e.payload ? 'native_id'"
+        )
+        .await,
+        30,
+        "every reread Atuin row advanced its comparison order without replacing the event"
     );
     consistent(&mut c).await;
 }

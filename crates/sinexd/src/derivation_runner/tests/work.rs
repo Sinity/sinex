@@ -334,7 +334,8 @@ fn open_state(state_kind: &str, label: &str, start: i64) -> Event {
     record(
         "state.interval",
         serde_json::to_value(payload).unwrap(),
-        u64::try_from(start + 1_000_000).unwrap(),
+        // Each fixture has its own material. Its timestamp is not a byte offset.
+        0,
     )
 }
 
