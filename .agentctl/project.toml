@@ -43,7 +43,8 @@ description = "Selected nextest runs. Optional --incremental before -p PACKAGE a
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 arguments = "required"
 pool = "normal"
-result = "exit"
+environment = { DEVKIT_RUN_RESULT = "json" }
+result = "json"
 # The outer budget includes compilation; individual test deadlines are unchanged.
 timeout_seconds = 3600
 

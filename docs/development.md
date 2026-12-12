@@ -90,6 +90,13 @@ targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
 workspace run includes them.
 
+A completed `focused` attempt returns its checkout, Git revision and tree,
+dirty state, arguments, test counts and run ID through
+`agentctl job result ID --job-id JOB --attempt N --json` under `value`.
+Match the job, attempt, source and selection before reusing the result.
+A launch or build failure can leave no report. Use the job outcome and log
+in that case and the run ID for individual test results.
+
 For repeated edits, put `--incremental` before the test selection to keep
 Cargo's incremental state for the selected targets.
 
