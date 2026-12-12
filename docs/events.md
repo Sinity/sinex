@@ -131,10 +131,10 @@ A number set when the record is read:
 | tailed input | `(revision number << 40) \| offset` |
 | polled source | the time the poll started |
 | export | its export date; an export without a known date waits for one, given by `--export-date` |
-| outside producer's keyed write | an order assigned or checked by Sinex from the producer's frame sequence in its namespace, never a host clock |
+| outside producer's write | the explicit source order or the next order [assigned by Sinex](producers.md#write-identity), independent of host clocks |
 
-- **Orders compare only within one ordering namespace**: the revision chain of one tailed input; for polls and exports, the source; for outside producers, the producer identity's frame namespace.
-- **A later unchanged observation advances the live comparison order.** After 10 (A), 30 (A), then a late 20 (B), the reading admitted at 10 stays live. Its ID, material, reading order and commit position still describe the original observation. Only the live row records the confirmation at 30.
+- **Orders compare only within one ordering namespace.** A tailed input uses its revision chain. Polls and exports use the source. Outside producers compare readings of the same record key or physical output within a source and kind. Producer identity scopes frame retries.
+- **A later unchanged observation advances the live comparison order.** After 10 (A), 30 (A), then a late 20 (B), the reading admitted at 10 stays live. Its ID, material, reading order and commit position still describe the original observation. The live row compares the next offer against 30.
 - Equal orders compare by record hash, with the larger hash winning. Within one batch the highest order and hash compete against the live reading. The last offered ordinal breaks a remaining tie.
 - Archiving ends this live comparison. Restore starts from the restored reading's own order. Replay first withdraws the readings in scope, then compares new offers with any live readings that remain. A source withdrawal synthesized from a live reading follows its last confirmed order.
 

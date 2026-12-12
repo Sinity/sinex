@@ -32,7 +32,7 @@ pub(crate) async fn archive_at(
     }
     let first = ids.iter().min();
     let last = ids.iter().max();
-    let applied = sqlx::query_scalar!(r#"WITH selected AS (
+    let changes = sqlx::query!(r#"WITH selected AS (
         SELECT DISTINCT ON (event_id) event_id, replaced_by, ordinal
         FROM unnest($1::uuid[],$2::uuid[]) WITH ORDINALITY AS r(event_id,replaced_by,ordinal)
         ORDER BY event_id, ordinal),
@@ -44,25 +44,59 @@ pub(crate) async fn archive_at(
         ORDER BY r.ordinal
         RETURNING event_id,replaced_by),
       resolved AS (
-        SELECT added.event_id, live.source FROM added
+        SELECT added.event_id, live.* FROM added
         -- A replaced reading's live row already names its replacement, a
         -- reading of the same record and so of the same source.
         LEFT JOIN LATERAL (
-          SELECT source FROM core.live_equivalence
+          SELECT source, event_type, equivalence_key, reading_order FROM core.live_equivalence
           WHERE event_id = coalesce(added.replaced_by, added.event_id) OFFSET 0
         ) live ON true),
       sources AS (
-        SELECT source FROM resolved WHERE source IS NOT NULL
+        SELECT event_id, source, event_type, reading_order,
+               CASE WHEN $2::uuid[] IS NULL THEN core.decode_equivalence_key(equivalence_key) END AS key,
+               NULL::uuid AS material_id, NULL::bigint AS record_offset, NULL::bigint AS output_index
+        FROM resolved WHERE source IS NOT NULL
         UNION ALL
-        SELECT e.source FROM core.events e JOIN resolved r ON r.event_id = e.id
+        SELECT e.id, e.source, l.event_type, l.reading_order, NULL,
+               l.material_id, l.record_offset, l.output_index
+        FROM core.events e JOIN resolved r ON r.event_id = e.id
+        LEFT JOIN LATERAL (
+          SELECT event_type, reading_order, material_id, record_offset, output_index
+          FROM core.live_locations WHERE $2::uuid[] IS NULL AND event_id = r.event_id OFFSET 0
+        ) l ON true
         WHERE r.source IS NULL AND e.id = ANY($1) AND e.id >= $6 AND e.id <= $7),
       counted AS (
         UPDATE core.source_counts c SET events = c.events - left_live.n
         FROM (SELECT source, count(*) AS n FROM sources GROUP BY source) left_live
         WHERE c.source = left_live.source)
-      SELECT event_id AS "event_id!" FROM added"#,
+      SELECT event_id AS "event_id!", source AS "source!", event_type AS "event_type?",
+             reading_order AS "reading_order?", key, material_id, record_offset, output_index
+      FROM sources"#,
       ids,replacements,position,reason.as_db(),operation,first,last)
       .fetch_all(&mut *conn).await?;
+    // A replacement already holds at least the old order. Otherwise this
+    // head (including any confirmation) is about to disappear.
+    let mut applied = Vec::with_capacity(changes.len());
+    let mut floors = BTreeMap::new();
+    for row in changes {
+        applied.push(row.event_id);
+        if replacements.is_none() {
+            let location = row
+                .material_id
+                .zip(row.record_offset)
+                .zip(row.output_index)
+                .map(|((m, o), i)| (m, o, i));
+            let hash = sinex_schema::producer_order_hash(row.key.as_deref(), location);
+            let (Some(kind), Some(hash), Some(order)) = (row.event_type, hash, row.reading_order)
+            else {
+                return Err(crate::Error::Invalid(
+                    "archived reading has no live order".into(),
+                ));
+            };
+            floors.insert((row.source, kind, hash), order);
+        }
+    }
+    crate::admission::orders::retain(conn, floors).await?;
     crate::live_intervals::archived(conn, ids).await?;
     crate::output_ranges::archived(conn, ids).await?;
     crate::status_readings::visibility_changed(conn, &applied, false).await?;

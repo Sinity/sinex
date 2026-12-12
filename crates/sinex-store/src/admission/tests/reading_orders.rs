@@ -182,3 +182,42 @@ async fn assignment_covers_a_second_key_with_archived_history(db: devkit::pg::Te
         assert_eq!(rows[0].reading_order, expected, "{name}");
     }
 }
+
+#[devkit::test]
+async fn explicit_then_assigned_covers_history_and_live_confirmations(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let offer = |name, key, content, order, assign| {
+        producer_offer(name, keyed("synthetic", key, content, order), assign)
+    };
+    // Establish the source and kind on a different key.
+    admit_one(&mut writer, &offer("other", 1, 1, 900, false)).await;
+    let original = keyed("synthetic", 2, 1, 40);
+    admit_one(&mut writer, &batch(vec![original.clone()])).await;
+    let low = offer("low", 2, 2, 3, false);
+    assert_eq!(admit_one(&mut writer, &low).await.older, 1);
+    // A non-producer observation confirms the content without rewriting its event.
+    assert_eq!(
+        admit_one(&mut writer, &batch(vec![keyed("synthetic", 2, 1, 60)]))
+            .await
+            .repeats,
+        1
+    );
+    let changed = offer("changed", 2, 2, 0, true);
+    let result = admit_one(&mut writer, &changed).await;
+    assert_eq!((result.replaced, result.older), (1, 0));
+    assert_eq!(
+        admit_one(&mut writer, &changed).await.admitted_ids,
+        result.admitted_ids
+    );
+    let rows = crate::confirmed::rows(&mut writer, &[original.id.0, result.admitted_ids[0].0])
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter().map(|r| r.reading_order).collect::<Vec<_>>(),
+        [40, 61]
+    );
+}

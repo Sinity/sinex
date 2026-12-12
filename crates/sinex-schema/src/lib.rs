@@ -21,6 +21,8 @@ mod library_copy_fields;
 mod lifecycle;
 mod live_intervals;
 mod output_ranges;
+mod producer_orders;
+pub use producer_orders::producer_order_hash;
 mod query_cursors;
 mod read_boundary;
 mod search_text;

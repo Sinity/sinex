@@ -1,15 +1,10 @@
-//! Writer-owned producer orders are assigned in batch, inside the admission transaction.
+//! The assignment floor is the greater of the live comparison order and
+//! the counter retained across archives. Only assignments need to read it.
 use super::*;
-use sinex_model::ReadingOrder;
-use std::collections::{BTreeMap, HashSet};
-type Key = (String, String, [u8; 32]);
-struct Seed {
-    equivalence: Option<String>,
-    material: Option<Uuid>,
-    record_offset: Option<i64>,
-    output: Option<i64>,
-    needs_counter: bool,
-}
+use sinex_schema::producer_order_hash;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+type Key = (String, String, Vec<u8>);
 
 pub(super) async fn assign(
     conn: &mut PgConnection,
@@ -21,122 +16,97 @@ pub(super) async fn assign(
         BatchKind::ProducerReplay(replay) => &replay.assign_orders,
         _ => return Ok(()),
     };
-    if events.is_empty() {
-        return Ok(());
-    }
     let assigned: HashSet<_> = orders.iter().copied().collect();
-    let mut seeds = BTreeMap::<Key, Seed>::new();
+    let mut requests = BTreeSet::new();
     let mut offered = Vec::with_capacity(events.len());
     for event in events.iter() {
-        let record_key = match (&event.equivalence_key, &event.origin) {
-            (Some(key), _) => format!("key:{}", key.0),
-            (
-                None,
-                Origin::Record {
-                    location,
-                    output_index,
-                },
-            ) => format!(
-                "record:{}:{}:{}",
-                location.material, location.record_offset, output_index
-            ),
-            _ => {
-                return Err(crate::Error::Invalid(
-                    "producer reading order needs a stable record key".into(),
-                ));
-            }
-        };
-        // Only this digest survives a tombstone; the counter does not keep original record keys.
-        let key = (
-            event.source.clone(),
-            event.event_type.clone(),
-            *blake3::hash(record_key.as_bytes()).as_bytes(),
-        );
-        let (material, record_offset, output) = match &event.origin {
-            Origin::Record {
-                location,
-                output_index,
-            } => (
-                Some(location.material.0),
-                Some(i64::try_from(location.record_offset).map_err(|_| {
+        let equivalence = event.equivalence_key.as_ref().map(|key| key.0.as_str());
+        let location = match event.location() {
+            Some((record, output)) if equivalence.is_none() => Some((
+                record.material.0,
+                i64::try_from(record.record_offset).map_err(|_| {
                     crate::Error::Invalid("record offset exceeds stored range".into())
-                })?),
-                Some(i64::try_from(*output_index).map_err(|_| {
+                })?,
+                i64::try_from(output).map_err(|_| {
                     crate::Error::Invalid("record output exceeds stored range".into())
-                })?),
-            ),
-            _ => (None, None, None),
+                })?,
+            )),
+            _ => None,
         };
-        let seed = seeds.entry(key.clone()).or_insert_with(|| Seed {
-            equivalence: event.equivalence_key.as_ref().map(|key| key.0.clone()),
-            material,
-            record_offset,
-            output,
-            needs_counter: false,
-        });
-        seed.needs_counter |= assigned.contains(&event.id);
+        let hash = producer_order_hash(equivalence, location).ok_or_else(|| {
+            crate::Error::Invalid("producer reading order needs a stable record key".into())
+        })?;
+        let key = (event.source.clone(), event.event_type.clone(), hash);
+        if assigned.contains(&event.id) {
+            requests.insert((
+                key.0.clone(),
+                key.1.clone(),
+                key.2.clone(),
+                equivalence,
+                location.map(|l| l.0),
+                location.map(|l| l.1),
+                location.map(|l| l.2),
+            ));
+        }
         offered.push(key);
     }
-    let sources = seeds.keys().map(|key| key.0.clone()).collect::<Vec<_>>();
-    let kinds = seeds.keys().map(|key| key.1.clone()).collect::<Vec<_>>();
-    let hashes = seeds.keys().map(|key| key.2.to_vec()).collect::<Vec<_>>();
-    let equivalence = seeds
-        .values()
-        .map(|seed| seed.equivalence.clone())
-        .collect::<Vec<_>>();
-    let materials = seeds.values().map(|seed| seed.material).collect::<Vec<_>>();
-    let record_offsets = seeds
-        .values()
-        .map(|seed| seed.record_offset)
-        .collect::<Vec<_>>();
-    let outputs = seeds.values().map(|seed| seed.output).collect::<Vec<_>>();
-    let needs_counters = seeds
-        .values()
-        .map(|seed| seed.needs_counter)
-        .collect::<Vec<_>>();
-    // The session writer claim serializes this seed and upsert with every other admission.
-    // A counter covers only its own key. Seed missing assignments from
-    // retained readings, including archived ones, before ordering the frame.
-    let rows = sqlx::query_file!(
-        "src/admission/orders/seed.sql",
-        &sources,
-        &kinds,
-        &hashes,
-        &equivalence as &[Option<String>],
-        &materials as &[Option<Uuid>],
-        &record_offsets as &[Option<i64>],
-        &outputs as &[Option<i64>],
-        &needs_counters,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut highwaters = BTreeMap::<Key, Option<i64>>::new();
-    for row in rows {
-        let hash: [u8; 32] = row.key_hash.try_into().map_err(|_| {
-            crate::Error::Invalid("stored producer order hash has wrong length".into())
-        })?;
-        highwaters.insert((row.source, row.event_type, hash), row.base);
-    }
-    for (event, key) in events.iter_mut().zip(offered) {
-        let previous = highwaters
-            .get_mut(&key)
-            .ok_or_else(|| crate::Error::Invalid("producer order seed is missing".into()))?;
-        if assigned.contains(&event.id) {
-            event.reading_order =
-                ReadingOrder(previous.unwrap_or(-1).checked_add(1).ok_or_else(|| {
-                    crate::Error::Invalid(
-                        "producer reading order exhausted its stored integer range".into(),
-                    )
-                })?);
+
+    let mut high = BTreeMap::new();
+    if !requests.is_empty() {
+        let (sources, kinds, hashes, keys, materials, offsets, outputs) = requests
+            .into_iter()
+            .collect::<(Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>, Vec<_>)>();
+        let rows = sqlx::query_file!(
+            "src/admission/orders/floors.sql",
+            &sources,
+            &kinds,
+            &hashes,
+            &keys as &[Option<&str>],
+            &materials as &[Option<Uuid>],
+            &offsets as &[Option<i64>],
+            &outputs as &[Option<i64>],
+        )
+        .fetch_all(&mut *conn)
+        .await?;
+        for row in rows {
+            if let Some(floor) = row.floor {
+                high.insert((row.source, row.event_type, row.key_hash), floor);
+            }
         }
-        *previous = Some(previous.map_or(event.reading_order.0, |previous| {
-            previous.max(event.reading_order.0)
-        }));
     }
-    let orders = highwaters
-        .values()
-        .map(|order| order.expect("every distinct key was offered"))
-        .collect::<Vec<_>>();
+
+    // Earlier offers in this frame count even if classification later
+    // suppresses them. A later explicit offer cannot renumber an earlier one.
+    for (event, key) in events.iter_mut().zip(offered) {
+        if assigned.contains(&event.id) {
+            event.reading_order = ReadingOrder(
+                high.get(&key)
+                    .copied()
+                    .unwrap_or(-1)
+                    .checked_add(1)
+                    .ok_or_else(|| {
+                        crate::Error::Invalid(
+                            "producer reading order exhausted its stored integer range".into(),
+                        )
+                    })?,
+            );
+        }
+        let order = event.reading_order.0;
+        high.entry(key)
+            .and_modify(|h| *h = (*h).max(order))
+            .or_insert(order);
+    }
+    retain(conn, high).await
+}
+
+pub(super) async fn retain(conn: &mut PgConnection, high: BTreeMap<Key, i64>) -> Result<()> {
+    if high.is_empty() {
+        return Ok(());
+    }
+    let (sources, kinds, hashes, orders): (Vec<_>, Vec<_>, Vec<_>, Vec<_>) = high
+        .into_iter()
+        .map(|((source, kind, hash), order)| (source, kind, hash, order))
+        .collect();
     sqlx::query!(
         r#"INSERT INTO core.producer_orders(source,event_type,key_hash,reading_order)
       SELECT * FROM unnest($1::text[],$2::text[],$3::bytea[],$4::bigint[]) WHERE true

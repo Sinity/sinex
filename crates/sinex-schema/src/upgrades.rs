@@ -15,6 +15,7 @@ pub(crate) enum Step {
     },
     SearchText,
     Lifecycle,
+    ProducerOrders,
 }
 
 impl Step {
@@ -36,6 +37,7 @@ impl Step {
             }
             Self::SearchText => crate::search_text::upgrade(connection).await,
             Self::Lifecycle => crate::lifecycle::upgrade(connection).await,
+            Self::ProducerOrders => crate::producer_orders::upgrade(connection).await,
         }
     }
 }
@@ -154,6 +156,7 @@ pub(crate) const STEPS: &[Step] = &[
         name: "one_archive_position_index",
         statements: || vec!["DROP INDEX IF EXISTS audit.archive_changes_position".into()],
     },
+    Step::ProducerOrders,
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

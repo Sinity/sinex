@@ -890,6 +890,7 @@ async fn producer_replay_replaces_repeat_readings_and_rolls_back_invalid_later_b
     let selected = scope(&h, material).await;
     let mut replacement = event(&next, material, "version-ten", 0);
     replacement.payload["count"] = json!(3);
+    replacement.reading_order = None;
     let sequence = ProducerReplay {
         source: test_source("example"),
         operation: sinex_model::OperationId::new(),
@@ -922,6 +923,13 @@ async fn producer_replay_replaces_repeat_readings_and_rolls_back_invalid_later_b
     assert_eq!(ack.refusal(), None, "{ack:?}");
     assert_eq!(ack.admitted().len(), 1);
     assert_eq!(h.count("SELECT count(*) FROM core.events e WHERE e.source='example' AND e.kind_version=10 AND e.validation='validated' AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)").await,1);
+    // The explicit replay at zero replaced the reading at ten. The next
+    // assignment still follows ten, even under a new kind version.
+    assert_eq!(
+        h.count("SELECT reading_order FROM core.events WHERE kind_version=10")
+            .await,
+        11
+    );
 }
 
 #[devkit::test]
