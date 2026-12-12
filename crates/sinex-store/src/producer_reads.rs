@@ -4,31 +4,34 @@ use sinex_model::InputRef;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-pub async fn family_unknown(
-    conn: &mut PgConnection,
-    producer: &str,
-    ids: &[Uuid],
-    family: &str,
-) -> Result<bool> {
-    Ok(sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.ingress_frames WHERE producer=$1 AND material_id=ANY($2) AND family IS DISTINCT FROM $3) AS "unknown!""#,producer,ids,family).fetch_one(conn).await?)
-}
 pub struct ReplayCustody {
     pub id: Uuid,
     pub blob: String,
     pub length: i64,
     pub status: String,
     pub available: bool,
+    pub unknown_family: bool,
 }
 
 /// Check custody of every extent for the exact replay materials, independent
 /// of the segment layout. Retain the material and its lifecycle disposition.
-pub async fn replay_custody(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<ReplayCustody>> {
+pub async fn replay_custody(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    producer: &str,
+    family: &str,
+) -> Result<Vec<ReplayCustody>> {
     Ok(sqlx::query_as!(
         ReplayCustody,
         r#"SELECT m.id AS "id!", m.blob AS "blob!", m.length AS "length!",
-                  m.status AS "status!", (core.blob_descriptors(m.blob) IS NOT NULL) AS "available!"
+                  m.status AS "status!", (core.blob_descriptors(m.blob) IS NOT NULL) AS "available!",
+                  EXISTS (SELECT FROM core.ingress_frames f
+                          WHERE f.producer=$2 AND f.material_id=m.id
+                            AND f.family IS DISTINCT FROM $3) AS "unknown_family!"
            FROM raw.material_state m WHERE m.id=ANY($1)"#,
-        ids
+        ids,
+        producer,
+        family,
     )
     .fetch_all(conn)
     .await?)
