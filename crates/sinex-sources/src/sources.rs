@@ -390,6 +390,13 @@ pub fn source_for(binding: &Binding) -> Result<Box<dyn Source>, String> {
             binding.source, binding.parser
         )
     })?;
+    source_in_format(format, binding)
+}
+
+pub(crate) fn source_in_format(
+    format: &InputFormat,
+    binding: &Binding,
+) -> Result<Box<dyn Source>, String> {
     let source = (format.source)(binding)?;
     let Some(class) = binding.settings.class else {
         return Ok(source);
@@ -408,6 +415,14 @@ impl Source for ConfiguredSource {
     fn spec(&self) -> &SourceSpec {
         &self.spec
     }
+
+    fn publication_kinds(
+        &self,
+        context: &sinex_source_core::discovery::DiscoveryContext,
+    ) -> &[&'static str] {
+        self.source.publication_kinds(context)
+    }
+
     fn drainer<'a>(
         &'a self,
         mut input: sinex_source_core::DrainInput<'a>,

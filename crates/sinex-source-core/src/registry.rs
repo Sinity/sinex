@@ -105,6 +105,13 @@ pub struct DeclaredSource<P> {
 /// in one list.
 pub trait Source: Send + Sync {
     fn spec(&self) -> &SourceSpec;
+
+    /// Kinds offered by this source's active capture profile. The spec
+    /// describes all kinds its parser can read, including retained material.
+    fn publication_kinds(&self, _context: &crate::discovery::DiscoveryContext) -> &[&'static str] {
+        self.spec().event_types
+    }
+
     /// Drain one batch at a time, holding only the current record and batch.
     /// Parser errors are accounted record outcomes; material read errors stop
     /// iteration without admitting the failed range.

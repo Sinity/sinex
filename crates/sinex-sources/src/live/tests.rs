@@ -1411,6 +1411,75 @@ fn a_failed_spool_directory_names_the_binding_and_path() {
     assert_eq!(std::fs::read(spool).unwrap(), b"synthetic blocker");
 }
 
+#[devkit::test]
+fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
+    let root = tempfile::tempdir().unwrap();
+    let context = DiscoveryContext {
+        environment: [("SINEX_EXECUTION_CAPTURE".into(), "1".into())].into(),
+        ..Default::default()
+    };
+    let (session, mut integration) = binding(
+        "integration-socket",
+        &root.path().join("integrations"),
+        "fixture",
+        serde_json::json!({"socket": root.path().join("scoped.sock")}),
+    )
+    .unwrap();
+    integration.settings.class = Some(sinex_model::Class::Guarded);
+    let (other, synthetic) = binding(
+        "hyprland",
+        &root.path().join("hyprland"),
+        "fixture",
+        Value::Null,
+    )
+    .unwrap();
+    let positions = root.path().join("positions");
+    let (failed, _failures) = tokio::sync::mpsc::unbounded_channel();
+    let mut lives = Vec::new();
+    assert!(
+        extend(
+            &mut lives,
+            CapturePlan {
+                bindings: vec![(session, integration.clone()), (other, synthetic.clone())],
+                ..Default::default()
+            },
+            &positions,
+            &failed,
+            &context,
+        )
+        .unwrap()
+    );
+    let hello =
+        |lives: &[Live]| declaration(lives.iter().map(|live| live.source.as_ref()), &context);
+    assert!(
+        hello(&lives)
+            .event_types
+            .iter()
+            .any(|kind| kind == "window.focused")
+    );
+    integration.settings.class = Some(sinex_model::Class::Sealed);
+    assert!(
+        extend(
+            &mut lives,
+            CapturePlan {
+                bindings: vec![(session, integration)],
+                exclude: [synthetic.source].into(),
+                ..Default::default()
+            },
+            &positions,
+            &failed,
+            &context,
+        )
+        .unwrap()
+    );
+    let updated = hello(&lives);
+    assert_eq!(updated.class, sinex_model::Class::Sealed);
+    assert_eq!(
+        updated.event_types,
+        ["capture.gap", "command.reported", "terminal.reported"]
+    );
+}
+
 /// A stream the plan cannot run is marked unable to run from the first plan
 /// that says so; the mark follows it into a plan that starts its capture
 /// and is dropped when the stream is no longer planned at all.

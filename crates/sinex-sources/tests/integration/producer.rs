@@ -190,18 +190,15 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
         .clone();
     let store = Store::open(&root.path().join("store")).unwrap();
     let positions = state.join("positions");
-    let mut producer = Producer::connect(
-        nats.url(),
-        None,
+    let connection = live::Connection {
+        url: nats.url().to_owned(),
+        password_file: None,
         subjects,
-        "session-test",
-        &Default::default(),
-    )
-    .await
-    .unwrap()
-    .upload_bytes(Store::open(&root.path().join("store")).unwrap());
+        producer: "session-test".into(),
+        upload: true,
+    };
     let first_started = Timestamp::now().unix_ns();
-    live::drain(&mut producer, &store, &positions, bindings)
+    live::drain(&connection, &store, &positions, &context, bindings)
         .await
         .unwrap();
     let first_ended = Timestamp::now().unix_ns();
@@ -355,7 +352,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
     let bindings = discovery::spools(&context, discovery::CapturedBy::Session).unwrap();
     assert!(bindings.iter().any(|(_, binding)| binding.name == name));
     let second_started = Timestamp::now().unix_ns();
-    live::drain(&mut producer, &store, &positions, bindings)
+    live::drain(&connection, &store, &positions, &context, bindings)
         .await
         .unwrap();
     let second_ended = Timestamp::now().unix_ns();
@@ -416,19 +413,18 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     };
     let store = Store::open(&root.path().join("store")).unwrap();
     let positions = root.path().join("positions");
-    let mut producer = Producer::connect(
-        nats.url(),
-        None,
-        subjects.clone(),
-        "session-test",
-        &Default::default(),
-    )
-    .await
-    .unwrap();
+    let connection = live::Connection {
+        url: nats.url().to_owned(),
+        password_file: None,
+        subjects: subjects.clone(),
+        producer: "session-test".into(),
+        upload: false,
+    };
     let error = live::drain(
-        &mut producer,
+        &connection,
         &store,
         &positions,
+        &context,
         discovery::spools(&context, discovery::CapturedBy::Session).unwrap(),
     )
     .await
@@ -437,24 +433,15 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
         error.contains("no stream found for given subject"),
         "{error}"
     );
-    drop(producer);
     std::fs::rename(&spool, root.path().join("kept-spool")).unwrap();
     hello.abort();
     let _ = hello.await;
     let received = standin(&nats, &subjects, "session-test").await;
-    let mut producer = Producer::connect(
-        nats.url(),
-        None,
-        subjects,
-        "session-test",
-        &Default::default(),
-    )
-    .await
-    .unwrap();
     let missing = live::drain(
-        &mut producer,
+        &connection,
         &store,
         &positions,
+        &context,
         discovery::spools(&context, discovery::CapturedBy::Session).unwrap(),
     )
     .await
@@ -493,9 +480,10 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     );
     std::fs::rename(root.path().join("kept-spool"), &spool).unwrap();
     live::drain(
-        &mut producer,
+        &connection,
         &store,
         &positions,
+        &context,
         discovery::spools(&context, discovery::CapturedBy::Session).unwrap(),
     )
     .await
@@ -506,4 +494,136 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
         "acknowledged records are not sent again"
     );
     assert!(spool.exists());
+}
+
+#[devkit::test(multi_thread)]
+async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() {
+    use futures::StreamExt;
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
+    use sinex_sources::{discovery, live};
+
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let client = async_nats::connect(nats.url()).await.unwrap();
+    let mut declarations = client
+        .subscribe(subjects.connect("session-test"))
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
+    let received = support::standin_with_refusal(
+        &nats,
+        &subjects,
+        "session-test",
+        None,
+        1,
+        sinex_model::FrameRefusal::Configuration,
+    )
+    .await;
+    let connection = live::Connection {
+        url: nats.url().to_owned(),
+        password_file: None,
+        subjects,
+        producer: "session-test".into(),
+        upload: false,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let spool = root.path().join("integrations");
+    let segment = spool.join("000000000000.ndjson");
+    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    for line in [
+        &br#"{"source":"neovim","event":"BufWritePost","path":"/fixture.rs"}"#[..],
+        &br#"{"source":"kitty","event":"cmd_end","cmdline":"true","exit_status":0}"#[..],
+    ] {
+        writer.append(sinex_model::Timestamp::now(), line).unwrap();
+    }
+    writer.sync().unwrap();
+    drop(writer);
+    let original = std::fs::read(&segment).unwrap();
+    let binding =
+        live::binding("integration-socket", &spool, "fixture", Default::default()).unwrap();
+    let store = Store::open(&root.path().join("store")).unwrap();
+    let positions = root.path().join("positions");
+    let execution_context = discovery::DiscoveryContext {
+        environment: [("SINEX_EXECUTION_CAPTURE".into(), "1".into())].into(),
+        ..Default::default()
+    };
+    let error = live::drain(
+        &connection,
+        &store,
+        &positions,
+        &execution_context,
+        vec![binding.clone()],
+    )
+    .await
+    .unwrap_err();
+    assert!(error.contains("synthetic invalid event"), "{error}");
+    assert!(error.contains(&binding.1.name), "{error}");
+    let scoped: sinex_protocol::ProducerHello =
+        serde_json::from_slice(&declarations.next().await.unwrap().payload).unwrap();
+    assert_eq!(scoped.class, sinex_model::Class::Guarded);
+    assert_eq!(
+        scoped.event_types,
+        ["capture.gap", "command.reported", "terminal.reported"]
+    );
+    assert!(
+        Position::load(&positions, &binding.1.name)
+            .unwrap()
+            .cursor
+            .is_null()
+    );
+    assert!(
+        Producer::unacknowledged_position(&binding.1.name, &positions)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(std::fs::read(&segment).unwrap(), original);
+    let offered = |frame: &Ingress| match frame {
+        Ingress::Events { events, .. } => {
+            events.iter().map(|event| event.kind.name.clone()).collect()
+        }
+        _ => Vec::new(),
+    };
+    assert!(
+        received
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|frame| { offered(frame) == ["editor.reported", "terminal.reported"] })
+    );
+
+    // The stand-in now accepts the exact saved batch under the full profile.
+    let before = received.lock().unwrap().len();
+    let name = binding.1.name.clone();
+    live::drain(
+        &connection,
+        &store,
+        &positions,
+        &Default::default(),
+        vec![binding],
+    )
+    .await
+    .unwrap();
+    let full: sinex_protocol::ProducerHello =
+        serde_json::from_slice(&declarations.next().await.unwrap().payload).unwrap();
+    assert_eq!(
+        full.event_types,
+        [
+            "capture.gap",
+            "command.reported",
+            "editor.reported",
+            "scrollback.captured",
+            "terminal.reported"
+        ]
+    );
+    assert!(
+        received.lock().unwrap()[before..]
+            .iter()
+            .any(|frame| { offered(frame) == ["editor.reported", "terminal.reported"] })
+    );
+    assert!(
+        Producer::unacknowledged_position(&name, &positions)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!Position::load(&positions, &name).unwrap().cursor.is_null());
 }

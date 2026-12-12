@@ -419,31 +419,11 @@ async fn produce(
         upload: false,
     };
     if run.drain {
-        let mut hello = sinex_protocol::ProducerHello::default();
-        for (_, binding) in &plan.bindings {
-            let source = sinex_sources::sources::source_for(binding)?;
-            hello.class = hello.class.max(source.spec().class);
-            hello.event_types.extend(
-                live::publication_kinds(source.spec(), &context)
-                    .iter()
-                    .map(|name| (*name).to_owned()),
-            );
-        }
-        hello.event_types.sort();
-        hello.event_types.dedup();
-        let mut producer = sinex_source_core::drivers::producer::Producer::connect(
-            &connection.url,
-            connection.password_file.as_deref(),
-            connection.subjects,
-            &connection.producer,
-            &hello,
-        )
-        .await
-        .map_err(|e| e.to_string())?;
         return live::drain(
-            &mut producer,
+            &connection,
             &store,
             &run.state.join("positions"),
+            &context,
             plan.bindings,
         )
         .await;

@@ -22,10 +22,10 @@ use sinex_model::event_types::work::{GitIdentity, TerminalIdentity};
 use sinex_model::{Class, InputRef, Timestamp};
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
-use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
+use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoveryContext, DiscoverySpec};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
-use sinex_source_core::{Stateless, StatelessParser};
+use sinex_source_core::{DrainInput, DrainOutput, Drainer, Source, Stateless, StatelessParser};
 use std::io::{BufRead, BufReader};
 use std::net::Shutdown;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -64,41 +64,70 @@ sinex_model::payload_enum! {
     }
 }
 
-fn execution_only(context: &sinex_source_core::discovery::DiscoveryContext) -> bool {
-    context
-        .environment
-        .get("SINEX_EXECUTION_CAPTURE")
-        .is_some_and(|mode| mode == "1")
+struct Profile {
+    socket_variable: &'static str,
+    socket_name: &'static str,
+    kinds: &'static [&'static str],
 }
 
-/// Kinds offered to ingress by the selected session-socket profile.
-pub(crate) fn publication_kinds(
-    context: &sinex_source_core::discovery::DiscoveryContext,
-) -> &'static [&'static str] {
-    if execution_only(context) {
-        &["terminal.reported", "command.reported", "capture.gap"]
-    } else {
-        SPEC.event_types
+impl Profile {
+    fn select(context: &DiscoveryContext) -> Self {
+        if context
+            .environment
+            .get("SINEX_EXECUTION_CAPTURE")
+            .is_some_and(|mode| mode == "1")
+        {
+            Self {
+                socket_variable: "SINEX_EXECUTION_SOCKET",
+                socket_name: "executions.sock",
+                kinds: &["terminal.reported", "command.reported", "capture.gap"],
+            }
+        } else {
+            Self {
+                socket_variable: "SINEX_SESSION_SOCKET",
+                socket_name: "session.sock",
+                kinds: SPEC.event_types,
+            }
+        }
+    }
+
+    fn path(&self, context: &DiscoveryContext) -> Option<PathBuf> {
+        context
+            .environment
+            .get(self.socket_variable)
+            .map(PathBuf::from)
+            .or_else(|| {
+                context
+                    .runtime_dir
+                    .as_ref()
+                    .map(|root| root.join("sinex").join(self.socket_name))
+            })
     }
 }
 
-/// `$SINEX_SESSION_SOCKET`, or `$XDG_RUNTIME_DIR/sinex/session.sock`.
-pub fn default_path(context: &sinex_source_core::discovery::DiscoveryContext) -> Option<PathBuf> {
-    let (variable, name) = if execution_only(context) {
-        ("SINEX_EXECUTION_SOCKET", "executions.sock")
-    } else {
-        ("SINEX_SESSION_SOCKET", "session.sock")
-    };
-    context
-        .environment
-        .get(variable)
-        .map(PathBuf::from)
-        .or_else(|| {
-            context
-                .runtime_dir
-                .as_ref()
-                .map(|root| root.join("sinex").join(name))
-        })
+/// Socket used by the configured integration capture profile.
+pub fn default_path(context: &DiscoveryContext) -> Option<PathBuf> {
+    Profile::select(context).path(context)
+}
+
+struct SessionSocket(Stateless<SessionSocketParser>);
+
+impl Source for SessionSocket {
+    fn spec(&self) -> &SourceSpec {
+        &SPEC
+    }
+
+    fn publication_kinds(&self, context: &DiscoveryContext) -> &[&'static str] {
+        Profile::select(context).kinds
+    }
+
+    fn drainer<'a>(
+        &'a self,
+        input: DrainInput<'a>,
+    ) -> Result<Box<dyn Iterator<Item = Result<DrainOutput, RecordError>> + Send + 'a>, RecordError>
+    {
+        Ok(Box::new(Drainer::new(&self.0, input)?))
+    }
 }
 
 /// Listen on `socket` and spool every line any connection writes, until
@@ -638,7 +667,7 @@ super::input_format! {
     /// captured into SPOOL.
     pub FORMAT = "integration-socket" {
     specs: [SPEC],
-    parser: |_b| Stateless(SessionSocketParser),
+    source: |_b| Ok(Box::new(SessionSocket(Stateless(SessionSocketParser)))),
     discovery: DiscoverySpec {
         captured_by: CapturedBy::Session,
         capabilities: &["runtime"],
