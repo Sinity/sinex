@@ -125,6 +125,10 @@ struct Metadata {
     key_types: Vec<String>,
     availability: Availability,
 }
+// Earlier cursors put raw JSONB values in the boundary, losing SQL NULL and
+// potentially numeric precision before they could be compared again.
+const METADATA_KEY: &str = "sinex.query.v2";
+
 pub(super) struct Cursor {
     bound: String,
     pub seq: i64,
@@ -143,14 +147,15 @@ pub(super) struct Pending {
 impl Pending {
     pub(super) fn authenticate(seal: &CursorSeal, raw: &str) -> Result<Self> {
         let authenticated = continuation::authenticate(seal, raw)?;
-        let metadata = serde_json::from_str(
-            authenticated
-                .context()
-                .versions
-                .get("sinex.query")
-                .ok_or_else(invalid)?,
-        )
-        .map_err(|_| invalid())?;
+        let versions = &authenticated.context().versions;
+        let metadata = versions.get(METADATA_KEY).ok_or_else(|| {
+            if versions.contains_key("sinex.query") {
+                Error::StaleCursor
+            } else {
+                invalid()
+            }
+        })?;
+        let metadata = serde_json::from_str(metadata).map_err(|_| invalid())?;
         Ok(Self {
             authenticated,
             metadata,
@@ -221,7 +226,7 @@ impl Cursor {
             ctx,
             BTreeMap::from([("events".into(), seq.to_string())]),
             BTreeMap::from([(
-                "sinex.query".into(),
+                METADATA_KEY.into(),
                 serde_json::to_string(&m).map_err(|_| invalid())?,
             )]),
             after,

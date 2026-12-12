@@ -130,6 +130,219 @@ async fn mixed_payloads(conn: &mut crate::AdmissionContext) -> [Uuid; 3] {
     ids.try_into().unwrap()
 }
 
+#[devkit::test]
+async fn json_group_key_continues_a_limited_answer(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    mixed_payloads(&mut conn).await;
+    let text = "events | group by payload.value | count | limit 2";
+    let first = ask_page(&mut conn, text, Page::first(1)).await;
+    assert_eq!(first.total, 2);
+    assert_eq!(first.rows, [json!({"payload.value":null,"count":1})]);
+    let second = ask_page(&mut conn, text, Page::after(&first)).await;
+    assert_eq!(second.total, 2);
+    assert_eq!(second.rows, [json!({"payload.value":"1","count":1})]);
+    assert!(second.page.cursor.is_none());
+
+    let seal = continuation::seal_key(&mut conn).await.unwrap();
+    let old_cursor = continuation::encode(
+        &seal,
+        continuation::identity("query", &json!(text), "open").unwrap(),
+        &ctx(),
+        Default::default(),
+        [("sinex.query".into(), "{}".into())].into(),
+        continuation::Position {
+            values: vec![Json::Null],
+            row_identity: "[null]".into(),
+        },
+    )
+    .unwrap();
+    let page = Page {
+        cursor: Some(old_cursor),
+        ..Page::first(1)
+    };
+    assert!(matches!(
+        run(&mut conn, text, None, &ctx(), &page).await,
+        Err(Error::StaleCursor)
+    ));
+}
+
+async fn key_fixture(
+    conn: &mut crate::AdmissionContext,
+    declaration: &KindDeclaration,
+    payloads: impl IntoIterator<Item = Json>,
+) -> Vec<Uuid> {
+    let events: Vec<_> = payloads
+        .into_iter()
+        .map(|payload| {
+            Event::submitted(
+                declaration.kind.clone(),
+                payload,
+                "example".into(),
+                Origin::Record {
+                    location: RecordLocation {
+                        material: MaterialId::new(),
+                        record_offset: 0,
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(0),
+                [0; 32],
+                Class::Open,
+            )
+        })
+        .collect();
+    let ids = events.iter().map(|event| event.id.0).collect();
+    let batch = Batch {
+        run: RunId::new(),
+        kind: BatchKind::Api {
+            actor: "test".into(),
+        },
+        records: vec![RecordOutcome::Events {
+            location: None,
+            events,
+        }],
+        archive: vec![],
+    };
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
+    tx.commit().await.unwrap();
+    ids
+}
+
+async fn check_group_key_pages(conn: &mut PgConnection, text: &str, expected: &[Json]) {
+    let mut page = Page::first(1);
+    for (index, row) in expected.iter().enumerate() {
+        let answer = ask_page(conn, text, page.clone()).await;
+        assert_eq!(answer.rows, [row.clone()], "{text}, row {index}");
+        assert_eq!(answer.total, expected.len() as i64);
+        assert_eq!(answer.page.cursor.is_some(), index + 1 < expected.len());
+        page.cursor = answer.page.cursor;
+    }
+}
+
+#[devkit::test]
+async fn json_group_key_pages_follow_postgresql_order_and_equality(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let declaration = KindDeclaration::schemaless(
+        KindRef {
+            name: "example.untyped".into(),
+            version: 1,
+        },
+        "example".into(),
+    );
+    let mut tx = conn.begin().await.unwrap();
+    sinex_schema::kinds::register(&mut tx, "example", std::slice::from_ref(&declaration))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let ids = key_fixture(
+        &mut conn,
+        &declaration,
+        [
+            json!({"value": null, "label": "null-a"}),
+            json!({"value": null, "label": "null-b"}),
+            json!({"label": "missing-a"}),
+            json!({"label": "missing-b"}),
+            json!({"value": "null", "label": "string"}),
+            json!({"value": "quote\" and backslash\\", "label": "escaped"}),
+            json!({"value": ["null", null], "label": "array"}),
+            json!({"value": {"z": 1, "a": null}, "label": "object"}),
+            json!({"value": {"a": null, "z": 1}, "label": "object"}),
+            json!({"value": true, "label": "bool"}),
+        ],
+    )
+    .await;
+    // Seed exact decimals in PostgreSQL, bypassing the fixture's JSON number reader.
+    sqlx::query(
+        r#"INSERT INTO core.events(id, event_type, kind_version, source, run_id, material_id,
+            record_offset, ts_quality, commit_seq, payload, reading_order, record_hash, class)
+           SELECT uuidv7(), event_type, kind_version, source, run_id, uuidv7(),
+                  0, ts_quality, commit_seq, decimals.payload, reading_order, record_hash, class
+           FROM core.events CROSS JOIN jsonb_array_elements('[
+               {"value": 1.000000000000000000001,  "label": "lower"},
+               {"value": 1.0000000000000000000010, "label": "lower"},
+               {"value": 1.000000000000000000002,  "label": "higher"}
+           ]') decimals(payload) WHERE id = $1"#,
+    )
+    .bind(ids[0])
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    for direction in ["asc", "desc"] {
+        let expected: Vec<Json> = sqlx::query_scalar(&format!(
+            "SELECT jsonb_build_object('payload.value', payload->'value', \
+                                       'payload.label', payload->'label', 'count', count(*)) \
+             FROM core.events GROUP BY payload->'value', payload->'label' \
+             ORDER BY payload->'value' {direction} NULLS LAST, payload->'label'"
+        ))
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(expected.len(), 11);
+        let text = format!(
+            "events | group by payload.value, payload.label | count | sort by payload.value {direction}"
+        );
+        check_group_key_pages(&mut conn, &text, &expected).await;
+    }
+}
+
+#[devkit::test]
+async fn native_array_group_key_pages_preserve_elements(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let declaration = register(
+        &mut conn,
+        1,
+        json!({"type":"array","items":{"type":"string"}}),
+    )
+    .await;
+    let lists = [
+        json!([]),
+        json!(["NULL"]),
+        json!(["quote\"", "slash\\", "brace}"]),
+        json!(["quote\"", "slash\\", "brace}"]),
+    ];
+    key_fixture(
+        &mut conn,
+        &declaration,
+        lists
+            .iter()
+            .map(|value| json!({"value":value,"at":"2026-09-14T08:00:00Z"})),
+    )
+    .await;
+    check_group_key_pages(
+        &mut conn,
+        "events where event_type = example.point | group by payload.value | count",
+        &[
+            json!({"payload.value":lists[0],"count":1}),
+            json!({"payload.value":lists[1],"count":1}),
+            json!({"payload.value":lists[2],"count":2}),
+        ],
+    )
+    .await;
+
+    let mut parents = admit_commands(&mut conn, &[("one", "/"), ("two", "/")])
+        .await
+        .into_iter()
+        .map(|(_, observed)| observed)
+        .collect::<Vec<_>>();
+    parents.sort();
+    check_group_key_pages(
+        &mut conn,
+        "commands | group by parents | count",
+        &[
+            json!({"parents":[parents[0]],"count":1}),
+            json!({"parents":[parents[1]],"count":1}),
+        ],
+    )
+    .await;
+}
+
 async fn selection_before_kind_filter(db: devkit::pg::TestDatabase, grouped: bool, joined: bool) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
