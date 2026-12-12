@@ -64,13 +64,27 @@ sinex_model::payload_enum! {
     }
 }
 
-/// `$SINEX_SESSION_SOCKET`, or `$XDG_RUNTIME_DIR/sinex/session.sock`.
-pub fn default_path(context: &sinex_source_core::discovery::DiscoveryContext) -> Option<PathBuf> {
-    let executions = context
+fn execution_only(context: &sinex_source_core::discovery::DiscoveryContext) -> bool {
+    context
         .environment
         .get("SINEX_EXECUTION_CAPTURE")
-        .is_some_and(|mode| mode == "1");
-    let (variable, name) = if executions {
+        .is_some_and(|mode| mode == "1")
+}
+
+/// Kinds offered to ingress by the selected session-socket profile.
+pub(crate) fn publication_kinds(
+    context: &sinex_source_core::discovery::DiscoveryContext,
+) -> &'static [&'static str] {
+    if execution_only(context) {
+        &["terminal.reported", "command.reported", "capture.gap"]
+    } else {
+        SPEC.event_types
+    }
+}
+
+/// `$SINEX_SESSION_SOCKET`, or `$XDG_RUNTIME_DIR/sinex/session.sock`.
+pub fn default_path(context: &sinex_source_core::discovery::DiscoveryContext) -> Option<PathBuf> {
+    let (variable, name) = if execution_only(context) {
         ("SINEX_EXECUTION_SOCKET", "executions.sock")
     } else {
         ("SINEX_SESSION_SOCKET", "session.sock")

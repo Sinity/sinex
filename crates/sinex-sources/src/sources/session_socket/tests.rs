@@ -182,6 +182,14 @@ fn scoped_execution_capture_ignores_the_general_socket_and_pending_directory() {
         ..Default::default()
     };
     queue_report(&legacy, &json!({"source":"neovim", "event":"private-old"})).unwrap();
+    assert_eq!(
+        crate::live::publication_kinds(&SPEC, &context),
+        &["terminal.reported", "command.reported", "capture.gap"]
+    );
+    assert_eq!(
+        crate::live::publication_kinds(&SPEC, &Default::default()),
+        SPEC.event_types
+    );
     let socket = default_path(&context).unwrap();
     assert_eq!(socket, dir.path().join("sinex/executions.sock"));
     queue_report(&socket, &json!({"source":"shell", "event":"command"})).unwrap();

@@ -359,14 +359,25 @@ fn extend(
     changed
 }
 
-fn declaration(lives: &[Live]) -> sinex_protocol::ProducerHello {
+/// Producer hello must describe the active profile, not every kind the
+/// installed parser is capable of reading.
+pub fn publication_kinds<'a>(
+    spec: &'a sinex_source_core::registry::SourceSpec,
+    context: &DiscoveryContext,
+) -> &'a [&'static str] {
+    if spec.name == sources::session_socket::SPEC.name {
+        sources::session_socket::publication_kinds(context)
+    } else {
+        spec.event_types
+    }
+}
+
+fn declaration(lives: &[Live], context: &DiscoveryContext) -> sinex_protocol::ProducerHello {
     let mut declaration = sinex_protocol::ProducerHello::default();
     for live in lives {
         declaration.class = declaration.class.max(live.source.spec().class);
         declaration.event_types.extend(
-            live.source
-                .spec()
-                .event_types
+            publication_kinds(live.source.spec(), context)
                 .iter()
                 .map(|name| (*name).to_owned()),
         );
@@ -394,7 +405,7 @@ where
     F: FnMut() -> Result<CapturePlan, String>,
 {
     let mut selected_at = Instant::now();
-    let mut declaration = declaration(lives);
+    let mut declaration = declaration(lives, context);
     let mut producer: Option<Producer> = None;
     let mut backup_responder = None;
     let backup_bindings = Arc::new(std::sync::Mutex::new(
@@ -415,7 +426,7 @@ where
                 Ok(plan) => {
                     if extend(lives, plan, positions, &failed, context) {
                         health_bindings.send_replace(monitored(lives));
-                        declaration = self::declaration(lives);
+                        declaration = self::declaration(lives, context);
                         backup_responder = None;
                         producer = None;
                         *backup_bindings.lock().unwrap() =

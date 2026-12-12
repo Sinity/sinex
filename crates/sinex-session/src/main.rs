@@ -424,9 +424,7 @@ async fn produce(
             let source = sinex_sources::sources::source_for(binding)?;
             hello.class = hello.class.max(source.spec().class);
             hello.event_types.extend(
-                source
-                    .spec()
-                    .event_types
+                live::publication_kinds(source.spec(), &context)
                     .iter()
                     .map(|name| (*name).to_owned()),
             );
