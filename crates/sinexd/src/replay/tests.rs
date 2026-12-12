@@ -72,7 +72,8 @@ async fn ingest_with(ctx: &mut ReaderContext, mut poll: impl FnMut(&Value) -> dr
             .await
             .unwrap()
             .unwrap_or((Value::Null, Value::Null));
-        let acquired = poll(&cursor);
+        let mut acquired = poll(&cursor);
+        drivers::note_previous_through(&cursor, &mut acquired);
         let more = acquired.material.is_some();
         for batch in drivers::batches(
             &source,
