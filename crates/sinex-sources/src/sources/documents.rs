@@ -52,14 +52,14 @@ impl StatelessParser for DocumentParser {
     type Payload = DocumentCaptured;
     const READS_BLANK_RECORDS: bool = true;
 
-    fn record_hash(&self, raw: &[u8], context: &RecordContext<'_>) -> [u8; 32] {
+    fn contextualize_hash(&self, hash: blake3::Hash, context: &RecordContext<'_>) -> blake3::Hash {
         if let Some(member) = context.member
             && member.details.bool("located") == Some(true)
             && let Some(node) = &member.node
         {
-            return context.hash_with_path(&node.content_hash);
+            return context.hash_with_path(blake3::hash(&node.content_hash));
         }
-        context.hash_with_path(raw)
+        context.hash_with_path(hash)
     }
 
     fn parse(

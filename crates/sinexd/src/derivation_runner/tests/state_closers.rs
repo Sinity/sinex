@@ -70,6 +70,11 @@ async fn a_focus_change_only_revisits_focus_intervals(db: devkit::pg::TestDataba
         // Inserting the middle transition also rechecks the next day.
         let days = if day == 2 { 2 } else { 3 };
         assert_eq!(states, vec!["desktop.focus"; days]);
+        assert_eq!(
+            runner.pass().await.unwrap(),
+            days,
+            "no open workspace refresh"
+        );
         if day == 2 {
             w.admit(vec![workspace(2, 2 * 86400 + 1)]).await;
         }
@@ -388,12 +393,11 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
         kind: BatchKind::Derived {
             derivation: "state.intervals".into(),
             scope: DerivedScope::Keys {
+                position: 0,
                 keys: vec![ComputedKey {
                     key: day.clone(),
                     dirty_seq: 0,
-                    waiting: true,
-                    refresh_at: None,
-                    woken_by: None,
+                    wait: Some(Default::default()),
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
@@ -440,4 +444,63 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
     );
     assert_eq!(w.count(open).await, 1);
     runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn a_span_waits_for_its_own_deadline_across_unrelated_and_late_input(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = World::with_keys(db, state_keys()).await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    let first = presence_span(10, 200, "not-afk");
+    // The deadline is finer than the PostgreSQL waiting column. Waking
+    // one microsecond early would just enqueue the same deadline again.
+    let late_end = Timestamp::from_unix_ns(at(100).unix_ns() - 1).unwrap();
+    let mut late = presence_span(0, 100, "not-afk");
+    late.payload["ended_at"] = json!(late_end);
+    late.record_hash = *blake3::hash(late.payload.to_string().as_bytes()).as_bytes();
+    w.admit(vec![first.clone()]).await;
+    runner.clock = Some(at(30));
+    runner.catch_up().await.unwrap();
+    let clipped = w.live::<StateInterval>().await;
+    assert_eq!(clipped[0].ended_at, Some(at(30)));
+    w.admit(vec![focus("other", 40)]).await;
+    runner.clock = Some(at(50));
+    assert_eq!(runner.pass().await.unwrap(), 1, "only the focus day");
+    assert_eq!(w.live::<StateInterval>().await[0], clipped[0]);
+    runner.end_runs().await.unwrap();
+
+    // Admission continues while the runner is off. Its next computation sees
+    // both spans and the earlier of their outstanding deadlines.
+    w.admit(vec![late.clone()]).await;
+    let mut resumed = w.driver_with(state_keys(), vec![]).await;
+    resumed.clock = Some(at(60));
+    assert_eq!(resumed.pass().await.unwrap(), 1, "only the span day");
+    for (now, deadline) in [(60, Some(100)), (100, Some(200)), (200, None)] {
+        resumed.clock = Some(at(now));
+        resumed.catch_up().await.unwrap();
+        let rows = w.live::<StateInterval>().await;
+        assert_eq!(rows.len(), 3);
+        for (index, end, parent) in [(0, late_end, late.id), (1, at(200), first.id)] {
+            assert_eq!(rows[index].ended_at, Some(at(now).min(end)));
+            assert_eq!(
+                rows[index].ended_at_evidence.as_ref().map(|e| e.parent),
+                (at(now) >= end).then_some(parent)
+            );
+        }
+        let mut conn = PgConnection::connect(&w.url).await.unwrap();
+        let scheduled: Option<time::OffsetDateTime> = sqlx::query_scalar(
+            "SELECT refresh_at FROM derivation.waiting WHERE key->>'state'='desktop.activitywatch.afk'"
+        ).fetch_optional(&mut conn).await.unwrap();
+        assert_eq!(scheduled, deadline.map(|t| at(t).0));
+        assert_eq!(resumed.pass().await.unwrap(), 0);
+    }
+    let incremental = w.live::<StateInterval>().await;
+    resumed
+        .recompute_all("state.intervals", None)
+        .await
+        .unwrap();
+    resumed.catch_up().await.unwrap();
+    assert_eq!(w.live::<StateInterval>().await, incremental);
+    resumed.end_runs().await.unwrap();
 }

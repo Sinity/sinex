@@ -54,15 +54,11 @@ impl<'a> RecordShape<'a> for Cell {
 
     /// The parsed cell, with the instant in place of the time text: two
     /// exports that print one moment in different zones read the same.
-    fn hash(raw: &[u8], _volatile: &[&str]) -> [u8; 32] {
-        match <Cell as RecordShape>::decode(raw) {
-            Ok(mut cell) => {
-                cell.zone_label.clear();
-                let json = serde_json::to_vec(&cell).expect("cell serializes");
-                *blake3::hash(&json).as_bytes()
-            }
-            Err(_) => *blake3::hash(raw).as_bytes(),
-        }
+    fn revision(mut self, _bytes: blake3::Hash, _volatile: &[&str]) -> blake3::Hash {
+        self.zone_label.clear();
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(&mut hash, &self).expect("cell serializes");
+        hash.finalize()
     }
 }
 

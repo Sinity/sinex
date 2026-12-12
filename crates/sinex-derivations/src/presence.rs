@@ -65,7 +65,7 @@ impl Keyed for Presence {
                 .filter(Stretch::has_evidence)
                 .map(|stretch| derived(&stretch.interval, Self::NAME, stretch.spans))
                 .collect::<Vec<_>>(),
-            false,
+            None,
         )
     }
 }

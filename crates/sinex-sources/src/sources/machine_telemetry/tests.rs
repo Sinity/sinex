@@ -1,6 +1,6 @@
 use super::*;
 use serde_json::json;
-use sinex_model::{EquivalenceKey, EventPayload, TimeQuality};
+use sinex_model::{EventPayload, TimeQuality};
 
 fn row(value: Value) -> Map<String, Value> {
     value.as_object().unwrap().clone()

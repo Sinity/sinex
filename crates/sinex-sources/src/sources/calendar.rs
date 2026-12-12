@@ -42,6 +42,7 @@ const EVENT: &[u8] = b"BEGIN:VEVENT";
 #[derive(Clone, Debug, PartialEq)]
 pub struct VEvent {
     pub props: Vec<Prop>,
+    revision: blake3::Hash,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -66,7 +67,17 @@ impl<'a> RecordShape<'a> for VEvent {
         let mut props = Vec::new();
         let mut inside = false;
         let mut depth = 0usize;
-        for line in unfold(text) {
+        let lines = unfold(text);
+        // The complete frame contributes, even lines outside VEVENT and
+        // nested components that do not become properties of this event.
+        let mut revision = blake3::Hasher::new();
+        for line in &lines {
+            if !line.starts_with("DTSTAMP") {
+                revision.update(line.as_bytes());
+                revision.update(b"\n");
+            }
+        }
+        for line in lines {
             let Some(prop) = prop(&line) else { continue };
             match (prop.name.as_str(), prop.value.as_str()) {
                 ("BEGIN", "VEVENT") if !inside => inside = true,
@@ -81,19 +92,14 @@ impl<'a> RecordShape<'a> for VEvent {
         if !inside {
             return Err(RecordError::new("no VEVENT in the record"));
         }
-        Ok(VEvent { props })
+        Ok(VEvent {
+            props,
+            revision: revision.finalize(),
+        })
     }
 
-    fn hash(raw: &[u8], _volatile: &[&str]) -> [u8; 32] {
-        let mut hasher = blake3::Hasher::new();
-        let text = String::from_utf8_lossy(raw);
-        for line in unfold(&text) {
-            if !line.starts_with("DTSTAMP") {
-                hasher.update(line.as_bytes());
-                hasher.update(b"\n");
-            }
-        }
-        *hasher.finalize().as_bytes()
+    fn revision(self, _bytes: blake3::Hash, _volatile: &[&str]) -> blake3::Hash {
+        self.revision
     }
 }
 

@@ -1311,12 +1311,11 @@ async fn save_signal_commit(
                 kind: sinex_model::BatchKind::Derived {
                     derivation: crate::signals::DELIVERIES.into(),
                     scope: sinex_store::DerivedScope::Keys {
+                        position: commit.observed_seq.unwrap_or(0),
                         keys: vec![sinex_store::ComputedKey {
                             key: event.payload["delivery_id"].clone(),
                             dirty_seq: commit.observed_seq.unwrap_or(0),
-                            waiting: false,
-                            refresh_at: None,
-                            woken_by: None,
+                            wait: None,
                         }],
                         read: *read,
                         replaces_at_most: None,

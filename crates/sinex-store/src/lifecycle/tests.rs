@@ -133,12 +133,11 @@ fn aggregate(derivation: &str, key: Value, dirty_seq: i64, output: Event) -> Bat
         kind: BatchKind::Derived {
             derivation: derivation.into(),
             scope: DerivedScope::Keys {
+                position: 0,
                 keys: vec![ComputedKey {
                     key,
                     dirty_seq,
-                    waiting: false,
-                    refresh_at: None,
-                    woken_by: None,
+                    wait: None,
                 }],
                 read: ReadMark::default(),
                 replaces_at_most: None,

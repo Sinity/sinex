@@ -49,7 +49,15 @@ maxima once, including archived and replaced outputs.
 - A dirty key recomputes at most once per writer group, however many inputs in the group dirtied it.
 - A key whose time window is still open (an hour or day in progress) is **provisional**. Its value is held as one current row per key in the derivation's provisional table, overwritten at each recompute, and readable and citable as provisional. It is admitted as an event only at window close, and again whenever a later input dirties the closed key. Superseded provisional values are not kept (default; open operator question).
 - Keys dirtied by a lifecycle operation in progress recompute after its last batch.
-- A key that waits for evidence outside its inputs (an interval still open, a span whose end has not come) is a **waiting key**. A waiting key that names another key of its derivation as what wakes it recomputes when that key is dirty; the named key's mark clears only after the keys it woke were computed, so a stop in between wakes them again. A waiting key that names nothing recomputes whenever its derivation has a dirty key. Either recomputes once its refresh time has passed. A derivation with one waiting key per open run names what wakes them, because every pass would otherwise recompute every open run.
+- A computation returns its outputs and, if still pending, what wakes the
+  key. It can wait on any dirty key of its derivation, one specific key, or
+  its own mark when admission already knows what can change it. An open
+  unit run names the boots key of its host. A key that wakes other keys
+  clears its mark after they compute, so a stop in between wakes them again.
+- The computation can also supply a deadline. The earliest pending deadline
+  wakes the key even without input. It rounds up to a stored microsecond so
+  a pass cannot wake early and schedule the same deadline again. A provisional
+  daily brief wakes at the configured end of its day.
 
 The current in-daemon `analysis.products` derivation reads admitted
 `analysis.request` questions,
@@ -93,7 +101,13 @@ Registration is validated at start. Unknown types, dependency cycles and unimple
 A keyed derivation reads outward until its semantic stop: a genuine gap, a matching closing transition, or the end of stored evidence.
 
 - It records the ranges it read for each key, empty ranges included: scope, kinds and the commit-position interval read. These ranges are also how a keyed aggregate cites its parents ([payload](#the-common-payload-contract)). Any later insertion, change of time or scope, replacement or lifecycle transition intersecting those ranges marks the key dirty.
-- Before clearing a key, the runner checks for changes since the read in the key's newly computed ranges, not only its former ones. A dirty mark raised during a computation survives that computation's commit.
+- When a computation replaces output coverage, admission checks inputs
+  committed, archived or restored between its snapshot and the writer lock
+  against the newly selected coverage. The same overlap rules apply as at
+  input admission. Only the keys being replaced can gain a mark this way.
+  If concurrent inputs exceed a page, the whole submitted group stays dirty.
+  A newer mark survives the computation's commit.
+
 - There is no fixed lookback, neighbour count, day edge, event count or maximum duration. A polling horizon may stop periodic refresh, but it never makes a later closer irrelevant: a closer arriving a month late still changes the key.
 
 The derivation, admission and the runner share one input request. A request
@@ -135,6 +149,15 @@ An event of an interval kind lasts from its event time to an end its payload rec
 - **An open interval reaches every later window.** An interval with neither a recorded end nor a bound is returned to each window that starts after it, whatever its age. So a derivation leaves an interval open only while stored evidence could still end or bound it; what nothing could ever close is not stored as an interval ([intervals](#intervals)).
 - An event with no known time is never read by overlap.
 
+Some keys depend on an entire group of touching or overlapping intervals.
+The store follows both edges of the requested range through matching live
+intervals until neither edge moves. For a wake day the read also includes
+the next completed group, or runs to the evaluation clock while open.
+Admission uses the changed sleep as the seed when admitting, archiving or
+restoring it. Every sleep end in that group names a candidate wake, even
+when a later end currently suppresses its output. The ordinary dirty mark
+therefore survives a change during an empty computation.
+
 ### Keys read by their stored inputs
 
 Events are reachable by kind and event time, by ID, by commit position and by record location; live intervals also by the time they span. No other payload field is an access path. A key that is a time window reads its inputs as a range of the kind and time index. A key selected by a payload field (one unit in one boot, one episode) would read the whole time range of its kinds and filter, on every recompute.
@@ -156,6 +179,14 @@ An input can change a key that its key function does not name: a key whose store
 - **The lookup is two indexed reads.** A range index over ended outputs returns the ones that overlap an asked range, with each start at or before the other end. An index of open outputs ordered by key and start is read one key at a time for the key's earliest open output, which is affected when it started at or before the latest end asked. Both lookups restrict the result to eligible keys. Admission joins ranges that share an instant only when they ask for the same derivation, output type and key constraint.
 - **The cost is what overlaps.** The lookup reads the ended outputs that overlap and one row for each key that has an open output. It reads no event, no payload and no archived output, whatever the derivation has stored.
 - A derivation that declares a range for outputs it has already stored gets their rows from its own upgrade step, or from the switch that recomputes its history.
+
+A computation can acquire coverage that was invisible when an input changed.
+Before clearing marks, admission checks intervening arrivals and visibility
+changes against the replacement coverage. If those changes exceed one page,
+or a relevant input was archived and tombstoned after the snapshot and its
+payload is gone, admission retains the submitted keys with outputs for
+recomputation. A cited parent that left the live set disqualifies the
+whole key before admission, including its proposed changes to membership.
 
 ## Versions
 
@@ -354,7 +385,14 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - Equal-time transitions order by recorded sequence, then stable record identity.
 - The `intervals` and `now` query aliases show an open end as unknown and the evidence's age separately.
 - Every presence span updates the presence intervals for its starting day. An AFK report also searches for earlier focus and workspace intervals it may close in the same scope.
-- A presence span with an observed end after the computation time ends at that current time. Its key stays waiting and schedules a refresh at the observed end, so the final span reaches its recorded end even without another input.
+- Open desktop intervals and boots wait on their own marks. Coverage selects
+  earlier days, so an unrelated state change need not recompute them. Open
+  suspends still wake on any dirty state key because the input clock can
+  reveal a previously stored resume.
+- A presence span with an observed end after the computation time ends at
+  that current time, or at its start if later. Its day waits on its own mark
+  and the earliest pending observed end. Each refresh restores the boundary
+  evidence for completed spans and schedules the next deadline.
 - ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
 The first observation of a later day may be only a refresh and have no

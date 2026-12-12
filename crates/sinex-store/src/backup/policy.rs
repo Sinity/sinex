@@ -1,7 +1,7 @@
 //! Scheduling belongs to the active copy, not to its durable hold.
 use crate::{AdmissionContext, Error, Result};
 use sinex_model::{DbCheck, OperationId, lifecycle::OperationResult};
-use sqlx::{Connection, Row};
+use sqlx::Row;
 
 // Thirteen ASCII bytes plus a simple UUID: PostgreSQL never truncates this tag.
 const PREFIX: &str = "sinex.backup:";

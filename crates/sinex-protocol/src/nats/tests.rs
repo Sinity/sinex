@@ -300,13 +300,26 @@ fn ack_shapes_round_trip() {
         let ack = Acknowledgment {
             number: 3,
             frame: "frame".into(),
-            content_hash: Some("blake3:aa".into()),
+            body: sinex_model::FrameBody {
+                hash: Some("blake3:aa".into()),
+                length: Some(123),
+            },
             result,
         };
         let json = serde_json::to_value(&ack).unwrap();
         assert_eq!(json["number"], 3);
         assert!(json["result"].is_string(), "{json}");
-        assert_eq!(serde_json::from_value::<Acknowledgment>(json).unwrap(), ack);
+        assert_eq!(json["content_hash"], "blake3:aa");
+        assert_eq!(json["content_length"], 123);
+        assert_eq!(
+            serde_json::from_value::<Acknowledgment>(json.clone()).unwrap(),
+            ack
+        );
+        let mut previous = json;
+        previous.as_object_mut().unwrap().remove("content_length");
+        let old: Acknowledgment = serde_json::from_value(previous.clone()).unwrap();
+        assert_eq!(old.body.length, None);
+        assert_eq!(serde_json::to_value(old).unwrap(), previous);
     }
     for body in [
         serde_json::json!({"number":3,"frame":"f","content_hash":null}),

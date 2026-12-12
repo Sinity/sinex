@@ -641,7 +641,7 @@ impl Keyed for HourlyMetrics {
             }
             hour = next;
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
@@ -736,7 +736,7 @@ impl Keyed for DailyMetrics {
                 derived(&payload, Self::NAME, sum.parents.iter().copied())
             })
             .collect();
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {

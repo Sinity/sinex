@@ -36,15 +36,14 @@ fn one_moment_in_two_zones_hashes_the_same() {
         "Aug 26, 2026, 9:34:44 PM CEST",
         "Aug 26, 2026, 7:34:44 PM UTC",
     );
-    assert_eq!(
-        <Cell as RecordShape>::hash(SEARCH.as_bytes(), &[]),
-        <Cell as RecordShape>::hash(utc.as_bytes(), &[])
-    );
+    let hash = |raw: &str| {
+        Cell::decode(raw.as_bytes())
+            .unwrap()
+            .revision(blake3::hash(raw.as_bytes()), &[])
+    };
+    assert_eq!(hash(SEARCH), hash(&utc));
     let other = SEARCH.replace("9:34:44", "9:34:45");
-    assert_ne!(
-        <Cell as RecordShape>::hash(SEARCH.as_bytes(), &[]),
-        <Cell as RecordShape>::hash(other.as_bytes(), &[])
-    );
+    assert_ne!(hash(SEARCH), hash(&other));
 }
 
 #[devkit::test]

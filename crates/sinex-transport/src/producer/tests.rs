@@ -4,7 +4,7 @@ fn ack(frame: &Ingress) -> Acknowledgment {
     Acknowledgment {
         number: 1,
         frame: frame.frame().into(),
-        content_hash: Some(content_hash(frame).unwrap()),
+        body: body(frame).unwrap(),
         result: sinex_protocol::FrameResult::Admitted {
             material: None,
             admitted: vec![],
@@ -46,7 +46,41 @@ fn conflict_reports_earlier_ack_apart_from_offered_body() {
     assert_eq!(frame, offered.frame());
     assert_eq!(offered_hash, content_hash(&offered).unwrap());
     assert_eq!(*recorded, saved);
-    assert_ne!(recorded.content_hash, Some(offered_hash));
+    assert_ne!(recorded.body.hash, Some(offered_hash));
+}
+
+#[devkit::test]
+fn receipts_compare_the_same_body_across_transports_and_across_versions() {
+    let direct = Ingress::Events {
+        frame: "same-frame".into(),
+        source: None,
+        events: vec![],
+        failures: vec![],
+    };
+    let length = serde_json::to_vec(&direct).unwrap().len() as u64;
+    let envelope = |length| Ingress::LargeFrame {
+        frame: direct.frame().to_owned(),
+        blob: content_hash(&direct).unwrap(),
+        length,
+    };
+    let saved = ack(&direct);
+    assert_eq!(check_ack(&envelope(length), saved.clone()).unwrap(), saved);
+    assert_eq!(check_ack(&direct, ack(&envelope(length))).unwrap(), saved);
+    assert!(matches!(
+        check_ack(&envelope(length + 1), saved.clone()),
+        Err(SubmitError::AckConflict { .. })
+    ));
+    let mut legacy = saved;
+    legacy.body.length = None;
+    assert_eq!(
+        check_ack(&envelope(length), legacy.clone()).unwrap(),
+        legacy
+    );
+    legacy.body.hash = None;
+    assert!(matches!(
+        check_ack(&direct, legacy),
+        Err(SubmitError::AckConflict { .. })
+    ));
 }
 
 #[devkit::test]
@@ -68,7 +102,7 @@ fn other_frame_or_unsaved_ack_is_not_a_conflict() {
     assert!(!error.to_string().contains("other-frame"));
     let mut unknown = ack(&offered);
     unknown.number = 0;
-    unknown.content_hash = None;
+    unknown.body.hash = None;
     assert!(matches!(
         check_ack(&offered, unknown),
         Err(SubmitError::NoAck(_))
@@ -93,8 +127,7 @@ fn malformed_ack_needs_invalid_name_and_sent_envelope() {
         let mut saved = ack(&frame);
         saved.frame = malformed.clone();
         saved.result = refused(sinex_model::FrameRefusal::Malformed, "invalid frame name");
-        let check =
-            |ack| check_ack_for(&frame, ack, content_hash(&frame).unwrap(), Some(&malformed));
+        let check = |ack| check_ack_for(&frame, ack, body(&frame).unwrap(), Some(&malformed));
         assert_eq!(check(saved.clone()).unwrap(), saved);
         // The public recovery helper does not know the sent envelope's digest.
         assert!(check_ack(&frame, saved.clone()).is_err());
@@ -106,7 +139,7 @@ fn malformed_ack_needs_invalid_name_and_sent_envelope() {
             check_ack_for(
                 &frame,
                 saved.clone(),
-                content_hash(&frame).unwrap(),
+                body(&frame).unwrap(),
                 Some(&other_envelope)
             )
             .is_err()
@@ -115,7 +148,7 @@ fn malformed_ack_needs_invalid_name_and_sent_envelope() {
         other.frame.push('x');
         assert!(check(other).is_err());
         let mut wrong_body = saved.clone();
-        wrong_body.content_hash = Some("blake3:different".into());
+        wrong_body.body.hash = Some("blake3:different".into());
         assert!(check(wrong_body).is_err());
         let mut not_refused = saved.clone();
         not_refused.result = ack(&frame).result;
@@ -135,15 +168,7 @@ fn malformed_ack_needs_invalid_name_and_sent_envelope() {
     let mut saved = ack(&valid);
     saved.frame = malformed.clone();
     saved.result = refused(sinex_model::FrameRefusal::Malformed, "invalid content");
-    assert!(
-        check_ack_for(
-            &valid,
-            saved,
-            content_hash(&valid).unwrap(),
-            Some(&malformed)
-        )
-        .is_err()
-    );
+    assert!(check_ack_for(&valid, saved, body(&valid).unwrap(), Some(&malformed)).is_err());
 }
 
 // The exchange deadline detects waiting for a broadcast that cannot be

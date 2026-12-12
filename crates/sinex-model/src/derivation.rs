@@ -6,6 +6,27 @@ use crate::state_transition::SubjectField;
 use crate::{Event, Timestamp, TokenLifetime};
 use serde_json::Value;
 
+/// A pending key wakes on a particular dirty key (by default, any input
+/// to its derivation) or at its earliest outstanding deadline.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Wait {
+    pub woken_by: Option<Value>,
+    pub refresh_at: Option<Timestamp>,
+}
+
+impl Wait {
+    pub fn on(key: impl serde::Serialize) -> Self {
+        Self {
+            woken_by: Some(serde_json::to_value(key).expect("derivation keys serialize")),
+            refresh_at: None,
+        }
+    }
+
+    pub fn schedule(&mut self, at: Timestamp) {
+        self.refresh_at = Some(self.refresh_at.map_or(at, |previous| previous.min(at)));
+    }
+}
+
 /// A changed input can alter a live output that overlaps these inclusive
 /// bounds. An optional key field limits the lookup to the same independent
 /// state, even when several states emit the same output type.
@@ -147,6 +168,15 @@ pub enum InputRange {
         start: Timestamp,
         end: Timestamp,
         gap_us: i64,
+    },
+    /// All closed intervals connected to the inclusive seed by overlap or
+    /// touching. With a clock, also read through the next completed group
+    /// (or the clock if none), ignoring later ends when expanding the bounds.
+    IntervalGroup {
+        kinds: Vec<Kind>,
+        start: Timestamp,
+        end: Timestamp,
+        through_next: Option<Timestamp>,
     },
     /// From the first through the last selected event, including both.
     Extent { kinds: Vec<Kind> },

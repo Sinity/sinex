@@ -444,16 +444,15 @@ impl Parser for TranscriptParser {
     type Carry = Carry;
     type Payload = TranscriptCue;
 
-    fn record_hash(&self, raw: &[u8], context: &RecordContext<'_>) -> [u8; 32] {
-        let hash = blake3::hash(raw);
+    fn contextualize_hash(&self, hash: blake3::Hash, context: &RecordContext<'_>) -> blake3::Hash {
         let defaults = context.manifest.detail("file_metadata");
         if !matches!(self.format, Format::Json | Format::Whisper) || defaults.is_null() {
-            return *hash.as_bytes();
+            return hash;
         }
         let mut reading = blake3::Hasher::new();
         reading.update(hash.as_bytes());
         reading.update(defaults.to_string().as_bytes());
-        *reading.finalize().as_bytes()
+        reading.finalize()
     }
 
     fn parse(

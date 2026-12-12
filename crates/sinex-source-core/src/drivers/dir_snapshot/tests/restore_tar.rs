@@ -114,7 +114,8 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
         manifest: &repacked,
         member: Some(&repacked.members[index]),
     };
-    assert_eq!(context.hash_with_path(&bytes), other.hash_with_path(&bytes));
+    let digest = blake3::hash(&bytes);
+    assert_eq!(context.hash_with_path(digest), other.hash_with_path(digest));
     assert!(
         serde_json::to_value(node).unwrap()["extended_attributes"]
             .as_array()

@@ -77,7 +77,7 @@ impl Requests {
             };
             let start = match start {
                 Ok(start) => start,
-                Err(super::stream_messages::Refusal::Changed(_)) => return Ok(snapshot_required()),
+                Err(super::stream_messages::Refusal::Changed) => return Ok(snapshot_required()),
                 Err(super::stream_messages::Refusal::Unavailable(error)) => return Err(error),
             };
             let _guard = self.consumer_admin.lock().await;

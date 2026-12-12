@@ -8,12 +8,8 @@ pub(super) struct Conversion {
     pub(super) version: String,
     pub(super) files: Vec<ConvertedFolder>,
     pub(super) empty: Option<PathBuf>,
-    stage: tempfile::TempDir,
-}
-impl Conversion {
-    pub(super) fn root(&self) -> &Path {
-        self.stage.path()
-    }
+    // Readers retain the conversion directory until the last one drops.
+    _stage: tempfile::TempDir,
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -81,7 +77,7 @@ pub(super) fn get(input: &Path, converter: &Path) -> Result<Arc<Conversion>, Str
         version,
         files,
         empty,
-        stage,
+        _stage: stage,
     });
     conversions.insert(key, Arc::downgrade(&conversion));
     Ok(conversion)

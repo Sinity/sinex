@@ -236,7 +236,10 @@ pub async fn trace_at(
 ) -> Result<QueryPage> {
     run_inner(
         conn,
-        ReadInput::Trace(event),
+        ReadInput::Trace {
+            event,
+            resolved: false,
+        },
         None,
         ctx,
         page,
@@ -247,6 +250,36 @@ pub async fn trace_at(
     )
     .await
     .map(|selected| selected.answer)
+}
+
+/// Trace a root already resolved on this connection in its active read
+/// snapshot. The savepoint restores the local timezone for other views.
+pub async fn trace_resolved(
+    snapshot: &mut PgConnection,
+    event: uuid::Uuid,
+    ctx: &Context,
+    page: &Page,
+    position: i64,
+) -> Result<QueryPage> {
+    let mut tx = snapshot.begin().await?;
+    let result = run_in_snapshot(
+        &mut tx,
+        ReadInput::Trace {
+            event,
+            resolved: true,
+        },
+        None,
+        ctx,
+        page,
+        false,
+        Some(position),
+        None,
+        None,
+    )
+    .await
+    .map(|selected| selected.answer);
+    tx.rollback().await?;
+    result
 }
 
 /// One display page with identities taken from the compiler's hidden columns,
@@ -308,7 +341,7 @@ pub async fn run_operation(
 #[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
-    Trace(uuid::Uuid),
+    Trace { event: uuid::Uuid, resolved: bool },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -326,6 +359,34 @@ async fn run_inner(
     initialize_calendar(conn).await?;
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
+    let selected = run_in_snapshot(
+        &mut tx,
+        question,
+        follow,
+        ctx,
+        page,
+        recall_only,
+        position,
+        operation,
+        population,
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(selected)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_in_snapshot(
+    tx: &mut PgConnection,
+    read_input: ReadInput<'_>,
+    follow: Option<FollowRange>,
+    ctx: &Context,
+    page: &Page,
+    recall_only: bool,
+    position: Option<i64>,
+    operation: Option<&sinex_model::query_definition::Template>,
+    population: Option<(sinex_model::OperationId, i64)>,
+) -> Result<selected::SelectedPage> {
     let size = page.size.unwrap_or(DEFAULT_PAGE).max(1);
     if size > i64::MAX as u64 {
         return Err(Error::Invalid("page size is out of range".into()));
@@ -334,16 +395,16 @@ async fn run_inner(
     let current_catalog_loaded = ctx.catalog.is_none();
     if current_catalog_loaded {
         ctx.catalog = Some(sinex_query::QueryCatalog::new(
-            sinex_schema::kinds::all(&mut tx).await?.into_values(),
+            sinex_schema::kinds::all(tx).await?.into_values(),
         ));
     }
-    let grants = current_grants(&mut tx).await?;
-    let (input, question_form, text) = match question {
+    let grants = current_grants(tx).await?;
+    let (input, question_form, text) = match read_input {
         ReadInput::Text(text) => {
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
         }
-        ReadInput::Trace(event) => {
+        ReadInput::Trace { event, .. } => {
             use sinex_model::query_definition::{Direction, Operation, Template};
             let reference = format!("sinex:ev/{event}");
             let text = format!("trace {reference}");
@@ -360,7 +421,7 @@ async fn run_inner(
     };
     let text = text.as_ref();
     let query_id = continuation::identity("query", &question_form, &grants)?;
-    let seal = continuation::seal_key(&mut tx).await?;
+    let seal = continuation::seal_key(tx).await?;
     let pinned = if let Some(raw) = page.cursor.as_deref() {
         let authenticated = continuation::authenticate(&seal, raw)?;
         Some(cursor::Cursor::decode_authenticated(
@@ -384,7 +445,7 @@ async fn run_inner(
     let declarations = match &pinned {
         Some(cursor) => {
             let refs: Vec<_> = cursor.declarations.iter().map(|d| d.0.clone()).collect();
-            let declarations = sinex_schema::kinds::load(&mut tx, &refs).await?;
+            let declarations = sinex_schema::kinds::load(tx, &refs).await?;
             if cursor.declarations.iter().any(|(r, h)| {
                 declarations
                     .get(r)
@@ -419,8 +480,8 @@ async fn run_inner(
     // accepted question, including expansions made when it was accepted.
     let resolved = match (operation, position, input) {
         (Some(_), Some(_), _) => None,
-        (Some(template), None, _) => Some(saved::resolve(&mut tx, template.clone()).await?),
-        (None, _, Some(template)) => Some(saved::resolve(&mut tx, template).await?),
+        (Some(template), None, _) => Some(saved::resolve(tx, template.clone()).await?),
+        (None, _, Some(template)) => Some(saved::resolve(tx, template).await?),
         (None, _, None) => None,
     };
     let execution = resolved
@@ -431,8 +492,8 @@ async fn run_inner(
         .as_ref()
         .map(|resolved| &resolved.definitions)
         .filter(|definitions| !definitions.is_empty());
-    let mut bound = match question {
-        ReadInput::Trace(event) => Plan {
+    let mut bound = match read_input {
+        ReadInput::Trace { event, .. } => Plan {
             source: Source::Walk {
                 walk: sinex_query::Walk::Trace,
                 reference: sinex_query::Reference::Event(event),
@@ -484,7 +545,7 @@ async fn run_inner(
         &ctx,
         &scope,
     )?;
-    let current = current_seq(&mut tx).await?;
+    let current = current_seq(tx).await?;
     let prior = pinned;
     let mut seq = match &prior {
         Some(cursor) => {
@@ -507,7 +568,7 @@ async fn run_inner(
         for stage in &query.stages {
             match stage {
                 Stage::AsOf(AsOf::Seq(s)) => seq = *s,
-                Stage::AsOf(AsOf::Time(t)) => seq = seq_at(&mut tx, *t).await?,
+                Stage::AsOf(AsOf::Time(t)) => seq = seq_at(tx, *t).await?,
                 _ => {}
             }
         }
@@ -523,7 +584,7 @@ async fn run_inner(
         ));
     }
     if let Some(reference) = query.similar_reference()? {
-        crate::vectors::validate_reference(&mut tx, reference, seq).await?;
+        crate::vectors::validate_reference(tx, reference, seq).await?;
     }
     if matches!(query.source, Source::Walk { .. })
         && (query.filter.is_some() || !query.stages.is_empty())
@@ -532,7 +593,7 @@ async fn run_inner(
             "provenance walks do not support query stages; use a separate event query".into(),
         ));
     }
-    let mut availability = availability(&mut tx, query).await?;
+    let mut availability = availability(tx, query).await?;
     if population.is_some() {
         availability
             .as_object_mut()
@@ -563,7 +624,13 @@ async fn run_inner(
     let mut selected_class = sinex_model::Class::Open;
     let (mut answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
-            let rows = walk::walk_at(&mut tx, *walk, reference, read.seq, current).await?;
+            let rows = match read_input {
+                ReadInput::Trace {
+                    event,
+                    resolved: true,
+                } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
+                _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
+            };
             read.availability["graph"] =
                 serde_json::json!(cursor::digest(&serde_json::json!(rows))?);
             read.check_availability()?;
@@ -646,18 +713,18 @@ async fn run_inner(
             read.check_availability()?;
             let compiled = if let Some((operation, _)) = population {
                 let subjects = accepted_subjects(query);
-                compile_query(&mut tx, &read.ctx, read.seq, &subjects)
+                compile_query(tx, &read.ctx, read.seq, &subjects)
                     .await?
                     .accepted_population(operation)
             } else {
-                compile_query(&mut tx, &read.ctx, read.seq, query).await?
+                compile_query(tx, &read.ctx, read.seq, query).await?
             };
             let rendered = render_page(compiled, &read)?;
-            page_of(&mut tx, rendered, table, text, query, &read, None).await?
+            page_of(tx, rendered, table, text, query, &read, None).await?
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             read.check_availability()?;
-            let selection = recall::select(&mut tx, &query.source, &read.ctx, read.seq).await?;
+            let selection = recall::select(tx, &query.source, &read.ctx, read.seq).await?;
             let as_events = Plan {
                 source: Source::Table {
                     table: Table::Events,
@@ -673,15 +740,15 @@ async fn run_inner(
                 ranked: query.ranked,
             };
             let rendered = render_page(
-                compile_query(&mut tx, &read.ctx, read.seq, &as_events).await?,
+                compile_query(tx, &read.ctx, read.seq, &as_events).await?,
                 &read,
             )?;
             let account = selection
-                .account(&mut tx, read.seq, &as_events, &read.ctx)
+                .account(tx, read.seq, &as_events, &read.ctx)
                 .await?;
             if capture_selection {
                 let (context, parents, class) = selected::capture(
-                    &mut tx,
+                    tx,
                     text,
                     execution.expect("recall template"),
                     query,
@@ -701,11 +768,10 @@ async fn run_inner(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(&mut tx, rendered, table, text, query, &read, Some(account)).await?
+            page_of(tx, rendered, table, text, query, &read, Some(account)).await?
         }
     };
     answer.read_as = read_as(query, &read.ctx.zone);
-    tx.commit().await?;
     Ok(selected::SelectedPage {
         answer,
         event_ids,

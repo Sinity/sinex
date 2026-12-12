@@ -434,7 +434,7 @@ async fn an_open_interval_waits_and_closes_on_the_next_transition(db: devkit::pg
     );
 
     // The next focus arrives three days later: a different day's key, which
-    // runs the derivation and so recomputes the waiting one.
+    // marks the opening day through the open interval's coverage.
     w.admit(vec![focus("0xb", 3 * 86_400)]).await;
     d.catch_up().await.unwrap();
     let intervals: Vec<StateInterval> = w.live().await;
@@ -484,8 +484,7 @@ impl Keyed for Waiting {
                 sinex_derivations::derived_event::derived(&payload, "test.waiting", inputs)
                     .unwrap(),
             ],
-            waiting: true,
-            woken_by: None,
+            wait: Some(Default::default()),
         }
     }
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {
@@ -561,12 +560,11 @@ async fn a_key_dirtied_again_stays_dirty(db: devkit::pg::TestDatabase) {
         kind: BatchKind::Derived {
             derivation: "command.fusion".into(),
             scope: DerivedScope::Keys {
+                position: 0,
                 keys: vec![sinex_store::ComputedKey {
                     key: key.clone(),
                     dirty_seq: 0,
-                    waiting: false,
-                    refresh_at: None,
-                    woken_by: None,
+                    wait: None,
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
@@ -610,8 +608,7 @@ fn counted(derivation: &str, command: String, inputs: &[Event]) -> Computed {
     Computed {
         error: None,
         outputs: vec![fused_output(derivation, "all", command, inputs)],
-        waiting: false,
-        woken_by: None,
+        wait: None,
     }
 }
 

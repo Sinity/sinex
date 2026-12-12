@@ -163,7 +163,7 @@ impl Keyed for HourlyFigures {
                 derived(&payload, Self::NAME, summed.parents)
             })
             .collect();
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
@@ -234,7 +234,7 @@ impl Keyed for DailyFigures {
                 derived(&payload, Self::NAME, summed.parents)
             })
             .collect();
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {

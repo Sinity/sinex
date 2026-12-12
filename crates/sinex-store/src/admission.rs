@@ -38,7 +38,7 @@ mod write;
 pub(crate) use archive::{archive_at, live_chain, position, remove_live, restore_at};
 pub use citations::producer_replay_materials;
 pub use derived::{ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork};
-pub(crate) use derived::{mark_dirty, mark_selected_dirty};
+pub(crate) use derived::{KEY_INPUTS_PER_READ, mark_dirty, mark_selected_dirty};
 pub(crate) use register::observed;
 
 /// What a keyed derivation's key function sees of an admitted or archived event.
@@ -65,6 +65,10 @@ pub trait DirtyKeys: Send + Sync {
     /// the derivation reads the key by that list.
     fn stores_inputs(&self, _derivation: &str, _key: &Value) -> bool {
         false
+    }
+    /// Input types to check when newly computed coverage races admission.
+    fn input_types(&self, _derivation: &str) -> &'static [&'static str] {
+        &[]
     }
     /// What this derivation's outputs named by [`DirtyKeys::affected_ranges`] cover.
     fn output_ranges(&self, _derivation: &str) -> &'static [OutputRange] {
@@ -226,9 +230,10 @@ pub(crate) async fn admit(
             return Ok((outcome, required_blobs, None));
         }
     }
-    sqlx::query("SELECT value FROM core.counters WHERE name='commit_seq' FOR UPDATE")
-        .execute(&mut *conn)
-        .await?;
+    let head: i64 =
+        sqlx::query_scalar("SELECT value FROM core.counters WHERE name='commit_seq' FOR UPDATE")
+            .fetch_one(&mut *conn)
+            .await?;
     // The frame number is reserved only after the identical-retry lookup.
     // Its deferred FK lets immutable event rows cite the final frame row on first insert.
     let frame_number = match &batch.kind {
@@ -445,7 +450,7 @@ pub(crate) async fn admit(
             scope,
             batch,
             &resolved,
-            admitted_reading_order,
+            (admitted_reading_order, head),
             keys,
         )
         .await

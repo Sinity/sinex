@@ -188,7 +188,7 @@ impl Keyed for ConversationDays {
                 derived(&payload, Self::NAME, messages.iter().map(|(e, _, _)| *e))
             })
             .collect();
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {

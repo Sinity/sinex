@@ -1,6 +1,7 @@
 use super::*;
-use serde_json::json;
 use sinex_model::{EventPayload, RecordState};
+use sinex_source_core::{DrainInput, Limits, drain, drain::RecordBytes};
+use std::io::Write;
 
 const EXPORT: &[u8] = br#"[
 {"id":1,"description":"Write the report","entry":"20260101T090000Z","modified":"20260102T100000Z","due":"20260110T170000Z","project":"work","priority":"H","status":"pending","tags":["writing"],"urgency":9.1,"uuid":"6f1c0f6e-0000-4000-8000-000000000001","annotations":[{"entry":"20260101T091000Z","description":"draft first"}]},
@@ -62,15 +63,49 @@ fn tasks_by_uuid_with_their_times() {
 }
 
 #[devkit::test]
-fn the_working_set_number_and_urgency_do_not_change_a_task() {
-    let one = json!({"id": 1, "urgency": 9.1, "uuid": "u", "status": "pending"}).to_string();
-    let two = json!({"id": 4, "urgency": 2.0, "uuid": "u", "status": "pending"}).to_string();
-    let other = json!({"id": 1, "urgency": 9.1, "uuid": "u", "status": "completed"}).to_string();
-    let hash = |raw: &str| {
-        TaskwarriorParser.record_hash(raw.as_bytes(), &sinex_source_core::RecordContext::none())
-    };
-    assert_eq!(hash(&one), hash(&two));
-    assert_ne!(hash(&one), hash(&other));
+fn exports_and_replay_keep_the_admitted_task_revision() {
+    // Removal of id and urgency used the final field for each vacated
+    // slot. Neither the top level nor nested metadata is sorted.
+    let expected = blake3::hash(br#"{"zeta":{"z":1,"a":2},"status":"pending","uuid":"u"}"#);
+    for (id, urgency, status) in [(1, 9, "pending"), (4, 2, "pending"), (4, 2, "completed")] {
+        let export = format!(
+            r#"[{{"id":{id}, "status":"{status}", "urgency":{urgency}, "uuid":"u", "zeta":{{"z":1,"a":2}}}}]"#
+        );
+        let (records, _) = frame(export.as_bytes());
+        let mut file = tempfile::tempfile().unwrap();
+        file.write_all(export.as_bytes()).unwrap();
+        for bytes in [
+            RecordBytes::Slice(export.as_bytes()),
+            RecordBytes::File(&file),
+        ] {
+            let chunks = drain(
+                &Stateless(TaskwarriorParser),
+                DrainInput {
+                    source: SPEC.name,
+                    class: SPEC.class,
+                    material: sinex_model::MaterialId::new(),
+                    bytes,
+                    records: &records,
+                    carry: Value::Null,
+                    reading_order: &|_| sinex_model::ReadingOrder(30),
+                    limits: Limits::default(),
+                    manifest: sinex_source_core::RecordContext::none().manifest,
+                },
+            )
+            .unwrap();
+            let sinex_model::RecordOutcome::Events { events, .. } = &chunks[0].outcomes[0] else {
+                panic!("expected task reading")
+            };
+            let event = &events[0];
+            assert_eq!(event.payload["extra"]["id"], id);
+            assert_eq!(event.payload["extra"]["urgency"], urgency);
+            if status == "pending" {
+                assert_eq!(&event.record_hash, expected.as_bytes());
+            } else {
+                assert_ne!(&event.record_hash, expected.as_bytes());
+            }
+        }
+    }
 }
 
 #[devkit::test]

@@ -87,9 +87,17 @@ fn whole_days_floating_times_durations_and_cancellations() {
 #[devkit::test]
 fn the_export_stamp_does_not_revise_an_event() {
     let later = ICS.replace("DTSTAMP:20260508T144252Z", "DTSTAMP:20270101T000000Z");
+    let hash = |raw: &str| {
+        VEvent::decode(raw.as_bytes())
+            .unwrap()
+            .revision(blake3::hash(raw.as_bytes()), &[])
+    };
+    assert_eq!(hash(ICS), hash(&later));
+    let framed =
+        "BEGIN:VEVENT\r\nUID:u\r\nDTSTAMP:ignored\r\nSUMMARY:one\r\n two\r\nEND:VEVENT\r\n";
     assert_eq!(
-        <VEvent as RecordShape>::hash(ICS.as_bytes(), &[]),
-        <VEvent as RecordShape>::hash(later.as_bytes(), &[])
+        hash(framed),
+        blake3::hash(b"BEGIN:VEVENT\nUID:u\nSUMMARY:onetwo\nEND:VEVENT\n\n")
     );
 }
 

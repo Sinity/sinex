@@ -330,8 +330,9 @@ async fn fake_ingress_controlled(
                                 return Acknowledgment {
                                     number: next_number,
                                     frame: id.clone(),
-                                    content_hash: Some(
-                                        sinex_transport::producer::content_hash(&frame).unwrap(),
+                                    body: Ingress::body_identity(
+                                        Some(&frame),
+                                        &serde_json::to_vec(&frame).unwrap(),
                                     ),
                                     result: sinex_protocol::FrameResult::Refused {
                                         kind: sinex_model::FrameRefusal::Configuration,
@@ -342,8 +343,9 @@ async fn fake_ingress_controlled(
                             Acknowledgment {
                                 number: next_number,
                                 frame: id.clone(),
-                                content_hash: Some(
-                                    sinex_transport::producer::content_hash(&frame).unwrap(),
+                                body: Ingress::body_identity(
+                                    Some(&frame),
+                                    &serde_json::to_vec(&frame).unwrap(),
                                 ),
                                 result: sinex_protocol::FrameResult::Admitted {
                                     material,

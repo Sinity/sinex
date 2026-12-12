@@ -292,6 +292,11 @@ keep their original position.
 - **An answer resolves once:** `now`, the zone, the day start, the query text and its
   bindings, schema and definition versions, grants and the commit position. Every page
   shares them.
+- Explicit event references are resolved in input order, including repeated
+  references. A line without read steps returns their identities and count.
+  A line containing only read steps renders its views in the resolution snapshot.
+  A line with lifecycle steps keeps the accepted event identities and position
+  as those steps run.
 - `| as of POSITION` reads visibility at that commit, including archive, restore, replay
   and tombstone ([as-of reads](lifecycle.md#as-of-reads)).
 - Continuations are sealed to the question and the caller-visible context. A changed

@@ -1732,6 +1732,7 @@ impl KeyComputation<'_> {
         let keys = scopes.len();
         let t = Instant::now();
         let scope = DerivedScope::Keys {
+            position,
             keys: scopes,
             read,
             replaces_at_most: Some(replaces_at_most),
@@ -1781,6 +1782,7 @@ impl KeyComputation<'_> {
                         kind: BatchKind::Derived {
                             derivation: name.to_owned(),
                             scope: DerivedScope::Keys {
+                                position,
                                 keys: vec![key.clone()],
                                 read,
                                 replaces_at_most: Some(replaces_at_most),
@@ -2064,13 +2066,7 @@ async fn compute_one(
     segment.scopes.push(ComputedKey {
         key: key.clone(),
         dirty_seq: *dirty_seq,
-        waiting: computed.waiting,
-        woken_by: computed.woken_by.take().filter(|_| computed.waiting),
-        refresh_at: derivation.refresh_at(
-            inputs.as_deref().unwrap_or_default(),
-            &computed.outputs,
-            env,
-        ),
+        wait: computed.wait,
     });
     segment.records.push(RecordOutcome::Events {
         location: None,

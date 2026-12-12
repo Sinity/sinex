@@ -224,7 +224,7 @@ impl Keyed for ProjectSpans {
                 ));
             }
         }
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }
 

@@ -1,4 +1,4 @@
-//! Replay through the real writer and the zsh driver, on a real database.
+//! Replay through the real writer and source drivers, on a real database.
 mod preparation;
 use super::*;
 use crate::material_access::Sink;
@@ -136,6 +136,75 @@ fn options(scope: Scope, compare: bool) -> Options {
         actor: "t".into(),
         unlock: None,
     }
+}
+
+#[devkit::test]
+async fn taskwarrior_export_confirms_the_replayed_head(db: devkit::pg::TestDatabase) {
+    use crate::binding_reader::{BindingReader, Rounds, read};
+    use sinex_source_core::{Binding, Settings};
+    use sinex_sources::sources::taskwarrior;
+    use std::time::{Duration, UNIX_EPOCH};
+
+    async fn export(f: &mut Fixture, time: u64, id: u32) -> (Uuid, Vec<u8>, i64) {
+        let path = f.dir.join(format!("{time}.json"));
+        let tasks = format!(r#"[{{"id":{id},"status":"pending","urgency":1,"uuid":"u"}}]"#);
+        std::fs::write(&path, tasks).unwrap();
+        std::fs::File::open(&path)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(time))
+            .unwrap();
+        let binding = Binding::of(&taskwarrior::SPEC, &path, Settings::new("h"));
+        let reader = BindingReader::new(&taskwarrior::FORMAT, binding).unwrap();
+        let (_stop, stop) = tokio::sync::watch::channel(false);
+        let mut results = read(
+            &mut f.ctx.read_conn,
+            &f.ctx.blobs,
+            &f.ctx.writer,
+            &Sink(f.ctx.blobs.clone()),
+            &mut [reader],
+            &mut Rounds::default(),
+            stop,
+            crate::material_access::Access::default(),
+            crate::stage::ReadMode::ToEnd,
+            &mut |_, _| {},
+        )
+        .await;
+        results.pop().unwrap().1.unwrap();
+        head(&mut f.ctx.read_conn).await
+    }
+
+    async fn head(conn: &mut PgConnection) -> (Uuid, Vec<u8>, i64) {
+        sqlx::query_as("SELECT event_id,record_hash,reading_order FROM core.live_equivalence WHERE source='tasks.taskwarrior'")
+            .fetch_one(conn).await.unwrap()
+    }
+
+    let mut f = fixture(db).await;
+    let (first, hash, order) = export(&mut f, 10, 1).await;
+    let expected = blake3::hash(br#"{"uuid":"u","status":"pending"}"#);
+    assert_eq!(hash.as_slice(), expected.as_bytes());
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(
+            Scope {
+                event_types: Some(vec!["task.revised".into()]),
+                ..Scope::default()
+            },
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.archived, report.admitted), (1, 1));
+    let (replayed, hash, replay_order) = head(&mut f.ctx.read_conn).await;
+    assert_ne!(replayed, first);
+    assert_eq!(hash.as_slice(), expected.as_bytes());
+    assert_eq!(replay_order, order);
+
+    let (confirmed, _, later) = export(&mut f, 30, 4).await;
+    assert_eq!(confirmed, replayed);
+    assert!(later > order);
 }
 
 #[devkit::test]

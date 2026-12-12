@@ -249,8 +249,12 @@ struct IgnoreFirst;
 impl StatelessParser for IgnoreFirst {
     type Record<'a> = &'a [u8];
     type Payload = sinex_model::event_types::media::NoteDocument;
-    fn record_hash(&self, raw: &[u8], context: &sinex_source_core::RecordContext<'_>) -> [u8; 32] {
-        sinex_source_core::StatelessParser::record_hash(&notes::NotesParser, raw, context)
+    fn contextualize_hash(
+        &self,
+        hash: blake3::Hash,
+        context: &sinex_source_core::RecordContext<'_>,
+    ) -> blake3::Hash {
+        sinex_source_core::StatelessParser::contextualize_hash(&notes::NotesParser, hash, context)
     }
     fn parse(
         &self,

@@ -408,9 +408,9 @@ fn trailing_windows_close_on_quiet_without_a_future_event() {
             ),
         )
     };
-    assert!(compute(319).waiting);
+    assert!(compute(319).wait.is_some());
     let closed = compute(320);
-    assert!(!closed.waiting);
+    assert!(closed.wait.is_none());
     assert_eq!(closed.outputs[0].payload["close_reason"], "gap");
     assert_eq!(closed.outputs[0].payload["ended_at"], json!(at(20)));
 }

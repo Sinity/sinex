@@ -260,9 +260,7 @@ pub(crate) async fn recorded(
         return Ok(None);
     };
     let Json(recorded) = row.outcome;
-    if let (Some(offered), Some(saved)) = (&frame.content_hash, &recorded.content_hash)
-        && offered != saved
-    {
+    if recorded.body.conflicts_with(&frame.body) {
         return Err(Error::Invalid("frame_body_conflict".into()));
     }
     if let Some(refusal) = row.refusal {
@@ -443,7 +441,7 @@ impl Outcome {
             },
         };
         FrameOutcome {
-            content_hash: frame.content_hash.clone(),
+            body: frame.body.clone(),
             result,
         }
     }

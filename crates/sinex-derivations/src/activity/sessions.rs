@@ -168,18 +168,6 @@ impl Keyed for ActivitySessions {
         Some(query)
     }
 
-    fn refresh_at(&self, _: &[Event], outputs: &[Event], _: &Env) -> Option<Timestamp> {
-        outputs
-            .iter()
-            .filter(|event| event.payload["provisional"] == true)
-            .filter_map(|event| {
-                let end: Timestamp =
-                    serde_json::from_value(event.payload.get("ended_at")?.clone()).ok()?;
-                Timestamp::from_unix_ns(end.unix_ns() + i128::from(self.0.break_seconds) * SECOND)
-                    .ok()
-            })
-            .min()
-    }
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {
         KeyState::Open
     }
@@ -199,7 +187,7 @@ impl Keyed for ActivitySessions {
         }
         let signal_pieces = super::signals::pieces(inputs);
         let mut outputs = Vec::new();
-        let mut waiting = false;
+        let mut wait = None;
         for (scope, mut windows) in by_scope {
             windows.sort_by_key(|(event, window)| (window.started_at, stable(event)));
             let mut groups: Vec<Vec<(&Event, ActivityWindow)>> = Vec::new();
@@ -254,7 +242,12 @@ impl Keyed for ActivitySessions {
                         (env.now.unix_ns() - end.unix_ns() >= threshold).then(|| "gap".into())
                     });
                 let provisional = close.is_none();
-                waiting |= provisional;
+                if provisional {
+                    let pending = wait.get_or_insert_with(crate::Wait::default);
+                    if let Ok(deadline) = Timestamp::from_unix_ns(end.unix_ns() + threshold) {
+                        pending.schedule(deadline);
+                    }
+                }
                 let mut members = Vec::new();
                 let mut counts = ActivityCounts::default();
                 for (_, window) in group {
@@ -391,6 +384,6 @@ impl Keyed for ActivitySessions {
                 ));
             }
         }
-        Computed::from_outputs(outputs, waiting)
+        Computed::from_outputs(outputs, wait)
     }
 }

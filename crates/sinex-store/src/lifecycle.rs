@@ -941,15 +941,18 @@ async fn plan(
             )
             .fetch_all(&mut *conn)
             .await?;
-            let rows = sqlx::query!(
-                r#"SELECT e.id, e.event_type,
+            // A generic plan sees the outer bounds but cannot prune compressed
+            // batches by the individual IDs in this chain.
+            let rows = sqlx::query_as::<_, (Uuid, String, bool)>(
+                "SELECT e.id, e.event_type,
                      (EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
-                      OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)) AS "live!"
-                   FROM core.events e WHERE e.id = ANY($1) AND e.id >= $2 AND e.id <= $3"#,
-                &chain,
-                chain.first(),
-                chain.last(),
+                      OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id))
+                   FROM core.events e WHERE e.id = ANY($1) AND e.id >= $2 AND e.id <= $3",
             )
+            .bind(&chain)
+            .bind(chain.first())
+            .bind(chain.last())
+            .persistent(false)
             .fetch_all(&mut *conn)
             .await?;
             let mut planned = Plan {
@@ -958,17 +961,14 @@ async fn plan(
                 derived_again: Vec::new(),
                 refusals: Vec::new(),
             };
-            for row in rows {
-                let member = Member {
-                    id: row.id,
-                    event_type: row.event_type,
-                };
-                if row.live {
+            for (id, event_type, live) in rows {
+                let member = Member { id, event_type };
+                if live {
                     if material_only {
                         planned.live.push(member.clone());
-                    } else if !leaving.contains(&row.id) {
+                    } else if !leaving.contains(&id) {
                         planned.refusals.push(Refusal {
-                            member: row.id,
+                            member: id,
                             related_event: None,
                             reason: "live; archive it first".into(),
                         });
@@ -1186,8 +1186,7 @@ async fn apply(
             counts.derived_again += planned.derived_again.len() as u64;
         }
         Phase::Tombstone => {
-            let members: Vec<Uuid> = planned.members.iter().map(|m| m.id).collect();
-            remove.extend(bytes::tombstone_events(conn, &members, op.id, seq).await?);
+            remove.extend(bytes::tombstone_events(conn, &planned.members, op.id, seq).await?);
             counts.bytes_removed += remove.len() as u64;
             by_kind(&mut counts.tombstoned);
         }

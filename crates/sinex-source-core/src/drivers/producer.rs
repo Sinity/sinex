@@ -862,6 +862,8 @@ impl Producer {
                                 } => (Some(*location), *output_index),
                                 Origin::Derived { .. } => (None, 0),
                             };
+                            // A producer offers a reading. Ingress computes its
+                            // revision from the offer, even for a bundled parser.
                             events.push(ProducerEvent {
                                 kind: e.kind_ref(),
                                 payload: e.payload.clone(),

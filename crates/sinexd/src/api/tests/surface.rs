@@ -232,6 +232,131 @@ async fn declared_rows_keep_time_window_selection_and_explicit_empty_references_
 }
 
 #[devkit::test]
+async fn named_rows_materialize_only_requested_views(db: devkit::pg::TestDatabase) {
+    let w = world_with_reads(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(1),
+    )
+    .await;
+    let mut parent = command("synthetic guarded parent", 0);
+    parent.class = Class::Guarded;
+    let parent_id = parent.id;
+    let Origin::Record { location, .. } = &parent.origin else {
+        unreachable!();
+    };
+    let record = format!("sinex:record/{}/0/command.executed/0", location.material);
+    let at = parent.ts_orig.at.unwrap();
+    let child = Event::build(
+        &sinex_model::event_types::ShellSession {
+            host: "synthetic".into(),
+            started_at: at,
+            ended_at: at,
+            end_is_lower_bound: false,
+            day: "2026-09-14".into(),
+            commands: 1,
+            failed: 0,
+            cwds: vec![],
+        },
+        "synthetic.sessions",
+        Origin::Derived {
+            parents: vec![parent_id],
+        },
+        ReadingOrder(1),
+        [1; 32],
+        Class::Guarded,
+    )
+    .unwrap();
+    let child_id = child.id;
+    let parent_ref = format!("sinex:ev/{parent_id}");
+    let child_ref = format!("sinex:ev/{child_id}");
+    let cut = submit_events(&w, vec![parent, child]).await;
+
+    // Count database evaluations of a field carried only by full records.
+    // The HTTP API and the counter share one test pool backend.
+    sqlx::raw_sql(
+        "SET track_functions = 'pl';
+         CREATE FUNCTION core.observe_record_hash(hash bytea) RETURNS bytea
+           LANGUAGE plpgsql STABLE STRICT AS $$ BEGIN RETURN hash; END $$;
+         DO $$ BEGIN
+           EXECUTE 'CREATE OR REPLACE VIEW core.visible_events AS ' ||
+             replace(pg_get_viewdef('core.visible_events'::regclass),
+                     'record_hash,', 'core.observe_record_hash(record_hash) AS record_hash,');
+         END $$;",
+    )
+    .execute(&w.reads)
+    .await
+    .unwrap();
+    async fn full_projections(w: &World) -> i64 {
+        let mut conn = w.reads.acquire().await.unwrap();
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query_scalar(
+            "SELECT coalesce(pg_stat_get_function_calls('core.observe_record_hash(bytea)'::regprocedure), 0)",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
+    }
+
+    let (_, listed) = rows_call(&w, json!({
+        "operation":"rows", "deadline":null, "arguments":{"references":[&child_ref, &record, &child_ref]},
+    })).await;
+    let expected_refs = json!([&child_ref, &parent_ref, &child_ref]);
+    assert_eq!(listed["outcome"], "ok", "{listed}");
+    assert_eq!(listed["value"]["references"], expected_refs);
+    assert_eq!(listed["shown"], 3);
+    assert_eq!(full_projections(&w).await, 0);
+
+    let (_, trace) = rows_call(&w, json!({
+        "operation":"rows", "deadline":null, "arguments":{"selection":&child_ref,"steps":[{"verb":"read","view":"trace","page_size":1}]},
+    })).await;
+    let page = &trace["value"]["steps"][0]["outcome"]["reply"]["reply"][0];
+    assert_eq!(page["rows"][0]["id"], child_id.to_string(), "{trace}");
+    assert_eq!(page["rows"][0]["payload"], json!({"withheld":"guarded"}));
+    assert_eq!(page["resolved"]["commit_seq"], cut);
+    assert_eq!(full_projections(&w).await, 0);
+
+    let (_, archived) = rows_as(&w, OPERATOR, lifecycle_request(&parent_ref, "archive")).await;
+    lifecycle_receipt(&archived);
+    let next = trace["next"][0]["request"].clone();
+    assert_eq!(next["arguments"]["references"], json!([&child_ref]));
+    let (_, continued) = rows_call(&w, next).await;
+    let page = &continued["value"]["steps"][0]["outcome"]["reply"]["reply"][0];
+    assert_eq!(page["rows"][0]["id"], parent_id.to_string(), "{continued}");
+    assert_eq!(page["rows"][0]["state"], "live");
+    assert_eq!(page["rows"][0]["payload"], json!({"withheld":"guarded"}));
+    assert_eq!(page["resolved"]["commit_seq"], cut);
+    assert_eq!(full_projections(&w).await, 0);
+
+    let (_, full) = rows_call(
+        &w,
+        json!({
+            "operation":"rows", "deadline":null, "arguments":{
+                "references":[&child_ref, &parent_ref, &child_ref], "steps":[{"verb":"read"}],
+            },
+        }),
+    )
+    .await;
+    let rows = full["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    assert_eq!(full["value"]["references"], expected_refs);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0]["id"], child_id.to_string());
+    assert_eq!(rows[1]["id"], parent_id.to_string());
+    assert_eq!(rows[0], rows[2]);
+    assert!(rows.iter().all(|row| row["state"] == "archived"));
+    assert!(
+        rows.iter()
+            .all(|row| row["payload"] == json!({"withheld":"guarded"}))
+    );
+    assert_eq!(full_projections(&w).await, 2);
+}
+
+#[devkit::test]
 async fn retry_keeps_expanded_question_and_committed_save_after_predicate_changes(
     db: devkit::pg::TestDatabase,
 ) {

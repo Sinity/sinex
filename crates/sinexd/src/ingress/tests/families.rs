@@ -1001,7 +1001,7 @@ async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
         Some((FrameRefusal::Conflict, "frame_body_conflict"))
     );
     assert_eq!(conflict.number, winner.number);
-    assert_eq!(conflict.content_hash, winner.content_hash);
+    assert_eq!(conflict.body, winner.body);
 }
 
 /// Grant changes do not reassign live outputs. Seed memberships that the old

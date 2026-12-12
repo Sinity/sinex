@@ -40,7 +40,7 @@ pub(crate) fn kind_arrays(kinds: &[Kind]) -> (Vec<String>, Vec<Value>) {
 
 /// PostgreSQL event times lie on microseconds. Both inclusive lower and
 /// exclusive upper bounds round up, including before the Unix epoch.
-fn ceiling(bound: Timestamp) -> Option<OffsetDateTime> {
+pub(crate) fn ceiling(bound: Timestamp) -> Option<OffsetDateTime> {
     let fractional = i64::from(bound.0.nanosecond() % 1_000);
     bound
         .0
@@ -170,6 +170,35 @@ async fn resolve_range(
             bounds.start.map(|start| Bounds {
                 start: Some(start),
                 end: bounds.until,
+            })
+        }
+        InputRange::IntervalGroup {
+            kinds,
+            start,
+            end,
+            through_next,
+        } => {
+            let (types, contains) = kind_arrays(kinds);
+            let declared = crate::live_intervals::declared();
+            let bounds = sqlx::query_file!(
+                "src/derivations/sql/interval-group.sql",
+                &types,
+                &contains,
+                start.0,
+                end.0,
+                through_next.map(|at| at.0),
+                &declared.event_types,
+                &declared.end_rules,
+                &declared.end_fields,
+            )
+            .fetch_one(&mut *conn)
+            .await?;
+            Some(Bounds {
+                start: Some(bounds.lo),
+                end: match through_next {
+                    Some(now) if bounds.hi >= now.0 => ceiling(*now),
+                    _ => first_after(Timestamp(bounds.hi)),
+                },
             })
         }
         InputRange::Extent { kinds } => {
@@ -977,15 +1006,15 @@ pub async fn waiting(
     dirty: &[Value],
     now: time::OffsetDateTime,
 ) -> Result<Vec<Waiting>> {
-    // Three indexed reads, so keys waiting on a named key cost nothing while
-    // that key is clean.
+    // A key waiting for its own mark is already in the dirty work. Only
+    // other keys it wakes need to run ahead of it.
     Ok(sqlx::query!(
         r#"SELECT w.key AS "key!", w.since AS "since!", w.woken_by FROM (
              SELECT key, since, woken_by FROM derivation.waiting
              WHERE derivation = $1 AND woken_by IS NULL AND ($2 OR refresh_at <= $4)
              UNION
              SELECT key, since, woken_by FROM derivation.waiting
-             WHERE derivation = $1 AND woken_by = ANY($3::jsonb[])
+             WHERE derivation = $1 AND woken_by = ANY($3::jsonb[]) AND woken_by <> key
              UNION
              SELECT key, since, woken_by FROM derivation.waiting
              WHERE derivation = $1 AND woken_by IS NOT NULL AND refresh_at <= $4

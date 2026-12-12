@@ -401,9 +401,8 @@ pub struct StoredFrame {
 /// columns beside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FrameOutcome {
-    /// `blake3:<hex>` of the frame body recorded under this name;
-    /// unknown for frames recorded before Sinex kept it.
-    pub content_hash: Option<String>,
+    #[serde(flatten)]
+    pub body: sinex_model::FrameBody,
     #[serde(flatten)]
     pub result: FrameResult,
 }
@@ -437,7 +436,7 @@ pub enum FrameResult {
 
 impl StoredFrame {
     pub fn content_hash(&self) -> Option<&str> {
-        self.outcome.content_hash.as_deref()
+        self.outcome.body.hash.as_deref()
     }
 
     pub fn refusal_kind(&self) -> Option<FrameRefusal> {
@@ -542,13 +541,13 @@ pub async fn record_replay_frame(
     ids: &[Uuid],
     last: Option<i64>,
     number: i64,
-    content_hash: &str,
+    body: &sinex_model::FrameBody,
     source: &sinex_model::SourceRef,
     fingerprint: &str,
     host: Option<&str>,
 ) -> Result<()> {
     let outcome = Json(FrameOutcome {
-        content_hash: Some(content_hash.to_owned()),
+        body: body.clone(),
         result: FrameResult::Replayed { operation },
     });
     sqlx::query("INSERT INTO core.ingress_frames (producer,frame,admitted,outcome,commit_seq,family,write_kind_prefixes,number,source_name,source_version,source_fingerprint,producer_host) OVERRIDING SYSTEM VALUE VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")

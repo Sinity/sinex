@@ -197,6 +197,14 @@ Tombstone (archived → tombstoned) is irreversible and allowed only on archived
 - **To be rid of the data itself**, the operator tombstones the material ([material status](#material-status)). When the material is kept because it holds unrelated records, the tombstoned record stays recoverable by replay, and the answer and the material's status say so.
 - **Every place that held the payload is cleared**, in the same transaction or by its consumer at its position: the search read model, detector hits, annotations and embeddings of the readings, and every outside consumer, which the confirmed stream's tombstone notice tells to drop what it kept; the stream itself holds only references, which keep no more than the skeleton, so nothing on it is erased ([the confirmed stream](producers.md#the-confirmed-stream)). Backups made before the tombstone are outside Sinex's reach, and the answer says how many backup sets predate it.
 
+Named readings are checked against the live, archived and tombstoned sets.
+For a compressed chunk the writer bounds each delete to one exact event ID.
+Even IDs sharing a UUIDv7 timestamp and counter can enclose unrelated readings.
+Only an uncompressed chunk takes a set of IDs in one delete. The deleted rows
+supply the skeletons and run counts. Every selected reading must have an
+archive entry and produce one skeleton or the whole batch rolls back,
+including its progress. The compression policy and decompression limit stay in effect.
+
 Tombstoning is the only irreversible deletion Sinex has.
 
 ### Material-only readings

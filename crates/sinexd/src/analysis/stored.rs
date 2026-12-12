@@ -125,29 +125,9 @@ impl Keyed for StoredProducts {
             end,
         }]
     }
-    fn refresh_at(
-        &self,
-        _: &[Event],
-        outputs: &[Event],
-        env: &Env,
-    ) -> Option<sinex_model::Timestamp> {
-        outputs
-            .iter()
-            .filter(|event| event.event_type == "analysis.panel")
-            .filter_map(|event| {
-                event.payload.get("ended_at").and_then(|value| {
-                    serde_json::from_value::<sinex_model::Timestamp>(value.clone()).ok()
-                })
-            })
-            .filter(|end| *end > env.now)
-            .min()
-    }
     fn compute(&self, key: &Self::Key, inputs: &[Event], env: &Env) -> Computed {
         match compute(key, inputs, env) {
-            Ok(outputs) => Computed {
-                outputs,
-                ..Default::default()
-            },
+            Ok(computed) => computed,
             Err(Error::Build(error)) => Computed {
                 error: Some(error),
                 ..Default::default()
@@ -311,12 +291,12 @@ fn panel(
         as_of: 0,
     })
 }
-fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec<Event>> {
+fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Computed> {
     let Some(request_event) = inputs
         .iter()
         .find(|e| e.event_type == "analysis.request" && e.payload["request"] == request.request)
     else {
-        return Ok(vec![]);
+        return Ok(Computed::default());
     };
     let settings = settings(request)?;
     let from = super::parse_day(&request.from)?;
@@ -447,10 +427,16 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec
             )?);
         }
     }
+    let mut wait = None;
     if request.operation == "brief" {
         let today = panel(request, &settings, &selected, to, to)?;
         let day_end = settings.time_settings.day_end(to)?;
-        let mut sections = super::brief::sections(&today, &p, &settings, to, env.now < day_end)?;
+        if env.now < day_end {
+            let mut pending = sinex_derivations::Wait::on(request);
+            pending.schedule(day_end);
+            wait = Some(pending);
+        }
+        let mut sections = super::brief::sections(&today, &p, &settings, to, wait.is_some())?;
         for finding in sections
             .iter_mut()
             .flat_map(|section| &mut section.findings)
@@ -484,7 +470,11 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Vec
             coverage: parents.iter().filter(|e| e.event_type == "source.coverage").map(|e| format!("sinex:ev/{}", e.id)).collect::<std::collections::BTreeSet<_>>().into_iter().collect(), profile: "analysis/v1".into(),
         }, StoredProducts::NAME, parents.iter().copied())?);
     }
-    Ok(outputs)
+    Ok(Computed {
+        outputs,
+        wait,
+        error: None,
+    })
 }
 
 #[cfg(test)]

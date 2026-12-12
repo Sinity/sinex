@@ -128,20 +128,23 @@ pub async fn recorded(
     }
     Ok(acks)
 }
-/// The hash of the frame's JSON bytes; a LargeFrame carries it as its blob.
-pub fn content_hash(frame: &Ingress) -> Result<String, SubmitError> {
-    if let Ingress::LargeFrame { blob, .. } = frame {
-        return Ok(blob.clone());
-    }
+
+fn body(frame: &Ingress) -> Result<sinex_model::FrameBody, SubmitError> {
     let bytes =
         serde_json::to_vec(frame).map_err(|error| SubmitError::Transport(error.to_string()))?;
-    Ok(format!("blake3:{}", blake3::hash(&bytes).to_hex()))
+    Ok(Ingress::body_identity(Some(frame), &bytes))
 }
+
+/// The hash of the frame's JSON bytes; a LargeFrame carries it as its blob.
+pub fn content_hash(frame: &Ingress) -> Result<String, SubmitError> {
+    Ok(body(frame)?.hash.expect("a prepared frame has a digest"))
+}
+
 /// Check an acknowledgment fetched on this authenticated producer's request
 /// subject. A conflicting earlier acknowledgment is reported, never taken as
 /// admission of the offer.
 pub fn check_ack(frame: &Ingress, ack: Acknowledgment) -> Result<Acknowledgment, SubmitError> {
-    check_ack_for(frame, ack, content_hash(frame)?, None)
+    check_ack_for(frame, ack, body(frame)?, None)
 }
 
 // Only the submitter knows the digest of the envelope it sent. Recovered
@@ -149,17 +152,18 @@ pub fn check_ack(frame: &Ingress, ack: Acknowledgment) -> Result<Acknowledgment,
 fn check_ack_for(
     frame: &Ingress,
     ack: Acknowledgment,
-    expected: String,
+    expected: sinex_model::FrameBody,
     transmitted_malformed: Option<&str>,
 ) -> Result<Acknowledgment, SubmitError> {
     let invalid_name = frame.frame().is_empty() || frame.frame().contains('\0');
+    let same_body = ack.body.hash.is_some() && !ack.body.conflicts_with(&expected);
     let correlated_malformed = invalid_name
         && transmitted_malformed == Some(ack.frame.as_str())
         && ack
             .refusal()
             .is_some_and(|(kind, _)| kind == sinex_model::FrameRefusal::Malformed)
         && ack.number > 0
-        && ack.content_hash.as_deref() == Some(expected.as_str());
+        && same_body;
     if ack.frame != frame.frame() && !correlated_malformed {
         return Err(SubmitError::Refused {
             frame: frame.frame().into(),
@@ -167,13 +171,13 @@ fn check_ack_for(
             kind: sinex_model::FrameRefusal::Conflict,
         });
     }
-    if ack.content_hash.as_deref() != Some(expected.as_str()) {
+    if !same_body {
         if ack.number <= 0 {
             return Err(SubmitError::NoAck(frame.frame().into()));
         }
         return Err(SubmitError::AckConflict {
             frame: frame.frame().into(),
-            offered_hash: expected,
+            offered_hash: expected.hash.expect("a prepared frame has a digest"),
             ack: Box::new(ack),
         });
     }
@@ -200,10 +204,7 @@ pub async fn submit_frame(
     let bytes =
         serde_json::to_vec(frame).map_err(|error| SubmitError::Transport(error.to_string()))?;
     let malformed = format!("malformed/{}", blake3::hash(&bytes).to_hex());
-    let body_hash = match frame {
-        Ingress::LargeFrame { blob, .. } => blob.clone(),
-        _ => format!("blake3:{}", blake3::hash(&bytes).to_hex()),
-    };
+    let expected_body = Ingress::body_identity(Some(frame), &bytes);
     let published = jetstream::new(client.clone())
         .publish_with_headers(subjects.ingress(producer), headers, bytes.into())
         .await
@@ -233,7 +234,7 @@ pub async fn submit_frame(
         .into_iter()
         .find(correlated)
         {
-            return check_ack_for(frame, ack, body_hash, Some(&malformed));
+            return check_ack_for(frame, ack, expected_body, Some(&malformed));
         }
         // A duplicate may still be queued or awaiting admission. With no
         // recorded acknowledgment, wait for the hint and look up again.
@@ -270,7 +271,7 @@ pub async fn submit_frame(
         .into_iter()
         .find(correlated)
         .ok_or_else(|| SubmitError::NoAck(id.into()))?;
-    check_ack_for(frame, ack, body_hash, Some(&malformed))
+    check_ack_for(frame, ack, expected_body, Some(&malformed))
 }
 
 /// Transfer encoded custody under the original authenticated frame namespace.

@@ -152,12 +152,9 @@ impl Ingest {
             .filter(|name| !name.is_empty() && !name.contains('\0'))
             .map(str::to_owned)
             .unwrap_or_else(|| format!("malformed/{}", blake3::hash(body).to_hex()));
-        let content_hash = match decoded.as_ref() {
-            Ok(Ingress::LargeFrame { blob, .. }) => blob.clone(),
-            _ => format!("blake3:{}", blake3::hash(body).to_hex()),
-        };
+        let identity = Ingress::body_identity(decoded.as_ref().ok(), body);
         if let Some(stored) = self.stored(producer, &name).await? {
-            return self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok());
+            return self.recorded_ack(producer, stored, &identity, decoded.as_ref().ok());
         }
         let mut declarations = Vec::new();
         let configuration = self.configuration(producer).await?;
@@ -216,7 +213,7 @@ impl Ingest {
                 },
                 Ok(Ingress::ReplaySequence { sequence, .. }) => {
                     return self
-                        .replay_sequence(producer, &name, run, *sequence.clone(), content_hash)
+                        .replay_sequence(producer, &name, run, *sequence.clone(), identity)
                         .await;
                 }
                 Ok(Ingress::Material { material, .. }) => {
@@ -294,7 +291,7 @@ impl Ingest {
             }
             Err(check) => Self::refusal(run, producer, &name, details, check)?,
         };
-        self.bind_frame(&mut batch, details, &content_hash);
+        self.bind_frame(&mut batch, details, &identity);
         let precondition = if let Some(remainder) = writer_read
             && let BatchKind::Ingress(frame) = &batch.kind
             && frame.refusal.is_none()
@@ -328,10 +325,10 @@ impl Ingest {
             // The writer may have answered another delivery that was prepared
             // before this one. Its receipt and content hash take precedence.
             if let Some(stored) = self.stored(producer, &name).await? {
-                return self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok());
+                return self.recorded_ack(producer, stored, &identity, decoded.as_ref().ok());
             }
             let mut refused = Self::refusal(run, producer, &name, details, check)?;
-            self.bind_frame(&mut refused, details, &content_hash);
+            self.bind_frame(&mut refused, details, &identity);
             match self.writer.submit(Priority::Live, refused).await {
                 Ok(_) | Err(WriteError::Refused(_)) => {}
                 Err(error) => return Err(error.into()),
@@ -340,24 +337,21 @@ impl Ingest {
         let stored = self.stored(producer, &name).await?.ok_or_else(|| {
             Error::internal(format!("frame {name} from {producer} was not recorded"))
         })?;
-        self.recorded_ack(producer, stored, &content_hash, decoded.as_ref().ok())
+        self.recorded_ack(producer, stored, &identity, decoded.as_ref().ok())
     }
 
     fn recorded_ack(
         &self,
         producer: &str,
         stored: StoredFrame,
-        offered_hash: &str,
+        offered: &sinex_model::FrameBody,
         decoded: Option<&Ingress>,
     ) -> Result<Acknowledgment> {
-        if stored
-            .content_hash()
-            .is_some_and(|saved| saved != offered_hash)
-        {
+        if stored.outcome.body.conflicts_with(offered) {
             return Ok(Acknowledgment {
                 number: stored.number,
                 frame: stored.frame,
-                content_hash: stored.outcome.0.content_hash,
+                body: stored.outcome.0.body,
                 result: FrameResult::Refused {
                     kind: FrameRefusal::Conflict,
                     reason: "frame_body_conflict".into(),
@@ -395,11 +389,16 @@ impl Ingest {
     // The same authenticated scope reaches the writer for readings and
     // proposed failure locations. A configuration refusal need not have a
     // registered source, so it carries only diagnostic names.
-    fn bind_frame(&self, batch: &mut Batch, offered: Option<&Ingress>, hash: &str) {
+    fn bind_frame(
+        &self,
+        batch: &mut Batch,
+        offered: Option<&Ingress>,
+        body: &sinex_model::FrameBody,
+    ) {
         let BatchKind::Ingress(frame) = &mut batch.kind else {
             unreachable!()
         };
-        frame.content_hash = Some(hash.to_owned());
+        frame.body = body.clone();
         frame.source = frame_source(offered);
         frame.event_types = frame_event_types(offered);
         if frame.refusal.is_some() && batch.records.is_empty() {
@@ -966,7 +965,7 @@ impl Ingest {
                     .unwrap_or_else(|| family.clone()),
                 origin,
                 ReadingOrder(e.reading_order.unwrap_or(0)),
-                record_hash(&e.kind.name, &e.payload),
+                e.record_hash(),
                 e.class,
             );
             records.push(RecordOutcome::Events {
@@ -1162,19 +1161,9 @@ impl Check {
     }
 }
 
-/// The record hash of a producer's event: BLAKE3 over its type and payload as
-/// sent, so the same reading sent again is a repeat.
-fn record_hash(event_type: &str, payload: &Value) -> [u8; 32] {
-    let mut hasher = blake3::Hasher::new();
-    hasher.update(event_type.as_bytes());
-    hasher.update(&[0]);
-    hasher.update(payload.to_string().as_bytes());
-    *hasher.finalize().as_bytes()
-}
-
 fn empty_frame(producer: &str, frame: &str) -> IngressFrame {
     IngressFrame {
-        content_hash: None,
+        body: Default::default(),
         built_in_source: None,
         source_fingerprint: None,
         host: None,
@@ -1234,7 +1223,7 @@ fn acknowledgment(s: StoredFrame) -> Result<Acknowledgment> {
     Ok(Acknowledgment {
         number: s.number,
         frame: s.frame,
-        content_hash: outcome.content_hash,
+        body: outcome.body,
         result,
     })
 }

@@ -117,11 +117,13 @@ fn absence_states() -> impl Iterator<Item = Kind> {
         .map(|state| Kind::only("state.interval", &[("state_kind", state)]))
 }
 
+const DORMANCY_NS: i128 = 14 * 86_400 * SECOND;
+
 pub struct WorkEpisodes;
 impl Keyed for WorkEpisodes {
     type Key = EpisodeKey;
     const NAME: &'static str = "work.episodes";
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
     const INPUTS: &'static [&'static str] = &["work.act", "state.interval", "health.record"];
     const OUTPUTS: &'static [&'static str] =
         &["work.episode", "work.suspension", "work.resumption"];
@@ -163,7 +165,7 @@ impl Keyed for WorkEpisodes {
                 vec![AffectedRange {
                     key_field: None,
                     output_type: "work.episode",
-                    start: Timestamp::from_unix_ns(at.unix_ns() - 14 * 86_400 * SECOND)
+                    start: Timestamp::from_unix_ns(at.unix_ns() - DORMANCY_NS)
                         .unwrap_or(Timestamp(time::PrimitiveDateTime::MIN.assume_utc())),
                     end: input
                         .payload
@@ -219,16 +221,6 @@ impl Keyed for WorkEpisodes {
         query.intervals.extend(REST.intervals());
         Some(query)
     }
-    fn refresh_at(&self, _: &[Event], outputs: &[Event], _: &Env) -> Option<Timestamp> {
-        outputs
-            .iter()
-            .filter_map(|event| event.payload_as::<WorkEpisode>())
-            .filter(|episode| episode.state != "dormant")
-            .filter_map(|episode| {
-                Timestamp::from_unix_ns(episode.last_activity.unix_ns() + 14 * 86_400 * SECOND).ok()
-            })
-            .min()
-    }
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {
         KeyState::Open
     }
@@ -253,6 +245,8 @@ impl Keyed for WorkEpisodes {
             .map(|(_, act)| act.ended_at.unwrap_or(act.at))
             .max()
             .unwrap();
+        let dormant_at = Timestamp::from_unix_ns(last_activity.unix_ns() + DORMANCY_NS).ok();
+        let dormant = dormant_at.is_some_and(|until| env.now >= until);
         let mut parents: Vec<_> = group.iter().map(|(event, _)| *event).collect();
         let mut outputs = Vec::new();
         let mut suspensions = Vec::new();
@@ -267,11 +261,7 @@ impl Keyed for WorkEpisodes {
         for (index, (before_event, before)) in operator.iter().enumerate() {
             let after = operator.get(index + 1).copied();
             let until = after.map_or_else(
-                || {
-                    Timestamp::from_unix_ns(last_activity.unix_ns() + 14 * 86_400 * SECOND)
-                        .unwrap_or(env.now)
-                        .min(env.now)
-                },
+                || dormant_at.unwrap_or(env.now).min(env.now),
                 |(_, act)| act.at,
             );
             let between: Vec<_> = acts
@@ -325,6 +315,9 @@ impl Keyed for WorkEpisodes {
                     next.at.unix_ns() - suspended_at.unix_ns() < 30 * SECOND
                 })
             {
+                // The episode itself is the only record of this excursion.
+                // Its evidence follows the same lifecycle as a suspension's.
+                parents.extend(between.iter().map(|(event, _)| *event));
                 absorbed_excursions += 1;
                 continue;
             }
@@ -391,7 +384,7 @@ impl Keyed for WorkEpisodes {
                 objective: first.objective.clone().expect("objective key"),
                 label: first.label.clone().expect("objective label"),
                 label_source: first.label_source.clone(),
-                state: if env.now.unix_ns() - last_activity.unix_ns() >= 14 * 86_400 * SECOND {
+                state: if dormant {
                     "dormant"
                 } else if pending {
                     "suspended"
@@ -417,10 +410,11 @@ impl Keyed for WorkEpisodes {
             Self::NAME,
             parents,
         ));
-        Computed::from_outputs(
-            outputs,
-            env.now.unix_ns() - last_activity.unix_ns() < 14 * 86_400 * SECOND,
-        )
+        let wait = (!dormant).then(|| crate::Wait {
+            refresh_at: dormant_at,
+            ..crate::Wait::on(key)
+        });
+        Computed::from_outputs(outputs, wait)
     }
 }
 
@@ -518,16 +512,38 @@ impl Keyed for ContextPacks {
                     .into_iter()
                     .chain(acts.iter().map(|(event, _)| *event)),
             )],
-            false,
+            None,
         )
     }
+}
+
+fn sleep_end(input: &KeyView<'_>) -> Option<Timestamp> {
+    if !is_sleep(input.event_type, input.payload) {
+        return None;
+    }
+    serde_json::from_value(input.payload.get("end")?.clone()).ok()
+}
+
+/// A changed sleep can split or join a whole group, including ends that
+/// currently produce no day. Use the same overlap closure in both directions.
+fn sleep_group(start: Timestamp, end: Timestamp, through_next: Option<Timestamp>) -> InputQuery {
+    let kinds = sleep_kinds();
+    InputQuery::new(
+        kinds.clone(),
+        InputRange::IntervalGroup {
+            kinds,
+            start,
+            end,
+            through_next,
+        },
+    )
 }
 
 pub struct ActivityDays;
 impl Keyed for ActivityDays {
     type Key = WakeKey;
     const NAME: &'static str = "activity.days";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     const INPUTS: &'static [&'static str] = &["health.record", "activity.span"];
     const OUTPUTS: &'static [&'static str] = &["activity.day"];
     const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
@@ -538,26 +554,22 @@ impl Keyed for ActivityDays {
         fence_field: None,
     }];
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
-        if !is_sleep(input.event_type, input.payload) {
-            return vec![];
-        }
-        input
-            .payload
-            .get("end")
-            .and_then(|end| serde_json::from_value::<Timestamp>(end.clone()).ok())
+        sleep_end(input)
             .map(|start| vec![WakeKey { start }])
             .unwrap_or_default()
     }
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let end_field = if input.event_type == "health.record" {
-            "end"
+        let end = if input.event_type == "health.record" {
+            let Some(end) = sleep_end(input) else {
+                return vec![];
+            };
+            Some(end)
         } else {
-            "ended_at"
+            input
+                .payload
+                .get("ended_at")
+                .and_then(|value| serde_json::from_value(value.clone()).ok())
         };
-        let end = input
-            .payload
-            .get(end_field)
-            .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok());
         input
             .ts_orig
             .map(|start| {
@@ -570,21 +582,14 @@ impl Keyed for ActivityDays {
             })
             .unwrap_or_default()
     }
+    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
+        let end = sleep_end(input)?;
+        Some(sleep_group(input.ts_orig?.min(end), end, None))
+    }
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
-        let start = key.start;
-        let mut kinds = sleep_kinds();
-        kinds.push(Kind::all("activity.span"));
-        let mut query = InputQuery::new(
-            kinds,
-            InputRange::UntilNext {
-                start,
-                now: env.now,
-                after: None,
-                kinds: sleep_kinds(),
-                field: "end",
-            },
-        );
-        query.intervals = crate::overlapping(&["health.record", "activity.span"]);
+        let mut query = sleep_group(key.start, key.start, Some(env.now));
+        query.kinds.push(Kind::all("activity.span"));
+        query.intervals = crate::overlapping(&["activity.span"]);
         Some(query)
     }
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {
@@ -709,7 +714,7 @@ impl Keyed for ActivityDays {
             ));
         }
         let waiting = !outputs.is_empty() && !wakes.iter().any(|(at, _)| *at > start_key);
-        Computed::from_outputs(outputs, waiting)
+        Computed::from_outputs(outputs, waiting.then(|| crate::Wait::on(key)))
     }
 }
 

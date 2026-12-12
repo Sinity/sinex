@@ -74,15 +74,12 @@ pub trait RecordShape<'a>: Sized {
     fn decode_reader(_reader: &mut dyn std::io::Read) -> Result<Self, RecordError> {
         Err(RecordError::new("record shape requires borrowed bytes"))
     }
-    fn decoded_hash(&self, raw_hash: [u8; 32], _volatile: &[&str]) -> [u8; 32] {
-        raw_hash
-    }
     fn decode(raw: &'a [u8]) -> Result<Self, RecordError>;
 
-    /// BLAKE3 of the record as read, without the parser's declared volatile
-    /// fields. Equal hashes make a later reading a repeat.
-    fn hash(raw: &[u8], _volatile: &[&str]) -> [u8; 32] {
-        *blake3::hash(raw).as_bytes()
+    /// Consume the decoded record after parsing, so the format can exclude
+    /// volatile fields without copying them or changing the parser's input.
+    fn revision(self, bytes: blake3::Hash, _volatile: &[&str]) -> blake3::Hash {
+        bytes
     }
 }
 
@@ -99,36 +96,22 @@ impl<'a> RecordShape<'a> for serde_json::Map<String, serde_json::Value> {
     fn decode_reader(reader: &mut dyn std::io::Read) -> Result<Self, RecordError> {
         serde_json::from_reader(reader).record("record is not a JSON object")
     }
-    fn decoded_hash(&self, raw_hash: [u8; 32], volatile: &[&str]) -> [u8; 32] {
-        if volatile.is_empty() {
-            return raw_hash;
-        }
-        let fields: std::collections::BTreeMap<_, _> = self
-            .iter()
-            .filter(|(name, _)| !volatile.contains(&name.as_str()))
-            .collect();
-        let mut hash = blake3::Hasher::new();
-        serde_json::to_writer(&mut hash, &fields).expect("JSON objects serialize");
-        *hash.finalize().as_bytes()
-    }
-
     fn decode(raw: &'a [u8]) -> Result<Self, RecordError> {
         serde_json::from_slice(raw).record("record is not a JSON object")
     }
 
-    fn hash(raw: &[u8], volatile: &[&str]) -> [u8; 32] {
+    fn revision(mut self, bytes: blake3::Hash, volatile: &[&str]) -> blake3::Hash {
         if volatile.is_empty() {
-            return *blake3::hash(raw).as_bytes();
+            return bytes;
         }
-        match serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(raw) {
-            Ok(mut object) => {
-                for field in volatile {
-                    object.remove(*field);
-                }
-                *blake3::hash(serde_json::Value::Object(object).to_string().as_bytes()).as_bytes()
-            }
-            Err(_) => *blake3::hash(raw).as_bytes(),
+        // Export and scan heads were admitted with preserve_order removal:
+        // each removed slot takes the last field, in declaration order.
+        for field in volatile {
+            self.swap_remove(*field);
         }
+        let mut hash = blake3::Hasher::new();
+        serde_json::to_writer(&mut hash, &self).expect("JSON objects serialize");
+        hash.finalize()
     }
 }
 
@@ -149,20 +132,9 @@ pub trait Parser: Send + Sync + 'static {
     /// record changing (a last-seen time).
     const VOLATILE: &'static [&'static str] = &[];
 
-    /// Hash the fields that distinguish readings of this record. A parser
-    /// whose payload depends on its file path includes that context too.
-    fn record_hash(&self, raw: &[u8], _context: &RecordContext<'_>) -> [u8; 32] {
-        <Self::Record<'_> as RecordShape>::hash(raw, Self::VOLATILE)
-    }
-
-    /// Hash an owned streamed record. Parsers with custom record identity override this with the same rule.
-    fn streamed_record_hash(
-        &self,
-        record: &Self::Record<'_>,
-        raw_hash: [u8; 32],
-        _context: &RecordContext<'_>,
-    ) -> [u8; 32] {
-        record.decoded_hash(raw_hash, Self::VOLATILE)
+    /// Include material facts that distinguish readings, such as a path.
+    fn contextualize_hash(&self, hash: blake3::Hash, _context: &RecordContext<'_>) -> blake3::Hash {
+        hash
     }
 
     /// State after a record could not be read. Parsers tracking continuity
@@ -191,16 +163,8 @@ pub trait StatelessParser: Send + Sync + 'static {
     type Payload: Payloads;
     const READS_BLANK_RECORDS: bool = false;
     const VOLATILE: &'static [&'static str] = &[];
-    fn record_hash(&self, raw: &[u8], _context: &RecordContext<'_>) -> [u8; 32] {
-        <Self::Record<'_> as RecordShape>::hash(raw, Self::VOLATILE)
-    }
-    fn streamed_record_hash(
-        &self,
-        record: &Self::Record<'_>,
-        raw_hash: [u8; 32],
-        _context: &RecordContext<'_>,
-    ) -> [u8; 32] {
-        record.decoded_hash(raw_hash, Self::VOLATILE)
+    fn contextualize_hash(&self, hash: blake3::Hash, _context: &RecordContext<'_>) -> blake3::Hash {
+        hash
     }
     fn parse(
         &self,
@@ -217,16 +181,8 @@ impl<P: StatelessParser> Parser for Stateless<P> {
     type Payload = P::Payload;
     const READS_BLANK_RECORDS: bool = P::READS_BLANK_RECORDS;
     const VOLATILE: &'static [&'static str] = P::VOLATILE;
-    fn record_hash(&self, raw: &[u8], context: &RecordContext<'_>) -> [u8; 32] {
-        self.0.record_hash(raw, context)
-    }
-    fn streamed_record_hash(
-        &self,
-        record: &Self::Record<'_>,
-        raw_hash: [u8; 32],
-        context: &RecordContext<'_>,
-    ) -> [u8; 32] {
-        self.0.streamed_record_hash(record, raw_hash, context)
+    fn contextualize_hash(&self, hash: blake3::Hash, context: &RecordContext<'_>) -> blake3::Hash {
+        self.0.contextualize_hash(hash, context)
     }
     fn parse(
         &self,

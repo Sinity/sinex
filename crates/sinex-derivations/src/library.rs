@@ -122,7 +122,7 @@ impl Keyed for LibraryItems {
             Self::NAME,
             copies.iter().map(|(event, _)| *event),
         ));
-        Computed::from_outputs(outputs, false)
+        Computed::from_outputs(outputs, None)
     }
 }
 

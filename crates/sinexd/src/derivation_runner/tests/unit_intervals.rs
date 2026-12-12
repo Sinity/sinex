@@ -241,12 +241,11 @@ async fn a_recompute_leaves_nothing_under_the_day_keys_unit_runs_had(db: devkit:
         kind: BatchKind::Derived {
             derivation: StateIntervals::NAME.into(),
             scope: DerivedScope::Keys {
+                position: 0,
                 keys: vec![ComputedKey {
                     key: old_key.clone(),
                     dirty_seq: 0,
-                    waiting: true,
-                    refresh_at: None,
-                    woken_by: None,
+                    wait: Some(Default::default()),
                 }],
                 read: Default::default(),
                 replaces_at_most: None,

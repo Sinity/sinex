@@ -82,12 +82,11 @@ async fn a_key_computed_from_an_input_archived_meanwhile_is_computed_again(
                 kind: BatchKind::Derived {
                     derivation: "test.count".into(),
                     scope: DerivedScope::Keys {
+                        position: 0,
                         keys: vec![ComputedKey {
                             key: json!("all"),
                             dirty_seq: i64::MAX,
-                            waiting: false,
-                            refresh_at: None,
-                            woken_by: None,
+                            wait: None,
                         }],
                         read: Default::default(),
                         replaces_at_most: None,

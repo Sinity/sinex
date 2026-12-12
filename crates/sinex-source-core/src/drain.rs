@@ -187,10 +187,9 @@ impl RecordContext<'static> {
 impl RecordContext<'_> {
     /// A moved file is a new reading even when its bytes are unchanged.
     /// Bundle offsets are excluded: packing files must not change a reading.
-    pub fn hash_with_path(&self, raw: &[u8]) -> [u8; 32] {
-        let bytes_hash = blake3::hash(raw);
+    pub fn hash_with_path(&self, bytes_hash: blake3::Hash) -> blake3::Hash {
         let Some(path) = self.path() else {
-            return *bytes_hash.as_bytes();
+            return bytes_hash;
         };
         let mut hash = blake3::Hasher::new();
         hash.update(b"record path\0");
@@ -214,7 +213,7 @@ impl RecordContext<'_> {
             }
             hash.update(&serde_json::to_vec(&facts).expect("file node serializes"));
         }
-        *hash.finalize().as_bytes()
+        hash.finalize()
     }
 
     /// The member's path, or the material's own `path`.
@@ -245,6 +244,12 @@ pub fn drain<P: Parser>(
     input: DrainInput<'_>,
 ) -> Result<Vec<DrainOutput>, RecordError> {
     Drainer::new(parser, input)?.collect()
+}
+
+struct Parsed<P: Parser> {
+    payloads: Vec<P::Payload>,
+    next: P::Carry,
+    hash: blake3::Hash,
 }
 
 /// A record parsed but not yet placed: it did not fit the chunk being
@@ -305,15 +310,48 @@ impl<'a, P: Parser> Drainer<'a, P> {
         })
     }
 
-    /// Parse one record into its outcome, advancing the carry on success.
-    fn outcome(&mut self, raw: &[u8], start: usize) -> RecordOutcome {
+    fn parse_one<'r>(
+        &self,
+        start: usize,
+        decode: impl FnOnce() -> Result<(P::Record<'r>, blake3::Hash), RecordError>,
+    ) -> Result<Parsed<P>, RecordError> {
         let context = RecordContext {
             manifest: &self.manifest,
             member: self.manifest.member_at(start),
         };
-        let parsed = parse_one(self.parser, raw, &self.carry, &context);
-        let hash = record_hash(self.parser, raw, &context);
-        self.finish_outcome(parsed, hash, start)
+        if crate::drivers::dir_snapshot::is_directory(context.manifest)
+            && let Some(reason) = context
+                .member
+                .and_then(|member| member.details.get("read_error"))
+                .and_then(Value::as_str)
+        {
+            return Err(RecordError::new(format!(
+                "{}: {reason}",
+                context.path().unwrap_or_default()
+            )));
+        }
+        // Decoding and revision rules belong to the parser too. A panic
+        // fails this record rather than admitting it with a different hash.
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let (record, raw_hash) = decode()?;
+            let (payloads, next) = self.parser.parse(&record, &self.carry, &context)?;
+            let hash = self
+                .parser
+                .contextualize_hash(record.revision(raw_hash, P::VOLATILE), &context);
+            Ok(Parsed {
+                payloads,
+                next,
+                hash,
+            })
+        }))
+        .unwrap_or_else(|panic| {
+            let message = panic
+                .downcast_ref::<&str>()
+                .map(|s| s.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_else(|| "parser panicked".into());
+            Err(RecordError::new(format!("parser panicked: {message}")))
+        })
     }
 
     fn streamed_outcome(
@@ -321,10 +359,6 @@ impl<'a, P: Parser> Drainer<'a, P> {
         start: usize,
         end: usize,
     ) -> std::io::Result<Option<RecordOutcome>> {
-        let context = RecordContext {
-            manifest: &self.manifest,
-            member: self.manifest.member_at(start),
-        };
         let mut reader = std::io::BufReader::with_capacity(
             (end - start).clamp(1, 65536),
             DigestRead {
@@ -334,40 +368,25 @@ impl<'a, P: Parser> Drainer<'a, P> {
                 bytes: 0,
             },
         );
-        let parsed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let parsed = self.parse_one(start, || {
             let record = <P::Record<'_> as RecordShape>::decode_reader(&mut reader)?;
-            let hash = self.parser.streamed_record_hash(
-                &record,
-                *reader.get_ref().hash.finalize().as_bytes(),
-                &context,
-            );
-            let parsed = self.parser.parse(&record, &self.carry, &context);
-            Ok::<_, RecordError>((parsed, hash))
-        }));
+            if reader.get_ref().bytes != (end - start) as u64 {
+                return Err(RecordError::new("decoder left record bytes unread"));
+            }
+            Ok((record, reader.get_ref().hash.finalize()))
+        });
         // A failed decode can stop before EOF. Finish the bounded read for blank classification and IO faults.
         std::io::copy(&mut reader, &mut std::io::sink())?;
         if !P::READS_BLANK_RECORDS && reader.get_ref().blank && reader.get_ref().bytes > 0 {
             return Ok(None);
         }
-        let raw_hash = *reader.get_ref().hash.finalize().as_bytes();
-        let (parsed, hash) = match parsed {
-            Ok(Ok(value)) => value,
-            Ok(Err(error)) => (Err(error), raw_hash),
-            Err(_) => (
-                Err(RecordError::new(
-                    "parser panicked while decoding a streamed record",
-                )),
-                raw_hash,
-            ),
-        };
         drop(reader);
-        Ok(Some(self.finish_outcome(parsed, hash, start)))
+        Ok(Some(self.finish_outcome(parsed, start)))
     }
 
     fn finish_outcome(
         &mut self,
-        parsed: Result<(Vec<P::Payload>, P::Carry), RecordError>,
-        hash: [u8; 32],
+        parsed: Result<Parsed<P>, RecordError>,
         start: usize,
     ) -> RecordOutcome {
         let input = &self.input;
@@ -376,7 +395,11 @@ impl<'a, P: Parser> Drainer<'a, P> {
             record_offset: start as u64,
         };
         match parsed {
-            Ok((payloads, next)) => {
+            Ok(Parsed {
+                payloads,
+                next,
+                hash,
+            }) => {
                 self.carry = next;
                 let order = (input.reading_order)(start);
                 let mut events = Vec::with_capacity(payloads.len());
@@ -396,7 +419,7 @@ impl<'a, P: Parser> Drainer<'a, P> {
                             output_index,
                         },
                         order,
-                        hash,
+                        *hash.as_bytes(),
                         input.class,
                     ) {
                         Ok(event) => events.push(event),
@@ -452,17 +475,6 @@ fn document_metadata<'a>(
         .details
         .insert("file_metadata".into(), Value::Object(defaults));
     Ok(std::borrow::Cow::Owned(opened))
-}
-
-pub(crate) fn record_hash<P: Parser>(
-    parser: &P,
-    raw: &[u8],
-    context: &RecordContext<'_>,
-) -> [u8; 32] {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        parser.record_hash(raw, context)
-    }))
-    .unwrap_or_else(|_| *blake3::hash(raw).as_bytes())
 }
 
 fn empty_chunk() -> DrainOutput {
@@ -551,7 +563,13 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                     continue;
                 }
                 let size = raw.len();
-                (self.outcome(&raw, start), size)
+                let parsed = self.parse_one(start, || {
+                    Ok((
+                        <P::Record<'_> as RecordShape>::decode(&raw)?,
+                        blake3::hash(&raw),
+                    ))
+                });
+                (self.finish_outcome(parsed, start), size)
             };
             let events = match &outcome {
                 RecordOutcome::Events { events, .. } => events.len(),
@@ -589,41 +607,6 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
             return Some(Ok(current));
         }
         None
-    }
-}
-
-fn parse_one<P: Parser>(
-    parser: &P,
-    raw: &[u8],
-    carry: &P::Carry,
-    context: &RecordContext<'_>,
-) -> Result<(Vec<P::Payload>, P::Carry), RecordError> {
-    if crate::drivers::dir_snapshot::is_directory(context.manifest)
-        && let Some(reason) = context
-            .member
-            .and_then(|member| member.details.get("read_error"))
-            .and_then(Value::as_str)
-    {
-        return Err(RecordError::new(format!(
-            "{}: {reason}",
-            context.path().unwrap_or_default()
-        )));
-    }
-    // Decoding is the parser's code too: a panic there fails this record,
-    // never the run.
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let record = <P::Record<'_> as RecordShape>::decode(raw)?;
-        parser.parse(&record, carry, context)
-    })) {
-        Ok(result) => result,
-        Err(panic) => {
-            let message = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "parser panicked".into());
-            Err(RecordError::new(format!("parser panicked: {message}")))
-        }
     }
 }
 

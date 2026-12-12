@@ -76,7 +76,7 @@ async fn compare_day(conn: &mut PgConnection, state: &str, day: i64) -> Computed
         contents(&expected),
         "payloads, start identities and parents"
     );
-    assert_eq!(actual.waiting, expected.waiting);
+    assert_eq!(actual.wait, expected.wait);
     actual
 }
 fn interval<'a>(computed: &'a Computed, subject: &str) -> &'a Event {
@@ -648,5 +648,102 @@ async fn late_interruptions_reopen_the_next_observed_day(db: devkit::pg::TestDat
     w.moved(Act::Restore, vec![late.id]).await;
     runner.catch_up().await.unwrap();
     assert_eq!(w.live::<StateInterval>().await, split);
+    runner.end_runs().await.unwrap();
+}
+
+/// Pause after reading a newly extended interval. The old end has gone,
+/// and the new end is not visible to admission yet.
+#[devkit::test]
+async fn a_late_transition_during_recomputation_meets_the_new_bounds(db: devkit::pg::TestDatabase) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let old = focus("old", DAY);
+    w.admit(vec![focus("first", 0), old.clone(), focus("last", 4 * DAY)])
+        .await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(6 * DAY));
+    runner.catch_up().await.unwrap();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let compressed: i64 =
+        sqlx::query_scalar("SELECT count(compress_chunk(c)) FROM show_chunks('core.events') AS c")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert!(compressed > 0);
+    const MARK: &str = "SELECT last_dirty_seq FROM derivation.dirty
+                        WHERE derivation='state.intervals' AND key=$1";
+    let late = focus("middle", 2 * DAY);
+    for (remove, restore) in [(old.id, false), (late.id, true)] {
+        w.moved(Act::Archive, vec![remove]).await;
+
+        let env = runner.env();
+        let target = key("desktop.focus", &env);
+        let seq = sqlx::query_scalar(MARK)
+            .bind(&target)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        let mut counts = Counts::default();
+        let mut snapshot = conn.begin().await.unwrap();
+        sinex_store::query::read_one_snapshot(&mut snapshot)
+            .await
+            .unwrap();
+        let segment = compute_segment(
+            &mut snapshot,
+            &StateIntervals,
+            &mut counts,
+            &[(target.clone(), seq)],
+            &[0],
+            &env,
+        )
+        .await
+        .unwrap();
+        snapshot.commit().await.unwrap();
+        let RecordOutcome::Events { events, .. } = &segment.records[0] else {
+            panic!()
+        };
+        assert_eq!(events[0].payload["ended_at"], json!(at(4 * DAY)));
+
+        // A restore has an old event position and a new visibility position.
+        if restore {
+            w.moved(Act::Restore, vec![late.id]).await;
+        } else {
+            w.admit(vec![late.clone()]).await;
+        }
+        KeyComputation {
+            read: &mut conn,
+            writer: &w.handle,
+            derivation: &StateIntervals,
+            time_settings: env.time_settings,
+            run: runner.run_of("state.intervals").unwrap(),
+            counts: &mut counts,
+        }
+        .submit(segment, OUTPUTS_PER_BATCH, OUTPUT_BYTES_PER_BATCH)
+        .await
+        .unwrap();
+        let retained: i64 = sqlx::query_scalar(MARK)
+            .bind(&target)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+        assert!(retained > seq);
+        runner.catch_up().await.unwrap();
+        let live = w.live::<StateInterval>().await;
+        assert_eq!(live[0].ended_at, Some(at(2 * DAY)));
+        assert_eq!(live[0].ended_at_evidence.as_ref().unwrap().parent, late.id);
+        for day in 0..=4 {
+            let mut day_key = target.clone();
+            day_key["day"] = json!(runner.time_settings.day(at(day * DAY)).unwrap());
+            let expected = compare_day(&mut conn, "desktop.focus", day).await;
+            let stored = derivations::outputs(&mut conn, "state.intervals", &day_key)
+                .await
+                .unwrap();
+            assert_eq!(stored.len(), expected.outputs.len());
+            for (actual, expected) in stored.iter().zip(expected.outputs) {
+                assert_eq!(actual.payload, expected.payload);
+                assert_eq!(actual.origin, expected.origin);
+            }
+        }
+    }
     runner.end_runs().await.unwrap();
 }
