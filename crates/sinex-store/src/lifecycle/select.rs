@@ -69,8 +69,8 @@ pub(super) async fn roots(
         (Scope::Events { events, .. }, _) => {
             let events: Vec<Uuid> = events.iter().map(|e| e.0).collect();
             sqlx::query_scalar!(
-                r#"SELECT e.id FROM core.events e
-                   WHERE e.id = ANY($1) AND e.id > $2
+                r#"SELECT DISTINCT e.id AS "id!" FROM unnest($1::uuid[]) e(id)
+                   WHERE e.id > $2
                      AND CASE WHEN $3 THEN
                        EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = e.id)
                        OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = e.id)
@@ -234,12 +234,15 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
     match &op.scope {
         Scope::Events { events, .. } => {
             let events: Vec<Uuid> = events.iter().map(|e| e.0).collect();
+            // These memberships partition the readings. Joining the named
+            // IDs to the hypertable can scan every compressed event.
             let rows = sqlx::query!(
-                r#"SELECT n.id AS "id!", e.id IS NOT NULL AS "stored!",
+                r#"SELECT n.id AS "id!",
                      (EXISTS (SELECT 1 FROM core.live_locations l WHERE l.event_id = n.id)
                       OR EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id = n.id)) AS "live!",
+                     EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = n.id) AS "archived!",
                      EXISTS (SELECT 1 FROM core.event_tombstones t WHERE t.event_id = n.id) AS "tombstoned!"
-                   FROM unnest($1::uuid[]) n(id) LEFT JOIN core.events e ON e.id = n.id"#,
+                   FROM unnest($1::uuid[]) n(id)"#,
                 &events
             )
             .fetch_all(&mut *conn)
@@ -247,7 +250,7 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
             for r in rows {
                 let reason = if r.tombstoned {
                     Some("tombstoned; nothing restores it".to_owned())
-                } else if !r.stored {
+                } else if !r.live && !r.archived {
                     Some("no such reading".to_owned())
                 } else if r.live != wants_live {
                     Some(match (r.live, op.act) {
@@ -328,7 +331,7 @@ pub(super) async fn whole_request(conn: &mut PgConnection, op: &Operation) -> Re
     }
     if op.act == Act::Tombstone
         && refusals.is_empty()
-        && !matches!(op.scope, Scope::Operation { .. })
+        && !matches!(op.scope, Scope::Operation { .. } | Scope::Events { .. })
     {
         // A live member refuses the whole request.
         let live_phase = Operation {
