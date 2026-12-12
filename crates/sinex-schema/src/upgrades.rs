@@ -167,6 +167,10 @@ pub(crate) const STEPS: &[Step] = &[
             )]
         },
     },
+    Step::Sql {
+        name: "ordered_parent_blocks",
+        statements: crate::parent_blocks::upgrade,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

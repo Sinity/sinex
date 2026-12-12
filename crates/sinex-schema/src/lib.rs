@@ -21,6 +21,7 @@ mod library_copy_fields;
 mod lifecycle;
 mod live_intervals;
 mod output_ranges;
+mod parent_blocks;
 mod producer_orders;
 pub use producer_orders::producer_order_hash;
 mod query_cursors;
@@ -231,7 +232,7 @@ fn visibility() -> Vec<String> {
       OR class = ANY (string_to_array(coalesce(current_setting('sinex.grants', true), ''), ','))
 $$"
         .to_string(),
-        VISIBLE_EVENTS.into(),
+        visible_events(),
         VISIBLE_SEARCH_TEXT.into(),
         VISIBLE_EMBEDDING_VECTORS.into(),
         lifecycle::ARCHIVED.into(),
@@ -243,15 +244,21 @@ $$"
     ]
 }
 
-const VISIBLE_EVENTS: &str = "CREATE VIEW core.visible_events AS SELECT
-  e.id, e.event_type, e.source, e.run_id, e.material_id, e.record_offset, e.output_index, e.parents,
+fn visible_events() -> String {
+    format!(
+        "CREATE VIEW core.visible_events AS SELECT
+  e.id, e.event_type, e.source, e.run_id, e.material_id, e.record_offset, e.output_index,
+  CASE WHEN e.material_id IS NULL THEN {} END AS parents,
   e.ts_orig, e.ts_quality, e.ts_coided, e.ts_persisted, e.commit_seq,
   CASE WHEN core.class_visible(e.class) THEN e.payload
        ELSE jsonb_build_object('withheld', e.class) END AS payload,
   CASE WHEN core.class_visible(e.class) THEN e.equivalence_key END AS equivalence_key,
   e.reading_order, e.record_hash, e.record_state, e.class, e.kind_version, e.validation,
   e.producer_family, e.producer_identity, e.source_version, e.source_fingerprint
-FROM core.events e";
+FROM core.events e",
+        parent_blocks::ids("e.id")
+    )
+}
 
 const VISIBLE_SEARCH_TEXT: &str =
     "CREATE VIEW core.visible_search_text AS SELECT s.event_id, s.text, s.tsv, s.part, s.trigram
@@ -674,7 +681,11 @@ pub fn schemas() -> &'static [&'static str] {
 pub async fn catalog(connection: &mut PgConnection) -> Result<Vec<String>, Error> {
     let schemas: Vec<String> = tables::SCHEMAS.iter().map(|s| s.to_string()).collect();
     let mut rows: Vec<String> = sqlx::query_scalar(
-        "SELECT table_schema||'.'||table_name||'.'||column_name||' '||ordinal_position||' '||data_type||' '||is_nullable||' '||coalesce(column_default,'')||' generated='||coalesce(generation_expression,'')||' identity='||is_identity||':'||coalesce(identity_generation,'') FROM information_schema.columns WHERE table_schema = ANY($1)",
+        "SELECT table_schema||'.'||table_name||'.'||column_name||' '||
+         row_number() OVER (PARTITION BY table_schema, table_name ORDER BY ordinal_position)||' '||
+         data_type||' '||is_nullable||' '||coalesce(column_default,'')||' generated='||
+         coalesce(generation_expression,'')||' identity='||is_identity||':'||coalesce(identity_generation,'')
+         FROM information_schema.columns WHERE table_schema = ANY($1)",
     )
     .bind(&schemas)
     .fetch_all(&mut *connection)

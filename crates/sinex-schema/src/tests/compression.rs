@@ -32,7 +32,11 @@ type Rows = Vec<(Uuid, String)>;
 /// duplicates kept.
 async fn rows(conn: &mut PgConnection) -> Rows {
     sqlx::query_as(
-        "SELECT id, encode(sha256(convert_to(e::text,'UTF8')),'hex') FROM core.events e ORDER BY 1, 2",
+        "SELECT id, encode(sha256(convert_to(e::text,'UTF8')),'hex') ||
+           CASE WHEN e.material_id IS NULL THEN
+             coalesce(encode(sha256(convert_to(core.event_parent_ids(e.id)::text,'UTF8')),'hex'), 'missing')
+           ELSE '' END
+         FROM core.events e ORDER BY 1, 2",
     )
     .fetch_all(conn)
     .await
@@ -62,7 +66,7 @@ fn difference(stage: &str, expected: &Rows, got: &Rows) -> Option<String> {
 
 /// The compression policy's job, run the way the scheduler runs it, and
 /// unscheduled so the background scheduler cannot run it concurrently.
-async fn policy_job(conn: &mut PgConnection) -> i32 {
+pub(super) async fn policy_job(conn: &mut PgConnection) -> i32 {
     let job: i32 = sqlx::query_scalar(
         "SELECT job_id FROM timescaledb_information.jobs
          WHERE proc_name='policy_compression' AND hypertable_schema='core' AND hypertable_name='events'",
@@ -226,15 +230,30 @@ fn record(rows: &[Event], segments: u8) -> Value {
     )
 }
 
-const INSERT: &str =
+async fn insert_records(conn: &mut PgConnection, records: &Value) -> Result<(), sqlx::Error> {
+    let mut tx = conn.begin().await?;
+    sqlx::query(
+        "SELECT core.store_event_parents(id, parents)
+        FROM jsonb_to_recordset($1) AS r(id uuid, parents uuid[])
+        WHERE parents IS NOT NULL",
+    )
+    .bind(records)
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query(
     "INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,
-    output_index,parents,ts_orig,ts_quality,ts_persisted,commit_seq,payload,equivalence_key,
+    output_index,ts_orig,ts_quality,ts_persisted,commit_seq,payload,equivalence_key,
     reading_order,record_hash,record_state,class,kind_version,validation)
-  SELECT * FROM jsonb_to_recordset($1) AS r(id uuid,event_type text,source text,run_id uuid,
+  SELECT id,event_type,source,run_id,material_id,record_offset,output_index,ts_orig,ts_quality,
+    ts_persisted,commit_seq,payload,equivalence_key,reading_order,record_hash,record_state,class,
+    kind_version,validation FROM jsonb_to_recordset($1) AS r(id uuid,event_type text,source text,run_id uuid,
     material_id uuid,record_offset bigint,output_index bigint,parents uuid[],ts_orig timestamptz,
     ts_quality text,ts_persisted timestamptz,commit_seq bigint,payload jsonb,equivalence_key text,
     reading_order bigint,record_hash bytea,record_state text,class text,kind_version bigint,
-    validation text)";
+    validation text)")
+        .bind(records).execute(&mut *tx).await?;
+    tx.commit().await
+}
 
 /// Text without NUL, which neither text nor jsonb can hold; sometimes a
 /// short piece repeated into a value tens of kilobytes long.
@@ -469,7 +488,8 @@ async fn generated_events_read_back_exactly_through_compression() {
             rt.block_on(async {
                 let mut conn = conn.lock().await;
                 let conn = &mut *conn;
-                conn.execute("TRUNCATE core.events").await.unwrap();
+                conn.execute("TRUNCATE core.events, core.event_parent_block, core.parent_block")
+                    .await.unwrap();
                 let mut accepted = Vec::new();
                 let mut tombstoned = Vec::new();
                 for (event, row) in events.iter().zip(input.as_array().unwrap()) {
@@ -479,10 +499,7 @@ async fn generated_events_read_back_exactly_through_compression() {
                             tombstoned.push(row["id"].as_str().unwrap().parse().unwrap());
                         }
                     } else {
-                        let result = sqlx::query(INSERT)
-                            .bind(json!([row]))
-                            .execute(&mut *conn)
-                            .await;
+                        let result = insert_records(conn, &json!([row])).await;
                         if !matches!(&result, Err(sqlx::Error::Database(e))
                             if e.code().as_deref() == Some("23514")
                                 && e.constraint() == Some("compressible_event_time"))
@@ -492,7 +509,7 @@ async fn generated_events_read_back_exactly_through_compression() {
                     }
                 }
                 let accepted = json!(accepted);
-                if let Err(error) = sqlx::query(INSERT).bind(&accepted).execute(&mut *conn).await {
+                if let Err(error) = insert_records(conn, &accepted).await {
                     return Some(format!("inserting accepted rows: {error}"));
                 }
                 let different_times: Vec<Uuid> = sqlx::query_scalar(
@@ -563,7 +580,7 @@ async fn generated_events_read_back_exactly_through_compression() {
 const PREDECESSOR: i32 = 67;
 
 async fn before_event_time_check(conn: &mut PgConnection) {
-    drop_event_time_check(conn).await;
+    event_layout_before_time_check(conn).await;
     sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
         .bind(PREDECESSOR)
         .execute(conn)
@@ -599,6 +616,13 @@ async fn stored_time_bounds(conn: &mut PgConnection) -> Vec<(i32, i64, i64, bool
     .unwrap()
 }
 
+async fn event_time_rows(conn: &mut PgConnection) -> Vec<Value> {
+    sqlx::query_scalar("SELECT to_jsonb(e) - 'parents' FROM core.events e ORDER BY id")
+        .fetch_all(conn)
+        .await
+        .unwrap()
+}
+
 #[devkit::test]
 async fn event_time_upgrade_keeps_rows_and_chunk_skipping(db: devkit::pg::TestDatabase) {
     let mut conn = connect(&db.url(None)).await;
@@ -609,7 +633,7 @@ async fn event_time_upgrade_keeps_rows_and_chunk_skipping(db: devkit::pg::TestDa
     run_policy(&mut conn, job).await;
     insert_event_time(&mut conn, 1, "294247-01-01 23:59:59.999999+00").await;
     assert_eq!(chunks(&mut conn).await, (1, 2));
-    let before = rows(&mut conn).await;
+    let before = event_time_rows(&mut conn).await;
     let bounds = stored_time_bounds(&mut conn).await;
     assert!(bounds.iter().any(|&(_, start, end, valid)| {
         valid && start == 1_577_836_800_000_000 && end == start + 1
@@ -623,12 +647,12 @@ async fn event_time_upgrade_keeps_rows_and_chunk_skipping(db: devkit::pg::TestDa
         }
     );
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
-    assert_eq!(rows(&mut conn).await, before);
+    assert_eq!(event_time_rows(&mut conn).await, before);
     assert_eq!(chunks(&mut conn).await, (1, 2));
     assert_eq!(stored_time_bounds(&mut conn).await, bounds);
     run_policy(&mut conn, job).await;
     assert_eq!(chunks(&mut conn).await, (2, 2));
-    assert_eq!(rows(&mut conn).await, before);
+    assert_eq!(event_time_rows(&mut conn).await, before);
 }
 
 #[devkit::test]
@@ -651,7 +675,7 @@ async fn event_time_upgrade_rolls_back_on_stored_outliers(db: devkit::pg::TestDa
                 .await
                 .unwrap();
         }
-        let before = rows(&mut conn).await;
+        let before = event_time_rows(&mut conn).await;
         let predecessor = catalog(&mut conn).await.unwrap();
         let layout = (i64::from(compressed), 1);
         assert_eq!(chunks(&mut conn).await, layout);
@@ -664,7 +688,7 @@ async fn event_time_upgrade_rolls_back_on_stored_outliers(db: devkit::pg::TestDa
         );
         assert_eq!(applied_version(&mut conn).await, Some(PREDECESSOR));
         assert_eq!(catalog(&mut conn).await.unwrap(), predecessor);
-        assert_eq!(rows(&mut conn).await, before);
+        assert_eq!(event_time_rows(&mut conn).await, before);
         assert_eq!(chunks(&mut conn).await, layout);
         conn.execute("TRUNCATE core.events").await.unwrap();
     }
@@ -711,10 +735,12 @@ INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts
       WHEN shape.ms = 3 THEN CASE WHEN n % 2 = 0 THEN 'even' ELSE 'odd' END
       ELSE 'key' || (n % 7)
     END AS equivalence_key) s;
-INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,
+SELECT core.store_event_parents(pg_temp.v7(1732406400004, n), ARRAY[pg_temp.v7(1732406400000, n)])
+  FROM generate_series(1, 70) n;
+INSERT INTO core.events(id,event_type,source,run_id,ts_quality,commit_seq,payload,
     reading_order,record_hash)
   SELECT pg_temp.v7(1732406400004, n), 'synthetic.nulls', 'synthetic.unknown_time',
-    '01900000-0000-7000-8000-000000000001', ARRAY[pg_temp.v7(1732406400000, n)], 'unknown', n,
+    '01900000-0000-7000-8000-000000000001', 'unknown', n,
     jsonb_build_object('text', repeat(md5(n::text), 32768)), n, decode(md5(n::text) || md5(n::text), 'hex')
   FROM generate_series(1, 70) n";
 
@@ -767,7 +793,7 @@ async fn payload_algorithms(conn: &mut PgConnection, source: &str) -> Vec<String
 /// The production dump (`sinexd` backup: custom format, zstd, without the
 /// key table's and search index's rows) restored into an empty prepared
 /// database the way the restore drill restores it.
-async fn dump_and_restore(db: &devkit::pg::TestDatabase) -> String {
+pub(super) async fn dump_and_restore(db: &devkit::pg::TestDatabase) -> String {
     let dump = std::process::Command::new("pg_dump")
         .args([
             "--no-password",
@@ -831,7 +857,9 @@ async fn byte_limited_batches_read_back_exactly_through_compression_and_restore(
     let db = devkit::pg::large_test_database().unwrap();
     let mut conn = connect(&db.url(None)).await;
     let job = policy_job(&mut conn).await;
-    conn.execute(SHAPES).await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    tx.execute(SHAPES).await.unwrap();
+    tx.commit().await.unwrap();
     let mut expected = rows(&mut conn).await;
     assert_eq!(expected.len(), 6 + 3 + 130 + 33_000 + 1 + 900 + 70);
     run_policy(&mut conn, job).await;

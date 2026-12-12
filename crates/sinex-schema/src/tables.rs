@@ -147,28 +147,6 @@ const QUERY_CURSOR_KEY: &str = "CREATE TABLE core.query_cursor_key (
   secret bytea NOT NULL CHECK (length(secret) = 32)
 )";
 
-/// One edge per parent. Chain walks do not scan compressed payloads.
-const EVENT_CHILDREN: &str = "CREATE TABLE core.event_children (
-  parent uuid NOT NULL,
-  child uuid NOT NULL,
-  PRIMARY KEY (parent, child),
-  CHECK (parent <> child)
-)";
-const EVENT_CHILDREN_CHILD: &str =
-    "CREATE INDEX event_children_child ON core.event_children (child)";
-
-/// Every walk over the edges reads them through these two functions, so the
-/// edges have one definition. Plain SQL bodies, so the planner inlines them
-/// into each walk and uses the edge indexes.
-const EVENT_CHILDREN_OF: &str = "CREATE FUNCTION core.event_children_of(event uuid)
-RETURNS TABLE (child uuid) LANGUAGE sql STABLE PARALLEL SAFE AS $$
-  SELECT c.child FROM core.event_children c WHERE c.parent = $1
-$$";
-const EVENT_PARENTS_OF: &str = "CREATE FUNCTION core.event_parents_of(event uuid)
-RETURNS TABLE (parent uuid) LANGUAGE sql STABLE PARALLEL SAFE AS $$
-  SELECT c.parent FROM core.event_children c WHERE c.child = $1
-$$";
-
 /// One live reading per equivalence key.
 const LIVE_EQUIVALENCE: &str = "CREATE TABLE core.live_equivalence (
   source text NOT NULL,
@@ -260,7 +238,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   material_id uuid,
   record_offset bigint,
   output_index bigint NOT NULL DEFAULT 0,
-  parents uuid[],
   ts_orig timestamptz,
   ts_quality text NOT NULL {time_quality},
   ts_coided timestamptz GENERATED ALWAYS AS (uuid_extract_timestamp(id)) STORED,
@@ -273,7 +250,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   record_state text NOT NULL DEFAULT 'present' {record_state},
   class text NOT NULL DEFAULT 'open' {class},
   {kind_columns},
-  CONSTRAINT one_origin CHECK ((material_id IS NOT NULL AND record_offset IS NOT NULL AND parents IS NULL) OR (material_id IS NULL AND record_offset IS NULL AND parents IS NOT NULL AND cardinality(parents) > 0)),
+  {material_location},
   CONSTRAINT id_is_uuidv7 CHECK (uuid_extract_version(id) = 7),
   CONSTRAINT time_pair CHECK ((ts_orig IS NULL) = (ts_quality = 'unknown')),
   {COMPRESSIBLE_EVENT_TIME},
@@ -284,6 +261,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         time_quality = c.time_quality,
         record_state = c.record_state,
         class = c.class,
+        material_location = crate::parent_blocks::MATERIAL_LOCATION,
     );
     let mut tables=vec![
         SIGNAL_CHECKPOINTS.into(),
@@ -291,10 +269,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         DECODE_EQUIVALENCE_KEY.into(),
         // Events. No foreign key points into a hypertable.
         format!("CREATE TABLE core.events (\n  {event_columns},\n  PRIMARY KEY (id)\n)"),
-        EVENT_CHILDREN.into(),
-        EVENT_CHILDREN_CHILD.into(),
-        EVENT_CHILDREN_OF.into(),
-        EVENT_PARENTS_OF.into(),
         // One live reading per record location, event type and output number.
         "CREATE TABLE core.live_locations (
   material_id uuid NOT NULL,
@@ -612,13 +586,15 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   record_hash bytea NOT NULL,
   record_state text NOT NULL,
   class text NOT NULL,
-  {kind_columns}
-)", kind_columns = kind_columns),
+  {kind_columns},
+  {staged_origin}
+)", kind_columns = kind_columns, staged_origin = crate::parent_blocks::STAGED_ORIGIN),
     ];
     for statement in &mut tables {
         crate::source_declarations::fresh(statement);
     }
     tables.push(crate::source_declarations::TABLE.into());
+    tables.extend(crate::parent_blocks::declarations());
     tables.push(crate::library_copy_fields::TABLE.into());
     tables.extend([
         crate::live_intervals::INTERVAL_END.into(),
@@ -667,6 +643,11 @@ pub(crate) fn after_tables() -> Vec<String> {
         }
     }
     out.push(crate::sparse_indexes::configuration());
+    out.extend(
+        crate::parent_blocks::ORIGIN_GUARDS
+            .iter()
+            .map(|s| (*s).into()),
+    );
     out.extend(blob_changes());
     out
 }

@@ -59,8 +59,8 @@ async fn applied_version(conn: &mut PgConnection) -> Option<i32> {
         .unwrap()
 }
 
-/// Predecessor fixtures start from the current template.
-pub(crate) async fn drop_event_time_check(conn: &mut PgConnection) {
+pub(crate) async fn event_layout_before_time_check(conn: &mut PgConnection) {
+    parent_blocks::before_parent_blocks(conn).await;
     conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time")
         .await
         .unwrap();
@@ -404,7 +404,7 @@ async fn equivalence_key_encoding_round_trips_and_keeps_keys_distinct(
 }
 
 async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
-    drop_event_time_check(conn).await;
+    event_layout_before_time_check(conn).await;
     conn.execute(
         "DROP TABLE sinex_schema.applied;
          CREATE TABLE sinex_schema.applied (
@@ -645,6 +645,7 @@ mod compression;
 mod lifecycle;
 mod live_intervals;
 mod output_ranges;
+mod parent_blocks;
 mod positions;
 mod reading_orders;
 mod search_text;
