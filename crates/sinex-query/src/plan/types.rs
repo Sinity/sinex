@@ -9,26 +9,34 @@ pub(super) fn output_type(field: &FieldRef) -> Result<FieldType, QueryError> {
     }
 }
 
-pub(crate) fn operand_type(value: &Operand) -> Result<FieldType, QueryError> {
-    Ok(match value {
-        Operand::Field(field) => output_type(field)?,
-        Operand::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Operand::Length(_) => FieldType::Integer,
-        Operand::TimeFn(_, _) => FieldType::Text,
-        Operand::Literal { kind, .. } | Operand::Arithmetic { kind, .. } => physical_kind(kind),
-        Operand::Absolute(value)
-            if matches!(
-                &**value,
-                Operand::Literal {
-                    value: Value::Unknown,
-                    ..
-                }
-            ) =>
-        {
-            FieldType::Number
-        }
-        Operand::CaseEqual { value, .. } | Operand::Absolute(value) => operand_type(value)?,
-        Operand::Glob { .. } => FieldType::Bool,
-        Operand::Text(_) => FieldType::Text,
-        Operand::Named { operand, .. } => operand_type(operand)?,
-    })
+pub(crate) fn operand_type(mut value: &Operand) -> Result<FieldType, QueryError> {
+    loop {
+        return Ok(match value {
+            Operand::Field(field) => output_type(field)?,
+            Operand::TimeFn(TimeFn::Hour | TimeFn::Year, _) | Operand::Length(_) => {
+                FieldType::Integer
+            }
+            Operand::TimeFn(_, _) => FieldType::Text,
+            Operand::Literal { kind, .. } | Operand::Arithmetic { kind, .. } => physical_kind(kind),
+            Operand::Absolute(value)
+                if matches!(
+                    &**value,
+                    Operand::Literal {
+                        value: Value::Unknown,
+                        ..
+                    }
+                ) =>
+            {
+                FieldType::Number
+            }
+            Operand::CaseEqual { value: input, .. }
+            | Operand::Absolute(input)
+            | Operand::Named { operand: input, .. } => {
+                value = input;
+                continue;
+            }
+            Operand::Glob { .. } => FieldType::Bool,
+            Operand::Text(_) => FieldType::Text,
+        });
+    }
 }

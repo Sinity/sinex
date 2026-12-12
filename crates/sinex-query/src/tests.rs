@@ -803,20 +803,119 @@ mod depth {
     }
 
     #[devkit::test]
-    fn deeply_nested_arithmetic_binds_copies_and_reads_back() {
+    fn a_small_stack_checks_and_renders_nested_scalar_operands() {
         let context = ctx();
         QueryCatalog::bundled();
         small_stack(move || {
-            let text = format!(
+            let depth = 1_000;
+            let arithmetic = format!(
                 "commands | fields {}exit_code as total",
-                // The common binder constructs expression lineage for every
-                // subtree at the pinned revision.
-                "exit_code + ".repeat(300)
+                "exit_code + ".repeat(depth)
             );
-            let query = bind(&text, &context).unwrap();
-            assert_eq!(query.clone(), query);
-            assert!(!read_as(&query, &jiff::tz::TimeZone::UTC).is_empty());
+            let absolute = format!(
+                "commands | fields {}exit_code{} as total",
+                "abs(".repeat(depth),
+                ")".repeat(depth),
+            );
+            for (text, marker, kind) in [
+                (
+                    arithmetic,
+                    " + ",
+                    query_language::catalog::FieldKind::Integer,
+                ),
+                (
+                    absolute,
+                    "the magnitude of ",
+                    query_language::catalog::FieldKind::Integer,
+                ),
+            ] {
+                let query = bind(&text, &context).unwrap();
+                assert_eq!(query.clone(), query);
+                let [Stage::Fields(fields)] = query.stages.as_slice() else {
+                    panic!("expected a projection");
+                };
+                let [field] = fields.as_slice() else {
+                    panic!("expected one field");
+                };
+                assert_eq!(field.field_type().unwrap(), FieldType::Integer);
+                assert_eq!(field.kind(), kind);
+                let unnamed = field.unnamed();
+                if marker == " + " {
+                    assert_eq!(unnamed.name().matches(" + ").count(), depth);
+                    assert_eq!(unnamed.column().matches("_plus_").count(), depth);
+                } else {
+                    assert_eq!(unnamed.name().matches("abs(").count(), depth);
+                    assert_eq!(unnamed.column(), "abs");
+                }
+                let mut found = 0;
+                field.visit_fields(&mut |field| {
+                    assert_eq!(field.name(), "exit_code");
+                    found += 1;
+                });
+                assert_eq!(found, if marker == " + " { depth + 1 } else { 1 });
+                assert_eq!(
+                    read_as(&query, &jiff::tz::TimeZone::UTC)
+                        .matches(marker)
+                        .count(),
+                    depth,
+                );
+                drop(query);
+            }
         });
+    }
+
+    #[devkit::test]
+    fn a_small_stack_validates_and_expands_a_saved_nested_filter() {
+        let context = ctx();
+        QueryCatalog::bundled();
+        small_stack(move || {
+            let depth = 2_000;
+            let saved = saved::from_text(
+                "deep".into(),
+                format!("events where {}source = $name", "NOT ".repeat(depth)),
+                vec![saved::parameter("name:text").unwrap()],
+                &context,
+            )
+            .unwrap();
+            saved::validate(&saved, &context).unwrap();
+            let identity = template::identity(&saved.template).unwrap();
+            let mut condition = &identity["relation"]["source"]["condition"];
+            for _ in 0..depth {
+                assert!(condition.get("span").is_none());
+                assert_eq!(condition["kind"]["kind"], "not");
+                condition = &condition["kind"]["condition"];
+            }
+            assert_eq!(condition["kind"]["kind"], "compare");
+            assert!(condition.get("span").is_none());
+            query_language::depth::json::drop(identity);
+            let query = saved::bind_saved(
+                "query:deep(name=synthetic)",
+                &context,
+                &std::collections::BTreeMap::from([("deep".into(), saved)]),
+            )
+            .unwrap();
+            let description = read_as(&query, &jiff::tz::TimeZone::UTC);
+            assert_eq!(description.matches("not (").count(), depth);
+            assert!(description.contains("synthetic"));
+            drop(query);
+        });
+    }
+
+    #[devkit::test]
+    fn nested_kind_predicates_keep_unknown_names_without_widening_payload_types() {
+        let left = (0..256)
+            .map(|i| format!("(event_type = synthetic.kind{i} OR "))
+            .collect::<String>();
+        let text = format!(
+            "events where {left}event_type = command.executed{} | fields payload.exit_code",
+            ")".repeat(256),
+        );
+        let query = q(&text);
+        assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("synthetic.kind255"));
+        let [Stage::Fields(fields)] = query.stages.as_slice() else {
+            panic!("expected a projection");
+        };
+        assert_eq!(fields[0].field_type().unwrap(), FieldType::Integer);
     }
 
     fn small_stack(f: impl FnOnce() + Send + 'static) {
@@ -833,15 +932,21 @@ mod depth {
         let context = ctx();
         QueryCatalog::bundled();
         small_stack(move || {
-            let negated = format!("events where {}source = synthetic", "NOT ".repeat(1_000));
+            let negated = format!("events where {}synthetic", "NOT ".repeat(1_000));
             let nested = format!(
                 "events where {}source = synthetic{}",
                 "(source = other OR (source = other AND ".repeat(1_000),
                 "))".repeat(1_000)
             );
-            for text in [negated, nested] {
+            for (text, search_text) in [(negated, true), (nested, false)] {
                 let query = bind(&text, &context).unwrap();
+                assert!(!query.ranked);
+                assert_eq!(query.read_dependencies(true).search_text, search_text);
+                assert_eq!(query.retained_dependencies(true).search_text, search_text);
+                assert_eq!(query.clone(), query);
+                assert!(format!("{query:?}").contains("synthetic"));
                 assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("synthetic"));
+                drop(query);
             }
         });
     }
@@ -856,6 +961,13 @@ mod depth {
                 .join(" AND ")
         );
         let query = q(&text);
+        let Some(Expr::And(terms)) = &query.filter else {
+            panic!("expected a conjunction");
+        };
+        assert_eq!(terms.len(), 20_000);
+        let mut fields = 0;
+        query.visit_fields(&mut |_| fields += 1);
+        assert_eq!(fields, terms.len());
         assert_eq!(query.clone(), query);
         assert!(format!("{query:?}").contains("s19999"));
         assert!(read_as(&query, &jiff::tz::TimeZone::UTC).contains("s19999"));

@@ -272,44 +272,70 @@ fn atom(e: &Expr, zone: &TimeZone) -> String {
 }
 
 fn operand(o: &Operand, zone: &TimeZone) -> String {
+    let mut out = String::new();
+    write_operand(o, zone, &mut out);
+    out
+}
+
+fn write_operand(o: &Operand, zone: &TimeZone, out: &mut String) {
+    use std::fmt::Write;
     query_language::depth::deeper(|| match o {
-        Operand::Field(FieldRef::Field(f)) => f.phrase.to_string(),
-        Operand::Field(other) => other.name(),
-        Operand::TimeFn(func, f) => format!(
-            "the {} of {}",
-            func.name().replace('_', " "),
-            field_phrase(f)
-        ),
-        Operand::Literal { value: literal, .. } => value(literal, zone),
+        Operand::Field(FieldRef::Field(f)) => out.push_str(f.phrase),
+        Operand::Field(other) => out.push_str(&other.name()),
+        Operand::TimeFn(func, f) => {
+            let _ = write!(
+                out,
+                "the {} of {}",
+                func.name().replace('_', " "),
+                field_phrase(f)
+            );
+        }
+        Operand::Literal {
+            value: Value::Operand(inner),
+            ..
+        } => write_operand(inner, zone, out),
+        Operand::Literal { value: literal, .. } => out.push_str(&value(literal, zone)),
         Operand::Arithmetic {
             operator,
             left,
             right,
             ..
-        } => format!(
-            "({} {} {})",
-            operand(left, zone),
-            operator.symbol(),
-            operand(right, zone)
-        ),
-        Operand::Length(inner) => format!("the length of {}", operand(inner, zone)),
-        Operand::Absolute(inner) => format!("the magnitude of {}", operand(inner, zone)),
-        Operand::Text(inner) => format!("the text of {}", operand(inner, zone)),
-        Operand::Glob { left, right } => format!(
-            "{} matches the case-sensitive pattern {}",
-            operand(left, zone),
-            operand(right, zone)
-        ),
-        Operand::CaseEqual { left, right, value } => format!(
-            "{} when {} is {}",
-            operand(value, zone),
-            operand(left, zone),
-            operand(right, zone)
-        ),
+        } => {
+            out.push('(');
+            write_operand(left, zone, out);
+            out.push(' ');
+            out.push_str(operator.symbol());
+            out.push(' ');
+            write_operand(right, zone, out);
+            out.push(')');
+        }
+        Operand::Length(inner) | Operand::Absolute(inner) | Operand::Text(inner) => {
+            out.push_str(match o {
+                Operand::Length(_) => "the length of ",
+                Operand::Absolute(_) => "the magnitude of ",
+                _ => "the text of ",
+            });
+            write_operand(inner, zone, out);
+        }
+        Operand::Glob { left, right } => {
+            write_operand(left, zone, out);
+            out.push_str(" matches the case-sensitive pattern ");
+            write_operand(right, zone, out);
+        }
+        Operand::CaseEqual { left, right, value } => {
+            write_operand(value, zone, out);
+            out.push_str(" when ");
+            write_operand(left, zone, out);
+            out.push_str(" is ");
+            write_operand(right, zone, out);
+        }
         Operand::Named {
             operand: inner,
             name,
-        } => format!("{} as {name}", operand(inner, zone)),
+        } => {
+            write_operand(inner, zone, out);
+            let _ = write!(out, " as {name}");
+        }
     })
 }
 

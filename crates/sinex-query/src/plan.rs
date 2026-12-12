@@ -39,8 +39,6 @@ fn bind_in(
     validating: bool,
 ) -> Result<Plan, QueryError> {
     query_language::depth::deeper(|| {
-        // The bound tree owns the common operand lineage until planning
-        // finishes. Drop it on the same stack segment as the binding.
         let bound = query_language::bind::bind(input, catalog)?;
         plan(&bound, ctx, source, validating)
     })

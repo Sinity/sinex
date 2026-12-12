@@ -44,21 +44,16 @@ impl PayloadField {
     }
 }
 
-pub(super) fn pattern_kinds(pattern: &str, ctx: Option<&Context>) -> BTreeSet<String> {
-    let names = match ctx.and_then(|ctx| ctx.catalog.as_ref()) {
-        Some(catalog) => catalog
-            .declarations
-            .iter()
-            .map(|(kind, _)| kind.name.clone())
-            .collect::<BTreeSet<_>>(),
-        None => sinex_model::event_types::ALL
-            .iter()
-            .map(|kind| kind.event_type.to_owned())
-            .collect(),
-    };
-    names
-        .into_iter()
-        .filter(|name| query_language::glob::matches(name, pattern))
+pub(super) fn pattern_kinds(pattern: &str) -> BTreeSet<String> {
+    matching_kinds(QueryCatalog::bundled(), pattern)
+}
+
+fn matching_kinds(catalog: &QueryCatalog, pattern: &str) -> BTreeSet<String> {
+    catalog
+        .declarations
+        .iter()
+        .filter(|(kind, _)| query_language::glob::matches(&kind.name, pattern))
+        .map(|(kind, _)| kind.name.clone())
         .collect()
 }
 
@@ -100,7 +95,12 @@ impl Conditions {
         self.kinds.get(&(condition as *const Condition))
     }
 
-    pub(super) fn gather(&mut self, condition: &Condition, ctx: &Context, parameter: Option<&str>) {
+    pub(super) fn gather(
+        &mut self,
+        condition: &Condition,
+        payloads: &Payloads<'_>,
+        parameter: Option<&str>,
+    ) {
         use ConditionKind as C;
         use Expression as E;
         use syntax::Value as V;
@@ -115,7 +115,7 @@ impl Conditions {
             let selected = match &condition.kind {
                 C::And { conditions } | C::Or { conditions } => {
                     for child in conditions {
-                        self.gather(child, ctx, parameter);
+                        self.gather(child, payloads, parameter);
                     }
                     if matches!(condition.kind, C::And { .. }) {
                         let mut selected = None;
@@ -135,7 +135,11 @@ impl Conditions {
                     }
                 }
                 C::Not { condition } => {
-                    self.gather(condition, ctx, parameter);
+                    let mut inner = condition.as_ref();
+                    while let C::Not { condition } = &inner.kind {
+                        inner = condition;
+                    }
+                    self.gather(inner, payloads, parameter);
                     None
                 }
                 C::Match { field, value }
@@ -145,7 +149,12 @@ impl Conditions {
                     right: E::Value { value },
                 } if field == "event_type" => {
                     self.parameter |= has_parameter(value);
-                    selected_value(value, parameter)
+                    // These facts select payload definitions. The predicate
+                    // still compares every authored kind name at execution.
+                    selected_value(value, parameter).map(|mut kinds| {
+                        kinds.retain(|kind| payloads.declares(kind));
+                        kinds
+                    })
                 }
                 C::Compare {
                     left: E::Function { name, arguments },
@@ -160,7 +169,7 @@ impl Conditions {
                         E::Value {
                             value: V::Scalar { text: pattern, .. },
                         },
-                    ] if name == "event_type" => Some(pattern_kinds(pattern, Some(ctx))),
+                    ] if name == "event_type" => Some(matching_kinds(payloads.catalog, pattern)),
                     _ => None,
                 },
                 _ => None,
@@ -186,6 +195,13 @@ impl<'a> Payloads<'a> {
                 .as_ref()
                 .unwrap_or_else(|| QueryCatalog::bundled()),
         }
+    }
+
+    fn declares(&self, name: &str) -> bool {
+        self.catalog
+            .declarations
+            .binary_search_by(|(kind, _)| kind.name.as_str().cmp(name))
+            .is_ok()
     }
 
     pub(super) fn field(&self, name: &str, kinds: &Kinds) -> Result<FieldRef, QueryError> {

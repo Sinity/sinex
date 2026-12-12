@@ -1,10 +1,11 @@
 //! Resolve scalar values and predicates to SQL operands.
+use super::operands::CheckedOperand;
 use super::*;
 
 impl Planner<'_> {
     pub(super) fn value(
         &self,
-        lhs: &Operand,
+        lhs: &CheckedOperand,
         op: Op,
         value: &syntax::Value,
         at: usize,
@@ -34,7 +35,7 @@ impl Planner<'_> {
             _ => {}
         }
         let ty = lhs.field_type()?;
-        let calendar = match lhs {
+        let calendar = match &lhs.operand {
             Operand::TimeFn(func, _) => Some(*func),
             Operand::Field(FieldRef::Output(column)) => column.time_function(),
             _ => None,
@@ -69,7 +70,7 @@ impl Planner<'_> {
             };
         }
         let raw = self.scalar(value, at)?;
-        self.comparison_operator(lhs, op, raw, at)?;
+        self.comparison_operator(&lhs.operand, ty, op, raw, at)?;
         if let Some(func) = calendar {
             return calendar::time_fn_value(self.ctx, func, raw, at);
         }
@@ -113,7 +114,7 @@ impl Planner<'_> {
                 ));
             }
             _ => {
-                if let Operand::Field(FieldRef::Payload { path, .. }) = lhs {
+                if let Operand::Field(FieldRef::Payload { path, .. }) = &lhs.operand {
                     let name = super::catalog::path_name(path);
                     let mut definitions = self.payloads.selected(&name, kinds).peekable();
                     if definitions.peek().is_some()
@@ -146,12 +147,12 @@ impl Planner<'_> {
     fn comparison_operator(
         &self,
         lhs: &Operand,
+        ty: FieldType,
         op: Op,
         raw: &str,
         at: usize,
     ) -> Result<(), QueryError> {
         use FieldType as F;
-        let ty = lhs.field_type()?;
         if matches!(op, Op::Contains | Op::Prefix)
             && !matches!(
                 ty,
@@ -245,8 +246,13 @@ impl Planner<'_> {
                 M::Equal | M::Same => Op::Eq,
             },
         };
+        let lhs = lhs.into();
         let rhs = self.value(&lhs, op, value, at, kind_argument, rows.kinds)?;
-        Ok(Expr::Compare { lhs, op, rhs })
+        Ok(Expr::Compare {
+            lhs: lhs.operand,
+            op,
+            rhs,
+        })
     }
 
     pub(super) fn condition(
@@ -304,26 +310,39 @@ impl Planner<'_> {
                 }
                 C::Not { condition } => {
                     path.0.push(PathElement::Field("condition".into()));
-                    Expr::Not(Box::new(self.condition(
-                        condition,
+                    let mut inner = condition.as_ref();
+                    let mut count = 1;
+                    while let C::Not { condition } = &inner.kind {
+                        path.0.push(PathElement::Field("kind".into()));
+                        path.0.push(PathElement::Field("condition".into()));
+                        inner = condition;
+                        count += 1;
+                    }
+                    let mut expression = self.condition(
+                        inner,
                         &rows,
                         path,
                         refine,
                         kind_argument,
                         &mut Matches::None,
-                    )?))
+                    )?;
+                    // Preserve every written negation and the hidden match scope.
+                    for _ in 0..count {
+                        expression = Expr::Not(Box::new(expression));
+                    }
+                    expression
                 }
                 C::Match { field, value } => {
                     self.natural_match(field, value, &rows, at, literal_argument)?
                 }
                 C::Compare { left, op, right } => {
-                    let lhs = self.operand(left, &rows, at)?;
+                    let lhs = self.checked_operand(left, &rows, at)?;
                     let rhs = match right {
                         E::Value { value } => {
                             self.value(&lhs, *op, value, at, literal_argument, rows.kinds)?
                         }
                         expression => {
-                            let right = self.operand(expression, &rows, at)?;
+                            let right = self.checked_operand(expression, &rows, at)?;
                             let types = (lhs.field_type()?, right.field_type()?);
                             if types.0 != types.1
                                 && !matches!(
@@ -334,17 +353,21 @@ impl Planner<'_> {
                                     ) | (FieldType::Json, _)
                                         | (_, FieldType::Json)
                                 )
-                                && matches!(lhs, Operand::Field(_))
+                                && matches!(lhs.operand, Operand::Field(_))
                             {
                                 return Err(QueryError::at(
                                     at,
                                     "comparison expressions have incompatible physical types",
                                 ));
                             }
-                            Value::Operand(Box::new(right))
+                            Value::Operand(Box::new(right.operand))
                         }
                     };
-                    Expr::Compare { lhs, op: *op, rhs }
+                    Expr::Compare {
+                        lhs: lhs.operand,
+                        op: *op,
+                        rhs,
+                    }
                 }
                 C::Since { field, value } | C::Until { field, value } => {
                     let mut field = self.resolve(field, &rows, at)?;
@@ -402,17 +425,17 @@ impl Planner<'_> {
                     }
                 }
                 C::Between { left, from, to } => {
-                    let lhs = self.operand(left, &rows, at)?;
+                    let lhs = self.checked_operand(left, &rows, at)?;
                     let low = self.value(&lhs, Op::Ge, from, at, None, rows.kinds)?;
                     let high = self.value(&lhs, Op::Le, to, at, None, rows.kinds)?;
                     Expr::And(vec![
                         Expr::Compare {
-                            lhs: lhs.clone(),
+                            lhs: lhs.operand.clone(),
                             op: Op::Ge,
                             rhs: low,
                         },
                         Expr::Compare {
-                            lhs,
+                            lhs: lhs.operand,
                             op: Op::Le,
                             rhs: high,
                         },

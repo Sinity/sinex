@@ -4,13 +4,18 @@
 use super::*;
 use sinex_query::JoinOn;
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum Rows {
+    Pairs,
+    Optional,
+    Required,
+}
+
 pub(super) struct Joined {
     pub lateral: SqlFragment,
     pub columns: Vec<(String, String, bool)>,
     pub hidden_columns: Vec<(String, String, bool)>,
-    pub identity: Option<String>,
-    pub ordinal: Option<String>,
-    pub parents: Option<String>,
+    pub pair: Option<String>,
 }
 
 impl Compiler<'_> {
@@ -26,46 +31,60 @@ impl Compiler<'_> {
         }
         let mut compiler = Compiler::new(self.ctx, self.seq);
         compiler.at_head = self.at_head;
-        compiler.source_history = self.source_history;
+        compiler.source_history = self.source_history || query.has_as_of();
         compiler.calendar = self.calendar.clone();
         Ok(compiler)
     }
 
-    fn compile_inner(&self, join: &Join) -> Result<(Compiled, std::collections::BTreeSet<String>)> {
-        let original = self.inner_compiler(&join.inner)?.compile(&join.inner)?;
-        let display = original
-            .columns
-            .iter()
-            .cloned()
-            .collect::<std::collections::BTreeSet<_>>();
-        if join.required.iter().all(|name| {
-            display.contains(name) || !join.columns.iter().any(|column| column.column() == *name)
-        }) {
-            return Ok((original, display));
-        }
-        let mut names = original.columns.clone();
-        names.extend(
-            join.required
+    /// Supply hidden fields to the base scan before applying the pipeline.
+    /// Only the final projection needs to know which are already on display.
+    pub(super) fn compile_inner(&self, join: &Join, pairs: bool) -> Result<(CompileState, usize)> {
+        query_language::depth::deeper(|| {
+            let q = &join.inner;
+            let mut compiler = self.inner_compiler(q)?;
+            let required: Vec<_> = join
+                .required
                 .iter()
-                .filter(|name| !display.contains(*name))
-                .cloned(),
-        );
-        let mut fields = vec![];
-        for name in names {
-            if let Some(column) = join.columns.iter().find(|column| column.column() == name) {
-                fields.push(column.clone());
-            } else if name == "snippet" {
-                fields.push(Operand::Named {
-                    operand: Box::new(Operand::Field(FieldRef::Output(
-                        sinex_query::OutputColumn::generated("snippet", FieldType::Text),
-                    ))),
-                    name,
-                });
+                .filter_map(|name| join.columns.iter().find(|c| c.column() == *name))
+                .collect();
+            let mut state = compiler.start_relation(q, Self::order_candidates(q), &required)?;
+            compiler.stages(q, &mut state)?;
+            let visible = state.columns.len();
+            let extra = required
+                .into_iter()
+                .filter(|c| !state.columns.contains(&c.column()))
+                .collect::<Vec<_>>();
+            if !extra.is_empty() {
+                let mut fields = Vec::new();
+                for name in &state.columns {
+                    if let Some(column) = join.columns.iter().find(|c| c.column() == *name) {
+                        fields.push(column.clone());
+                    } else if name == "snippet" {
+                        fields.push(Operand::Named {
+                            operand: Box::new(Operand::Field(FieldRef::Output(
+                                sinex_query::OutputColumn::generated("snippet", FieldType::Text),
+                            ))),
+                            name: name.clone(),
+                        });
+                    } else {
+                        return Err(invalid(format!("missing bound inner column {name}")));
+                    }
+                }
+                fields.extend(extra.into_iter().cloned());
+                compiler.fields_stage(&mut state, &fields)?;
             }
-        }
-        let mut query = (*join.inner).clone();
-        query.stages.push(Stage::Fields(fields));
-        Ok((self.inner_compiler(&query)?.compile(&query)?, display))
+            // Candidates are relations, not pageable answers. Keep their
+            // physical columns, without count queries or cursor values.
+            let r = compiler.alias("r");
+            let cols = state.cols(&r);
+            state.rel = compiler.match_input(
+                &mut state,
+                &r,
+                &cols,
+                pairs.then(|| "_ordinal".to_owned()),
+            )?;
+            Ok((state, visible))
+        })
     }
 
     fn matched_point(at: TimePoint) -> bool {
@@ -93,18 +112,11 @@ impl Compiler<'_> {
         }
     }
 
-    fn row_identity(cols: &Cols) -> String {
-        match cols {
-            Cols::Base { table, .. } => Self::template(cols, fields::tiebreak(*table)),
-            Cols::Named { r, .. } => format!("{r}.\"_id\""),
-        }
-    }
-
     fn join_condition(
         &self,
         outer: &Cols,
         on: &JoinOn,
-        inner: &Compiled,
+        inner: &CompileState,
         i: &str,
     ) -> Result<SqlFragment> {
         let (relation, within, at, outer_point, inner_point) = match on {
@@ -119,12 +131,16 @@ impl Compiler<'_> {
                             .map_err(|error| invalid(error.to_string()))?,
                     )
                 };
-                let right_column = inner.output_column(&right.name())?;
+                let name = right.name();
+                let right_column = inner
+                    .renamed
+                    .get(&name)
+                    .ok_or_else(|| invalid(format!("no output column `{name}`")))?;
                 return self.compare_operands(
                     left,
                     left_kind,
                     Op::Eq,
-                    SqlFragment::text(format!("{i}.{right_column}")),
+                    SqlFragment::text(format!("{i}.{}", quote(right_column))),
                     right_kind,
                 );
             }
@@ -246,9 +262,13 @@ impl Compiler<'_> {
 
     /// A true candidate wins; absent that, any unknown comparison keeps the
     /// semijoin unknown. The inner query is evaluated once.
-    pub(super) fn order_predicate(&self, outer: &Cols, join: &Join) -> Result<SqlFragment> {
-        let (inner, _display) = self.compile_inner(join)?;
-        let condition = self.join_condition(outer, &join.on, &inner, "order_inner")?;
+    pub(super) fn order_predicate(
+        &self,
+        outer: &Cols,
+        join: &Join,
+        inner: &CompileState,
+    ) -> Result<SqlFragment> {
+        let condition = self.join_condition(outer, &join.on, inner, "order_inner")?;
         let known = match &join.on {
             JoinOn::Key { left, .. } => self.field(outer, left)?.0,
             JoinOn::Order { at, .. } => self.join_point(outer, *at)?,
@@ -260,55 +280,40 @@ impl Compiler<'_> {
             .push(" IS NULL THEN NULL::boolean ELSE false END FROM (SELECT ")
             .append(condition)
             .push(" AS predicate FROM (")
-            .append(inner.answer)
+            .append(inner.rel.clone())
             .push(") order_inner) order_candidate)");
         Ok(sql)
     }
 
-    pub(super) fn order_parents(&self, outer: &Cols, join: &Join) -> Result<SqlFragment> {
-        let (inner, _display) = self.compile_inner(join)?;
-        let condition = self.join_condition(outer, &join.on, &inner, "matched_inner")?;
+    pub(super) fn order_parents(
+        &self,
+        outer: &Cols,
+        join: &Join,
+        inner: &CompileState,
+    ) -> Result<SqlFragment> {
+        let condition = self.join_condition(outer, &join.on, inner, "matched_inner")?;
         let mut out =
             SqlFragment::text("ARRAY(SELECT DISTINCT unnest(matched_inner.\"_parents\") FROM (");
-        out.append(inner.answer)
+        out.append(inner.rel.clone())
             .push(") matched_inner WHERE ")
             .append(condition)
             .push(")");
         Ok(out)
     }
 
-    /// Event contributors of successful positive order predicates. Other
-    /// predicates add none; negation never invents a positive match.
-    pub(super) fn predicate_parents(&self, outer: &Cols, expression: &Expr) -> Result<SqlFragment> {
-        query_language::depth::deeper(|| match expression {
-            Expr::Order(join) => self.order_parents(outer, join),
-            Expr::And(items) | Expr::Or(items) => {
-                let contributions = items
-                    .iter()
-                    .filter(|item| exposes_matched_row(item))
-                    .map(|item| self.predicate_parents(outer, item))
-                    .collect::<Result<Vec<_>>>()?;
-                if contributions.is_empty() {
-                    return Ok(SqlFragment::text("ARRAY[]::uuid[]"));
-                }
-                let mut out = SqlFragment::text("(CASE WHEN ");
-                out.append(self.expr(outer, expression)?)
-                    .push(" IS TRUE THEN ARRAY(SELECT DISTINCT unnest(")
-                    .append(SqlFragment::join(contributions, " || "))
-                    .push(")) ELSE ARRAY[]::uuid[] END)");
-                Ok(out)
-            }
-            _ => Ok(SqlFragment::text("ARRAY[]::uuid[]")),
-        })
-    }
-
-    /// Exactly one positive top-level order exposes a matching row. This is the
-    /// same AND-only traversal used by shared scope binding and evaluation.
-    pub(super) fn matched_rows(&mut self, outer: &Cols, expression: &Expr) -> Result<Vec<Joined>> {
-        match expression.exposed_order() {
-            Some(join) => Ok(vec![self.join_lateral(outer, join, true)?]),
-            None => Ok(vec![]),
-        }
+    /// These are independent relations, even when matching against an
+    /// outer row is correlated. A repeated reference never embeds a copy
+    /// of the candidate query and its parameters.
+    pub(super) fn name_candidates(&mut self, inner: &mut CompileState) -> SqlFragment {
+        let name = self.alias("candidates");
+        let mut definition = SqlFragment::text(format!("{name} AS ("));
+        definition
+            .append(std::mem::replace(
+                &mut inner.rel,
+                SqlFragment::text(format!("SELECT * FROM {name}")),
+            ))
+            .push(")");
+        definition
     }
 
     fn join_distance(&self, outer: &Cols, on: &JoinOn, i: &str) -> Result<Option<SqlFragment>> {
@@ -325,33 +330,40 @@ impl Compiler<'_> {
         Ok(Some(out))
     }
 
-    pub(super) fn join_lateral(
+    pub(super) fn project_join(
         &mut self,
         outer: &Cols,
         join: &Join,
-        nearest: bool,
+        rows: Rows,
+        out: &mut expr::Filter,
+    ) -> Result<()> {
+        let (mut inner, visible) = self.compile_inner(join, rows == Rows::Pairs)?;
+        if rows != Rows::Pairs {
+            out.inputs.push(self.name_candidates(&mut inner));
+            out.parents.push(self.order_parents(outer, join, &inner)?);
+        }
+        let joined = self.join_lateral(outer, join, rows, inner, visible)?;
+        if let Some(i) = &joined.pair {
+            out.parents
+                .push(SqlFragment::text(format!("{i}.\"_parents\"")));
+        }
+        out.chosen = Some(joined);
+        Ok(())
+    }
+
+    fn join_lateral(
+        &mut self,
+        outer: &Cols,
+        join: &Join,
+        rows: Rows,
+        mut inner: CompileState,
+        visible: usize,
     ) -> Result<Joined> {
-        let (inner, display) = self.compile_inner(join)?;
+        let nearest = rows != Rows::Pairs;
         let i = self.alias("joined");
         let condition = self.join_condition(outer, &join.on, &inner, &i)?;
         let distance = self.join_distance(outer, &join.on, &i)?;
-        let order: Vec<String> = inner
-            .keys
-            .iter()
-            .map(|(key, descending)| {
-                format!(
-                    "inner_order.{} {} NULLS LAST",
-                    quote(key),
-                    if *descending { "DESC" } else { "ASC" }
-                )
-            })
-            .collect();
-        let mut relation = SqlFragment::text("SELECT inner_order.*, row_number() OVER (ORDER BY ");
-        relation
-            .push(order.join(", "))
-            .push(") AS \"_ordinal\" FROM (")
-            .append(inner.answer.clone())
-            .push(") inner_order");
+        let mut relation = std::mem::take(&mut inner.rel);
         if let Some(distance) = &distance {
             let mut candidates = SqlFragment::text(format!("SELECT {i}.*, "));
             candidates
@@ -361,7 +373,7 @@ impl Compiler<'_> {
                 .push(format!(") {i}"));
             relation = candidates;
         }
-        let mut lateral = SqlFragment::text(if nearest {
+        let mut lateral = SqlFragment::text(if rows == Rows::Optional {
             "LEFT JOIN LATERAL (SELECT "
         } else {
             "JOIN LATERAL (SELECT "
@@ -379,12 +391,7 @@ impl Compiler<'_> {
                     lateral.push(format!("abs({i}.\"_distance\"), "));
                 }
             } else {
-                let mut renamed = inner
-                    .columns
-                    .iter()
-                    .enumerate()
-                    .map(|(index, name)| (name.clone(), format!("_value{index}")))
-                    .collect::<std::collections::BTreeMap<_, _>>();
+                let mut renamed = inner.renamed.clone();
                 for (name, alias) in [
                     ("match.id", "_id"),
                     ("match.distance", "_distance"),
@@ -423,10 +430,10 @@ impl Compiler<'_> {
         for (index, name) in inner.columns.iter().enumerate() {
             let column = (
                 format!("match.{name}"),
-                format!("{i}.{}", quote(&format!("_value{index}"))),
+                format!("{i}.{}", quote(&inner.renamed[name])),
                 inner.exact_times.contains(name),
             );
-            if display.contains(name) {
+            if index < visible {
                 columns.push(column);
             } else {
                 hidden_columns.push(column);
@@ -443,23 +450,7 @@ impl Compiler<'_> {
             lateral,
             columns,
             hidden_columns,
-            identity: (!nearest).then(|| {
-                format!(
-                    "jsonb_build_array({}, {i}.\"_id\")::text",
-                    Self::row_identity(outer)
-                )
-            }),
-            ordinal: (!nearest).then(|| format!("{i}.\"_ordinal\"")),
-            parents: (!nearest).then(|| match outer {
-                Cols::Named { r, .. } => {
-                    format!("ARRAY(SELECT DISTINCT unnest({r}.\"_parents\" || {i}.\"_parents\"))")
-                }
-                Cols::Base { table, .. } if table.is_events() => format!(
-                    "ARRAY(SELECT DISTINCT unnest(ARRAY[{}]::uuid[] || {i}.\"_parents\"))",
-                    Self::row_identity(outer)
-                ),
-                _ => format!("{i}.\"_parents\""),
-            }),
+            pair: (!nearest).then_some(i),
         })
     }
 }

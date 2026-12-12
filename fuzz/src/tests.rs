@@ -132,8 +132,8 @@ proptest::proptest! {
         seed in proptest::prelude::any::<proptest::sample::Index>(),
         edits in proptest::collection::vec((proptest::prelude::any::<proptest::sample::Index>(), proptest::num::u8::ANY, 0u8..3), 1..16),
     ) {
-        let seeds = seed_texts();
-        let mut bytes = seeds[seed.index(seeds.len())].clone();
+        static SEEDS: std::sync::LazyLock<Vec<Vec<u8>>> = std::sync::LazyLock::new(seed_texts);
+        let mut bytes = SEEDS[seed.index(SEEDS.len())].clone();
         for (at, byte, kind) in edits {
             let position = at.index(bytes.len() + 1);
             match kind {

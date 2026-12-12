@@ -572,7 +572,7 @@ async fn a_temporal_predicate_in_a_long_conjunction_keeps_linear_sql_work(
         2 * (counts[2] - counts[1]),
         "{counts:?}"
     );
-    assert_eq!(counts[2] - counts[1], 2 * 128, "{counts:?}");
+    assert_eq!(counts[2] - counts[1], 128, "{counts:?}");
 }
 
 #[devkit::test]
@@ -588,4 +588,126 @@ async fn order_candidates_prepare_calendar_for_inner_and_pick_operands(
     )
     .await;
     assert_eq!(answer.rows, [json!({"command":"bbbb", "matched":"a"})]);
+}
+
+#[devkit::test]
+async fn nested_matches_keep_one_copy_of_each_candidate_relation(db: devkit::pg::TestDatabase) {
+    let mut conn = fixture(&db).await;
+    let context = ctx();
+    let position = current_seq(&mut conn).await.unwrap();
+    let cited = private_parents(&mut conn, "commands where command != cc | count").await;
+    assert_eq!(cited[0].len(), 2);
+    let mut text = String::from("commands where command = bbbb | fields command");
+    let mut costs = Vec::new();
+    for depth in 1..=8 {
+        let name = if depth % 2 == 1 { "a" } else { "bbbb" };
+        text =
+            format!("commands where command = {name} AND near ({text}) within 2m | fields command");
+        let plan = bind(&text, &context).unwrap();
+        let compiled = compile::Compiler::new(&context, position)
+            .compile(&plan)
+            .unwrap();
+        let (sql, values) = compiled.answer.render();
+        costs.push((sql.len(), values.len()));
+        if depth <= 4 || depth == 8 {
+            let answer = ask(&mut conn, &text).await;
+            assert_eq!(column(&answer, "command"), [json!(name)]);
+            let parents = private_parents(&mut conn, &text).await;
+            assert_eq!(parents.len(), 1);
+            assert_eq!(parent_set(&parents[0]), parent_set(&cited[0]));
+        }
+    }
+    // Each added layer has one temporal condition over the previous result.
+    for n in [1, 2, 4] {
+        assert!(costs[2 * n - 1].1 <= 2 * costs[n - 1].1, "{costs:?}");
+        assert!(costs[2 * n - 1].0 <= 2 * costs[n - 1].0, "{costs:?}");
+    }
+}
+
+#[devkit::test]
+async fn temporal_filters_and_picks_use_the_candidates_logical_day(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    // The logical day in ctx() begins at 04:00 UTC.
+    admit_commands_at(
+        &mut conn,
+        &[("old", "/"), ("new", "/"), ("anchor", "/")],
+        2_000_000_000,
+        |index| Timestamp::from_unix_secs(BASE - 4 * 3600 + 60 * (index as i64 - 1)).unwrap(),
+    )
+    .await;
+    for outer in [
+        "command = anchor",
+        "command = anchor AND day(when) = 2026-09-14",
+    ] {
+        for clause in [" AND near", " | where near", " | join near"] {
+            for (day, expected) in [("2026-09-13", "old"), ("2026-09-14", "new")] {
+                let query = format!(
+                    "commands where {outer}{clause} (commands where command != anchor AND day(when) = {day}) within 5m | fields command, match.command as matched"
+                );
+                let answer = ask(&mut conn, &query).await;
+                assert_eq!(
+                    answer.rows,
+                    [json!({"command":"anchor", "matched":expected})],
+                    "{query}"
+                );
+            }
+        }
+        let query = format!(
+            "commands where {outer} | where near (commands where command != anchor) within 5m pick first by day(when) | fields match.command as matched"
+        );
+        assert_eq!(
+            ask(&mut conn, &query).await.rows,
+            [json!({"matched":"old"})],
+            "{query}"
+        );
+    }
+}
+
+#[devkit::test]
+fn deep_boolean_and_numeric_expressions_lower_on_a_small_stack() {
+    let context = ctx();
+    sinex_query::QueryCatalog::bundled();
+    std::thread::Builder::new()
+        .stack_size(64 * 1024)
+        .spawn(move || {
+            let render = |text: &str| {
+                let plan = bind(text, &context).unwrap();
+                let compiled = compile::Compiler::new(&context, 1).compile(&plan).unwrap();
+                compiled.answer.render()
+            };
+            const DEPTH: usize = 1_000;
+            let negated = format!("events where {}source = synthetic", "NOT ".repeat(DEPTH));
+            assert_eq!(render(&negated), render("events where source = synthetic"));
+
+            let nested = format!(
+                "events where {}source = synthetic{}",
+                "(source = other OR (source = other AND ".repeat(DEPTH),
+                "))".repeat(DEPTH)
+            );
+            let (_, parameters) = render(&nested);
+            let literals = |value: &str| {
+                parameters
+                    .iter()
+                    .filter(|p| matches!(p, sql::Param::Text(Some(s)) if s == value))
+                    .count()
+            };
+            assert_eq!(literals("other"), 2 * DEPTH);
+            assert_eq!(literals("synthetic"), 1);
+
+            let sum = format!(
+                "commands | fields {}exit_code as total",
+                "exit_code + ".repeat(DEPTH)
+            );
+            let (sql, _) = render(&sum);
+            let (base, _) = render("commands | fields exit_code as total");
+            assert_eq!(
+                sql.matches(" + ").count(),
+                base.matches(" + ").count() + DEPTH
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }
