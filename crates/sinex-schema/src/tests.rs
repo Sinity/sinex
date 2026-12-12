@@ -181,7 +181,13 @@ async fn predecessor_adoption_requires_exclusive_authority_preserves_prefix_owne
             to: VERSION
         }
     );
-    first.close().await.unwrap();
+    // Closing the connection can return before PostgreSQL releases its session locks.
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(WRITER_LOCK)
+        .fetch_one(&mut first)
+        .await
+        .unwrap();
+    assert!(released, "first session should still hold the writer lock");
 
     assert_eq!(
         apply(&mut second).await.unwrap(),
