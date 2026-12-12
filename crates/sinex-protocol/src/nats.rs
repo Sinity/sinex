@@ -197,21 +197,19 @@ impl Subjects {
         format!("_SINEX_BACKUP.{producer}")
     }
 
-    /// What a producer's NATS user may publish and subscribe to: its own
-    /// ingress, have, materials and lifecycle subjects, its acknowledgments, and
-    /// reply inboxes.
+    /// Each NATS user is confined to its own subjects and reply inboxes.
+    /// Publishing ingress or requesting lifecycle changes requires a write grant.
     pub fn producer_permissions(
         &self,
         producer: &str,
         scope: Option<&str>,
+        may_write: bool,
     ) -> (Vec<String>, Vec<String>) {
         let mut publish = vec![
-            self.ingress(producer),
             format!("{}.>", self.backup_inbox(producer)),
             self.connect(producer),
             self.recorded(producer),
             self.materials(producer),
-            self.lifecycle(producer),
             self.replay_scope(producer),
             self.public_context(producer),
             self.fetch_events(producer),
@@ -219,6 +217,9 @@ impl Subjects {
             self.confirmed_consumer(producer),
             format!("{}.>", self.inbox_prefix(producer)),
         ];
+        if may_write {
+            publish.extend([self.ingress(producer), self.lifecycle(producer)]);
+        }
         if let Some(scope) = scope {
             let stream = self.confirmed_stream();
             let consumer = self.consumer_name(scope);
@@ -249,6 +250,7 @@ impl Subjects {
         daemon: (&str, &str),
         producers: &[(&str, &str)],
         consumers: &[(&str, String)],
+        writers: &[&str],
     ) -> String {
         let quote = |s: &str| serde_json::to_string(s).expect("strings serialize");
         let list = |items: &[String]| {
@@ -270,6 +272,7 @@ impl Subjects {
                     .iter()
                     .find(|(identity, _)| identity == producer)
                     .map(|(_, scope)| scope.as_str()),
+                writers.contains(producer),
             );
             users.push(format!(
                 "{{ user: {}, password: {}, permissions: {{ publish: {{ allow: [{}] }}, subscribe: {{ allow: [{}] }} }} }}",

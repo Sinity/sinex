@@ -949,6 +949,7 @@ async fn producers_are_limited_to_their_own_subjects() {
         ("daemon", &daemon_hash),
         &[("kitty", &kitty_hash), ("phone", &phone_hash)],
         &[("kitty", "kitty-scope".into())],
+        &["kitty"],
     );
     // Random hash text may contain short substrings. Compare password values.
     let passwords: Vec<String> = config
@@ -971,7 +972,7 @@ async fn producers_are_limited_to_their_own_subjects() {
         "$JS.API.STREAM.MSG.GET.SX_CONFIRMED",
         "$JS.API.CONSUMER.MSG.NEXT.SX_CONFIRMED.sinex-kitty-scope",
     ];
-    let (publish, _) = subjects.producer_permissions("kitty", Some("kitty-scope"));
+    let (publish, _) = subjects.producer_permissions("kitty", Some("kitty-scope"), true);
     assert!(publish.iter().any(|subject| subject == api_subjects[5]));
     for denied in &api_subjects[..5] {
         assert!(!publish.iter().any(|subject| subject == denied));
@@ -1040,6 +1041,23 @@ async fn producers_are_limited_to_their_own_subjects() {
             .is_err(),
         "the forged message on another producer's subject was not delivered"
     );
+    let mut reader_requests = daemon.subscribe("sx.*.phone").await.unwrap();
+    acl_diagnostics::ready(&daemon).await.unwrap();
+    let reader = connect("phone", "ppw").await.unwrap();
+    for subject in [
+        subjects.ingress("phone"),
+        subjects.lifecycle("phone"),
+        subjects.fetch_events("phone"),
+    ] {
+        reader.publish(subject, "{}".into()).await.unwrap();
+    }
+    reader.flush().await.unwrap();
+    let allowed = tokio::time::timeout(Duration::from_secs(5), reader_requests.next())
+        .await
+        .expect("the read subject remains available")
+        .unwrap();
+    assert_eq!(allowed.subject.as_str(), subjects.fetch_events("phone"));
+
     let api_exchange = tokio::time::timeout(Duration::from_secs(5), async {
         let mut api = daemon
             .subscribe("$JS.API.>")
@@ -1365,7 +1383,7 @@ impl Harness {
 async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDatabase) {
     use sinex_model::lifecycle::{Act, Scope};
     use sinex_protocol::Reply;
-    let h = Harness::start(db).await;
+    let h = Harness::start_with_material_reader(db).await;
     let (mine, mine_frame) = h.material_frame("m1", b": 1760788800:0;ls\n");
     assert_eq!(h.send("kitty", &mine_frame).await.refusal(), None);
     let (other, frame) = h.material_for("phone", "m2", b": 1760788801:0;pwd\n");
@@ -1388,6 +1406,27 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
     let materials = Scope::Materials {
         materials: vec![mine],
     };
+
+    let operations = "SELECT count(*) FROM core.operations";
+    let before = h.count(operations).await;
+    for compare in [false, true] {
+        let refused = h
+            .lifecycle(
+                "replica",
+                &Lifecycle {
+                    act: Act::Archive,
+                    scope: materials.clone(),
+                    compare,
+                },
+            )
+            .await;
+        assert!(
+            matches!(&refused, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("no configured write family")),
+            "{refused:?}"
+        );
+    }
+    assert_eq!(h.count(operations).await, before);
+    assert_eq!(h.count(&live("kitty")).await, 1);
 
     let tombstone = h
         .lifecycle(

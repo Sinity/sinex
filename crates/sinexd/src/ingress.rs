@@ -1507,6 +1507,9 @@ impl Requests {
     /// answered, with the producer as the actor. Tombstoning is reserved to
     /// the operator, as on the API.
     async fn lifecycle(&self, producer: &str, request: Lifecycle) -> sinex_protocol::Reply {
+        if let Err(error) = write_access::write(&self.read_grants, producer) {
+            return sinex_protocol::Reply::failed(error);
+        }
         if request.act == sinex_model::lifecycle::Act::Tombstone && !request.compare {
             return sinex_protocol::Reply::failed(Error::refused(
                 "tombstoning is reserved to the operator; a producer may compare it",

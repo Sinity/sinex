@@ -35,7 +35,7 @@ fn consumer_scope_is_canonical_and_narrowing_or_changing_identity_revokes_the_ol
     let (_, narrow_scope) = narrow.consumer_scope("host-a", &subjects);
     assert_ne!(scope, narrow_scope);
     assert_ne!(scope, broad.consumer_scope("host-b", &subjects).1);
-    let (capabilities, _) = subjects.producer_permissions("host-a", Some(&narrow_scope));
+    let (capabilities, _) = subjects.producer_permissions("host-a", Some(&narrow_scope), false);
     assert!(
         capabilities
             .iter()

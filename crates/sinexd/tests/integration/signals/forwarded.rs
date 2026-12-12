@@ -110,6 +110,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
             ("capture", "synthetic-capture"),
         ],
         &[],
+        &["polylogue", "capture"],
     );
     let server = devkit::nats::Server::start_with(&devkit::nats::Options { config }).unwrap();
     let root = tempfile::tempdir().unwrap();

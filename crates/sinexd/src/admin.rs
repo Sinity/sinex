@@ -198,9 +198,14 @@ pub(crate) async fn run(
                     )
                 })
                 .collect::<Vec<_>>();
+            let writers = grants
+                .iter()
+                .filter(|(_, grant)| grant.write.is_some())
+                .map(|(producer, _)| producer.as_str())
+                .collect::<Vec<_>>();
             emit(&format!(
                 "{}\n",
-                subjects.authorization((&daemon_user, &daemon_hash), &users, &consumers)
+                subjects.authorization((&daemon_user, &daemon_hash), &users, &consumers, &writers)
             ));
             Ok(())
         }

@@ -290,7 +290,7 @@ A kind declaration has the same shape for an outside producer as for Sinex's own
 
 ## Lifecycle requests
 
-**Outside producers only add; deletion is the lifecycle.** A producer sends materials, events and progress. To take something out of the live set it sends a lifecycle request, exactly as a CLI or MCP caller would; there is no producer-specific deletion route and no ingress subject that removes materials or events.
+**Outside producers only add; deletion is the lifecycle.** A producer with a configured write grant sends materials, events and progress. It can take readings out of the live set through a lifecycle request like a CLI or MCP caller. Credentials limited to reading have no ingress or lifecycle publish permission.
 
 - **Requests**: archive, restore, undo and tombstone over a scope (references, a query, a material, a run), with the producer as actor, on `<root>.lifecycle.<producer>`. Tombstoning is reserved to the operator ([one command set](interfaces.md#one-command-set)), so a producer's tombstone request is answered only as a comparison.
 - **Same answers and refusals as the CLI.** The semantics, the whole-chain cascade and the refusal rules are [the lifecycle's](lifecycle.md#archive); the wire carries the same operation.
