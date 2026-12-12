@@ -32,10 +32,7 @@ pub fn identity(event: &Event) -> String {
     )
 }
 
-/// [`identity`] from an event's parts, for callers that read events
-/// as rows: its type, source and payload, its record location (material,
-/// record offset, output) when captured, its equivalence key, and its ID.
-pub fn citation(
+fn citation(
     event_type: &str,
     source: &str,
     payload: &Value,

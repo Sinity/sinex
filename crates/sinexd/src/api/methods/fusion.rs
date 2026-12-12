@@ -7,7 +7,7 @@ use sinex_derivations::fusion::{Family, families};
 use sinex_model::EventPayload;
 use sinex_model::Timestamp;
 use sinex_model::event_types::duplicate::{Decision, Duplicate};
-use sinex_model::record::citation as record_citation;
+use sinex_model::record::identity as record_identity;
 
 /// One record a decision is about, as read for the caller.
 struct Side {
@@ -20,39 +20,16 @@ struct Side {
 
 async fn side(conn: &mut sqlx::PgConnection, reference: &str) -> Result<Side> {
     let parsed = query::parse_reference(reference)?;
-    let shown = sinex_store::query::show(conn, &parsed).await?;
-    if shown["state"] != "live" || !shown["payload"].is_object() {
-        return Err(Error::bad_request(format!(
-            "{reference} is not a live, readable record"
-        )));
-    }
-    let text = |field: &str| shown[field].as_str().map(str::to_owned);
-    let event_type = text("event_type").ok_or_else(|| Error::bad_request("record has no type"))?;
-    let location = match (
-        text("material"),
-        shown["offset"].as_u64(),
-        shown["output"].as_u64(),
-    ) {
-        (Some(material), Some(record_offset), Some(output)) => {
-            Some((material, record_offset, output))
-        }
-        _ => None,
-    };
-    let source = text("source").ok_or_else(|| Error::not_configured("record has no source"))?;
-    let citation = record_citation(
-        &event_type,
-        &source,
-        &shown["payload"],
-        location,
-        shown["key"].as_str(),
-        &text("id").ok_or_else(|| Error::bad_request("record has no ID"))?,
-    );
+    let event = sinex_store::query::read_live_event(conn, &parsed)
+        .await?
+        .ok_or_else(|| Error::bad_request(format!("{reference} is not a live, readable record")))?;
+    let citation = record_identity(&event);
     Ok(Side {
-        source,
-        payload: shown["payload"].clone(),
-        at: serde_json::from_value(shown["when"].clone()).ok(),
+        source: event.source,
+        payload: event.payload,
+        at: event.ts_orig.at,
         citation,
-        event_type,
+        event_type: event.event_type,
     })
 }
 

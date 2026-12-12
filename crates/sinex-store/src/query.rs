@@ -40,7 +40,7 @@ use sqlx::{Connection, PgConnection};
 
 use follow::FollowRange;
 pub use follow::{follow_position, read_follow};
-pub use walk::{read_events, resolve, resolve_events, show};
+pub use walk::{read_events, read_live_event, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

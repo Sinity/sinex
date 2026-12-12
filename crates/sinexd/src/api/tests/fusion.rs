@@ -76,7 +76,10 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    admit_events(&w, vec![atuin_row("kestrel"), history_line("kestrel")]).await;
+    let events = vec![atuin_row("kestrel"), history_line("kestrel")];
+    let mut historical_pair: Vec<_> = events.iter().map(sinex_model::record::identity).collect();
+    historical_pair.sort();
+    admit_events(&w, events).await;
     let (row, line) = ids(&w).await;
     let (status, _) = call_unbounded(
         &w,
@@ -101,6 +104,7 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     let pair = first["pair"].as_array().unwrap();
     assert!(pair[0].as_str() < pair[1].as_str());
     assert_eq!(pair[0], "command.executed:synthetic-row");
+    assert_eq!(first["pair"], json!(historical_pair));
 
     // The author's next decision on the pair revises the first.
     let (_, second) = call_unbounded(
@@ -152,6 +156,26 @@ async fn duplicate_decisions_are_authored_records_citing_both_records(
     )
     .await;
     assert_eq!(again["outcome"], "failed", "{again}");
+
+    let (_, archive) = super::surface::rows_as(
+        &w,
+        OPERATOR,
+        super::surface::lifecycle_request(row.as_str(), "archive"),
+    )
+    .await;
+    super::surface::lifecycle_receipt(&archive);
+    let (_, rejected) = call_unbounded(
+        &w,
+        Some(OPERATOR),
+        json!({"method":"distinct","a":row,"b":line}),
+    )
+    .await;
+    assert!(
+        rejected["failure"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("not a live, readable record")),
+        "{rejected}"
+    );
 }
 
 #[devkit::test]

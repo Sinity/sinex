@@ -2,7 +2,7 @@
 //! are fixed queries, checked at compile time.
 use crate::{Error, Result};
 use serde_json::{Value as Json, json};
-use sinex_model::EventId;
+use sinex_model::{Event, EventId};
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -128,6 +128,33 @@ pub async fn resolve(conn: &mut PgConnection, reference: &Reference) -> Result<U
 pub async fn show(conn: &mut PgConnection, reference: &Reference) -> Result<Json> {
     let id = resolve(conn, reference).await?;
     Ok(read_events(conn, &[id], None).await?.remove(0))
+}
+
+/// A live event with a payload the caller can read, in the admitted model.
+pub async fn read_live_event(
+    conn: &mut PgConnection,
+    reference: &Reference,
+) -> Result<Option<Event>> {
+    let id = resolve(conn, reference).await?;
+    sqlx::query_as!(
+        crate::event_row::EventRow,
+        r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!",
+           e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!",
+           e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents,
+           e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!",
+           e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!",
+           e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!",
+           e.commit_seq AS "commit_seq!", k.replace_rule
+           FROM core.visible_events e
+           LEFT JOIN registry.event_types k ON k.name=e.event_type AND k.version=e.kind_version
+           WHERE e.id=$1 AND core.class_visible(e.class) AND jsonb_typeof(e.payload)='object'
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)"#,
+        id,
+    )
+    .fetch_optional(conn)
+    .await?
+    .map(Event::try_from)
+    .transpose()
 }
 
 /// Full selected events in input order, including duplicates. One payload
