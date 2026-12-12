@@ -140,7 +140,7 @@ pub async fn read_live_event(
         crate::event_row::EventRow,
         r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!",
            e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!",
-           e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents,
+           e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?",
            e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!",
            e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!",
            e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!",
@@ -285,8 +285,9 @@ pub(super) async fn walk_event_at(
              'origin', CASE WHEN e.id IS NULL THEN NULL
                WHEN e.material_id IS NULL THEN 'derived' ELSE 'material' END,
              'material', e.material_id, 'offset', e.record_offset, 'output', e.output_index,
-             'parents', coalesce(to_jsonb(e.parents),
-               (SELECT jsonb_agg(c.parent ORDER BY c.parent) FROM core.event_parents_of(f.id) c)),
+             'parents', CASE WHEN e.id IS NULL THEN
+               (SELECT jsonb_agg(c.parent ORDER BY c.parent) FROM core.event_parents_of(f.id) c)
+               WHEN e.material_id IS NULL THEN to_jsonb(core.event_parent_ids(e.id)) END,
              'bytes', CASE WHEN e.material_id IS NULL THEN NULL
                WHEN m.id IS NULL THEN 'unavailable: material record missing' ELSE m.blob END,
              'parser', m.parser, 'parser_version', m.parser_version,

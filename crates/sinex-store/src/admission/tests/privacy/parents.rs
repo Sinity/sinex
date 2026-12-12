@@ -48,7 +48,7 @@ async fn parent_rows_deduplicate_before_query_pages_and_preserve_parent_lists(
     let id = event.id;
     admit_one(&mut conn, &batch(RunId::new(), vec![event])).await;
     let (stored, class): (Vec<Uuid>, String) =
-        sqlx::query_as("SELECT parents,class FROM core.events WHERE id=$1")
+        sqlx::query_as("SELECT core.event_parent_ids(id),class FROM core.events WHERE id=$1")
             .bind(id.0)
             .fetch_one(&mut *conn)
             .await
@@ -100,7 +100,23 @@ async fn late_parent_refusal_rolls_back_and_retry_keeps_all_parents(db: devkit::
     assert!(error.to_string().contains("not live"), "{error}");
     tx.rollback().await.unwrap();
     assert_eq!(crate::query::current_seq(&mut conn).await.unwrap(), before);
-    // The failed transaction restores membership as well as all event writes.
+    let mut tx = conn.begin().await.unwrap();
+    let request = batch(RunId::new(), vec![good.clone()]);
+    assert_eq!(
+        tx.admit_fixture(&request, &NoDerivations)
+            .await
+            .unwrap()
+            .admitted,
+        1
+    );
+    tx.rollback().await.unwrap();
+    let rolled_back: Option<Vec<Uuid>> = sqlx::query_scalar("SELECT core.event_parent_ids($1)")
+        .bind(good.id.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert!(rolled_back.is_none());
+    assert_eq!(crate::query::current_seq(&mut conn).await.unwrap(), before);
     admit_one(&mut conn, &batch(RunId::new(), vec![good.clone()])).await;
     assert_eq!(
         sqlx::query_scalar::<_, String>("SELECT class FROM core.events WHERE id=$1")

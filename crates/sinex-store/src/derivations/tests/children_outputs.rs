@@ -6,10 +6,17 @@ const SOURCE: &str = "synthetic.comparison";
 async fn fixture(conn: &mut PgConnection, a: EventId, b: EventId) -> (String, Vec<Uuid>) {
     // One old chunk and one hot chunk, with the same producer dominating
     // both. The selected parents are rare independently of the source.
-    conn.execute("INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
-      SELECT ('01700000-0000-7000-8000-'||lpad(to_hex(g),12,'0'))::uuid,'synthetic.comparison_output','synthetic.comparison',uuidv7(),ARRAY[uuidv7()],'unknown',g,jsonb_build_object('text',repeat(md5(g::text),32)),g::text,g,decode(repeat('01',32),'hex'),'open' FROM generate_series(1,8192)g;
-      INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
-      SELECT uuidv7(),'synthetic.comparison_output','synthetic.comparison',uuidv7(),ARRAY[uuidv7()],'unknown',8192+g,jsonb_build_object('text',repeat(md5(g::text),32)),(8192+g)::text,8192+g,decode(repeat('02',32),'hex'),'open' FROM generate_series(1,8192)g").await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    tx.execute("WITH seeded AS MATERIALIZED (
+        SELECT CASE WHEN g<=8192 THEN ('01700000-0000-7000-8000-'||lpad(to_hex(g),12,'0'))::uuid
+                    ELSE uuidv7() END AS id, g FROM generate_series(1,16384)g
+      ), lineage AS MATERIALIZED (
+        SELECT id,g,core.store_event_parents(id,ARRAY[uuidv7()]) FROM seeded
+      )
+      INSERT INTO core.events(id,event_type,source,run_id,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
+      SELECT id,'synthetic.comparison_output','synthetic.comparison',uuidv7(),'unknown',g,
+        jsonb_build_object('text',repeat(md5(g::text),32)),g::text,g,decode(repeat('01',32),'hex'),'open'
+      FROM lineage").await.unwrap();
     let ids = [
         Uuid::parse_str("01700000-0000-7000-8000-000000009001").unwrap(),
         Uuid::parse_str("01700000-0000-7000-8000-000000009002").unwrap(),
@@ -33,29 +40,32 @@ async fn fixture(conn: &mut PgConnection, a: EventId, b: EventId) -> (String, Ve
             3 => Some(OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2)),
             _ => None,
         };
-        sqlx::query("INSERT INTO core.events(id,event_type,source,run_id,parents,ts_orig,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class,record_state)
-          VALUES($1,'synthetic.comparison_output',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+        sqlx::query("SELECT core.store_event_parents($1,$2)")
+            .bind(id)
+            .bind(&parents)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO core.events(id,event_type,source,run_id,ts_orig,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class,record_state)
+          VALUES($1,'synthetic.comparison_output',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
             .bind(id).bind(if i==4 {"synthetic.other"} else {SOURCE}).bind(Uuid::now_v7())
-            .bind(parents).bind(at).bind(if at.is_some(){"intrinsic"}else{"unknown"})
+            .bind(at).bind(if at.is_some(){"intrinsic"}else{"unknown"})
             .bind(20_000+i as i64).bind(serde_json::json!({"text":format!("selected-{i}"),"label":null}))
             .bind(format!("selected-{i}")).bind(1_000_000+i as i64).bind(vec![i as u8;32])
             .bind(if i==1 {"guarded"}else{"open"}).bind(if i==3 {"removed"}else{"present"})
-            .execute(&mut *conn).await.unwrap();
+            .execute(&mut *tx).await.unwrap();
     }
     sqlx::query(
         "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES($1,30000,true,'archive')",
     )
     .bind(ids[2])
-    .execute(&mut *conn)
+    .execute(&mut *tx)
     .await
     .unwrap();
-    // The fixture inserts rows directly, so give them the same edges as admission.
-    conn.execute("INSERT INTO core.event_children(parent, child) SELECT DISTINCT unnest(parents), id FROM core.events WHERE parents IS NOT NULL")
-        .await
-        .unwrap();
-    // Record events have NULL parents and cannot become outputs.
-    conn.execute("INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
+    // Record events have no lineage and cannot be per-parent outputs.
+    tx.execute("INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
       VALUES(uuidv7(),'synthetic.comparison_output','synthetic.comparison',uuidv7(),uuidv7(),0,'unknown',30001,'{}',1,decode(repeat('03',32),'hex'),'open'); ANALYZE core.events").await.unwrap();
+    tx.commit().await.unwrap();
     let chunk: String =
         sqlx::query_scalar("SELECT tableoid::regclass::text FROM core.events WHERE id=$1")
             .bind(ids[0])

@@ -222,8 +222,8 @@ async fn assert_state_order(conn: &mut PgConnection) {
                WHEN EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id) THEN 1
                ELSE 0 END AS rank FROM core.events e
              UNION ALL SELECT t.event_id, 2 FROM core.event_tombstones t)
-           SELECT c.child, c.parent FROM core.event_children c
-           JOIN state p ON p.id = c.parent JOIN state s ON s.id = c.child
+           SELECT s.id, c.parent FROM state s CROSS JOIN LATERAL core.event_parents_of(s.id) c
+           JOIN state p ON p.id = c.parent
            WHERE s.rank < p.rank"#,
     )
     .fetch_all(&mut *conn)
@@ -234,6 +234,117 @@ async fn assert_state_order(conn: &mut PgConnection) {
 
 async fn count(conn: &mut PgConnection, sql: &str) -> i64 {
     sqlx::query_scalar(sql).fetch_one(&mut *conn).await.unwrap()
+}
+
+#[devkit::test]
+async fn overlapping_large_parent_lists_keep_order_through_replacement_and_cascades(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::commit_log::{Change, ChangeCursor, changes_page};
+    use sinex_model::EventId;
+    use sinex_query::Reference;
+
+    let mut conn = context(&db).await;
+    let shared: Vec<_> = (1..=32_768)
+        .map(|n| Uuid::from_u128(0x0180_0000_0000_7000_8000_0000_0000_0000 | n))
+        .rev()
+        .collect();
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query(
+        "WITH seeded AS (
+           INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash)
+           SELECT id,'command.executed','wide.input',uuidv7(),uuidv7(),0,'unknown',ord,'{}',1,decode(repeat('01',32),'hex')
+           FROM unnest($1::uuid[]) WITH ORDINALITY r(id,ord)
+           RETURNING material_id,record_offset,event_type,output_index,id,reading_order,record_hash
+         )
+         INSERT INTO core.live_locations(material_id,record_offset,event_type,output_index,event_id,reading_order,record_hash)
+         SELECT * FROM seeded",
+    )
+    .bind(&shared)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE core.counters SET value=$1 WHERE name='commit_seq'")
+        .bind(i64::try_from(shared.len()).unwrap())
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let old_only = reading("wide.input", 0, 0, MaterialId::new(), 0);
+    let new_only = reading("wide.input", 1, 0, MaterialId::new(), 0);
+    admit(&mut conn, &batch(vec![old_only.clone(), new_only.clone()])).await;
+
+    let mut first = vec![old_only.id.0];
+    first.extend_from_slice(&shared);
+    first.extend([shared[16_384], shared[0], shared[16_384]]);
+    let mut second = first.clone();
+    second[0] = new_only.id.0;
+    second.insert(1, shared[16_384]);
+    let origin = |ids: &[Uuid]| Origin::Derived {
+        parents: ids.iter().copied().map(EventId).collect(),
+    };
+    let mut old = reading("wide.output", 0, 0, MaterialId::new(), 0);
+    old.origin = origin(&first);
+    let mut peer = reading("wide.output", 1, 1, MaterialId::new(), 0);
+    peer.origin = origin(&first);
+    let outcome = admit(&mut conn, &batch(vec![old.clone(), peer.clone()])).await;
+    assert_eq!(outcome.admitted, 2);
+    let (start, _) = outcome.commit_seq.unwrap();
+    let page = changes_page(&mut conn, ChangeCursor::after(start - 1), 8, 100_000)
+        .await
+        .unwrap();
+    assert_eq!(
+        page.entries.len(),
+        1,
+        "parent references count toward the byte bound"
+    );
+    let Change::Event(read) = &page.entries[0].change else {
+        panic!("expected the first wide reading");
+    };
+    assert_eq!(read.row.id, old.id.0);
+    assert_eq!(read.row.parents.as_deref(), Some(first.as_slice()));
+
+    let old_child = derived("wide.leaf", 0, &[&old]);
+    admit(&mut conn, &batch(vec![old_child.clone()])).await;
+    let mut replacement = reading("wide.output", 0, 2, MaterialId::new(), 0);
+    replacement.reading_order = ReadingOrder(2);
+    replacement.origin = origin(&second);
+    let outcome = admit(&mut conn, &batch(vec![replacement.clone()])).await;
+    assert_eq!((outcome.admitted, outcome.replaced), (1, 1));
+    let repeat = admit(&mut conn, &batch(vec![replacement.clone()])).await;
+    assert_eq!((repeat.admitted, repeat.repeats), (0, 1));
+    let stored = crate::confirmed::rows(&mut conn, &[replacement.id.0, old.id.0])
+        .await
+        .unwrap();
+    assert_eq!(
+        stored.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [replacement.id.0, old.id.0]
+    );
+    for (row, expected) in stored.into_iter().zip([&second, &first]) {
+        assert_eq!(row.parents.as_deref(), Some(expected.as_slice()));
+    }
+    assert_eq!(state(&mut conn, &old).await, "archived");
+    assert_eq!(state(&mut conn, &old_child).await, "archived");
+    assert_eq!(state(&mut conn, &peer).await, "live");
+    let row = crate::query::show(&mut conn, &Reference::Event(replacement.id.0))
+        .await
+        .unwrap();
+    assert_eq!(row["parents"], json!(second));
+
+    let replacement_child = derived("wide.leaf", 1, &[&replacement]);
+    admit(&mut conn, &batch(vec![replacement_child.clone()])).await;
+    for (root, archived, untouched) in [
+        (&old_only, &peer, Some(&replacement)),
+        (&new_only, &replacement, None),
+    ] {
+        let moved = move_events(&mut conn, Act::Archive, vec![root.id], &NoDerivations).await;
+        assert!(matches!(moved, Ended::Ok { .. }), "{moved:?}");
+        assert_eq!(state(&mut conn, archived).await, "archived");
+        if let Some(untouched) = untouched {
+            assert_eq!(state(&mut conn, untouched).await, "live");
+        }
+    }
+    assert_eq!(state(&mut conn, &replacement_child).await, "archived");
 }
 
 #[devkit::test]
@@ -273,10 +384,12 @@ async fn lifecycle_members_are_the_whole_chain_among_unrelated_history(
         .await,
         8192
     );
-    assert_eq!(
-        count(&mut conn, "SELECT count(*) FROM core.event_children").await,
-        8192
-    );
+    let children: i64 = sqlx::query_scalar("SELECT count(*) FROM core.event_children_of($1)")
+        .bind(unrelated_root.id.0)
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(children, 8192);
     let mut roots: Vec<_> = (0..=255)
         .map(|key| reading("roots", key, key, MaterialId::new(), 0))
         .collect();

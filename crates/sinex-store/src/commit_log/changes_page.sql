@@ -46,7 +46,7 @@ WITH event_keys AS MATERIALIZED (
   SELECT s.*,CASE WHEN s.kind=0 THEN CASE WHEN $8::boolean THEN e.size ELSE 512::bigint END WHEN s.kind=9 THEN 64::bigint ELSE 256::bigint END AS size
   FROM selected s LEFT JOIN LATERAL (
     SELECT pg_column_size(e)::bigint+octet_length(e.payload::text)::bigint+
-      coalesce(cardinality(e.parents),0)::bigint*40+1024 AS size
+      coalesce(CASE WHEN e.material_id IS NULL THEN cardinality(core.event_parent_ids(e.id)) END,0)::bigint*40+1024 AS size
     FROM core.events e WHERE $8::boolean AND s.kind=0 AND e.id=s.event_id OFFSET 0
   ) e ON true
 ), bounded AS (

@@ -76,7 +76,9 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
             EventField::Material => "{t}.material_id",
             EventField::Offset => "{t}.record_offset",
             EventField::Output => "{t}.output_index::bigint",
-            EventField::Parents => "{t}.parents",
+            EventField::Parents => {
+                "(CASE WHEN {t}.material_id IS NULL THEN core.event_parent_ids({t}.id) END)"
+            }
             EventField::Producer => "(SELECT r.name FROM core.runs r WHERE r.id = {t}.run_id)",
             EventField::ProducerVersion => {
                 "(SELECT m.version FROM core.runs r JOIN core.manifests m ON m.id = r.manifest_id \

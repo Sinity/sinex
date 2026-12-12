@@ -65,7 +65,18 @@ async fn frame(conn: &mut PgConnection, offers: &[(i64, bool, Option<i64>)]) -> 
 
 #[devkit::test]
 async fn upgrade_and_assignment_cover_archived_keys_and_locations(db: devkit::pg::TestDatabase) {
+    check_upgrade_and_assignment(&db, false).await;
+    let compressed = devkit::pg::test_database().unwrap();
+    check_upgrade_and_assignment(&compressed, true).await;
+}
+
+async fn check_upgrade_and_assignment(db: &devkit::pg::TestDatabase, compressed: bool) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    conn.execute(include_str!(
+        "../../../../sinex-schema/tests/fixtures/lineage-v68.sql"
+    ))
+    .await
+    .unwrap();
     // The oldest rows own maxima, including a removed reading. A keyed
     // reading at a physical output is independent of that keyless output.
     conn.execute("SELECT remove_compression_policy('core.events');
@@ -96,80 +107,80 @@ async fn upgrade_and_assignment_cover_archived_keys_and_locations(db: devkit::pg
         RETURNING id)
       INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason)
         SELECT id,60002,true,'archive' FROM historical;
+      INSERT INTO core.event_children (parent,child)
+        SELECT DISTINCT unnest(parents),id FROM core.events WHERE parents IS NOT NULL;
       ANALYZE audit.archive_changes; ANALYZE core.events; ANALYZE core.live_equivalence").await.unwrap();
 
-    for compressed in [false, true] {
-        if compressed {
-            conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
-                .await
-                .unwrap();
-        }
-        conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
-                      DELETE FROM sinex_schema.applied; INSERT INTO sinex_schema.applied(version) VALUES(66); TRUNCATE core.producer_orders").await.unwrap();
-        // Existing low, high and counter-only subjects in the old digest format.
-        for (subject, order) in [
-            ("key:synthetic-key-0", 3),
-            ("key:synthetic-key-1", 9000),
-            ("record:01900000-0000-7000-8000-000000000001:1:1", 12000),
-            ("key:synthetic-key-256", i64::MAX - 8),
-        ] {
-            let hash = blake3::hash(subject.as_bytes());
-            sqlx::query("INSERT INTO core.producer_orders VALUES ($1,$2,$3,$4)")
-                .bind(SOURCE)
-                .bind(KIND)
-                .bind(hash.as_bytes().as_slice())
-                .bind(order)
-                .execute(&mut conn)
-                .await
-                .unwrap();
-        }
-        let start = std::time::Instant::now();
-        assert_eq!(
-            sinex_schema::apply(&mut conn).await.unwrap(),
-            sinex_schema::Applied::Upgraded {
-                from: 66,
-                to: sinex_schema::VERSION
-            }
-        );
-        eprintln!(
-            "producer order upgrade compressed={compressed} elapsed={:?}",
-            start.elapsed()
-        );
-        sinex_schema::require_current(&mut conn).await.unwrap();
-        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.producer_orders")
-            .fetch_one(&mut conn)
+    if compressed {
+        conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
             .await
             .unwrap();
-        assert_eq!(
-            count,
-            16384 + 130,
-            "no counter per unrelated live event or keyless derived event"
-        );
-        assert_eq!(
-            frame(&mut conn, &[(0, true, Some(2)), (0, false, Some(1))])
-                .await
-                .unwrap(),
-            [2, 1]
-        );
-        let mut offers = Vec::new();
-        let mut want = Vec::new();
-        for n in 0..64 {
-            offers.extend([(n, false, None), (n, true, None)]);
-            want.push(match n {
-                0 => (1_i64 << 62) + 8,
-                1 => 9001,
-                _ => 4034 + n,
-            });
-            want.push(match n {
-                0 => (1_i64 << 62) + 18,
-                1 => 12001,
-                _ => 8130 + n,
-            });
-        }
-        offers.extend([(128, false, None), (128, true, None), (256, false, None)]);
-        want.extend([0, 0, i64::MAX - 7]);
-        assert_eq!(frame(&mut conn, &offers).await.unwrap(), want);
     }
+    conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
+                  DELETE FROM sinex_schema.applied; INSERT INTO sinex_schema.applied(version) VALUES(66); TRUNCATE core.producer_orders").await.unwrap();
+    // Existing low, high and counter-only subjects in the old digest format.
+    for (subject, order) in [
+        ("key:synthetic-key-0", 3),
+        ("key:synthetic-key-1", 9000),
+        ("record:01900000-0000-7000-8000-000000000001:1:1", 12000),
+        ("key:synthetic-key-256", i64::MAX - 8),
+    ] {
+        let hash = blake3::hash(subject.as_bytes());
+        sqlx::query("INSERT INTO core.producer_orders VALUES ($1,$2,$3,$4)")
+            .bind(SOURCE)
+            .bind(KIND)
+            .bind(hash.as_bytes().as_slice())
+            .bind(order)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    let start = std::time::Instant::now();
+    assert_eq!(
+        sinex_schema::apply(&mut conn).await.unwrap(),
+        sinex_schema::Applied::Upgraded {
+            from: 66,
+            to: sinex_schema::VERSION
+        }
+    );
+    eprintln!(
+        "producer order upgrade compressed={compressed} elapsed={:?}",
+        start.elapsed()
+    );
+    sinex_schema::require_current(&mut conn).await.unwrap();
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.producer_orders")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        count,
+        16384 + 130,
+        "no counter per unrelated live event or keyless derived event"
+    );
+    assert_eq!(
+        frame(&mut conn, &[(0, true, Some(2)), (0, false, Some(1))])
+            .await
+            .unwrap(),
+        [2, 1]
+    );
+    let mut offers = Vec::new();
+    let mut want = Vec::new();
+    for n in 0..64 {
+        offers.extend([(n, false, None), (n, true, None)]);
+        want.push(match n {
+            0 => (1_i64 << 62) + 8,
+            1 => 9001,
+            _ => 4034 + n,
+        });
+        want.push(match n {
+            0 => (1_i64 << 62) + 18,
+            1 => 12001,
+            _ => 8130 + n,
+        });
+    }
+    offers.extend([(128, false, None), (128, true, None), (256, false, None)]);
+    want.extend([0, 0, i64::MAX - 7]);
+    assert_eq!(frame(&mut conn, &offers).await.unwrap(), want);
 }
 
 #[devkit::test]

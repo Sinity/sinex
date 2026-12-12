@@ -8,7 +8,8 @@ SELECT jsonb_build_object(
   'record_state', e.record_state, 'class', e.class, 'key', e.equivalence_key,
   'reading_order',e.reading_order,'record_hash',encode(e.record_hash,'hex'),
   'material', e.material_id, 'offset', e.record_offset, 'output', e.output_index,
-  'parents', to_jsonb(e.parents), 'run', e.run_id, 'producer', r.name, 'host', r.host,
+  'parents', CASE WHEN e.material_id IS NULL THEN to_jsonb(core.event_parent_ids(e.id)) END,
+  'run', e.run_id, 'producer', r.name, 'host', r.host,
   'parser', m.parser, 'parser_version', m.parser_version, 'blob', m.blob,
   'citation', CASE WHEN e.material_id IS NOT NULL
     THEN 'sinex:record/' || e.material_id || '/' || e.record_offset || '/' || e.event_type || '/' || e.output_index

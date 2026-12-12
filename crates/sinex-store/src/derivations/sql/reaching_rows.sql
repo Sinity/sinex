@@ -4,7 +4,7 @@
 -- ($7, $8) and liveness are checked on the row, as for events inside the
 -- window.
 SELECT e.id, e.event_type, e.kind_version, e.validation, e.source, e.run_id, e.material_id,
-       e.record_offset, e.output_index, e.parents, e.ts_orig, e.ts_quality, e.ts_coided,
+       e.record_offset, e.output_index, CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality, e.ts_coided,
        e.ts_persisted, e.payload, e.equivalence_key, e.reading_order, e.record_hash,
        e.record_state, e.class, e.commit_seq,
        (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule

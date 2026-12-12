@@ -7,13 +7,18 @@ const DERIVATION: &str = "synthetic.keyed";
 /// Outputs of two keys in an old chunk and in the current one, among many
 /// other outputs of the same producer and of another.
 async fn fixture(conn: &mut PgConnection) -> (String, Vec<Uuid>) {
-    conn.execute("INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
-      SELECT ('01700000-0000-7000-8000-'||lpad(to_hex(g),12,'0'))::uuid,'synthetic.keyed_output',
-        CASE WHEN g%2=0 THEN 'synthetic.keyed' ELSE 'synthetic.other' END,uuidv7(),ARRAY[uuidv7()],'unknown',g,
-        jsonb_build_object('text',repeat(md5(g::text),32)),g::text,g,decode(repeat('01',32),'hex'),'open' FROM generate_series(1,4096)g;
-      INSERT INTO core.events(id,event_type,source,run_id,parents,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
-      SELECT uuidv7(),'synthetic.keyed_output','synthetic.keyed',uuidv7(),ARRAY[uuidv7()],'unknown',4096+g,
-        jsonb_build_object('text',repeat(md5(g::text),32)),(4096+g)::text,4096+g,decode(repeat('02',32),'hex'),'open' FROM generate_series(1,4096)g").await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    tx.execute("WITH seeded AS MATERIALIZED (
+        SELECT CASE WHEN g<=4096 THEN ('01700000-0000-7000-8000-'||lpad(to_hex(g),12,'0'))::uuid
+                    ELSE uuidv7() END AS id, g FROM generate_series(1,8192)g
+      ), lineage AS MATERIALIZED (
+        SELECT id,g,core.store_event_parents(id,ARRAY[uuidv7()]) FROM seeded
+      )
+      INSERT INTO core.events(id,event_type,source,run_id,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
+      SELECT id,'synthetic.keyed_output',
+        CASE WHEN g<=4096 AND g%2<>0 THEN 'synthetic.other' ELSE 'synthetic.keyed' END,uuidv7(),'unknown',g,
+        jsonb_build_object('text',repeat(md5(g::text),32)),g::text,g,decode(repeat('01',32),'hex'),'open'
+      FROM lineage").await.unwrap();
     let ids = [
         Uuid::parse_str("01700000-0000-7000-8000-000000009001").unwrap(),
         Uuid::parse_str("01700000-0000-7000-8000-000000009002").unwrap(),
@@ -30,13 +35,18 @@ async fn fixture(conn: &mut PgConnection) -> (String, Vec<Uuid>) {
             3 => Some(OffsetDateTime::UNIX_EPOCH + time::Duration::hours(2)),
             _ => None,
         };
-        sqlx::query("INSERT INTO core.events(id,event_type,source,run_id,parents,ts_orig,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
-          VALUES($1,'synthetic.keyed_output',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'open')")
-            .bind(id).bind(DERIVATION).bind(Uuid::now_v7()).bind(vec![Uuid::now_v7()])
+        sqlx::query("SELECT core.store_event_parents($1,ARRAY[uuidv7()])")
+            .bind(id)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO core.events(id,event_type,source,run_id,ts_orig,ts_quality,commit_seq,payload,equivalence_key,reading_order,record_hash,class)
+          VALUES($1,'synthetic.keyed_output',$2,$3,$4,$5,$6,$7,$8,$9,$10,'open')")
+            .bind(id).bind(DERIVATION).bind(Uuid::now_v7())
             .bind(at).bind(if at.is_some(){"intrinsic"}else{"unknown"})
             .bind(20_000+i as i64).bind(json!({"text":format!("member-{i}")}))
             .bind(format!("member-{i}")).bind(1_000_000+i as i64).bind(vec![i as u8;32])
-            .execute(&mut *conn).await.unwrap();
+            .execute(&mut *tx).await.unwrap();
         sqlx::query("INSERT INTO derivation.outputs(derivation,key,event_id) VALUES($1,$2,$3)")
             .bind(DERIVATION)
             .bind(if i == 5 {
@@ -45,7 +55,7 @@ async fn fixture(conn: &mut PgConnection) -> (String, Vec<Uuid>) {
                 json!({"day": 1})
             })
             .bind(id)
-            .execute(&mut *conn)
+            .execute(&mut *tx)
             .await
             .unwrap();
     }
@@ -55,17 +65,18 @@ async fn fixture(conn: &mut PgConnection) -> (String, Vec<Uuid>) {
     )
     .bind(json!({"day": 2}))
     .bind(ids[0])
-    .execute(&mut *conn)
+    .execute(&mut *tx)
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES($1,30000,true,'recomputed')",
     )
     .bind(ids[2])
-    .execute(&mut *conn)
+    .execute(&mut *tx)
     .await
     .unwrap();
-    conn.execute("ANALYZE core.events").await.unwrap();
+    tx.execute("ANALYZE core.events").await.unwrap();
+    tx.commit().await.unwrap();
     let chunk: String =
         sqlx::query_scalar("SELECT tableoid::regclass::text FROM core.events WHERE id=$1")
             .bind(ids[0])

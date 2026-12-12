@@ -211,30 +211,38 @@ async fn no_depth_caps_complete_deep_branches_through_continuation(db: devkit::p
 #[devkit::test]
 async fn stored_edge_cycles_terminate_with_shortest_depths(db: devkit::pg::TestDatabase) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
-    let mut ids = vec![];
-    for _ in 0..4 {
-        let event = source(Class::Open);
-        ids.push(event.id.0);
-        insert(&mut conn, event).await;
-    }
+    let ids = std::array::from_fn::<_, 4, _>(|_| Uuid::now_v7());
     // Stored historical edges can be malformed. Walking them must terminate
     // without inventing a depth limit or repeating a vertex for every path.
-    for (parent, child) in [
-        (ids[0], ids[1]),
-        (ids[1], ids[2]),
-        (ids[2], ids[0]),
-        (ids[0], ids[3]),
-        (ids[2], ids[3]),
-    ] {
-        sqlx::query("INSERT INTO core.event_children(parent,child) VALUES($1,$2)")
-            .bind(parent)
+    let mut tx = conn.begin().await.unwrap();
+    for (child, parents) in ids.into_iter().zip([
+        vec![ids[2]],
+        vec![ids[0]],
+        vec![ids[1]],
+        vec![ids[0], ids[2]],
+    ]) {
+        sqlx::query("SELECT core.store_event_parents($1,$2)")
             .bind(child)
-            .execute(&mut conn)
+            .bind(&parents)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO core.events(id,event_type,source,run_id,ts_quality,commit_seq,payload,reading_order,record_hash)
+             VALUES($1,'command.fused','synthetic.cycle',uuidv7(),'unknown',1,'{}',1,decode(repeat('01',32),'hex'))",
+        )
+            .bind(child)
+            .execute(&mut *tx)
             .await
             .unwrap();
     }
-    let self_loop = sqlx::query("INSERT INTO core.event_children(parent,child) VALUES($1,$1)")
-        .bind(ids[3])
+    sqlx::query("UPDATE core.counters SET value=1 WHERE name='commit_seq'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let self_loop = sqlx::query("SELECT core.store_event_parents($1,ARRAY[$1::uuid])")
+        .bind(Uuid::now_v7())
         .execute(&mut conn)
         .await
         .unwrap_err();
@@ -283,7 +291,13 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
     let material = root.location().unwrap().0.material;
     insert(&mut conn, root).await;
     remove_material(&mut conn, material).await;
-    let child = derived(&[root_id], "guarded child");
+    let missing_root = source(Class::Guarded);
+    let missing = missing_root.id;
+    insert(&mut conn, missing_root).await;
+    let mut distinct = [root_id, missing];
+    distinct.sort_unstable();
+    let parents = [distinct[1], distinct[0], distinct[1]];
+    let child = derived(&parents, "guarded child");
     let child_id = child.id;
     insert(&mut conn, child).await;
     let leaf = derived(&[child_id], "guarded leaf");
@@ -293,14 +307,20 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
     let masked = current_walk(&mut conn, Walk::Trace, &reference)
         .await
         .unwrap();
-    assert_eq!(masked.len(), 3);
+    assert_eq!(masked.len(), 4);
     assert!(
         masked
             .iter()
             .all(|row| row["payload"] == json!({"withheld":"guarded"})
                 && row["withheld"] == "guarded")
     );
-    assert_eq!(masked[2]["bytes"], "unavailable: material record missing");
+    let root_row = masked
+        .iter()
+        .find(|row| row["id"] == json!(root_id))
+        .unwrap();
+    assert_eq!(root_row["bytes"], "unavailable: material record missing");
+    assert!(root_row["parents"].is_null());
+    assert_eq!(masked[1]["parents"], json!(parents));
     sqlx::query("SELECT set_config('sinex.grants','guarded',false)")
         .execute(&mut conn)
         .await
@@ -323,7 +343,8 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         .unwrap();
     assert_eq!(archived[0]["state"], "archived");
     assert_eq!(archived[1]["state"], "archived");
-    assert_eq!(archived[2]["state"], "live");
+    assert_eq!(archived[1]["parents"], json!(parents));
+    assert!(archived[2..].iter().all(|row| row["state"] == "live"));
     // The kept skeleton and edges outlive tombstoned readings.
     let tombstoned =
         crate::lifecycle::move_events(&mut conn, Act::Tombstone, vec![child_id], &NoDerivations)
@@ -332,26 +353,18 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         matches!(tombstoned, crate::lifecycle::Ended::Ok { .. }),
         "{tombstoned:?}"
     );
-    let edges: Vec<(Uuid, Uuid)> = sqlx::query_as(
-        "SELECT parent, child FROM core.event_children
-         WHERE parent = $1 OR child = $1 ORDER BY parent = $1",
-    )
-    .bind(child_id.0)
-    .fetch_all(&mut conn)
-    .await
-    .unwrap();
-    assert_eq!(
-        edges,
-        vec![(root_id.0, child_id.0), (child_id.0, leaf_id.0)],
-        "the tombstoned event keeps its edge to its parent and to its child"
-    );
-    let missing = Uuid::now_v7();
-    sqlx::query("INSERT INTO core.event_children(parent,child) VALUES($1,$2)")
-        .bind(missing)
-        .bind(child_id.0)
-        .execute(&mut conn)
+    // Simulate an older missing record while retaining its historical citation.
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SELECT set_config('sinex.tombstone_operation', gen_random_uuid()::text, true)")
+        .execute(&mut *tx)
         .await
         .unwrap();
+    sqlx::query("DELETE FROM core.events WHERE id=$1")
+        .bind(missing.0)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
     let rows = current_walk(&mut conn, Walk::Trace, &reference)
         .await
         .unwrap();
@@ -360,13 +373,15 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         .map(|row| (row["id"].as_str().unwrap().parse::<Uuid>().unwrap(), row))
         .collect();
     assert_eq!(by_id.len(), 4);
-    assert_eq!(by_id[&missing]["state"], "unavailable");
-    assert_eq!(by_id[&missing]["unavailable"], "event record missing");
+    assert_eq!(by_id[&missing.0]["state"], "unavailable");
+    assert_eq!(by_id[&missing.0]["unavailable"], "event record missing");
     for id in [child_id.0, leaf_id.0] {
         assert_eq!(by_id[&id]["state"], "tombstoned");
         assert!(by_id[&id]["payload"].is_null());
         assert!(by_id[&id]["tombstone_operation"].is_string());
     }
+    assert_eq!(by_id[&child_id.0]["parents"], json!(distinct));
+    assert_eq!(by_id[&leaf_id.0]["parents"], json!([child_id]));
     assert_eq!(by_id[&root_id.0]["payload"], json!({"withheld":"guarded"}));
     let down = current_walk(&mut conn, Walk::Descendants, &Reference::Event(root_id.0))
         .await

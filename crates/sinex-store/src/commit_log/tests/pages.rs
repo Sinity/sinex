@@ -17,17 +17,24 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
     // Random UUID suffixes have no relationship to commit order. TimescaleDB's
     // UUID time dimension requires the version-7 envelope. All rows share
     // a time chunk; timestamps keep the usual compression ordering.
-    conn.execute("INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,output_index,parents,ts_orig,ts_quality,ts_persisted,commit_seq,payload,reading_order,record_hash,class)
-      SELECT ('01800000-0000-7000-8'||substr(md5(n::text),1,3)||'-'||substr(md5(n::text),5,12))::uuid,
+    conn.execute("WITH seeded AS MATERIALIZED (
+      SELECT ('01800000-0000-7000-8'||substr(md5(n::text),1,3)||'-'||substr(md5(n::text),5,12))::uuid AS id,
+             n FROM generate_series(1,8448)n
+    ), lineage AS MATERIALIZED (
+      SELECT seeded.*, CASE WHEN n%2=1 THEN
+        core.store_event_parents(id,ARRAY['01800000-0000-4000-8000-000000000003'::uuid]) END
+      FROM seeded
+    )
+    INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,output_index,ts_orig,ts_quality,ts_persisted,commit_seq,payload,reading_order,record_hash,class)
+      SELECT id,
         'synthetic.page','synthetic.page', '01800000-0000-4000-8000-000000000001'::uuid,
         CASE WHEN n%2=0 THEN '01800000-0000-4000-8000-000000000002'::uuid END,
         CASE WHEN n%2=0 THEN n END,n%3,
-        CASE WHEN n%2=1 THEN ARRAY['01800000-0000-4000-8000-000000000003'::uuid] END,
         '2022-04-01'::timestamptz+n*interval '1 second','intrinsic',
         '2022-04-01'::timestamptz+n*interval '1 second',n,
         jsonb_build_object('n',n,'text',repeat(md5(n::text),128)),n,decode(repeat(md5(n::text),2),'hex'),
         CASE n%3 WHEN 0 THEN 'open' WHEN 1 THEN 'guarded' ELSE 'sealed' END
-      FROM generate_series(1,8448)n;
+      FROM lineage;
       INSERT INTO core.commit_log(commit_seq) VALUES(8449),(8450);
       UPDATE core.counters SET value=8450 WHERE name='commit_seq'")
         .await.unwrap();
@@ -47,6 +54,10 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
             assert_eq!(event.row.commit_seq, n);
             assert_eq!(event.row.payload["n"], n);
             assert_eq!(event.row.record_offset, (n % 2 == 0).then_some(n));
+            assert_eq!(
+                event.row.parents,
+                (n % 2 == 1).then(|| vec!["01800000-0000-4000-8000-000000000003".parse().unwrap()])
+            );
             assert_eq!(event.row.output_index, n % 3);
             assert_eq!(
                 event.row.class,
@@ -125,9 +136,12 @@ async fn a_page_ends_at_the_last_position_it_read_a_row_for(db: devkit::pg::Test
         .unwrap();
     let insert = |n: i64| {
         format!(
-            "INSERT INTO core.events(id,event_type,source,run_id,parents,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
-             VALUES (uuidv7(),'synthetic.page','synthetic.page',uuidv7(),ARRAY[uuidv7()],now(),'intrinsic',{n},
-               jsonb_build_object('n',{n}),{n},decode(repeat(md5('{n}'),2),'hex'))"
+            "WITH seeded AS MATERIALIZED (SELECT uuidv7() AS id), lineage AS MATERIALIZED (
+               SELECT id,core.store_event_parents(id,ARRAY[uuidv7()]) FROM seeded
+             )
+             INSERT INTO core.events(id,event_type,source,run_id,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
+             SELECT id,'synthetic.page','synthetic.page',uuidv7(),now(),'intrinsic',{n},
+               jsonb_build_object('n',{n}),{n},decode(repeat(md5('{n}'),2),'hex') FROM lineage"
         )
     };
     conn.execute(
