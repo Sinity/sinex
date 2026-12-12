@@ -112,10 +112,10 @@ If any declared key field is absent, the record uses its location instead. An ex
 
 ### What admission does with a key
 
-The comparison is always against the **live** reading of the key and of the record coordinates. Archived readings never suppress or block anything.
+Admission compares with one **live** reading. When the kind supplies a key, the subject is that key within its source and event type, even across materials. Otherwise it is the material, byte offset, event type and output index. Conflicting sources for one keyless output are refused. Archived readings never suppress or block anything.
 
-- **Suppress** a repeat: same key with the same record hash, or an older reading. The repeat still advances the stored reading order.
-- **Supersede** with a changed, later reading: within one ordering namespace, a reading whose record hash differs and whose reading order is later archives the live reading with reason `newer_reading`, together with its whole derived chain ([whole chains](lifecycle.md#whole-chains-move-together)), and the new reading is admitted.
+- **Suppress** an unchanged reading. A later observation of the same record hash confirms the live source reading at that order. A different hash ignored under `SuppressRepeat` does not confirm the old content.
+- **Supersede** with a changed, later reading under `ReplaceWhenNewer`. Admission archives the previous reading with reason `newer_reading`, together with its [whole derived chain](lifecycle.md#whole-chains-move-together). Older offers leave the live reading and its order alone.
 - **Removed at source** is a newer reading in state `removed` ([below](#removed-at-source)).
 
 Readings of the same thing by different sources never meet under one key: they are separate records, and [fusion](derivations.md#fusion) groups them only for a defined family.
@@ -134,7 +134,9 @@ A number set when the record is read:
 | outside producer's keyed write | an order assigned or checked by Sinex from the producer's frame sequence in its namespace, never a host clock |
 
 - **Orders compare only within one ordering namespace**: the revision chain of one tailed input; for polls and exports, the source; for outside producers, the producer identity's frame namespace.
-- **A later unchanged reading still advances the stored order,** so a delayed older reading that differs cannot replace content a newer reading confirmed: readings at 10 (A), 30 (A), then a late 20 (B) leave A live.
+- **A later unchanged observation advances the live comparison order.** After 10 (A), 30 (A), then a late 20 (B), the reading admitted at 10 stays live. Its ID, material, reading order and commit position still describe the original observation. Only the live row records the confirmation at 30.
+- Equal orders compare by record hash, with the larger hash winning. Within one batch the highest order and hash compete against the live reading. The last offered ordinal breaks a remaining tie.
+- Archiving ends this live comparison. Restore starts from the restored reading's own order. Replay first withdraws the readings in scope, then compares new offers with any live readings that remain. A source withdrawal synthesized from a live reading follows its last confirmed order.
 
 ### Record hash
 

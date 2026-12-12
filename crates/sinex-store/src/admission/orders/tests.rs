@@ -94,6 +94,21 @@ async fn missing_order_seed_takes_maxima_from_history_and_stored_counters(
         FROM generate_series(0,16383)g;
       INSERT INTO audit.archive_changes(event_id,commit_seq,archived,reason) VALUES('01700000-0000-7000-8000-000000001001',1,true,'archive');
       ANALYZE core.events").await.unwrap();
+    // A field-keyed reading can cite the same physical output without
+    // contributing an order to the keyless subject at that location.
+    sqlx::query(
+        "INSERT INTO core.events(id, event_type, source, run_id, material_id,
+          record_offset, output_index, ts_quality, commit_seq, payload, equivalence_key,
+          reading_order, record_hash, class)
+        VALUES (uuidv7(), $1, $2, uuidv7(), $3, 0, 0, 'unknown', 30000, '{}',
+          'different-subject', 9223372036854775800, decode(repeat('03',32),'hex'), 'open')",
+    )
+    .bind(KIND)
+    .bind(SOURCE)
+    .bind(material(0))
+    .execute(&mut conn)
+    .await
+    .unwrap();
     let mut small = Offers::default();
     small.push(0, false, Some((1_i64 << 62) + 7));
     small.push(0, true, Some((1_i64 << 62) + 17));
@@ -148,10 +163,15 @@ async fn missing_order_seed_takes_maxima_from_history_and_stored_counters(
     cached.needs_counters[0] = false;
     *cached.expected.values_mut().next().unwrap() = None;
     assert_eq!(seed(&mut conn, &cached).await, cached.expected);
-    // Once the source and kind has a counter, a key without one is new: its
-    // stored history is not read again.
-    let mut counted = Offers::default();
-    counted.push(1, false, None);
-    counted.push(1, true, None);
-    assert_eq!(seed(&mut conn, &counted).await, counted.expected);
+    // Another key's counter cannot cover this key's archived order.
+    assert_eq!(seed(&mut conn, &many).await, many.expected);
+    // Explicitly ordered keys on the established pair still go straight to
+    // the upsert, even beside a writer assignment with missing history.
+    let mut mixed = Offers::default();
+    mixed.push(1, false, None);
+    mixed.push(1, true, None);
+    mixed.needs_counters.fill(false);
+    mixed.push(0, true, Some((1_i64 << 62) + 17));
+    mixed.push(256, false, Some(i64::MAX - 8));
+    assert_eq!(seed(&mut conn, &mixed).await, mixed.expected);
 }

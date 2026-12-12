@@ -95,9 +95,8 @@ pub(super) async fn assign(
         .map(|seed| seed.needs_counter)
         .collect::<Vec<_>>();
     // The session writer claim serializes this seed and upsert with every other admission.
-    // An explicitly ordered key can just raise the counter in the upsert.
-    // A source and kind's first counter-bearing frame still seeds from
-    // stored history, including archived and replaced readings.
+    // A counter covers only its own key. Seed missing assignments from
+    // retained readings, including archived ones, before ordering the frame.
     let rows = sqlx::query_file!(
         "src/admission/orders/seed.sql",
         &sources,

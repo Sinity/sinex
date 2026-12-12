@@ -91,26 +91,12 @@ fn content_hash(c: u8) -> [u8; 32] {
 /// against the live reading; equal content is a repeat.
 fn model(batches: &[Vec<(u8, u8, i64)>]) -> BTreeMap<String, (u8, i64)> {
     let mut live: BTreeMap<String, (u8, i64)> = BTreeMap::new();
-    for b in batches {
-        let mut best: BTreeMap<u8, (u8, i64)> = BTreeMap::new();
-        for (k, c, o) in b {
-            let e = best.entry(*k).or_insert((*c, *o));
-            if (*o, content_hash(*c)) > (e.1, content_hash(e.0)) {
-                *e = (*c, *o);
-            }
-        }
-        for (k, (c, o)) in best {
-            let key = format!("k{k}");
-            match live.get(&key) {
-                None => {
-                    live.insert(key, (c, o));
-                }
-                Some((lc, _)) if *lc == c => {}
-                Some((lc, lo)) if (o, content_hash(c)) > (*lo, content_hash(*lc)) => {
-                    live.insert(key, (c, o));
-                }
-                Some(_) => {}
-            }
+    // A confirmation can change the winning order without changing the
+    // reading. The final content is independent of transaction boundaries.
+    for &(k, c, o) in batches.iter().flatten() {
+        let best = live.entry(format!("k{k}")).or_insert((c, o));
+        if (o, content_hash(c)) > (best.1, content_hash(best.0)) {
+            *best = (c, o);
         }
     }
     live
@@ -799,6 +785,30 @@ fn outcomes_add_all_counts_positions_and_ids() {
     );
 }
 
+fn producer_offer(name: &str, event: Event, assign: bool) -> Batch {
+    let producer = event.source.clone();
+    let assign_orders = if assign { vec![event.id] } else { vec![] };
+    let mut batch = batch(vec![event]);
+    batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
+        content_hash: None,
+        built_in_source: None,
+        source_fingerprint: None,
+        host: None,
+        family: None,
+        write_kind_prefixes: vec![],
+        assign_orders,
+        producer,
+        frame: name.into(),
+        material: None,
+        refusal: None,
+        declarations: vec![],
+        source: None,
+        event_types: vec![],
+        replace: None,
+    }));
+    batch
+}
+
 #[devkit::test]
 async fn assigned_order_retry_and_rollback_share_the_admission_transaction(
     db: devkit::pg::TestDatabase,
@@ -806,28 +816,8 @@ async fn assigned_order_retry_and_rollback_share_the_admission_transaction(
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let ingress = |name: &str, content: u8| {
-        let event = keyed("atuin", 1, content, 0);
-        let mut batch = batch(vec![event.clone()]);
-        batch.kind = BatchKind::Ingress(Box::new(sinex_model::IngressFrame {
-            content_hash: None,
-            built_in_source: None,
-            source_fingerprint: None,
-            host: None,
-            family: None,
-            write_kind_prefixes: vec![],
-            assign_orders: vec![event.id],
-            producer: "atuin".into(),
-            frame: name.into(),
-            material: None,
-            refusal: None,
-            declarations: vec![],
-            source: None,
-            event_types: vec![],
-            replace: None,
-        }));
-        batch
-    };
+    let ingress =
+        |name: &str, content: u8| producer_offer(name, keyed("atuin", 1, content, 0), true);
     let first = ingress("first", 1);
     let mut tx = conn.begin().await.unwrap();
     let admitted = tx.admit(&first, &NoDerivations).await.unwrap();

@@ -385,6 +385,7 @@ pub(crate) async fn admit(
         let known_materials = classified
             .admit
             .iter()
+            .chain(classified.confirmed.iter().map(|(ord, _)| ord))
             .filter_map(|&ord| {
                 events[usize::try_from(ord).expect("ord is an event index")].location()
             })
@@ -404,6 +405,9 @@ pub(crate) async fn admit(
             }
             _ => {}
         }
+        let started = std::time::Instant::now();
+        write::advance_heads(conn, &classified).await?;
+        outcome.timings.insert("advance_heads", started.elapsed());
         let started = std::time::Instant::now();
         sqlx::query!(
             "DELETE FROM admission_stage AS staged
@@ -673,31 +677,54 @@ async fn removed_at_source(
     batch: &Batch,
     events: &mut Vec<Event>,
 ) -> Result<usize> {
-    let before = events.len();
-    for request in &batch.archive {
-        if let ArchiveRequest::RemovedAtSource { locations } = request {
-            for live in crate::derivations::live_at(conn, locations).await? {
-                if live.record_state == sinex_model::RecordState::Removed {
-                    continue;
-                }
-                events.push(Event {
-                    id: sinex_model::EventId::new(),
-                    reading_order: ReadingOrder(live.reading_order.0.saturating_add(1)),
-                    record_hash: {
-                        let mut hash = blake3::Hasher::new();
-                        hash.update(&live.record_hash);
-                        hash.update(b"removed at source");
-                        *hash.finalize().as_bytes()
-                    },
-                    record_state: sinex_model::RecordState::Removed,
-                    replace: Some(sinex_model::ReplaceRule::ReplaceWhenNewer),
-                    validation: sinex_model::Validation::Unvalidated,
-                    ..live
-                });
-            }
-        }
+    let locations: std::collections::BTreeSet<_> = batch
+        .archive
+        .iter()
+        .filter_map(|request| match request {
+            ArchiveRequest::RemovedAtSource { locations } => Some(locations),
+            ArchiveRequest::Replay { .. } => None,
+        })
+        .flatten()
+        .collect();
+    if locations.is_empty() {
+        return Ok(0);
     }
-    Ok(events.len() - before)
+    let materials: Vec<_> = locations.iter().map(|l| l.material.0).collect();
+    let offsets: Vec<_> = locations
+        .iter()
+        .map(|l| {
+            i64::try_from(l.record_offset)
+                .map_err(|_| crate::Error::Invalid("record offset exceeds stored range".into()))
+        })
+        .collect::<Result<_>>()?;
+    let readings = sqlx::query_file_as!(
+        crate::event_row::EventRow,
+        "src/admission/withdrawals.sql",
+        &materials,
+        &offsets,
+    )
+    .fetch_all(conn)
+    .await?;
+    let count = readings.len();
+    for row in readings {
+        let order = row.reading_order.checked_add(1).ok_or_else(|| {
+            crate::Error::Invalid("source removal exceeds the stored reading order range".into())
+        })?;
+        let live = Event::try_from(row)?;
+        let mut hash = blake3::Hasher::new();
+        hash.update(&live.record_hash);
+        hash.update(b"removed at source");
+        events.push(Event {
+            id: EventId::new(),
+            reading_order: ReadingOrder(order),
+            record_hash: *hash.finalize().as_bytes(),
+            record_state: sinex_model::RecordState::Removed,
+            replace: Some(sinex_model::ReplaceRule::ReplaceWhenNewer),
+            validation: sinex_model::Validation::Unvalidated,
+            ..live
+        });
+    }
+    Ok(count)
 }
 
 #[cfg(test)]

@@ -347,3 +347,5 @@ async fn the_primary_key_refuses_a_second_live_reading_of_a_record(db: devkit::p
         .unwrap();
     assert_eq!(live, vec![admitted.admitted_ids[0].0]);
 }
+
+mod confirmations;

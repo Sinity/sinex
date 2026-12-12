@@ -1,32 +1,33 @@
 //! Staging a batch's events and classifying each against the live readings
-//! and the remembered removals, in one set-based query.
+//! for its declared key or physical location.
 use super::Outcome;
 use crate::{Error, Result, stage};
 use sinex_model::Event;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Classification {
-    New,
-    Repeat,
-    Newer,
-    Older,
-    Superseded,
-}
 /// What classification decided for a batch's events, by their index (`ord`).
 pub(super) struct Classified {
     /// Events to admit.
     pub admit: Vec<i64>,
     /// Admitted events that replace a live reading, with that reading.
     pub replaced: Vec<(i64, Uuid)>,
+    /// Later observations retaining the original reading and its provenance.
+    pub confirmed: Vec<(i64, Uuid)>,
     /// The live reading each event ends as.
     pub resolved: Vec<Option<Uuid>>,
 }
 
-/// Stage `events` and classify them; counts the suppressed ones in `outcome`.
-/// Records of `new_materials`, the materials this transaction registered, are
-/// compared only with each other: the live table holds none of them.
+impl Classified {
+    /// Existing readings whose heads the writer will change. Both moves
+    /// require the same ownership check, even when the reading ID stays.
+    pub(super) fn changes(&self) -> impl Iterator<Item = (i64, Uuid)> + '_ {
+        self.replaced.iter().chain(&self.confirmed).copied()
+    }
+}
+
+/// Stage and classify the offers. Only keyless records can skip a live
+/// lookup when the transaction just registered their material.
 pub(super) async fn stage_and_classify(
     conn: &mut PgConnection,
     events: &[Event],
@@ -61,45 +62,71 @@ pub(super) async fn stage_and_classify(
     .fetch_all(&mut *conn)
     .await?;
 
-    outcome.timings.insert("classification", started.elapsed());
     let mut resolved = vec![None; events.len()];
     let mut admit_ords: Vec<i64> = Vec::new();
     let mut replaced: Vec<(i64, Uuid)> = Vec::new();
+    let mut confirmed = Vec::new();
     let mut same_readings = Vec::new();
+    let mut located = Vec::new();
     for row in rows {
-        let state = match row.state.as_str() {
-            "new" => Classification::New,
-            "repeat" => Classification::Repeat,
-            "newer" => Classification::Newer,
-            "older" => Classification::Older,
-            "superseded" => Classification::Superseded,
-            other => return Err(Error::Invalid(format!("unknown admission state {other}"))),
-        };
         let at = usize::try_from(row.ord).expect("ord is an index");
-        match state {
-            Classification::New => {
+        let event = &events[at];
+        if let Some(id) = row.live_id
+            && event.equivalence_key.is_none()
+        {
+            located.push((row.ord, id));
+        }
+        match row.state.as_str() {
+            "new" | "newer" => {
                 admit_ords.push(row.ord);
-                resolved[at] = Some(events[at].id.0);
+                resolved[at] = Some(event.id.0);
+                if let Some(id) = row.live_id {
+                    replaced.push((row.ord, id));
+                }
             }
-            Classification::Newer => {
-                admit_ords.push(row.ord);
-                resolved[at] = Some(events[at].id.0);
-                replaced.push((row.ord, row.live_id.expect("newer has a live reading")));
-            }
-            Classification::Repeat => {
+            "repeat" | "confirm" => {
                 outcome.repeats += 1;
                 resolved[at] = row.live_id;
+                if row.state == "confirm" {
+                    confirmed.push((
+                        row.ord,
+                        row.live_id.expect("confirmation has a live reading"),
+                    ));
+                }
             }
-            Classification::Older => {
+            "older" => {
                 outcome.older += 1;
                 resolved[at] = row.live_id;
             }
-            Classification::Superseded => {
+            "superseded" => {
                 outcome.superseded += 1;
                 if let Some(first) = row.same_reading_as {
                     same_readings.push((at, usize::try_from(first).expect("ord is an index")));
                 }
             }
+            "source_conflict" => return Err(source_conflict()),
+            other => return Err(Error::Invalid(format!("unknown admission state {other}"))),
+        }
+    }
+    // Only an existing keyless slot needs its source from the reading. Keep
+    // planning against event history off the new-material and keyed paths.
+    if !located.is_empty() {
+        let (ords, ids): (Vec<_>, Vec<_>) = located.into_iter().unzip();
+        if sqlx::query_scalar!(
+            r#"SELECT EXISTS (
+               SELECT 1 FROM unnest($1::bigint[], $2::uuid[]) r(ord, id)
+               JOIN admission_stage s USING (ord)
+               CROSS JOIN LATERAL (
+                   SELECT source FROM core.events WHERE id = r.id OFFSET 0
+               ) e WHERE e.source <> s.source
+            ) AS "conflict!""#,
+            &ords,
+            &ids
+        )
+        .fetch_one(conn)
+        .await?
+        {
+            return Err(source_conflict());
         }
     }
     // Equal contributions from multiple keys can select one reading. Counts
@@ -107,11 +134,17 @@ pub(super) async fn stage_and_classify(
     for (at, first) in same_readings {
         resolved[at] = resolved[first];
     }
+    outcome.timings.insert("classification", started.elapsed());
     Ok(Classified {
         admit: admit_ords,
         replaced,
+        confirmed,
         resolved,
     })
+}
+
+fn source_conflict() -> Error {
+    Error::Invalid("different sources cannot order readings of one record location".into())
 }
 
 /// A newer reading keeps the replaced reading's value for the fields its type

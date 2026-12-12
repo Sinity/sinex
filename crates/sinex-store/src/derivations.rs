@@ -5,7 +5,9 @@
 use crate::Result;
 use crate::event_row::EventRow;
 use serde_json::Value;
-use sinex_model::{Event, EventId, RecordLocation, Timestamp};
+#[cfg(test)]
+use sinex_model::RecordLocation;
+use sinex_model::{Event, EventId, Timestamp};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
@@ -910,35 +912,6 @@ pub async fn inputs_in_time_range(
     .collect();
     let (events, _) = crate::commit_log::fetch_selected(conn, &selected, bytes).await?;
     events.into_iter().map(Committed::try_from).collect()
-}
-
-/// The live readings at these record locations, of any event type and output
-/// number.
-pub(crate) async fn live_at(
-    conn: &mut PgConnection,
-    locations: &[RecordLocation],
-) -> Result<Vec<Event>> {
-    let materials: Vec<Uuid> = locations.iter().map(|l| l.material.0).collect();
-    let record_offsets: Vec<i64> = locations
-        .iter()
-        .map(|l| i64::try_from(l.record_offset).unwrap_or(i64::MAX))
-        .collect();
-    let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM unnest($1::uuid[], $2::bigint[]) AS l(material_id, record_offset)
-           JOIN core.events e ON e.material_id = l.material_id AND e.record_offset = l.record_offset
-           WHERE EXISTS (SELECT 1 FROM core.live_locations c WHERE c.event_id = e.id)
-              OR EXISTS (SELECT 1 FROM core.live_equivalence q WHERE q.event_id = e.id)
-           ORDER BY e.commit_seq"#,
-        &materials,
-        &record_offsets,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut out = Vec::with_capacity(rows.len());
-    for r in rows {
-        out.push(Event::try_from(r)?);
-    }
-    Ok(out)
 }
 
 /// Stored output-order maxima for the requested producers, without reading history.

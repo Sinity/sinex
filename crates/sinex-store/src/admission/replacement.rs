@@ -71,7 +71,7 @@ pub(super) async fn check_classified(
     events: &[Event],
     classified: &Classified,
 ) -> Result<()> {
-    let mut targets: Vec<_> = classified.replaced.iter().map(|(_, id)| *id).collect();
+    let mut targets: Vec<_> = classified.changes().map(|(_, id)| id).collect();
     if replace.is_some() {
         targets.extend(
             events

@@ -11,6 +11,54 @@ use sinex_model::{Batch, Event, EventPayload, RecordOutcome, SourceProgress};
 use sqlx::PgConnection;
 use uuid::Uuid;
 
+/// The classifier already selected the exact previous reading. Use its
+/// reverse index for both forms of head instead of matching subjects again.
+/// The writer holds the snapshot through the following inserts and archive.
+pub(super) async fn advance_heads(conn: &mut PgConnection, classified: &Classified) -> Result<()> {
+    if classified.replaced.is_empty() && classified.confirmed.is_empty() {
+        return Ok(());
+    }
+    let (ords, ids, next): (Vec<_>, Vec<_>, Vec<_>) = classified
+        .changes()
+        .map(|(ord, id)| {
+            let at = usize::try_from(ord).expect("ord is an index");
+            (
+                ord,
+                id,
+                classified.resolved[at].expect("a head change resolves a reading"),
+            )
+        })
+        .collect();
+    let updated = sqlx::query_scalar!(
+        r#"WITH changes AS MATERIALIZED (
+             SELECT r.live_id, r.next_id,
+                    s.equivalence_key IS NOT NULL AS keyed, s.reading_order, s.record_hash
+             FROM unnest($1::bigint[], $2::uuid[], $3::uuid[]) r(ord, live_id, next_id)
+             JOIN admission_stage s USING (ord)
+           ), keyed AS (
+             UPDATE core.live_equivalence h
+             SET event_id = c.next_id, reading_order = c.reading_order, record_hash = c.record_hash
+             FROM changes c WHERE c.keyed AND h.event_id = c.live_id RETURNING 1
+           ), located AS (
+             UPDATE core.live_locations h
+             SET event_id = c.next_id, reading_order = c.reading_order, record_hash = c.record_hash
+             FROM changes c WHERE NOT c.keyed AND h.event_id = c.live_id RETURNING 1
+           )
+           SELECT (SELECT count(*) FROM keyed) + (SELECT count(*) FROM located) AS "updated!""#,
+        &ords,
+        &ids,
+        &next
+    )
+    .fetch_one(conn)
+    .await?;
+    if usize::try_from(updated).ok() != Some(ords.len()) {
+        return Err(Error::Invalid(
+            "live readings changed during admission".into(),
+        ));
+    }
+    Ok(())
+}
+
 /// Allocate the commit sequence range and write every admitted event; each
 /// event's position is on its own row, so the commit log gets no row. The
 /// live side tables are written in key order: equivalence keys are hashes, so
@@ -136,24 +184,9 @@ pub(super) async fn insert_admitted(
     .await?;
     outcome.timings.insert("run_count", started.elapsed());
 
-    // A reading that replaces a live one takes over that record's live row;
-    // every other admitted reading inserts its own, which the primary key
-    // refuses when the record already has one.
+    // The primary keys refuse a second head for a subject classified as new.
     let replacing: Vec<i64> = replaced.iter().map(|(ord, _)| *ord).collect();
     let started = std::time::Instant::now();
-    if !replacing.is_empty() {
-        sqlx::query!(
-            r#"UPDATE core.live_equivalence l
-               SET event_id = s.id, reading_order = s.reading_order, record_hash = s.record_hash
-               FROM admission_stage s
-               WHERE s.ord = ANY($1) AND s.equivalence_key IS NOT NULL
-                 AND l.source = s.source AND l.event_type = s.event_type
-                 AND l.equivalence_key = core.encode_equivalence_key(s.equivalence_key)"#,
-            &replacing,
-        )
-        .execute(&mut *conn)
-        .await?;
-    }
     sqlx::query!(
         r#"INSERT INTO core.live_equivalence (source, event_type, equivalence_key, event_id, reading_order, record_hash)
            SELECT s.source, s.event_type, core.encode_equivalence_key(s.equivalence_key), s.id, s.reading_order, s.record_hash
@@ -169,19 +202,6 @@ pub(super) async fn insert_admitted(
         .insert("live_equivalence", started.elapsed());
 
     let started = std::time::Instant::now();
-    if !replacing.is_empty() {
-        sqlx::query!(
-            r#"UPDATE core.live_locations l
-               SET event_id = s.id, reading_order = s.reading_order, record_hash = s.record_hash
-               FROM admission_stage s
-               WHERE s.ord = ANY($1) AND s.equivalence_key IS NULL
-                 AND l.material_id = s.material_id AND l.record_offset = s.record_offset
-                 AND l.event_type = s.event_type AND l.output_index = s.output_index"#,
-            &replacing,
-        )
-        .execute(&mut *conn)
-        .await?;
-    }
     sqlx::query!(
         r#"INSERT INTO core.live_locations (material_id, record_offset, event_type, output_index, event_id, reading_order, record_hash)
            SELECT s.material_id, s.record_offset, s.event_type, s.output_index, s.id, s.reading_order, s.record_hash
