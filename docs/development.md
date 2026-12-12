@@ -90,6 +90,26 @@ targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
 workspace run includes them.
 
+A completed `focused` attempt returns its checkout, Git revision and tree,
+dirty state, arguments, test counts and run ID through
+`agentctl job result ID --job-id JOB --attempt N --json` under `value`.
+Match the job, attempt, source and selection before reusing the result.
+A launch or build failure can leave no report. Use the job outcome and log
+in that case and the run ID for individual test results.
+
+For repeated edits, put `--incremental` before the test selection to keep
+Cargo's incremental state for the selected targets.
+
+```sh
+agentctl job start --project "$PWD" focused -- \
+  --incremental --test-threads 2 -p sinexd --bin sinexd --build-jobs 2 \
+  -E 'test(api::tests::queries::)'
+```
+
+The first build can take longer and use several more GiB in the checkout's
+target. Subsequent edits can reuse the compiler state. Changed test binaries
+still link. This flag leaves xtask and schema setup on their usual profiles.
+
 For a focused run, name the packages with `-p`. xtask reads their Cargo
 dependency tree, including build and development dependencies, before
 starting fixtures. The parser example above skips the schema tool,

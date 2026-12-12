@@ -242,7 +242,11 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
 fn test_options(selection: &TestRun) -> Nextest {
     Nextest {
         args: selection.nextest_arguments(),
-        env: Vec::new(),
+        env: if selection.incremental {
+            vec![("CARGO_INCREMENTAL".into(), "1".into())]
+        } else {
+            Vec::new()
+        },
         allow_no_tests: false,
         tmpfs: true,
         junit: selection.junit.clone(),
