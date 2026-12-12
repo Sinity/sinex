@@ -157,6 +157,16 @@ pub(crate) const STEPS: &[Step] = &[
         statements: || vec!["DROP INDEX IF EXISTS audit.archive_changes_position".into()],
     },
     Step::ProducerOrders,
+    Step::Sql {
+        name: "compressible_event_time",
+        statements: || {
+            // ADD CHECK validates the rowstore and compressed rows together.
+            vec![format!(
+                "ALTER TABLE core.events ADD {}",
+                crate::tables::COMPRESSIBLE_EVENT_TIME
+            )]
+        },
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

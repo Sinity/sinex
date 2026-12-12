@@ -59,6 +59,13 @@ async fn applied_version(conn: &mut PgConnection) -> Option<i32> {
         .unwrap()
 }
 
+/// Predecessor fixtures start from the current template.
+pub(crate) async fn drop_event_time_check(conn: &mut PgConnection) {
+    conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time")
+        .await
+        .unwrap();
+}
+
 /// A database at a version this build has no steps from, newer or older, is
 /// refused by every entry point and left as it was.
 #[devkit::test]
@@ -397,6 +404,7 @@ async fn equivalence_key_encoding_round_trips_and_keeps_keys_distinct(
 }
 
 async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
+    drop_event_time_check(conn).await;
     conn.execute(
         "DROP TABLE sinex_schema.applied;
          CREATE TABLE sinex_schema.applied (

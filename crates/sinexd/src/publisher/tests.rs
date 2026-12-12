@@ -560,6 +560,7 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
          CREATE INDEX outputs_event ON derivation.outputs (event_id);
          DROP FUNCTION core.interval_end(text, timestamptz, jsonb);
          ALTER TABLE registry.derivations ADD COLUMN build text NOT NULL DEFAULT '';
+         ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
          UPDATE sinex_schema.applied SET version = 47",
     )
     .execute(&mut publisher_conn)
