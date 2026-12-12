@@ -398,6 +398,22 @@ impl Ingress {
             | Ingress::LargeFrame { frame, .. } => frame,
         }
     }
+
+    /// Bind the original frame bytes. A large frame's envelope names
+    /// that same body, independent of the transport used to deliver it.
+    pub fn body_identity(frame: Option<&Self>, envelope: &[u8]) -> sinex_model::FrameBody {
+        let (hash, length) = match frame {
+            Some(Self::LargeFrame { blob, length, .. }) => (blob.clone(), *length),
+            _ => (
+                format!("blake3:{}", blake3::hash(envelope).to_hex()),
+                envelope.len() as u64,
+            ),
+        };
+        sinex_model::FrameBody {
+            hash: Some(hash),
+            length: Some(length),
+        }
+    }
 }
 
 /// One key of a derivation covered exclusively by the authenticated
@@ -549,10 +565,9 @@ pub struct Acknowledgment {
     /// The order Sinex recorded the frame in.
     pub number: i64,
     pub frame: String,
-    /// `blake3:<hex>` of the frame body Sinex recorded under this
-    /// name. A conflict refusal carries the recorded body's hash, not the
-    /// offered one; frames recorded before Sinex kept the hash have none.
-    pub content_hash: Option<String>,
+    /// The recorded body's identity, including for a conflict refusal.
+    #[serde(flatten)]
+    pub body: sinex_model::FrameBody,
     #[serde(flatten)]
     pub result: FrameResult,
 }

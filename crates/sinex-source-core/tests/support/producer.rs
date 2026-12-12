@@ -188,7 +188,6 @@ pub(crate) async fn refusing(
                     .map(|ack| ack.number)
                     .unwrap_or(rows.len() as i64 + 1)
             };
-            let content_hash = sinex_transport::producer::content_hash(&frame).unwrap();
             let ack = Acknowledgment {
                 number,
                 frame: if frame.frame().is_empty() || frame.frame().contains('\0') {
@@ -196,7 +195,7 @@ pub(crate) async fn refusing(
                 } else {
                     frame.frame().to_owned()
                 },
-                content_hash: Some(content_hash),
+                body: Ingress::body_identity(Some(&frame), &message.payload),
                 result: match refusal {
                     Some(reason) => FrameResult::Refused {
                         kind: if matches!(frame, Ingress::Chunk { .. }) {

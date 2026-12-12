@@ -149,6 +149,15 @@ An event of an interval kind lasts from its event time to an end its payload rec
 - **An open interval reaches every later window.** An interval with neither a recorded end nor a bound is returned to each window that starts after it, whatever its age. So a derivation leaves an interval open only while stored evidence could still end or bound it; what nothing could ever close is not stored as an interval ([intervals](#intervals)).
 - An event with no known time is never read by overlap.
 
+Some keys depend on an entire group of touching or overlapping intervals.
+The store follows both edges of the requested range through matching live
+intervals until neither edge moves. For a wake day the read also includes
+the next completed group, or runs to the evaluation clock while open.
+Admission uses the changed sleep as the seed when admitting, archiving or
+restoring it. Every sleep end in that group names a candidate wake, even
+when a later end currently suppresses its output. The ordinary dirty mark
+therefore survives a change during an empty computation.
+
 ### Keys read by their stored inputs
 
 Events are reachable by kind and event time, by ID, by commit position and by record location; live intervals also by the time they span. No other payload field is an access path. A key that is a time window reads its inputs as a range of the kind and time index. A key selected by a payload field (one unit in one boot, one episode) would read the whole time range of its kinds and filter, on every recompute.
@@ -170,6 +179,14 @@ An input can change a key that its key function does not name: a key whose store
 - **The lookup is two indexed reads.** A range index over ended outputs returns the ones that overlap an asked range, with each start at or before the other end. An index of open outputs ordered by key and start is read one key at a time for the key's earliest open output, which is affected when it started at or before the latest end asked. Both lookups restrict the result to eligible keys. Admission joins ranges that share an instant only when they ask for the same derivation, output type and key constraint.
 - **The cost is what overlaps.** The lookup reads the ended outputs that overlap and one row for each key that has an open output. It reads no event, no payload and no archived output, whatever the derivation has stored.
 - A derivation that declares a range for outputs it has already stored gets their rows from its own upgrade step, or from the switch that recomputes its history.
+
+A computation can acquire coverage that was invisible when an input changed.
+Before clearing marks, admission checks intervening arrivals and visibility
+changes against the replacement coverage. If those changes exceed one page,
+or a relevant input was archived and tombstoned after the snapshot and its
+payload is gone, admission retains the submitted keys with outputs for
+recomputation. A cited parent that left the live set disqualifies the
+whole key before admission, including its proposed changes to membership.
 
 ## Versions
 

@@ -346,7 +346,7 @@ impl Harness {
                 return Acknowledgment {
                     number: 0,
                     frame: frame.frame().into(),
-                    content_hash: None,
+                    body: Default::default(),
                     result: sinex_protocol::FrameResult::Refused {
                         kind: FrameRefusal::Bytes,
                         reason: reason.to_string(),
@@ -1296,6 +1296,71 @@ async fn bytes_sent_in_chunks_register_a_material_and_failures_are_recorded(
             .await,
         1
     );
+}
+
+#[devkit::test]
+async fn oversized_frame_retries_must_match_the_declared_length(db: devkit::pg::TestDatabase) {
+    use sinex_transport::producer::{SubmitError, submit_frame};
+
+    let h = Harness::start(db).await;
+    let (material, frame) = h.material_frame("m1", b"ls\n");
+    let first = h.send("kitty", &frame).await;
+    let inner = Ingress::Events {
+        source: Some(test_source("kitty")),
+        frame: "oversized".into(),
+        events: vec![imported(material, 0, "ls")],
+        failures: vec![],
+    };
+    let body = serde_json::to_vec(&inner).unwrap();
+    let length = body.len() as u64;
+    let blob = format!("blake3:{}", blake3::hash(&body).to_hex());
+    let envelope = |length| Ingress::LargeFrame {
+        frame: inner.frame().into(),
+        blob: blob.clone(),
+        length,
+    };
+    frame_bytes::write(
+        &h.store_dir,
+        "kitty",
+        inner.frame(),
+        &blob,
+        length,
+        body.as_slice(),
+    )
+    .unwrap();
+    let mut acks = h.client.subscribe(h.subjects.ack("kitty")).await.unwrap();
+    h.client.flush().await.unwrap();
+    let submit = async |frame: &Ingress, acks: &mut async_nats::Subscriber| {
+        submit_frame(
+            &h.client,
+            &h.subjects,
+            "kitty",
+            acks,
+            frame,
+            Duration::from_secs(20),
+        )
+        .await
+    };
+    let admitted = submit(&envelope(length), &mut acks).await.unwrap();
+    assert_eq!(admitted.admitted().len(), 1);
+    assert_eq!(admitted.body.hash.as_deref(), Some(blob.as_str()));
+    assert_eq!(admitted.body.length, Some(length));
+    assert!(!frame_bytes::directory(&h.store_dir, "kitty", inner.frame()).exists());
+    for wrong in [length - 1, length + 1, 0, u64::MAX] {
+        let result = submit(&envelope(wrong), &mut acks).await;
+        assert!(
+            matches!(&result, Err(SubmitError::AckConflict { ack, .. }) if **ack == admitted),
+            "length {wrong} should conflict with the original receipt, got {result:?}",
+        );
+    }
+    assert_eq!(
+        submit(&envelope(length), &mut acks).await.unwrap(),
+        admitted
+    );
+    assert_eq!(h.send("kitty", &inner).await, admitted);
+    let (_, next) = h.material_frame("next", b"pwd\n");
+    assert_eq!(admitted.number, first.number + 1);
+    assert_eq!(h.send("kitty", &next).await.number, admitted.number + 1);
 }
 
 #[devkit::test]
