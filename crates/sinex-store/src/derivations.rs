@@ -99,6 +99,10 @@ pub enum InputRange {
     Extent {
         kinds: Vec<Kind>,
     },
+    FollowingTransitions {
+        from: OffsetDateTime,
+        scope: Option<String>,
+    },
     StateTransitions {
         start: OffsetDateTime,
         end: OffsetDateTime,
@@ -235,6 +239,33 @@ async fn resolve_range(conn: &mut PgConnection, w: &Window) -> Result<Option<(Wi
                 .ok()
                 .map(|at| at.0);
         }
+        InputRange::FollowingTransitions { from, scope } => {
+            let types: Vec<_> = w.kinds.iter().map(|k| k.event_type.clone()).collect();
+            let fields: Vec<_> = sinex_model::state_transition::SCOPE_FIELDS
+                .iter()
+                .map(|field| (*field).to_owned())
+                .collect();
+            let candidates: Vec<_> = scope
+                .iter()
+                .flat_map(|name| {
+                    fields
+                        .iter()
+                        .map(move |field| serde_json::json!({(field): name}))
+                })
+                .collect();
+            prior = sqlx::query_file_scalar!(
+                "src/derivations/sql/following_transitions.sql",
+                &types,
+                from,
+                &fields,
+                &candidates,
+            )
+            .fetch_all(&mut *conn)
+            .await?;
+            if prior.is_empty() {
+                return Ok(None);
+            }
+        }
         InputRange::StateTransitions {
             start,
             end,
@@ -286,7 +317,11 @@ pub async fn read_window(conn: &mut PgConnection, w: &Window) -> Result<Vec<Comm
         Some(start) => crate::live_intervals::reaching(conn, w, start).await?,
         None => Vec::new(),
     };
-    let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
+    // A query for neighbours alone has no rows inside the window.
+    let rows = if w.start.is_some() && w.start == w.end {
+        Vec::new()
+    } else {
+        sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", e.parents, e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
            FROM core.events e
            WHERE e.event_type = ANY($1) AND (e.ts_orig IS NOT NULL OR $5)
              AND ($3::timestamptz IS NULL OR e.ts_orig < $3)
@@ -302,7 +337,8 @@ pub async fn read_window(conn: &mut PgConnection, w: &Window) -> Result<Vec<Comm
         w.unknown_times,
     )
     .fetch_all(&mut *conn)
-    .await?;
+    .await?
+    };
     // The reaching intervals start before the window, so they come first.
     let mut out = Vec::with_capacity(reaching.len() + rows.len());
     for r in reaching.into_iter().chain(rows) {

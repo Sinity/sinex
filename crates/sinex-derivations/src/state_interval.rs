@@ -632,6 +632,37 @@ impl Keyed for StateIntervals {
         next
     }
 
+    fn nearby_inputs(&self, input: &KeyView<'_>, env: &Env) -> Option<InputQuery> {
+        // Output coverage finds earlier openings. A later day that only
+        // refreshed one has no output to find. Its first transition depends
+        // on this day, but subsequent transitions have their own predecessor.
+        let stop = Interruption::of(input.event_type, input.payload);
+        let types: Vec<_> = RULES
+            .iter()
+            .filter(|rule| {
+                matches!(rule.shape, Shape::AdjacentTransitions)
+                    && (rule.event_types.contains(&input.event_type)
+                        || stop.is_some_and(|kind| rule.ended_by.contains(&kind)))
+            })
+            .flat_map(|rule| rule.event_types.iter().copied())
+            .collect();
+        if types.is_empty() {
+            return None;
+        }
+        let scope = if stop == Some(Interruption::Suspend) && text(input.payload, "host").is_some()
+        {
+            // Suspend can interrupt every captured scope of the host.
+            None
+        } else {
+            Some(state_transition::scope(input.payload)?)
+        };
+        let day = env.time_settings.day(input.ts_orig?).ok()?;
+        let from = env.time_settings.day_end(day).ok()?;
+        let mut query = InputQuery::window(&types, from, from);
+        query.range = Some(InputRange::FollowingTransitions { from, scope });
+        Some(query)
+    }
+
     fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
         // A presence span belongs to its starting day. Only an AFK span can
         // also close a focus or workspace interval that started earlier.

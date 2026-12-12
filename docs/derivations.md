@@ -332,6 +332,13 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - A presence span with an observed end after the computation time ends at that current time. Its key stays waiting and schedules a refresh at the observed end, so the final span reaches its recorded end even without another input.
 - ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
+The first observation of a later day may be only a refresh and have no
+output of its own. A transition or interruption therefore also dirties the
+next observed day per affected rule and scope, even across empty days.
+Admission groups these lookups at the logical day boundary. A suspend can
+reach many scopes. The same lookup runs on archive and restore. From that
+next observation onward the predecessor is independent of the change.
+
 Adjacent-transition reads stream the day's states once. Only named scopes
 need neighbours. A backward read keeps every live state at each scope's
 latest earlier timestamp. Interruptions from the earliest such timestamp

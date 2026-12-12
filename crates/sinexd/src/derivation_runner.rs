@@ -194,6 +194,12 @@ pub(crate) fn to_window(q: &InputQuery, now: Timestamp) -> Window {
                     kinds: kinds(selected),
                 }
             }
+            sinex_derivations::InputRange::FollowingTransitions { from, scope } => {
+                derivations::InputRange::FollowingTransitions {
+                    from: from.0,
+                    scope: scope.clone(),
+                }
+            }
             sinex_derivations::InputRange::StateTransitions {
                 start,
                 end,

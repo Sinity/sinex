@@ -588,6 +588,11 @@ async fn bounded_days_match_full_history_after_late_correction_archive_and_resto
     );
     assert!(has_parent(interval(&corrected, "a"), start));
     assert!(has_parent(interval(&corrected, "a"), late_id));
+    let reopened = compare_day(&mut conn, "desktop.focus", 5).await;
+    let reopened = interval(&reopened, "a")
+        .payload_as::<StateInterval>()
+        .unwrap();
+    assert!(w.live::<StateInterval>().await.contains(&reopened));
     for act in [Act::Archive, Act::Restore] {
         assert!(matches!(
             w.lifecycle(act, vec![late_id]).await,
@@ -597,6 +602,52 @@ async fn bounded_days_match_full_history_after_late_correction_archive_and_resto
         for day in 0..12 {
             compare_day(&mut conn, "desktop.focus", day).await;
         }
+        assert_eq!(
+            w.live::<StateInterval>().await.contains(&reopened),
+            matches!(act, Act::Restore)
+        );
     }
+    runner.end_runs().await.unwrap();
+}
+
+#[devkit::test]
+async fn late_interruptions_reopen_the_next_observed_day(db: devkit::pg::TestDatabase) {
+    const DAY: i64 = 86400;
+    let w = World::with_keys(db, state_keys()).await;
+    let open = focus("same", 0);
+    let refresh = focus("same", 8 * DAY);
+    let closing = focus("different", 9 * DAY);
+    w.admit(vec![
+        open.clone(),
+        observation("elsewhere", "other", 2 * DAY, 0, "fixture.other"),
+        refresh.clone(),
+        closing.clone(),
+    ])
+    .await;
+    let mut runner = w.driver_with(state_keys(), vec![]).await;
+    runner.clock = Some(at(10 * DAY));
+    runner.catch_up().await.unwrap();
+    let original = w.live::<StateInterval>().await;
+    assert_eq!(original[0].ended_at, Some(at(9 * DAY)));
+    let late = presence_span(DAY, DAY + 30, "afk");
+    w.admit(vec![late.clone()]).await;
+    runner.catch_up().await.unwrap();
+    let split = w.live::<StateInterval>().await;
+    assert_eq!(split[0].ended_at, Some(at(DAY)));
+    let renewed = split.iter().find(|r| r.started_at == at(8 * DAY)).unwrap();
+    assert_eq!(
+        renewed.started_at_evidence.as_ref().unwrap().parent,
+        refresh.id
+    );
+    assert_eq!(
+        renewed.ended_at_evidence.as_ref().unwrap().parent,
+        closing.id
+    );
+    w.moved(Act::Archive, vec![late.id]).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(w.live::<StateInterval>().await, original);
+    w.moved(Act::Restore, vec![late.id]).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(w.live::<StateInterval>().await, split);
     runner.end_runs().await.unwrap();
 }

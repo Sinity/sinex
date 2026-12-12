@@ -179,6 +179,12 @@ pub enum InputRange {
     },
     /// From the first through the last selected event, including both.
     Extent { kinds: Vec<Kind> },
+    /// The first later observation of each state and scope. A changed
+    /// predecessor can turn a refresh into an opening or the reverse.
+    FollowingTransitions {
+        from: Timestamp,
+        scope: Option<String>,
+    },
     /// A day's transitions with the last prior state and the first different
     /// state after it, per captured scope. Same-state refreshes stay in range.
     StateTransitions {
