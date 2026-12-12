@@ -3,6 +3,7 @@ use serde_json::Value;
 use sqlx::{Executor, types::Uuid};
 
 pub(super) async fn before_lifecycle_state(conn: &mut PgConnection) {
+    drop_event_time_check(conn).await;
     super::status_readings::restore_fusion_liveness_column(conn).await;
     conn.execute(include_str!("../../tests/fixtures/lifecycle-v60.sql"))
         .await
@@ -172,6 +173,7 @@ async fn archive_position_upgrade_preserves_seeks_ordinals_and_normal_open(
     let url = db.url(None);
     let mut conn = PgConnection::connect(&url).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
+    drop_event_time_check(&mut conn).await;
     conn.execute(
         "CREATE INDEX archive_changes_position ON audit.archive_changes (event_id, commit_seq DESC);
          UPDATE sinex_schema.applied SET version=65;

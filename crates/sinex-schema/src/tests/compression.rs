@@ -136,7 +136,7 @@ struct Event {
     run: u8,
     origin: Origin,
     output_index: i64,
-    ts_orig: Option<(String, &'static str)>,
+    ts_orig: Option<(Timestamp, &'static str)>,
     ts_persisted: String,
     commit_seq: i64,
     payload: Value,
@@ -208,7 +208,7 @@ fn record(rows: &[Event], segments: u8) -> Value {
                     "record_offset": record_offset,
                     "output_index": e.output_index,
                     "parents": parents,
-                    "ts_orig": e.ts_orig.as_ref().map(|(t, _)| t),
+                    "ts_orig": e.ts_orig.as_ref().map(|(t, _)| &t.text),
                     "ts_quality": e.ts_orig.as_ref().map_or("unknown", |(_, q)| q),
                     "ts_persisted": e.ts_persisted,
                     "commit_seq": e.commit_seq,
@@ -270,24 +270,41 @@ fn payload() -> impl Strategy<Value = Value> {
         .prop_map(|m| Value::Object(m.into_iter().collect()))
 }
 
-/// Extremes, a small pool for duplicates within a segment, and arbitrary
-/// instants with offsets.
-fn timestamp() -> impl Strategy<Value = String> {
+#[derive(Clone, Debug)]
+struct Timestamp {
+    text: String,
+    compressible: bool,
+}
+
+const EDGE_TIMES: &[(&str, bool)] = &[
+    ("infinity", true),
+    ("-infinity", true),
+    ("4714-11-24 00:00:00+00 BC", true),
+    ("294247-01-01 23:59:59.999998+00", true),
+    ("294247-01-02 00:59:59.999999+01", true),
+    ("294247-01-01 23:59:59.999999+00", true),
+    ("294247-01-02 00:00:00+00", false),
+    ("294247-01-01 23:00:00-01", false),
+    ("294276-12-31 23:59:59.999999+00", false),
+];
+
+/// PostgreSQL's entire Julian day range, sampled more densely in the
+/// final 30 years. The first refused instant starts Julian day 109192571.
+fn timestamp() -> impl Strategy<Value = Timestamp> {
+    const FIRST_REFUSED_DAY: i32 = 109_192_571;
+    const LAST_DAY: i32 = 109_203_527;
     prop_oneof![
-        1 => prop::sample::select(vec![
-            "infinity",
-            "-infinity",
-            "4714-11-24 00:00:00+00 BC",
-            // TimescaleDB's last instant: chunk skipping on ts_orig refuses
-            // to compress a chunk holding a later one.
-            "294247-01-01 23:59:59.999999+00",
-            "1970-01-01 00:00:00+00",
-            "2025-01-01 00:00:00+00",
-        ])
-        .prop_map(String::from),
+        1 => prop::sample::select(EDGE_TIMES).prop_map(|(text, compressible)|
+            Timestamp { text: text.to_owned(), compressible }),
+        3 => (prop_oneof![0..=LAST_DAY, FIRST_REFUSED_DAY..=LAST_DAY], 0..24, 0..60, 0..60, 0..1_000_000)
+            .prop_map(|(day, h, m, s, us)| Timestamp {
+                text: format!("J{day} {h:02}:{m:02}:{s:02}.{us:06}+00"),
+                compressible: day < FIRST_REFUSED_DAY,
+            }),
         3 => (1u32..=9999, 1u32..=12, 1u32..=28, 0u32..24, 0u32..60, 0u32..60, 0u32..1_000_000, -14i32..=14)
-            .prop_map(|(y, mo, d, h, mi, s, us, offset)| {
-                format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}{offset:+03}:00")
+            .prop_map(|(y, mo, d, h, mi, s, us, offset)| Timestamp {
+                text: format!("{y:04}-{mo:02}-{d:02} {h:02}:{mi:02}:{s:02}.{us:06}{offset:+03}:00"),
+                compressible: true,
             }),
     ]
 }
@@ -332,7 +349,7 @@ fn event() -> impl Strategy<Value = Event> {
     ];
     let times = (
         prop::option::weighted(0.8, (timestamp(), prop::sample::select(time_qualities))),
-        timestamp(),
+        timestamp().prop_map(|time| time.text),
         extreme_i64(i64::MIN),
         extreme_i64(i64::MIN),
     );
@@ -439,20 +456,59 @@ async fn generated_events_read_back_exactly_through_compression() {
         TestRng::from_seed(RngAlgorithm::ChaCha, &seed),
     );
     let strategy = (1u8..=24, prop::collection::vec(event(), 1..80));
-    let result = runner.run(&strategy, |(segments, events)| {
+    let result = runner.run(&strategy, |(segments, mut events)| {
+        // Include every boundary on every run, independently of the seed.
+        let fixture = events[0].clone();
+        events.push(Event { ts_orig: None, ..fixture.clone() });
+        events.extend(EDGE_TIMES.iter().map(|&(text, compressible)| Event {
+            ts_orig: Some((Timestamp { text: text.into(), compressible }, "intrinsic")),
+            ..fixture.clone()
+        }));
         let input = record(&events, segments);
         let failure = tokio::task::block_in_place(|| {
             rt.block_on(async {
                 let mut conn = conn.lock().await;
                 let conn = &mut *conn;
                 conn.execute("TRUNCATE core.events").await.unwrap();
-                sqlx::query(INSERT)
-                    .bind(&input)
-                    .execute(&mut *conn)
-                    .await
-                    .unwrap();
+                let mut accepted = Vec::new();
+                let mut tombstoned = Vec::new();
+                for (event, row) in events.iter().zip(input.as_array().unwrap()) {
+                    if event.ts_orig.as_ref().is_none_or(|(time, _)| time.compressible) {
+                        accepted.push(row);
+                        if event.tombstoned {
+                            tombstoned.push(row["id"].as_str().unwrap().parse().unwrap());
+                        }
+                    } else {
+                        let result = sqlx::query(INSERT)
+                            .bind(json!([row]))
+                            .execute(&mut *conn)
+                            .await;
+                        if !matches!(&result, Err(sqlx::Error::Database(e))
+                            if e.code().as_deref() == Some("23514")
+                                && e.constraint() == Some("compressible_event_time"))
+                        {
+                            return Some(format!("expected event time CHECK for {}: {result:?}", row["ts_orig"]));
+                        }
+                    }
+                }
+                let accepted = json!(accepted);
+                if let Err(error) = sqlx::query(INSERT).bind(&accepted).execute(&mut *conn).await {
+                    return Some(format!("inserting accepted rows: {error}"));
+                }
+                let different_times: Vec<Uuid> = sqlx::query_scalar(
+                    "SELECT id FROM jsonb_to_recordset($1) AS expected(id uuid, ts_orig timestamptz, ts_quality text)
+                     FULL JOIN core.events e USING (id)
+                     WHERE expected.id IS NULL OR e.id IS NULL
+                        OR (expected.ts_orig, expected.ts_quality) IS DISTINCT FROM (e.ts_orig, e.ts_quality)",
+                )
+                .bind(&accepted)
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+                if !different_times.is_empty() {
+                    return Some(format!("admission changed event times, qualities or identities: {different_times:?}"));
+                }
                 let mut expected = rows(conn).await;
-                assert_eq!(expected.len(), events.len());
                 let all = chunks(conn).await.1;
                 run_policy(conn, job).await;
                 assert_eq!(
@@ -465,14 +521,6 @@ async fn generated_events_read_back_exactly_through_compression() {
                 {
                     return Some(d);
                 }
-                let tombstoned: Vec<Uuid> = input
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .zip(&events)
-                    .filter(|(_, e)| e.tombstoned)
-                    .map(|(row, _)| row["id"].as_str().unwrap().parse().unwrap())
-                    .collect();
                 if !tombstoned.is_empty() {
                     tombstone(conn, &tombstoned).await;
                     expected.retain(|(id, _)| !tombstoned.contains(id));
@@ -509,6 +557,116 @@ async fn generated_events_read_back_exactly_through_compression() {
         panic!(
             "compression round trip failed; reproduce with SINEX_COMPRESSION_SEED={seed}\n{error}"
         );
+    }
+}
+
+const PREDECESSOR: i32 = 67;
+
+async fn before_event_time_check(conn: &mut PgConnection) {
+    drop_event_time_check(conn).await;
+    sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
+        .bind(PREDECESSOR)
+        .execute(conn)
+        .await
+        .unwrap();
+}
+
+async fn insert_event_time(conn: &mut PgConnection, day: u8, at: &str) {
+    sqlx::query(
+        "INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,
+                                  ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
+         VALUES ($1,'synthetic.kind','synthetic.source',$1,$1,0,$2::text::timestamptz,
+                 'intrinsic',1,'{}',1,sha256('synthetic'))",
+    )
+    .bind(event_id(day, 0, 0, 0))
+    .bind(at)
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+async fn stored_time_bounds(conn: &mut PgConnection) -> Vec<(i32, i64, i64, bool)> {
+    sqlx::query_as(
+        "SELECT s.chunk_id,s.range_start,s.range_end,s.valid
+         FROM _timescaledb_catalog.chunk_column_stats s
+         JOIN _timescaledb_catalog.hypertable h ON h.id = s.hypertable_id
+         WHERE h.schema_name = 'core' AND h.table_name = 'events'
+           AND s.column_name = 'ts_orig' AND s.chunk_id IS NOT NULL
+         ORDER BY s.chunk_id",
+    )
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+#[devkit::test]
+async fn event_time_upgrade_keeps_rows_and_chunk_skipping(db: devkit::pg::TestDatabase) {
+    let mut conn = connect(&db.url(None)).await;
+    let job = policy_job(&mut conn).await;
+    let fresh = catalog(&mut conn).await.unwrap();
+    before_event_time_check(&mut conn).await;
+    insert_event_time(&mut conn, 0, "2020-01-01 00:00:00+00").await;
+    run_policy(&mut conn, job).await;
+    insert_event_time(&mut conn, 1, "294247-01-01 23:59:59.999999+00").await;
+    assert_eq!(chunks(&mut conn).await, (1, 2));
+    let before = rows(&mut conn).await;
+    let bounds = stored_time_bounds(&mut conn).await;
+    assert!(bounds.iter().any(|&(_, start, end, valid)| {
+        valid && start == 1_577_836_800_000_000 && end == start + 1
+    }));
+
+    assert_eq!(
+        apply(&mut conn).await.unwrap(),
+        Applied::Upgraded {
+            from: PREDECESSOR,
+            to: VERSION
+        }
+    );
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    assert_eq!(rows(&mut conn).await, before);
+    assert_eq!(chunks(&mut conn).await, (1, 2));
+    assert_eq!(stored_time_bounds(&mut conn).await, bounds);
+    run_policy(&mut conn, job).await;
+    assert_eq!(chunks(&mut conn).await, (2, 2));
+    assert_eq!(rows(&mut conn).await, before);
+}
+
+#[devkit::test]
+async fn event_time_upgrade_rolls_back_on_stored_outliers(db: devkit::pg::TestDatabase) {
+    let mut conn = connect(&db.url(None)).await;
+    let job = policy_job(&mut conn).await;
+    before_event_time_check(&mut conn).await;
+    for compressed in [false, true] {
+        if compressed {
+            // Reproduce a compressed outlier from a store that had no bounds
+            // when it compressed this chunk.
+            conn.execute("SELECT disable_chunk_skipping('core.events', 'ts_orig')")
+                .await
+                .unwrap();
+        }
+        insert_event_time(&mut conn, 0, "294247-01-02 00:00:00+00").await;
+        if compressed {
+            run_policy(&mut conn, job).await;
+            conn.execute("SELECT enable_chunk_skipping('core.events', 'ts_orig')")
+                .await
+                .unwrap();
+        }
+        let before = rows(&mut conn).await;
+        let predecessor = catalog(&mut conn).await.unwrap();
+        let layout = (i64::from(compressed), 1);
+        assert_eq!(chunks(&mut conn).await, layout);
+
+        let error = apply(&mut conn).await.unwrap_err().to_string();
+        assert!(
+            error.contains("check constraint \"compressible_event_time\"")
+                && error.contains("is violated by some row"),
+            "{error}"
+        );
+        assert_eq!(applied_version(&mut conn).await, Some(PREDECESSOR));
+        assert_eq!(catalog(&mut conn).await.unwrap(), predecessor);
+        assert_eq!(rows(&mut conn).await, before);
+        assert_eq!(chunks(&mut conn).await, layout);
+        conn.execute("TRUNCATE core.events").await.unwrap();
     }
 }
 

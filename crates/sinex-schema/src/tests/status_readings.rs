@@ -20,6 +20,7 @@ pub(super) async fn restore_fusion_liveness_column(conn: &mut PgConnection) {
 async fn fusion_status_upgrade_preserves_figures_and_class_counts(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
+    drop_event_time_check(&mut conn).await;
     restore_fusion_liveness_column(&mut conn).await;
     conn.execute(
         "UPDATE sinex_schema.applied SET version = 63;

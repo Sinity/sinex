@@ -104,7 +104,8 @@ async fn upgrade_and_assignment_cover_archived_keys_and_locations(db: devkit::pg
                 .await
                 .unwrap();
         }
-        conn.execute("DELETE FROM sinex_schema.applied; INSERT INTO sinex_schema.applied(version) VALUES(66); TRUNCATE core.producer_orders").await.unwrap();
+        conn.execute("ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
+                      DELETE FROM sinex_schema.applied; INSERT INTO sinex_schema.applied(version) VALUES(66); TRUNCATE core.producer_orders").await.unwrap();
         // Existing low, high and counter-only subjects in the old digest format.
         for (subject, order) in [
             ("key:synthetic-key-0", 3),

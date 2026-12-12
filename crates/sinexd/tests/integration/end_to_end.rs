@@ -1851,6 +1851,7 @@ async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declaration
     let current_catalog = sinex_schema::catalog(&mut connection).await.unwrap();
     sqlx::raw_sql(
         "DROP VIEW event_types.clipboard_copied;
+         ALTER TABLE core.events DROP CONSTRAINT compressible_event_time;
          DROP TABLE sinex_schema.applied;
          CREATE TABLE sinex_schema.applied (
            version integer PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now()

@@ -185,6 +185,12 @@ const LIVE_EQUIVALENCE_EVENT: &str =
 /// Feed pages read events in commit order.
 const EVENTS_FEED: &str = "CREATE INDEX events_feed ON core.events (commit_seq,id)";
 
+// Chunk skipping converts finite timestamps to Unix microseconds using
+// TimescaleDB's narrower range. NULL passes the CHECK and -infinity is
+// below the finite bound.
+pub(crate) const COMPRESSIBLE_EVENT_TIME: &str = "CONSTRAINT compressible_event_time
+  CHECK (ts_orig <= TIMESTAMPTZ '294247-01-01 23:59:59.999999+00' OR ts_orig = TIMESTAMPTZ 'infinity')";
+
 /// Record locations follow on-disk order: materials are UUIDv7 and record offsets
 /// ascend within a material, so a block-range summary finds a record's rows
 /// without a B-tree entry per event. Small ranges keep a point lookup to a
@@ -270,6 +276,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   CONSTRAINT one_origin CHECK ((material_id IS NOT NULL AND record_offset IS NOT NULL AND parents IS NULL) OR (material_id IS NULL AND record_offset IS NULL AND parents IS NOT NULL AND cardinality(parents) > 0)),
   CONSTRAINT id_is_uuidv7 CHECK (uuid_extract_version(id) = 7),
   CONSTRAINT time_pair CHECK ((ts_orig IS NULL) = (ts_quality = 'unknown')),
+  {COMPRESSIBLE_EVENT_TIME},
   CONSTRAINT record_offset_in_range CHECK (record_offset IS NULL OR record_offset >= 0),
   CONSTRAINT output_index_in_range CHECK (output_index >= 0),
   CONSTRAINT payload_object CHECK (jsonb_typeof(payload) = 'object'),
