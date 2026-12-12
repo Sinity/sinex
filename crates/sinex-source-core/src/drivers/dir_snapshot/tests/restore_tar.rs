@@ -24,6 +24,27 @@ impl StatelessParser for FileHashParser {
     }
 }
 
+fn restore_with_gnu_tar(tar: &std::fs::File, destination: &Path) {
+    // A duplicate of the stored descriptor shares its cursor.
+    let mut input = tar.try_clone().unwrap();
+    std::io::Seek::rewind(&mut input).unwrap();
+    let status = Command::new("tar")
+        .args([
+            "--extract",
+            "--xattrs",
+            "--acls",
+            "--same-permissions",
+            "--file",
+            "-",
+            "--directory",
+        ])
+        .arg(destination)
+        .stdin(input)
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 #[devkit::test]
 fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
     let root = tempfile::tempdir().unwrap();
@@ -123,29 +144,8 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
             .iter()
             .all(|attribute| attribute.get("value").is_none())
     );
-    let archive = destination.path().join("snapshot.tar");
-    let mut output = std::fs::File::create(&archive).unwrap();
-    // Reading the whole tar starts at its beginning, independently of its shared cursor.
-    let mut stored = tar.try_clone().unwrap();
-    std::io::Seek::rewind(&mut stored).unwrap();
-    std::io::Seek::rewind(&mut output).unwrap();
-    std::io::copy(&mut stored, &mut output).unwrap();
-    let restored = destination.path().join("restored");
-    std::fs::create_dir(&restored).unwrap();
-    let status = Command::new("tar")
-        .args([
-            "--extract",
-            "--xattrs",
-            "--acls",
-            "--same-permissions",
-            "--file",
-        ])
-        .arg(&archive)
-        .arg("--directory")
-        .arg(&restored)
-        .status()
-        .unwrap();
-    assert!(status.success());
+    let restored = destination.path();
+    restore_with_gnu_tar(tar, restored);
     assert_eq!(
         std::fs::read_to_string(restored.join(&collision)).unwrap(),
         "literal spelling"
@@ -276,21 +276,35 @@ fn empty_files_and_long_raw_names_have_distinct_restorable_tar_members() {
 fn membership_markers_do_not_replace_a_source_directory_with_the_same_name() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir(root.path().join(".sinex-membership")).unwrap();
-    std::fs::write(root.path().join(".sinex-membership/0.md"), "source file").unwrap();
+    // Without a distinct directory the unreadable entry's marker would
+    // overwrite the actual source file at exactly this member name.
+    let source = PathBuf::from(".sinex-membership/1");
+    std::fs::write(root.path().join(&source), "source file").unwrap();
     std::fs::write(root.path().join("gone.md"), "removed file").unwrap();
-    let d = driver(root.path().to_owned(), 1 << 20);
+    let d = DirSnapshot {
+        select: |_| true,
+        ..driver(root.path().to_owned(), 1 << 20)
+    };
     let mut state = DirState::default();
     let first = d.poll(&Value::Null, &mut state).unwrap();
-    let material = first.material.unwrap();
-    let cursor = (material.cursor_at)(usize::MAX).unwrap();
+    let cursor = final_cursor(&first);
     std::fs::remove_file(root.path().join("gone.md")).unwrap();
-    std::fs::write(
-        root.path().join(".sinex-membership/0.md"),
-        "changed source file",
-    )
-    .unwrap();
-    let second = d.poll(&cursor, &mut state).unwrap();
+    std::fs::write(root.path().join(&source), "changed source file").unwrap();
+    let facts = root.path().join(&source).metadata().unwrap();
+    let second = poll_entries(
+        &d,
+        &cursor,
+        &mut state,
+        BTreeMap::from([
+            (source.clone(), Ok((facts.len(), tar::change_time(&facts)))),
+            (
+                PathBuf::from("unreadable.md"),
+                Err("synthetic error".into()),
+            ),
+        ]),
+    );
     let material = second.material.unwrap();
+    assert_eq!(material.records.len(), 3);
     assert_eq!(
         material.manifest.detail("membership_path"),
         ".sinex-membership_"
@@ -298,14 +312,27 @@ fn membership_markers_do_not_replace_a_source_directory_with_the_same_name() {
     let Some(StoredBytes::FramedFile(file)) = &material.stored else {
         panic!()
     };
-    let mut input = file.try_clone().unwrap();
-    std::io::Seek::rewind(&mut input).unwrap();
-    let mut archive = ::tar::Archive::new(input);
-    let destination = tempfile::tempdir().unwrap();
-    archive.unpack(destination.path()).unwrap();
-    assert_eq!(
-        std::fs::read_to_string(destination.path().join(".sinex-membership/0.md")).unwrap(),
-        "changed source file"
-    );
-    assert!(destination.path().join(".sinex-membership_/1").is_file());
+    for gnu in [false, true] {
+        let destination = tempfile::tempdir().unwrap();
+        let root = destination.path();
+        if gnu {
+            restore_with_gnu_tar(file, root);
+        } else {
+            let mut input = file.try_clone().unwrap();
+            std::io::Seek::rewind(&mut input).unwrap();
+            ::tar::Archive::new(input).unpack(root).unwrap();
+        }
+        assert_eq!(
+            std::fs::read_to_string(root.join(&source)).unwrap(),
+            "changed source file"
+        );
+        assert_eq!(
+            std::fs::read_dir(root.join(".sinex-membership"))
+                .unwrap()
+                .count(),
+            1
+        );
+        assert!(root.join(".sinex-membership_/1").is_file());
+        assert!(root.join(".sinex-membership_/2").is_file());
+    }
 }
