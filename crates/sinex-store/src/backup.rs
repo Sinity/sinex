@@ -4,6 +4,44 @@ use sinex_model::backup::{Hold, Segment};
 use sinex_model::{OperationId, Timestamp};
 use sqlx::{Connection, PgConnection};
 
+/// Hold the database writer lock across both pg_restore processes. A failed
+/// or interrupted restore is discarded and retried in a new database.
+pub struct Restore(PgConnection);
+
+impl Restore {
+    pub async fn begin(database: &str) -> Result<Self> {
+        let mut conn = PgConnection::connect(database).await?;
+        if !crate::writer_lock::try_claim(&mut conn).await? {
+            return Err(Error::Invalid(
+                "stop the Sinex writer before restoring".into(),
+            ));
+        }
+        let fresh = sqlx::query_scalar!(r#"SELECT to_regnamespace('core') IS NULL AS "fresh!""#)
+            .fetch_one(&mut conn)
+            .await?;
+        if !fresh {
+            return Err(Error::Invalid(
+                "database restore requires a newly created database prepared with the Sinex extensions and roles".into(),
+            ));
+        }
+        sqlx::query!("SELECT public.timescaledb_pre_restore()")
+            .execute(&mut conn)
+            .await?;
+        Ok(Self(conn))
+    }
+
+    pub async fn finish(mut self) -> Result<()> {
+        // Old dumps include a key. New ones include only the table. In both
+        // cases the restored history must authenticate its own cursors.
+        sinex_schema::renew_query_cursor_key(&mut self.0).await?;
+        sqlx::query!("SELECT public.timescaledb_post_restore()")
+            .execute(&mut self.0)
+            .await?;
+        self.0.close().await?;
+        Ok(())
+    }
+}
+
 fn timestamp(value: time::OffsetDateTime) -> Result<Timestamp> {
     Timestamp::from_unix_ns(value.unix_timestamp_nanos()).map_err(|e| Error::Invalid(e.to_string()))
 }

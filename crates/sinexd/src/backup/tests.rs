@@ -567,8 +567,20 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
         .await
         .unwrap();
     assert_eq!(original_next.rows[0]["command"], "z original branch");
+    assert!(
+        sinex_store::writer_lock::try_claim(&mut conn)
+            .await
+            .unwrap()
+    );
+    let busy = restore_database(&url, &artifact).await.unwrap_err();
+    assert!(busy.to_string().contains("stop the Sinex writer"), "{busy}");
     conn.close().await.unwrap();
 
+    let populated = restore_database(&url, &artifact).await.unwrap_err();
+    assert!(
+        populated.to_string().contains("newly created database"),
+        "{populated}"
+    );
     recreate_restore_target(&db).await;
     restore_database(&url, &artifact).await.unwrap();
     let mut conn = PgConnection::connect(&url).await.unwrap();
