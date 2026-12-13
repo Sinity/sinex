@@ -712,10 +712,21 @@ its conformance cases run in Sinex. What Sinex supplies:
 - its catalog for rule queries;
 - `value` targets (a file or a loopback URL) and `action` commands, named in
   configuration;
-- occurrences keyed by citation (record coordinates, source record key or derived key,
-  never the reading), so replay and re-import never fire a rule again;
+- occurrence identity from the logical row, independent of its displayed fields;
 - the attention inputs: presence, focus with the window-to-session join, deep work and
   breakpoints from the [higher layer](higher-layer.md).
+
+A watch waits for the projections its query needs to cover the requested
+position. A lagging projection leaves the answer incomplete. A projection
+commit can finish that evaluation even when no new event arrives.
+
+An event subject uses its source key or record coordinates, including the
+event kind. A historical derived event with neither can identify only its own
+reading. A pair join uses the ordered subjects of both sides, recursively.
+A temporal predicate keeps the outer subject. Both forms cite the contributing
+readings, so replacing a reading of the same subject can update the evidence
+without firing the rule again. The outer reading supplies the clock. When its
+start is unknown, the observation time remains separate.
 
 ### Rules, deliveries and acts
 
