@@ -60,10 +60,9 @@ impl Api {
                     let recipe = Recipe::parse(&recipe)?;
                     let min_observed_fraction = partial
                         .map(|p| {
-                            p.parse::<f64>()
-                                .ok()
+                            Some(p)
                                 .filter(|f| (0.0..=1.0).contains(f))
-                                .ok_or_else(|| Error::bad_request(format!("`{p}` is not a fraction from 0 to 1")))
+                                .ok_or_else(|| Error::bad_request(format!("partial {p} is not a fraction from 0 to 1")))
                         })
                         .transpose()?;
                     let eligibility = sinex_analysis::Eligibility {

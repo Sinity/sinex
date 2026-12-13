@@ -15,7 +15,7 @@ async fn state(world: &World) -> Value {
 
 async fn preview(world: &World, mut request: Value) {
     let before = state(world).await;
-    request["dry-run"] = json!(true);
+    request["dry_run"] = json!(true);
     let (_, body) = call_unbounded(world, Some(OPERATOR), request).await;
     assert_eq!(body["outcome"], "ok", "{body}");
     assert_eq!(body["result"]["compare_only"], true, "{body}");
@@ -104,7 +104,7 @@ async fn tombstone_uses_the_selected_reading_even_when_a_projection_renames_id(
     );
     let request = json!({"method":"tombstone","target":target});
     let mut preview_request = request.clone();
-    preview_request["dry-run"] = json!(true);
+    preview_request["dry_run"] = json!(true);
     let (_, compared) = call_unbounded(&world, Some(OPERATOR), preview_request).await;
     assert_eq!(compared["outcome"], "ok", "{compared}");
     assert_eq!(compared["result"]["scope"]["events"], json!([ids.0]));

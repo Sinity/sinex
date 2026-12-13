@@ -559,8 +559,14 @@ the read tool, under its existing reader role and output rules.
 A stalled or falling-behind consumer, or a stalled source, makes the verdict
 `degraded`; its first reason names the affected source or consumer. Consumer reasons
 state how far behind it is and when its progress was last observed.
-With no consumer position samples and no degraded condition the verdict is `unknown`.
-Otherwise it is `healthy`.
+Without a degraded condition, any consumer whose state is `unknown` makes the
+verdict `unknown`, and a reason names the unmeasured consumers; progress that
+was not measured is never reported as healthy. Otherwise it is `healthy`.
+Times in the report (`sampled_at`, `last_advanced`) are RFC 3339 in UTC.
+Each derivation's producer version reports `selected_version` and
+`available_version`. An excluded source appears once, as a `sources` row with
+state `excluded` and its reason. `sinexctl status` prints a readable summary;
+`--json` prints the report itself.
 
 `consumers` lists the publisher, search index and derivations with `name`,
 `position`, `behind`, `rate` (positions per second), `estimate_seconds`,

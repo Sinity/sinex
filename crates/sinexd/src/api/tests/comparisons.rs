@@ -18,7 +18,7 @@ async fn comparisons_continue_from_the_last_row(db: devkit::pg::TestDatabase) {
     let mut cursor = None::<String>;
     let mut seen = Vec::new();
     loop {
-        let (_, body) = call_unbounded(&world, Some(READ), json!({"method":"comparisons","derivation":"shell.sessions","page-size":1,"cursor":cursor})).await;
+        let (_, body) = call_unbounded(&world, Some(READ), json!({"method":"comparisons","derivation":"shell.sessions","page_size":1,"cursor":cursor})).await;
         assert_eq!(body["outcome"], "ok", "{body}");
         let rows = body["result"]["rows"].as_array().unwrap();
         assert_eq!(rows.len(), 1, "{body}");

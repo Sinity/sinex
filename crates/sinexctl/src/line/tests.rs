@@ -202,3 +202,12 @@ fn operation_undo_keeps_selection_preview_and_request_identity() {
         serde_json::json!([{"verb":"undo","dry_run":true,"all":false}])
     );
 }
+
+#[devkit::test]
+fn help_query_prints_the_query_examples() {
+    let words: Vec<String> = ["help", "query"].map(String::from).into();
+    let text = help(&words).expect("help query is a topic");
+    for (selection, _) in sinex_commands::QUERY_EXAMPLES {
+        assert!(text.contains(&format!("sinexctl '{selection}'")), "{text}");
+    }
+}

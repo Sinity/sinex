@@ -1,7 +1,6 @@
 //! Status reads source states and the recent progress of every consumer.
 use super::*;
 use command_surface::Verdict;
-use sinex_model::Timestamp;
 use sinex_model::event_types::telemetry::SinexTelemetry;
 use sinex_store::telemetry::{DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS};
 use std::collections::BTreeMap;
@@ -69,7 +68,7 @@ pub(crate) fn status_fields(
         let mut consumer = progress(&name, &samples, backlog_measure, context, &mut reasons)?;
         if component == "derivation" {
             // Never fill in a missing reading from a previous run.
-            consumer["sampled_at"] = formatted_time(latest.sampled_at, &context.zone)?.into();
+            consumer["sampled_at"] = json!(latest.sampled_at);
             for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK] {
                 consumer[measure] = json!(latest.measures.get(measure).map(|value| *value as i64));
             }
@@ -89,8 +88,27 @@ pub(crate) fn status_fields(
             }
         }
     }
+    // Unmeasured progress is not evidence of health: the verdict names
+    // the consumers whose state could not be established.
+    let unmeasured: Vec<&str> = consumers
+        .iter()
+        .filter(|consumer| consumer["state"] == "unknown")
+        .filter_map(|consumer| consumer["name"].as_str())
+        .collect();
+    let unmeasured_reason = (!unmeasured.is_empty()).then(|| {
+        format!(
+            "{} of {} consumers have unmeasured progress: {}",
+            unmeasured.len(),
+            consumers.len(),
+            unmeasured.join(", ")
+        )
+    });
     let verdict = if let Some(reason) = reasons.first() {
         Verdict::Degraded {
+            reason: reason.clone(),
+        }
+    } else if let Some(reason) = &unmeasured_reason {
+        Verdict::Unknown {
             reason: reason.clone(),
         }
     } else if !measured_progress {
@@ -100,6 +118,7 @@ pub(crate) fn status_fields(
     } else {
         Verdict::Healthy
     };
+    reasons.extend(unmeasured_reason);
     Ok(
         json!({ "verdict": verdict, "reasons": reasons, "consumers": consumers,
         "sources": sources, "source_states": source_states }),
@@ -138,8 +157,7 @@ fn progress(
         .windows(2)
         .rev()
         .find(|pair| pair[1].measures["position"] > pair[0].measures["position"])
-        .map(|pair| formatted_time(pair[1].sampled_at, &context.zone))
-        .transpose()?;
+        .map(|pair| pair[1].sampled_at);
     let cutoff = context.now.as_nanosecond() - STALL_WINDOW.as_nanos() as i128;
     let stalled_since = samples
         .iter()
@@ -171,7 +189,7 @@ fn progress(
         reasons.push(format!(
             "{name}: {} behind, not advanced since {}",
             grouped_number(behind),
-            formatted_time(since, &context.zone)?
+            json!(since).as_str().unwrap_or_default()
         ));
     } else if state == "falling_behind" {
         reasons.push(format!(
@@ -183,13 +201,6 @@ fn progress(
         json!({ "name": name, "position": position, "behind": behind, "rate": rate,
         "estimate_seconds": estimate_seconds, "last_advanced": last_advanced, "state": state }),
     )
-}
-
-fn formatted_time(timestamp: Timestamp, zone: &jiff::tz::TimeZone) -> Result<String> {
-    Ok(jiff::Timestamp::from_nanosecond(timestamp.unix_ns())?
-        .to_zoned(zone.clone())
-        .strftime("%Y-%m-%d %H:%M:%S%:z")
-        .to_string())
 }
 
 /// The existing bytes of newly found inputs that wait for acceptance,
@@ -284,7 +295,7 @@ impl Api {
                 Some(_) => "pending_history_switch",
                 None => "never_run",
             };
-            json!({"name": name, "selected": current, "available": version, "state": state,
+            json!({"name": name, "selected_version": current, "available_version": version, "state": state,
                 "history": history, "build": build, "last_comparison": compared.map(|(_,id,made_at,keys,changed,complete)| json!({"id":id,"made_at":made_at,"keys":keys,"changed":changed,"complete":complete}))})
         }).collect();
         let rule_rows = sinex_store::signals::rule_rows(
@@ -313,12 +324,6 @@ impl Api {
                 json!({"binding": binding, "error": failure.error, "since": failure.since})
             })
             .collect();
-        let exclusions: std::collections::BTreeMap<_, _> = self
-            .source_config
-            .exclude
-            .iter()
-            .filter_map(|(name, exclusion)| exclusion.as_ref().map(|exclusion| (name, exclusion)))
-            .collect();
         let details = json!({
            "commit_seq": row.commit_seq,
            "schema_version": row.schema_version,
@@ -336,7 +341,6 @@ impl Api {
            "producer_versions": producer_versions,
            "watches":watches,
            "fusion":fusion,
-           "exclusions": exclusions,
            "waiting_histories": waiting_histories,
         });
         result

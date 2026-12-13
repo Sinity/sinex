@@ -180,11 +180,13 @@ fn command_start(args: &[String]) -> (usize, bool) {
 pub(crate) fn help(args: &[String]) -> Option<String> {
     let (index, _) = command_start(args);
     let words: Vec<_> = args.get(index..)?.iter().map(String::as_str).collect();
-    matches!(
-        words.as_slice(),
-        ["dev", "sql", "--help" | "-h"] | ["help", "dev", "sql"] | ["dev", "--help" | "-h"]
-    )
-    .then(sql_help)
+    match words.as_slice() {
+        ["dev", "sql", "--help" | "-h"] | ["help", "dev", "sql"] | ["dev", "--help" | "-h"] => {
+            Some(sql_help())
+        }
+        ["help", "query"] => Some(sinex_commands::query_help("sinexctl")),
+        _ => None,
+    }
 }
 
 pub(crate) fn sql_help() -> String {

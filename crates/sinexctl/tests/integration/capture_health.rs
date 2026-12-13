@@ -20,6 +20,7 @@ fn status_reports_capture_backlog_when_the_daemon_is_unreachable() {
             .arg(&missing_socket)
             .arg("--token-file")
             .arg(root.join("token"))
+            .arg("--json")
             .env("XDG_STATE_HOME", &root)
             .env_remove("SINEX_CAPTURE_STATE");
         if !bare {
@@ -89,6 +90,7 @@ fn status_errors_keep_the_local_capture_report() {
         .arg(endpoint)
         .arg("--token-file")
         .arg(root.join("token"))
+        .arg("--json")
         .arg("status")
         .arg("--capture-state")
         .arg(&state)
@@ -107,6 +109,7 @@ fn status_errors_keep_the_local_capture_report() {
     server.join().unwrap();
 
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
+        .arg("--json")
         .arg("status")
         .arg("--offline")
         .arg("--database")
@@ -142,7 +145,13 @@ fn status_uses_the_module_capture_state_path() {
     )
     .unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
-        .args(["status", "--offline", "--database", "not-a-database-url"])
+        .args([
+            "--json",
+            "status",
+            "--offline",
+            "--database",
+            "not-a-database-url",
+        ])
         .env("SINEX_CAPTURE_STATE", &state)
         .output()
         .unwrap();
@@ -159,7 +168,13 @@ fn missing_non_utf8_state_path_is_unavailable() {
     std::fs::create_dir_all(&root).unwrap();
     let state = root.join(std::ffi::OsString::from_vec(b"state-\xff".to_vec()));
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
-        .args(["status", "--offline", "--database", "not-a-database-url"])
+        .args([
+            "--json",
+            "status",
+            "--offline",
+            "--database",
+            "not-a-database-url",
+        ])
         .env("SINEX_CAPTURE_STATE", &state)
         .output()
         .unwrap();
@@ -198,6 +213,7 @@ fn status_attaches_the_capture_report_to_the_typed_status() {
     });
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_sinexctl"))
         .args(["--endpoint", &endpoint, "--token-file", "/dev/null"])
+        .arg("--json")
         .arg("status")
         .arg("--capture-state")
         .arg(&state)

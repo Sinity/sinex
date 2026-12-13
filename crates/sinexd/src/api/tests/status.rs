@@ -315,13 +315,7 @@ async fn status_reports_rate_while_catching_up(db: devkit::pg::TestDatabase) {
     assert_eq!(consumer["state"], "catching_up");
     assert_eq!(consumer["rate"], 1.0);
     assert_eq!(consumer["estimate_seconds"], 300.0);
-    let last = jiff::Timestamp::from_nanosecond(
-        (now.0 - time::Duration::seconds(1)).unix_timestamp_nanos(),
-    )
-    .unwrap()
-    .to_zoned(jiff::tz::TimeZone::UTC)
-    .strftime("%Y-%m-%d %H:%M:%S%:z")
-    .to_string();
+    let last = json!(Timestamp(now.0 - time::Duration::seconds(1)));
     assert_eq!(consumer["last_advanced"], last);
 }
 
@@ -411,13 +405,13 @@ async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDat
         ..latest.clone()
     };
     admit_events(&world, vec![sample_event(latest), sample_event(earlier)]).await;
-    let sampled_at = jiff::Timestamp::from_nanosecond(now.unix_ns())
-        .unwrap()
-        .to_zoned(jiff::tz::TimeZone::UTC)
-        .strftime("%Y-%m-%d %H:%M:%S%:z")
-        .to_string();
+    let sampled_at = json!(now);
     let status = status(&world).await;
     assert_eq!(status["verdict"]["state"], "unknown", "{status}");
+    assert_eq!(
+        status["verdict"]["reason"],
+        "1 of 1 consumers have unmeasured progress: derivation synthetic.keyed"
+    );
     assert_eq!(
         status["consumers"],
         json!([{

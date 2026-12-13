@@ -1075,7 +1075,7 @@ async fn a_view_longer_than_representable_time_is_refused(db: devkit::pg::TestDa
     let refused = w
         .run(Request::LibraryViewed {
             item: it,
-            seconds: Some("1e15".into()),
+            seconds: Some(1e15),
             player: Some("synthetic-player".into()),
         })
         .await;

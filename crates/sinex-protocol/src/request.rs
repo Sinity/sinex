@@ -66,7 +66,7 @@ impl<'de> Deserialize<'de> for Call {
 #[serde(
     tag = "method",
     rename_all = "kebab-case",
-    rename_all_fields = "kebab-case",
+    rename_all_fields = "snake_case",
     deny_unknown_fields
 )]
 pub enum Request {
@@ -104,7 +104,7 @@ pub enum Request {
     },
     ForecastIssue {
         target: String,
-        probability: String,
+        probability: f64,
         criteria: String,
         horizon: String,
         cutoff: String,
@@ -298,7 +298,7 @@ pub enum Request {
         first: String,
         last: String,
         #[serde(default)]
-        partial: Option<String>,
+        partial: Option<f64>,
     },
     AnalysisPanel {
         first: String,
@@ -366,7 +366,7 @@ pub enum Request {
     LibraryViewed {
         item: String,
         #[serde(default)]
-        seconds: Option<String>,
+        seconds: Option<f64>,
         #[serde(default)]
         player: Option<String>,
     },

@@ -7,6 +7,7 @@ fn sample(kind: ArgKind) -> Value {
         ArgKind::Text | ArgKind::Rest => json!("x"),
         ArgKind::Reference => json!("sinex:ev/00000000-0000-7000-8000-000000000000"),
         ArgKind::Integer => json!(5),
+        ArgKind::Number => json!(0.5),
         ArgKind::Bool => json!(true),
         ArgKind::List => json!(["x"]),
         ArgKind::Objects => json!([{"act": "note", "target": {"item": "x"}, "text": "x"}]),
@@ -47,6 +48,19 @@ fn requests_have_stable_wire_names() {
         "tombstone"
     );
     assert_eq!(Request::ForecastReport.access(), Access::Read);
+    // Wire and MCP names are snake case, like the typed operations; only
+    // the command line spells them as kebab-case flags.
+    for command in COMMANDS {
+        for argument in command.args {
+            assert!(
+                !argument.name.contains('-'),
+                "{} {}",
+                command.name,
+                argument.name
+            );
+            assert_eq!(argument.flag(), argument.name.replace('_', "-"));
+        }
+    }
 }
 
 #[devkit::test]
@@ -107,7 +121,7 @@ fn query_authoring_options_are_not_consumed_by_the_text_argument() {
         .try_get_matches_from(["recall", "yesterday", "--page-size", "2"])
         .unwrap();
     let arguments = crate::cli::arguments(spec, &matches);
-    assert_eq!(arguments["page-size"], json!(2));
+    assert_eq!(arguments["page_size"], json!(2));
     Request::from_args("recall", arguments).unwrap();
 }
 
@@ -214,9 +228,9 @@ fn every_option_name_has_one_kind() {
         }
     }
     for (name, option, kind) in [
-        ("recall", "page-size", ArgKind::Integer),
-        ("backup", "page-size", ArgKind::Integer),
-        ("comparisons", "page-size", ArgKind::Integer),
+        ("recall", "page_size", ArgKind::Integer),
+        ("backup", "page_size", ArgKind::Integer),
+        ("comparisons", "page_size", ArgKind::Integer),
         ("comparisons", "cursor", ArgKind::Text),
         ("replay", "kind", ArgKind::Text),
         ("privacy-rule", "kind", ArgKind::Text),
@@ -224,13 +238,13 @@ fn every_option_name_has_one_kind() {
         ("recompute", "since", ArgKind::Text),
         ("tombstone", "since", ArgKind::Text),
         ("tombstone", "until", ArgKind::Text),
-        ("tombstone", "dry-run", ArgKind::Bool),
-        ("replay", "dry-run", ArgKind::Bool),
+        ("tombstone", "dry_run", ArgKind::Bool),
+        ("replay", "dry_run", ArgKind::Bool),
         ("backup", "to", ArgKind::Text),
-        ("library-curate", "request-id", ArgKind::Text),
+        ("library-curate", "request_id", ArgKind::Text),
         ("brief", "bytes", ArgKind::Integer),
-        ("library-rank", "next-size", ArgKind::Integer),
-        ("replay", "every-change", ArgKind::Bool),
+        ("library-rank", "next_size", ArgKind::Integer),
+        ("replay", "every_change", ArgKind::Bool),
     ] {
         let argument = command(name)
             .unwrap()

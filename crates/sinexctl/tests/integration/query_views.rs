@@ -212,6 +212,6 @@ fn lists_continue_their_own_command() {
         assert_eq!(answer["rows"], json!([{"id":1},{"id":2}]));
         assert_eq!(requests[1]["method"], args[0]);
         assert_eq!(requests[1]["cursor"], "next");
-        assert_eq!(requests[1]["page-size"], 1);
+        assert_eq!(requests[1]["page_size"], 1);
     }
 }

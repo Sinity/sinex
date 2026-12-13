@@ -24,17 +24,32 @@ pub fn subcommand(c: &Command) -> clap::Command {
                 .num_args(1..)
                 .trailing_var_arg(!matches!(c.name, "recall" | "mark"))
                 .allow_hyphen_values(!matches!(c.name, "recall" | "mark")),
-            (ArgKind::Bool, _) => arg.long(a.name).action(ArgAction::SetTrue).required(false),
+            (ArgKind::Bool, _) => arg
+                .long(a.flag())
+                .action(ArgAction::SetTrue)
+                .required(false),
             (ArgKind::List, true) => arg.num_args(1..).action(ArgAction::Append),
-            (ArgKind::List, false) => arg.long(a.name).action(ArgAction::Append),
-            (ArgKind::Objects, _) => arg.long(a.name).action(ArgAction::Append),
-            (ArgKind::Integer, false) => arg.long(a.name).value_parser(clap::value_parser!(u64)),
-            (_, false) => arg.long(a.name),
+            (ArgKind::List, false) => arg.long(a.flag()).action(ArgAction::Append),
+            (ArgKind::Objects, _) => arg.long(a.flag()).action(ArgAction::Append),
+            (ArgKind::Integer, false) => arg.long(a.flag()).value_parser(clap::value_parser!(u64)),
+            (ArgKind::Number, positional) => {
+                let arg = arg.value_parser(finite_number);
+                if positional { arg } else { arg.long(a.flag()) }
+            }
+            (_, false) => arg.long(a.flag()),
             (_, true) => arg,
         };
         sub = sub.arg(arg);
     }
     sub
+}
+
+/// A finite decimal number; JSON cannot carry NaN or infinity.
+fn finite_number(text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|number| number.is_finite())
+        .ok_or_else(|| format!("{text} is not a finite number"))
 }
 
 /// Every table command as a clap subcommand.
@@ -53,6 +68,7 @@ pub fn arguments(spec: &Command, m: &ArgMatches) -> Map<String, Value> {
             }),
             ArgKind::Bool => m.get_flag(a.name).then_some(Value::Bool(true)),
             ArgKind::Integer => m.get_one::<u64>(a.name).map(|n| Value::from(*n)),
+            ArgKind::Number => m.get_one::<f64>(a.name).map(|n| Value::from(*n)),
             ArgKind::List => m
                 .get_many::<String>(a.name)
                 .map(|values| Value::Array(values.cloned().map(Value::String).collect())),

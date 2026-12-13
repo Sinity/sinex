@@ -25,7 +25,7 @@ enum TombstoneTarget {
 }
 
 impl ScopeArgs {
-    fn target(self) -> Result<TombstoneTarget> {
+    fn target(self, ctx: &Context) -> Result<TombstoneTarget> {
         let provided = [
             self.target.is_some(),
             !self.material.is_empty(),
@@ -62,8 +62,16 @@ impl ScopeArgs {
                 operation: OperationId(uuid("operation", operation)?),
             }
         } else if let Some(source) = self.source {
-            let after = self.since.as_deref().map(timestamp).transpose()?;
-            let before = self.until.as_deref().map(timestamp).transpose()?;
+            let after = self
+                .since
+                .as_deref()
+                .map(|text| timestamp(ctx, "since", text))
+                .transpose()?;
+            let before = self
+                .until
+                .as_deref()
+                .map(|text| timestamp(ctx, "until", text))
+                .transpose()?;
             if self.material_only {
                 let declaration = sinex_sources::sources::sinnix_lake::lake_source(&source)
                     .filter(|source| source.material_only.is_some())
@@ -126,7 +134,7 @@ impl Api {
             operation,
             material_only,
         }
-        .target()?;
+        .target(&self.context())?;
         let writer = self.writer()?;
         let mut conn = self.acquire(caller).await?;
         let operation = match target {
@@ -208,6 +216,7 @@ impl Api {
                 "--batch-events needs at least one reading per batch",
             ));
         }
+        let context = self.context();
         let scope = crate::replay::Scope {
             materials: material
                 .iter()
@@ -215,8 +224,14 @@ impl Api {
                 .collect::<Result<_>>()?,
             binding,
             event_types: (!kind.is_empty()).then_some(kind),
-            from: since.as_deref().map(timestamp).transpose()?,
-            until: until.as_deref().map(timestamp).transpose()?,
+            from: since
+                .as_deref()
+                .map(|text| timestamp(&context, "since", text))
+                .transpose()?,
+            until: until
+                .as_deref()
+                .map(|text| timestamp(&context, "until", text))
+                .transpose()?,
             batch_events,
         };
         self.replay(
@@ -250,8 +265,15 @@ impl Api {
         else {
             unreachable!("recompute request");
         };
-        let since = since.as_deref().map(timestamp).transpose()?;
-        let until = until.as_deref().map(timestamp).transpose()?;
+        let context = self.context();
+        let since = since
+            .as_deref()
+            .map(|text| timestamp(&context, "since", text))
+            .transpose()?;
+        let until = until
+            .as_deref()
+            .map(|text| timestamp(&context, "until", text))
+            .transpose()?;
         let range = (since.is_some() || until.is_some()).then(|| {
             (
                 since.unwrap_or(sinex_model::Timestamp(time::OffsetDateTime::UNIX_EPOCH)),

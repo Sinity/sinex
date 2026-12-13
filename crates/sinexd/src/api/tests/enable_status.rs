@@ -22,11 +22,19 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
     let (status, body) = surface::status_call(&world, Some(READ), json!({})).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let result = &body["value"];
-    assert_eq!(
-        result["exclusions"]["desktop.clipboard"]["reason"],
-        "synthetic operator choice"
+    // Each exclusion appears once, as its source row's state and reason.
+    assert!(result.get("exclusions").is_none());
+    let excluded: Vec<_> = result["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["state"] == "excluded")
+        .map(|row| (row["binding"].as_str().unwrap(), row["reason"].clone()))
+        .collect();
+    assert!(
+        excluded.contains(&("desktop.clipboard", json!("synthetic operator choice"))),
+        "{excluded:?}"
     );
-    assert_eq!(result["exclusions"].as_object().unwrap().len(), 2);
     assert!(result["sources"].is_array());
     assert!(result["read_failures"].is_array());
     assert!(result.get("discovery").is_none());
@@ -34,7 +42,7 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
     let (status, body) = call_unbounded(
         &world,
         Some(READ),
-        json!({"method":"sources-discover","last-plan":true}),
+        json!({"method":"sources-discover","last_plan":true}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -65,7 +73,7 @@ async fn sources_discover_dry_run_lists_states_reasons_and_the_census(
     let (status, body) = call_unbounded(
         &world,
         Some(READ),
-        json!({"method":"sources-discover","last-plan":true}),
+        json!({"method":"sources-discover","last_plan":true}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

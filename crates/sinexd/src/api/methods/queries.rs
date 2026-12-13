@@ -84,7 +84,7 @@ impl Api {
             at: note
                 .at
                 .as_deref()
-                .map(timestamp)
+                .map(|text| timestamp(&self.context(), "at", text))
                 .transpose()?
                 .unwrap_or(now),
             text: Some(note.text.clone()),
@@ -198,18 +198,11 @@ impl Api {
         let ctx = super::recall::context_for_page(&mut conn, &self.context(), &page).await?;
         drop(conn);
         let end = match until {
-            Some(s) => query::time::instant(&ctx, &s)
-                .ok_or_else(|| Error::bad_value("context until requires an absolute timestamp"))?,
+            Some(text) => super::time_argument(&ctx, "until", &text, ctx.now)?,
             None => ctx.now,
         };
-        let since = since.unwrap_or_else(|| "2h".into());
-        let start = if let Some(seconds) = query::time::duration(&since) {
-            end.checked_sub(jiff::SignedDuration::from_secs_f64(seconds))?
-        } else {
-            query::time::instant(&ctx, &since).ok_or_else(|| {
-                Error::bad_value("context since requires a duration or absolute timestamp")
-            })?
-        };
+        // A duration here reaches back from the window's end.
+        let start = super::time_argument(&ctx, "since", since.as_deref().unwrap_or("2h"), end)?;
         if start >= end {
             return Err(Error::bad_value("context end must follow its start"));
         }

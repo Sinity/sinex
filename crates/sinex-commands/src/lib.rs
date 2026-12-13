@@ -30,6 +30,56 @@ pub fn emit(program: &str, text: &str) {
     }
 }
 
+/// Selections that show the query language, each with what it asks. The
+/// read tool's description and `sinexctl help query` print them; a sinexd
+/// test binds every one and checks docs/query.md still contains it.
+pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
+    (
+        "rate limit",
+        "plain words: a ranked text search over events",
+    ),
+    (
+        "commands where cwd ^ /src/tide AND when in last 7d | sort by when desc",
+        "filter a unit by field and time, then sort",
+    ),
+    (
+        "shell-sessions where cwds ^ /src/tide | sort by start desc",
+        "another unit with its own fields",
+    ),
+    (
+        "events where event_type = command.executed AND payload.exit_code > 0",
+        "typed payload fields of one kind",
+    ),
+    (
+        "commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc",
+        "group, aggregate and sort with explicit pipes",
+    ),
+    (
+        "commands where when in last 7d | group by day(when) | count | fill",
+        "counts per logical day, with empty days filled",
+    ),
+    (
+        "failures where source = health.samsung",
+        "records a source could not read",
+    ),
+];
+
+/// The query-language topic of `help`: the selection form and the examples.
+pub fn query_help(program: &str) -> String {
+    let mut text = format!(
+        "A selection is one argument: plain words search, and UNIT where FILTER [| TRANSFORM]... reads a unit.\n\
+         Units include events, commands, shell-sessions, materials, runs, sources, gaps, shapes, archive and failures.\n\
+         Filters: F:VALUE natural match, F = VALUE exact, F ^ PREFIX, since:7d, when in yesterday|last 7d|2026-08, F:known, F:unknown, (A | B), AND, OR, NOT.\n\
+         Transforms: sort by F [desc], limit N, fields F, ..., group by F, agg FN(F) as NAME, count, fill, first N.\n\
+         Payload fields are payload.NAME; `{program} fields` lists the declared fields.\n\nExamples:\n"
+    );
+    for (selection, meaning) in QUERY_EXAMPLES {
+        text.push_str(&format!("  {program} '{selection}'\n      {meaning}\n"));
+    }
+    text.push_str("\nThe query reference is docs/query.md in the Sinex source.\n");
+    text
+}
+
 #[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Status {}
@@ -70,31 +120,24 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
             (
                 "read",
                 command_surface::Access::Read,
-                concat!(
-                    "Read stored evidence, its provenance, capture status and read-only SQL. Follow returned ready requests.\n",
-                    "Examples:\n",
-                    "{\"arguments\":{\"selection\":\"events\"}}\n",
-                    "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
-                    "{\"operation\":\"status\",\"arguments\":{}}\n",
-                    "{\"operation\":\"sql\",\"arguments\":{\"sql\":\"SELECT 1 AS number\"}}",
-                ),
+                read_description(),
             ),
             (
                 "write",
                 command_surface::Access::Write,
-                "Read evidence, save questions, archive and restore selected chains, and reverse lifecycle operations. Use all for a multirow lifecycle write or dry_run for a preview. Writes retain their receipt across retries. Follow returned ready requests.",
+                "Read evidence, save questions, archive and restore selected chains, and reverse lifecycle operations. Use all for a multirow lifecycle write or dry_run for a preview. Writes retain their receipt across retries. Follow returned ready requests.".to_owned(),
             ),
             (
                 "act",
                 command_surface::Access::Permanent,
-                "Read evidence, save questions, archive and restore selected chains, reverse lifecycle operations, and write moment notes. Operator credentials are required for notes. Retries retain committed receipts.",
+                "Read evidence, save questions, archive and restore selected chains, reverse lifecycle operations, and write moment notes. Operator credentials are required for notes. Retries retain committed receipts.".to_owned(),
             ),
         ] {
             table
                 .declare_tool(ToolFamily {
                     name: name.into(),
                     access,
-                    description: description.into(),
+                    description,
                     open_world: false,
                     idempotent: true,
                     destructive: true,
@@ -183,6 +226,24 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
         table.finish()
     });
     &DECLARATIONS
+}
+
+/// The read tool's description: what it reads, then requests whose
+/// selections show the query language.
+fn read_description() -> String {
+    let mut text = String::from(
+        "Read stored evidence, its provenance, capture status and read-only SQL. Follow returned ready requests.\nExamples:\n",
+    );
+    for (selection, _) in QUERY_EXAMPLES {
+        text.push_str(&serde_json::json!({"arguments": {"selection": selection}}).to_string());
+        text.push('\n');
+    }
+    text.push_str(concat!(
+        "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
+        "{\"operation\":\"status\",\"arguments\":{}}\n",
+        "{\"operation\":\"sql\",\"arguments\":{\"sql\":\"SELECT 1 AS number\"}}",
+    ));
+    text
 }
 
 fn render_page(page: &RowsReply, _: TextStyle) -> String {

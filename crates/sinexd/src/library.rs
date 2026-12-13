@@ -242,11 +242,6 @@ pub(crate) async fn dispatch(
         cache,
         time_settings,
     };
-    let number = |s: &str, what: &str| {
-        s.trim()
-            .parse::<f64>()
-            .map_err(|_| Error::bad_request(format!("{what} must be a number, not `{s}`")))
-    };
     match request {
         Request::LibraryReleaseCopy { event, content } => {
             library.release_copy(conn, &event, &content, actor).await
@@ -272,10 +267,9 @@ pub(crate) async fn dispatch(
             seconds,
             player,
         } => {
-            let seconds = seconds
-                .as_deref()
-                .map(|s| number(s, "--seconds"))
-                .transpose()?;
+            if seconds.is_some_and(|seconds| seconds < 0.0) {
+                return Err(Error::bad_request("seconds must not be negative"));
+            }
             library
                 .viewed(
                     conn,

@@ -84,11 +84,36 @@ pub(crate) struct Caller {
 
 type Conn = crate::request_deadline::ReadConnection;
 
-/// An RFC 3339 time argument.
-fn timestamp(s: &str) -> Result<sinex_model::Timestamp> {
-    time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339)
-        .map(sinex_model::Timestamp)
-        .map_err(|e| Error::bad_request(format!("{s}: not an RFC 3339 time: {e}")))
+/// A time argument, read the same way by every command: a duration back
+/// from `anchor` (`2h`, `7d`), or a time expression under the request's
+/// clock and logical day (`yesterday`, `2026-09-14`, an RFC 3339 instant).
+fn time_argument(
+    ctx: &Context,
+    name: &str,
+    text: &str,
+    anchor: jiff::Timestamp,
+) -> Result<jiff::Timestamp> {
+    let refused = || {
+        Error::bad_value(format!(
+            "{name} {text}: not a time; use a duration such as 2h, a day such as yesterday or 2026-09-14, or an instant such as 2026-09-14T10:00:00Z"
+        ))
+    };
+    match query::time::duration(text) {
+        Some(seconds) => anchor
+            .checked_sub(jiff::SignedDuration::try_from_secs_f64(seconds).map_err(|_| refused())?)
+            .map_err(|_| refused()),
+        None => query::time::instant(ctx, text).ok_or_else(refused),
+    }
+}
+
+/// [`time_argument`] measured back from the request's clock, as the stored
+/// instant type.
+fn timestamp(ctx: &Context, name: &str, text: &str) -> Result<sinex_model::Timestamp> {
+    let at = time_argument(ctx, name, text, ctx.now)?;
+    Ok(sinex_model::Timestamp(
+        time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
+            .map_err(|_| Error::bad_value(format!("{name} {text}: outside the supported range")))?,
+    ))
 }
 
 /// A result carrying captured text, with the data notice first.
