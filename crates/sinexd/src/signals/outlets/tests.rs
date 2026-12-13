@@ -128,7 +128,7 @@ async fn file_value_is_synced_and_published_once_with_private_staging_cleanup() 
 }
 
 #[devkit::test]
-async fn value_https_preserves_certificate_validation_and_sanitizes_its_receipt() {
+async fn value_https_preserves_certificate_validation_and_sanitizes_its_response() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
     use tokio_rustls::rustls;
     // Deliberately untrusted synthetic certificate with a matching loopback SAN.
@@ -165,13 +165,13 @@ async fn value_https_preserves_certificate_validation_and_sanitizes_its_receipt(
             }
         }
     });
-    let receipt = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
+    let response = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
     assert_eq!(
-        receipt,
+        response,
         DeliveryOutcome::NotSent("value_http_connect".into())
     );
     assert!(
-        !serde_json::to_string(&receipt)
+        !serde_json::to_string(&response)
             .unwrap()
             .contains("synthetic-private-query")
     );

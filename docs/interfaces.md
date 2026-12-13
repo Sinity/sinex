@@ -9,7 +9,7 @@ envelopes, the failure-to-exit-and-HTTP table, latency classes and deadlines, SS
 framing, the status figure format) are the common
 [`command-surface`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/command-surface/README.md)
 crate's, including the answer contract every surface uses (envelope, section status,
-value states, budget fitting, errors); the signal rule schema, evaluator and route
+value states, budget fitting, errors); the watch rule schema, evaluator and route
 function are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md).
 
@@ -33,7 +33,7 @@ function are common
   hashed or withheld is decided only by the operator's configured rules, applied
   identically on every output ([output parity](privacy.md#output-parity)).
 - **Nothing unasked without a rule.** No streaks, scores, gamification or unsolicited
-  behavioural advice; anything Sinex surfaces unasked comes from a declared signal rule.
+  behavioural advice; anything Sinex surfaces unasked comes from a declared watch.
 
 ## Operation table
 
@@ -44,7 +44,7 @@ function are common
 - **Every feature reachable through MCP is in the CLI**, and the reverse, unless the
   table records a reason.
 - **The write path.** Handlers hold only the read pool. Every write (stage, derived note,
-  note, duplicate decision, curation, saved query, signal rule, archive request) goes to the one
+  note, duplicate decision, curation, saved query, watch, archive request) goes to the one
   [admission function](admission.md) as a request material plus events.
 
 ## Transports
@@ -197,7 +197,7 @@ credential. The deployment's account separation remains an operator decision.
 - Status lists the last week's agent writes by session and kind.
 - **Decided target: `sinex 'writes where by:S' undo --all [--dry-run]`** reverts every write one session made, listing it
   first and recording each reversal with its own author. It archives the session's
-  notes, duplicate decisions, curation, saved queries, signal rules and derived-note outputs; archives
+  notes, duplicate decisions, curation, saved queries, watches and derived-note outputs; archives
   what the session's stages admitted; and undoes the session's replays by the usual
   [replay undo](lifecycle.md#undo), possible at any later time. A tombstone confirmed in
   the session is listed as not revertible. A second undo restores what the first
@@ -696,16 +696,17 @@ committed, the confirmed-stream position Polylogue has applied, and its lag. Whi
 is unreachable, pending counts are `not_measured` and `up_to_date: false` is shown,
 never success ([Polylogue primary mode](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md)).
 
-## Signals
+## Watches
 
-**Decided target surface:** a signal rule is called a watch. `sinex 'QUERY' save NAME --watch`
-creates one; `sinex watches` lists them. Stored `signal.*` kinds and the shared
-evaluator remain unchanged. Full rules use `sinex query:NAME note RULE-JSON --as watch`.
+A **watch** is a saved query with a declared delivery rule, and the only way Sinex
+surfaces anything unasked. `sinexctl watch add|list|enable|disable|remove` writes and
+inspects them today. **Decided target surface:** `sinex 'QUERY' save NAME --watch`
+creates one, `sinex watches` lists them, and full rules use
+`sinex query:NAME note RULE-JSON --as watch`. A watch's rule is stored as a
+`signal.rule` event; the `signal.*` kinds and the shared evaluator keep their names.
 
-A **signal** is a standing query with a declared delivery rule. It is the only way Sinex
-surfaces anything unasked. The rule schema, the evaluator, the route
-function, the interrupt budget, inhibition, outcomes, `wait`, `backtest` and desktop
-notifications are common
+The rule schema, the evaluator, the route function, the interrupt budget, inhibition,
+outcomes, `wait`, `backtest` and desktop notifications are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md);
 its conformance cases run in Sinex. What Sinex supplies:
 
@@ -719,9 +720,11 @@ its conformance cases run in Sinex. What Sinex supplies:
 On creation or enablement, a watch validates its query with the author's
 durable grants. A temporary unlock never transfers to a watch. Registration
 checks the query and its references without reading a result population.
-A watch waits for the projections its query needs to cover the requested
-position. A lagging projection leaves the answer incomplete. A projection
-commit can finish that evaluation even when no new event arrives.
+Before evaluating a commit position, a watch waits until every
+[read model](vocabulary.md#admission-and-storage) its query uses has taken in that
+position: the search read model for words, text and ranking, the vector read model
+for similarity. Until then its answer is incomplete, and a read model catching up
+can finish the evaluation without a new event.
 
 An event subject uses its source key or record coordinates, including the
 event kind. A historical derived event with neither can identify only its own
@@ -790,7 +793,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   products' own captured notifications are excluded from watch inputs,
   including nested matches and rows returned by provenance walks.
   The private checkpoint keeps those inputs through delays and restarts. Only
-  the query projection appears as row evidence in delivery payloads and outlets.
+  the query's selected fields appear as row evidence in delivery payloads and outlets.
   A local delivery with an empty basis or no contributing readings cites just its rule.
   Forwarded evidence stays as supplied and the delivery cites the first accepted
   firing report, even if a duplicate arrives before release.
@@ -837,7 +840,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
 | the resume digest: operator activity returns after a gap and the resume pack is delivered as a notice | disabled; passive when enabled | |
 
 Everything else is passive. Tripwires and prospective memory are [notes](recall.md#notes)
-with triggers; none is enabled by shipping an example. An inhibiting rule folds the
+with trigger queries; none is enabled by shipping an example. An inhibiting rule folds the
 notices of the rules it names into its own notification while it is open. A late fact
 (older than the rule's `fresh_within`) is delivered passively. "Digest" is not a rule
 kind: the day pack and Today's Signals pane are the digest.
@@ -867,8 +870,8 @@ before it can be sent.
 
 ## Follow
 
-- **Decided target:** `sinex 'QUERY' read --follow` (SSE over HTTP, CLI stream) is a signal without a delivery
-  rule: the same standing evaluator delivered to the open connection, `on_new` by
+- **Decided target:** `sinex 'QUERY' read --follow` (SSE over HTTP, CLI stream) is a watch without a delivery
+  rule: the same evaluator delivered to the open connection, `on_new` by
   default; `--after POSITION` continues it and `--until-idle` bounds the CLI wait.
   The stream itself stores no new authored question.
 - The initial data notice follows initialization of the subscription's watch and
@@ -876,11 +879,10 @@ before it can be sent.
   cursor position and is delivered once.
 - A read the stream cannot complete (the initial cursor, a later position or a
   page of rows) ends it with an `error` event naming the failure.
-- Follow and standing watches use the same committed result boundary in the
-  target evaluator. Before evaluating a position, each waits for the projections
-  its query uses. A projection advancing can wake it even when there is no new
-  writer commit. Search is also a dependency when projected text appears in a
-  follow result. A captured batch keeps the same lower-exclusive and
+- Follow reads and watches wait for the same thing: before reading a position,
+  every read model the query uses must have taken it in. A read model catching
+  up can wake a follow read even when there is no new writer commit. A captured
+  batch keeps the same lower-exclusive and
   upper-inclusive positions across its pages.
 - Each message carries its commit position as the SSE `id`. A reconnect with
   `Last-Event-ID` receives everything after it, read from PostgreSQL, including

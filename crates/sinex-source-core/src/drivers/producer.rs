@@ -17,8 +17,8 @@
 //! ([`Producer::position`]), and Sinex answers frames it already recorded from
 //! the record, so nothing is read into a second material or admitted twice.
 //!
-//! Encoded custody travels in [`Ingress::Chunk`] frames on every host. A
-//! frame too large for one message is encoded in the same local custody
+//! Encoded frame bytes travels in [`Ingress::Chunk`] frames on every host. A
+//! frame too large for one message is encoded in the same local frame bytes
 //! format, and an [`Ingress::LargeFrame`] names the identity of its decoded JSON.
 use sinex_transport::frame_bytes;
 mod staging;
@@ -89,7 +89,7 @@ fn submit_error(error: sinex_transport::producer::SubmitError) -> Error {
     }
 }
 
-/// The producer's local encoded custody root. Its frame directories keep
+/// The producer's local frame-bytes root. Its frame directories keep
 /// bytes until an authenticated acknowledgment from Sinex confirms the frame.
 #[derive(Clone)]
 pub struct Store(PathBuf);
@@ -693,7 +693,7 @@ impl Producer {
         Ok(frame)
     }
 
-    /// Transfer the encoded frame custody, then submit the frame message.
+    /// Transfer the encoded frame bytes, then submit the frame message.
     async fn deliver(&mut self, frame: Ingress, shared: &Store) -> Result<Acknowledgment, Error> {
         let root = self.frame_root(shared).to_owned();
         if self.upload.is_some() {

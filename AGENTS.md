@@ -19,14 +19,17 @@ Unrelated target capabilities are not release prerequisites.
   by reading a record, with one live reading per record. Derived readings
   have exact, citable provenance. Do not erase source distinctions when
   consolidating.
-- Native acquisition and accepted history share staging, parsing and
-  admission. One admission path, NATS outside ingress and confirmed log,
-  public operation table for clients. One writer owns durable transactions.
-  Understand the reasons for these established core boundaries before
-  changing them; not every accreted mechanism is essential.
-- Lifecycle (live, archived/reversible, tombstoned/irreversible) is explicit,
-  with actor and whole-chain semantics. Capture and disclosure are separate;
-  use the privacy/sealing contract consistently across surfaces.
+- Live capture and accepted history go through the same staging, parsing
+  and admission. Every event is stored by one admission function. Programs
+  outside the daemon send to it only through the NATS ingress and read
+  committed changes only from the confirmed NATS stream; clients call the
+  public operation table. One writer task owns every durable transaction.
+  Understand why these boundaries exist before changing them; not every
+  mechanism that grew around them is essential.
+- Lifecycle (live, archived and reversible, tombstoned and irreversible) is
+  explicit: each move records who made it and moves an event together with
+  everything derived from it. Capturing data and showing it are separate;
+  every surface applies the same privacy rules and sealing.
   Unknown time stays unknown; record reading order is assigned or checked
   by Sinex, not inferred from producer clocks.
 - Keep generic data, admission, lineage and query mechanics in Sinex.
@@ -45,13 +48,13 @@ Unrelated target capabilities are not release prerequisites.
 Use one authoritative representation and mechanism per concept, removing
 predecessors and all callers together. Preserve behavior, evidence and useful
 domain semantics. Prefer deep abstractions and plain names (see
-[docs/vocabulary.md](docs/vocabulary.md)). Code produces valid states;
-ordinary open handles interruption. Fix a defect in its owner rather than
-introducing repair passes, drift checks, dead-letter stores, duplicated
-checkpoints or compatibility layers. Earlier Sinex's format knowledge and
-cases are useful when relevant; its control planes and correction layers
-are not a template. Do not make fundamental architectural choices on
-speculation.
+[docs/vocabulary.md](docs/vocabulary.md)). Code writes only valid states, so
+an ordinary open after an interruption needs no repair step. Fix a defect in
+its owner rather than introducing repair passes, drift checks, dead-letter
+stores, duplicated checkpoints or compatibility layers. Earlier Sinex's
+format knowledge and cases are useful when relevant; its control planes and
+correction layers are not a template. Do not make fundamental architectural
+choices on speculation.
 
 Keep one current stored format with data-preserving numbered upgrades from
 the declared schema and named transformations, assigned in landing order.
@@ -121,7 +124,8 @@ and irreversible deletion/tombstoning. Inspection is read-only; scoped
 implementation includes normal delivery, activation and database upgrade.
 No private captures, personal identifiers, credentials, private analysis
 or session excerpts in public source, fixtures, PRs or task exports.
-Neutral synthetic fixtures and private evidence-backed live measurements.
+Fixtures are neutral and synthetic; measurements of live private data stay
+private.
 
 Share only common mechanics with polylogue-sinex-common, following its
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository).

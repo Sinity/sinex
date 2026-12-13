@@ -55,7 +55,7 @@ impl SuppliedEmbedding {
 }
 
 /// The complete original vector and its provenance. Read-model limits affect
-/// only the rebuildable projection, never admission of this stored result.
+/// only the rebuildable vector read model, never admission of this stored result.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[event(version = 2, type = "text.embedding", search = none, key = ["target", "input_record", "space", "input_hash"], replace = newer, time = embedded_at, quality = intrinsic)]
 pub struct TextEmbedding {

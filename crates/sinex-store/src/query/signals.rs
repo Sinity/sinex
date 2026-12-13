@@ -1,4 +1,4 @@
-//! Standing queries use the query binder and compiler and keep its complete order.
+//! Watch queries use the query binder and compiler and keep its complete order.
 use super::*;
 use compile::identity::Identity;
 use sinex_model::{Class, EventId, Timestamp};
@@ -21,7 +21,7 @@ pub struct SignalRow {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Incomplete {
-    Projection,
+    ReadModel,
     Sealed,
 }
 
@@ -56,7 +56,7 @@ pub(super) struct Scope {
     pub(super) purpose: Purpose,
 }
 
-struct Standing {
+struct WatchQuery {
     bound: Plan,
     ctx: Context,
     seq: i64,
@@ -71,7 +71,7 @@ async fn bind(
     ctx: &Context,
     source: SignalSource,
     purpose: Purpose,
-) -> Result<Standing> {
+) -> Result<WatchQuery> {
     let mut ctx = ctx.clone();
     ctx.catalog = Some(catalog(conn, None).await?);
     let input = sinex_query::template::parse(text, &ctx)?;
@@ -105,7 +105,7 @@ async fn bind(
         .source
         .alias()
         .is_some_and(|alias| matches!(alias.name, "now" | "intervals"));
-    Ok(Standing {
+    Ok(WatchQuery {
         bound,
         ctx,
         seq,
@@ -120,9 +120,9 @@ async fn bind(
 }
 
 /// Check the authored query under the caller's grants and return whether
-/// occurrences carry live intervals. Projection progress and row values
+/// occurrences carry live intervals. Read-model progress and row values
 /// are only meaningful at evaluation time.
-pub async fn validate_standing(
+pub async fn validate_watch(
     conn: &mut PgConnection,
     text: &str,
     ctx: &Context,
@@ -172,11 +172,11 @@ pub async fn evaluate(
         return Ok(SignalAnswer {
             rows: Vec::new(),
             class,
-            incomplete: Some(Incomplete::Projection),
+            incomplete: Some(Incomplete::ReadModel),
             next_change: None,
         });
     }
-    require_projected_references(conn, &query.dependencies).await?;
+    require_indexed_references(conn, &query.dependencies).await?;
     let selected = select_rows(conn, &mut query).await?;
     let shape = Identity::of(&query.bound);
     let secret = crate::store_secret::key(conn).await?;
@@ -236,7 +236,7 @@ pub(super) fn read_by_watches(t: &str, source: SignalSource) -> String {
     )
 }
 
-async fn select_rows(conn: &mut PgConnection, query: &mut Standing) -> Result<Vec<Selected>> {
+async fn select_rows(conn: &mut PgConnection, query: &mut WatchQuery) -> Result<Vec<Selected>> {
     if let Source::Walk { walk, reference } = &query.bound.source {
         // Walk nodes have fixed event metadata but a grant-masked payload.
         let mut rows = Vec::new();
@@ -280,11 +280,11 @@ async fn select_rows(conn: &mut PgConnection, query: &mut Standing) -> Result<Ve
     Ok(rows.into_iter().map(|row| row.0).collect())
 }
 
-impl Standing {
+impl WatchQuery {
     async fn statement(&mut self, conn: &mut PgConnection) -> Result<SqlFragment> {
         let (bound, ctx, seq, scope) = (&mut self.bound, &self.ctx, self.seq, self.scope);
-        recall::standing_events(conn, bound, ctx, seq, scope).await?;
-        let compiled = compile::calendar::compile_standing(conn, ctx, seq, bound, scope).await?;
+        recall::watch_events(conn, bound, ctx, seq, scope).await?;
+        let compiled = compile::calendar::compile_watch(conn, ctx, seq, bound, scope).await?;
         let select = format!(
             r#"SELECT jsonb_build_object('identity', q."_row_identity", 'event', q."_event_id",
             'parents', q."_parents", 'result', {})"#,

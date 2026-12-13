@@ -105,7 +105,7 @@ pub(crate) async fn validate_reference(
     if cosine(&embedding.vector, &embedding.vector).is_none() {
         return Err(Error::Invalid("embedding_query_direction_unknown".into()));
     }
-    // The projection's visibility view also requires a readable target.
+    // The vector read model's visibility view also requires a readable target.
     let visible = sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM core.visible_events
             WHERE id=$1 AND commit_seq<=$2 AND core.class_visible(class)) AS "visible!""#,
@@ -120,9 +120,9 @@ pub(crate) async fn validate_reference(
     Ok(())
 }
 
-/// Ranking needs a reference in the projection, including for exact fallback.
+/// Ranking needs a reference in the vector read model, including for exact fallback.
 /// Without it every candidate would silently receive an unknown score.
-pub(crate) async fn require_projection(conn: &mut PgConnection, reference: Uuid) -> Result<()> {
+pub(crate) async fn require_read_model(conn: &mut PgConnection, reference: Uuid) -> Result<()> {
     let coverage = sqlx::query_scalar!(
         r#"SELECT coverage AS "coverage!" FROM core.visible_embedding_vectors WHERE embedding_id=$1"#,
         reference
@@ -150,7 +150,7 @@ pub async fn indexed_candidates(
     targets: Option<&[Uuid]>,
 ) -> Result<Vec<(Uuid, Uuid, f64)>> {
     validate_reference(conn, reference, position).await?;
-    require_projection(conn, reference).await?;
+    require_read_model(conn, reference).await?;
     let row=sqlx::query!(r#"SELECT space,dimensions,projected::text AS projected,coverage AS "coverage!" FROM core.visible_embedding_vectors WHERE embedding_id=$1"#,reference).fetch_one(&mut *conn).await?;
     let (Some(space), Some(dimensions), Some(vector)) = (row.space, row.dimensions, row.projected)
     else {

@@ -1,5 +1,5 @@
 use super::*;
-use crate::query::signals::{Incomplete, SignalSource, evaluate, validate_standing};
+use crate::query::signals::{Incomplete, SignalSource, evaluate, validate_watch};
 use crate::{AdmissionContext, NoDerivations};
 use serde_json::json;
 use sinex_model::event_types::{
@@ -322,7 +322,7 @@ const SOURCE: SignalSource = SignalSource {
 };
 
 #[devkit::test]
-async fn standing_vector_reference_waits_for_projection_at_the_same_position(
+async fn watch_vector_reference_waits_for_projection_at_the_same_position(
     db: devkit::pg::TestDatabase,
 ) {
     use crate::query::{Page, current_seq, run};
@@ -353,7 +353,7 @@ async fn standing_vector_reference_waits_for_projection_at_the_same_position(
     ] {
         let text = question(id);
         for error in [
-            validate_standing(&mut conn, &text, &context, SOURCE)
+            validate_watch(&mut conn, &text, &context, SOURCE)
                 .await
                 .unwrap_err(),
             evaluate(&mut conn, &text, &context, head, SOURCE)
@@ -368,13 +368,13 @@ async fn standing_vector_reference_waits_for_projection_at_the_same_position(
     }
 
     let text = question(reference);
-    validate_standing(&mut conn, &text, &context, SOURCE)
+    validate_watch(&mut conn, &text, &context, SOURCE)
         .await
         .unwrap();
     let pending = evaluate(&mut conn, &text, &context, head, SOURCE)
         .await
         .unwrap();
-    assert_eq!(pending.incomplete, Some(Incomplete::Projection));
+    assert_eq!(pending.incomplete, Some(Incomplete::ReadModel));
     assert!(pending.rows.is_empty());
     assert!(matches!(
         run(&mut conn, &text, None, &context, &Page::default()).await,
@@ -433,7 +433,7 @@ async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDataba
     let pending = evaluate(&mut conn, &text, &context, head, SOURCE)
         .await
         .unwrap();
-    assert_eq!(pending.incomplete, Some(Incomplete::Projection));
+    assert_eq!(pending.incomplete, Some(Incomplete::ReadModel));
     assert!(pending.rows.is_empty());
     let plain = "events where event_type = operator_log.entry | sort by id | fields id";
     let plain_first = run(&mut conn, plain, None, &context, &Page::first(1))

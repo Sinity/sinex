@@ -41,7 +41,7 @@ test.
 
 Shared mechanics (the segment container, the query grammar, references and
 locators, the operation and answer contract, authored-record rules, ranking,
-forecast scoring, the web shell, signal rules, the development tools) are
+forecast scoring, the web shell, watches, the development tools) are
 documented with their crates in
 [polylogue-sinex-common](https://github.com/Sinity/polylogue-sinex-common).
 How Polylogue uses Sinex is in Polylogue's

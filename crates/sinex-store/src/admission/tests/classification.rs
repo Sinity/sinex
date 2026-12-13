@@ -24,7 +24,7 @@ async fn stage(conn: &mut PgConnection, events: &[Event]) {
         .enumerate()
         .map(|(i, e)| (i as i64, e))
         .collect::<Vec<_>>();
-    crate::stage::copy(conn, &numbered).await.unwrap();
+    crate::admission_copy::copy(conn, &numbered).await.unwrap();
 }
 fn input(
     key: Option<&str>,

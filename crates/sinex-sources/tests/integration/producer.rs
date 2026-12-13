@@ -300,7 +300,10 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
             .unwrap();
         }
     }
-    assert!(transferred, "complete encoded custody reached the receiver");
+    assert!(
+        transferred,
+        "complete encoded frame bytes reached the receiver"
+    );
     let mut decoded = Vec::new();
     sinex_transport::frame_bytes::reader(
         &receiver,

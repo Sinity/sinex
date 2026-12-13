@@ -1,4 +1,4 @@
-//! Explicit synthetic filesystem custody qualification. Run as root; it uses
+//! Checks frame byte file ownership and modes on a real filesystem. Run as root; it uses
 //! isolated numeric UIDs only inside its temporary fixture and child processes.
 use sinex_transport::frame_bytes::{directory, discard, reader, write};
 use std::{

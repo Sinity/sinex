@@ -372,4 +372,4 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
 mod conflicts;
 mod desktop;
 mod forwarded;
-mod standing;
+mod watch_queries;

@@ -259,7 +259,7 @@ pub const COMMANDS: &[Command] = &[
             opt(
                 "rule",
                 ArgKind::Text,
-                "a rule as JSON; shape: docs/interfaces.md#signals",
+                "a rule as JSON; shape: docs/interfaces.md#watches",
             ),
             PAGE,
             CURSOR,

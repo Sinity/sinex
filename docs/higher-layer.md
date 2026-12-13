@@ -241,7 +241,7 @@ Exact mention records (`resource.mention`) are built. Merging identities beyond 
 
 ### Self-reports
 
-Self-reports are [notes](recall.md#notes) whose body carries an instrument value, with the prompt that elicited them, when there was one, as parent and its latency recorded. Elicitation prompts are deliveries of declared signal rules ([elicitation](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#elicitation)), so any elicitation design is configuration. No prompts are sent until the operator decides which may be (default; open operator question); spontaneous self-reports are accepted. The instruments personal evidence uses are in [personal evidence](evidence.md#self-reports-and-intake).
+Self-reports are [notes](recall.md#notes) whose body carries an instrument value, with the prompt that elicited them, when there was one, as parent and its latency recorded. Elicitation prompts are deliveries of declared watches ([elicitation](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#elicitation)), so any elicitation design is configuration. No prompts are sent until the operator decides which may be (default; open operator question); spontaneous self-reports are accepted. The instruments personal evidence uses are in [personal evidence](evidence.md#self-reports-and-intake).
 
 ### Model suggestions
 

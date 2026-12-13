@@ -1,7 +1,7 @@
 //! Staging a batch's events and classifying each against the live readings
 //! for its declared key or physical location.
 use super::Outcome;
-use crate::{Error, Result, stage};
+use crate::{Error, Result, admission_copy};
 use sinex_model::Event;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -50,7 +50,7 @@ pub(super) async fn stage_and_classify(
         })
         .collect::<Result<_>>()?;
     let started = std::time::Instant::now();
-    stage::copy(conn, &numbered).await?;
+    admission_copy::copy(conn, &numbered).await?;
     outcome.timings.insert("copy", started.elapsed());
     let started = std::time::Instant::now();
 

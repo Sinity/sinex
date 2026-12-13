@@ -15,9 +15,9 @@ pub(super) struct Availability {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<MetadataPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub search_text: Option<crate::read_models::ProjectionPosition>,
+    pub search_text: Option<crate::read_models::ReadModelPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub embeddings: Option<crate::read_models::ProjectionPosition>,
+    pub embeddings: Option<crate::read_models::ReadModelPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<String>,
 }

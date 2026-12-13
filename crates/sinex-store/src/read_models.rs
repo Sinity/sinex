@@ -49,7 +49,7 @@ pub(crate) async fn try_lock_for_tombstone(conn: &mut PgConnection) -> Result<bo
 /// A consumer can reach the same position again after a rebuild. Version
 /// each replacement atomically with its rows, separately from normal progress.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProjectionPosition {
+pub(crate) struct ReadModelPosition {
     through: i64,
     generation: i64,
 }
@@ -92,11 +92,11 @@ async fn search_empty(conn: &mut PgConnection) -> Result<bool> {
     )
 }
 
-pub(crate) async fn projection_position(
+pub(crate) async fn read_model_position(
     conn: &mut PgConnection,
     consumer: &str,
     cut: i64,
-) -> Result<ProjectionPosition> {
+) -> Result<ReadModelPosition> {
     let generation = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name=$1", consumer)
         .fetch_optional(&mut *conn)
         .await?
@@ -107,7 +107,7 @@ pub(crate) async fn projection_position(
     let through = crate::commit_log::consumer_position(conn, consumer)
         .await?
         .min(cut);
-    Ok(ProjectionPosition {
+    Ok(ReadModelPosition {
         through,
         generation,
     })

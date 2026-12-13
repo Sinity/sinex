@@ -1,5 +1,5 @@
-//! Encoded custody for one authenticated producer frame. Blob names and
-//! lengths describe decoded bytes; custody files use the shared frame codec.
+//! Encoded frame bytes for one authenticated producer frame. Blob names and
+//! lengths describe decoded bytes; frame byte files use the shared frame codec.
 mod permissions;
 
 use hashed_blobs::{EncodedBlob, Hash, Kind, Preparation, Prepared, ReadLimits};
@@ -16,7 +16,7 @@ pub enum Error {
     /// A filesystem or codec I/O failure, preserving its original kind and OS code.
     #[error("{0}")]
     Storage(#[source] std::io::Error),
-    /// Existing custody does not meet the configured group or mode policy.
+    /// Existing frame bytes does not meet the configured group or mode policy.
     #[error("{0}")]
     Permissions(String),
 }
@@ -55,7 +55,7 @@ fn validate(descriptor: &EncodedBlob, blob: &str, length: Option<u64>) -> Result
         || length.is_some_and(|length| length != descriptor.decoded_len)
     {
         return Err(Error::Mismatch(
-            "encoded custody differs from the blob name or length".into(),
+            "encoded frame bytes differs from the blob name or length".into(),
         ));
     }
     if descriptor.kind != Kind::Plain {
@@ -126,7 +126,7 @@ fn finish(
     crate::durable::place(temporary.path(), &path).map_err(Error::Storage)
 }
 
-/// A raw-reader convenience: the encoding is written directly into its custody file
+/// A raw-reader convenience: the encoding is written directly into its frame byte file
 /// and synced to disk.
 pub fn write(
     root: &Path,
@@ -182,7 +182,7 @@ pub fn write_encoded(
     finish(root, producer, frame, temporary, descriptor)
 }
 /// A local, owned-spool optimization. This path is never part of the wire protocol.
-/// Cross-filesystem or incompatible group custody copies encoded bytes instead.
+/// Cross-filesystem or incompatible group-owned frame bytes copies encoded bytes instead.
 pub fn link_encoded(
     root: &Path,
     producer: &str,
@@ -262,7 +262,7 @@ pub fn encoded(
     let descriptor = load_descriptor(&dir, blob)?;
     let file = std::fs::File::open(dir.join(file_name(blob)?)).map_err(Error::Storage)?;
     if file.metadata().map_err(Error::Storage)?.len() != descriptor.stored_len {
-        return Err(Error::Mismatch("encoded custody length differs".into()));
+        return Err(Error::Mismatch("encoded frame bytes length differs".into()));
     }
     Ok((descriptor, file))
 }
@@ -315,7 +315,9 @@ fn copy_encoded(
             .checked_add(n as u64)
             .ok_or("encoded length overflow")?;
         if copied > descriptor.stored_len {
-            return Err(Error::Mismatch("encoded custody exceeds its length".into()));
+            return Err(Error::Mismatch(
+                "encoded frame bytes exceeds its length".into(),
+            ));
         }
         hash.update(&buffer[..n]);
         output.write_all(&buffer[..n]).map_err(Error::Storage)?;
@@ -324,7 +326,7 @@ fn copy_encoded(
         || Hash(*hash.finalize().as_bytes()) != descriptor.encoded_hash
     {
         return Err(Error::Mismatch(
-            "encoded custody differs from its digest or length".into(),
+            "encoded frame bytes differs from its digest or length".into(),
         ));
     }
     Ok(())
@@ -436,7 +438,7 @@ fn same_bytes(file: &mut std::fs::File, data: &[u8]) -> Result<bool, Error> {
     Ok(true)
 }
 
-/// Remove only custody files this frame owns, preserving unrelated entries.
+/// Remove only frame byte files this frame owns, preserving unrelated entries.
 pub fn discard(root: &Path, producer: &str, frame: &str) -> Result<(), Error> {
     let dir = directory(root, producer, frame);
     let entries = match std::fs::read_dir(&dir) {
