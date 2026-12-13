@@ -182,7 +182,7 @@ fn mark_offset(number: u64) -> Result<i64> {
 
 /// A dynamic window belongs to the evaluation snapshot. Its selector
 /// and the authored event relation can both be checked without reading it.
-pub(super) async fn standing_events(
+pub(super) async fn watch_events(
     conn: &mut PgConnection,
     plan: &mut Plan,
     ctx: &Context,
@@ -241,9 +241,7 @@ async fn latest(
         ranked: false,
     };
     let compiled = match scope {
-        Some(scope) => {
-            compile::calendar::compile_standing(conn, ctx, seq, &selector, scope).await?
-        }
+        Some(scope) => compile::calendar::compile_watch(conn, ctx, seq, &selector, scope).await?,
         None => super::compile_query(conn, ctx, seq, &selector).await?,
     };
     let select = format!("SELECT {}", compiled.json_object());

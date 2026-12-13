@@ -41,7 +41,7 @@ use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
 use follow::FollowRange;
-pub use follow::{follow_position, read_follow};
+pub use follow::{follow_position, followable, read_follow};
 pub use walk::{read_events, read_live_event, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
@@ -799,29 +799,14 @@ async fn validate_references(
     Ok(())
 }
 
-async fn require_projected_references(
+async fn require_indexed_references(
     conn: &mut PgConnection,
     reads: &ReadDependencies,
 ) -> Result<()> {
     for reference in &reads.embeddings {
-        crate::vectors::require_projection(conn, *reference).await?;
+        crate::vectors::require_read_model(conn, *reference).await?;
     }
     Ok(())
-}
-
-/// A standing query may conclude that nothing matches only after every
-/// projection it uses has handled the selected cut. A reader advances its
-/// position even on pages where none of the events contribute any rows.
-async fn projections_ready(
-    conn: &mut PgConnection,
-    reads: &ReadDependencies,
-    seq: i64,
-) -> Result<bool> {
-    use crate::{commit_log::consumer_position, read_models::SEARCH_TEXT, vectors::CONSUMER};
-    if reads.search_text && consumer_position(conn, SEARCH_TEXT).await? < seq {
-        return Ok(false);
-    }
-    Ok(reads.embeddings.is_empty() || consumer_position(conn, CONSUMER).await? >= seq)
 }
 
 /// Consumer writes and positions commit together. Once indexed through the
@@ -832,7 +817,7 @@ async fn availability(
     seq: i64,
     head: i64,
 ) -> Result<cursor::Availability> {
-    use crate::read_models::projection_position;
+    use crate::read_models::read_model_position;
     use sinex_model::{EventPayload, event_types::coverage::SourceCoverage};
     let tombstoned = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='tombstoned'")
         .fetch_optional(&mut *conn)
@@ -875,14 +860,14 @@ async fn availability(
         None
     };
     let search_text = if reads.search_text {
-        Some(projection_position(conn, crate::read_models::SEARCH_TEXT, seq).await?)
+        Some(read_model_position(conn, crate::read_models::SEARCH_TEXT, seq).await?)
     } else {
         None
     };
     let embeddings = if reads.embeddings.is_empty() {
         None
     } else {
-        Some(projection_position(conn, crate::vectors::CONSUMER, seq).await?)
+        Some(read_model_position(conn, crate::vectors::CONSUMER, seq).await?)
     };
     Ok(cursor::Availability {
         tombstoned,
@@ -948,7 +933,7 @@ impl ReadPage {
             return Err(Error::StaleCursor);
         }
         validate_references(tx, &self.dependencies, self.seq).await?;
-        require_projected_references(tx, &self.dependencies).await
+        require_indexed_references(tx, &self.dependencies).await
     }
     fn resolved(&self) -> ResolvedRead {
         ResolvedRead {

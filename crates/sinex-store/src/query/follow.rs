@@ -2,13 +2,11 @@
 use super::*;
 use sinex_query::{Op, SortBy, SortKey};
 
-/// Safe upper position for event subscriptions. Requiring the search read model
-/// for every event query also covers text fields selected or used by joins.
-pub async fn follow_position(conn: &mut PgConnection) -> Result<i64> {
+/// The position a follow read of a query with these reads may advance to:
+/// committed, and taken in by every read model the query uses.
+pub async fn follow_position(conn: &mut PgConnection, reads: &ReadDependencies) -> Result<i64> {
     let committed = current_seq(conn).await?;
-    let indexed =
-        crate::commit_log::consumer_position(conn, crate::read_models::SEARCH_TEXT).await?;
-    Ok(committed.min(indexed))
+    Ok(committed.min(crate::read_models::caught_up_through(conn, reads).await?))
 }
 
 #[derive(Clone, Copy)]
@@ -17,26 +15,33 @@ pub(super) struct FollowRange {
     pub(super) through: i64,
 }
 
+/// A follow read returns each new matching event once, so it takes only a
+/// query over events without grouping, a limit or an as-of read.
+pub fn followable(query: &Plan) -> Result<()> {
+    let follows_rows = matches!(
+        query.source,
+        Source::Table {
+            table: Table::Events,
+            ..
+        }
+    ) && !query.stages.iter().any(|stage| {
+        matches!(
+            stage,
+            Stage::Group(_) | Stage::GroupFirst { .. } | Stage::Limit(_) | Stage::AsOf(_)
+        )
+    });
+    if !follows_rows {
+        return Err(Error::Invalid(
+            "follow takes a query over events, without grouping, limit or as of".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl FollowRange {
     /// Apply the captured commit range to the plan bound at the page snapshot.
     pub(super) fn apply(self, query: &mut Plan) -> Result<()> {
-        let follows_rows = matches!(
-            query.source,
-            Source::Table {
-                table: Table::Events,
-                ..
-            }
-        ) && !query.stages.iter().any(|stage| {
-            matches!(
-                stage,
-                Stage::Group(_) | Stage::GroupFirst { .. } | Stage::Limit(_) | Stage::AsOf(_)
-            )
-        });
-        if !follows_rows {
-            return Err(Error::Invalid(
-                "follow takes a query over events, without grouping, limit or as of".into(),
-            ));
-        }
+        followable(query)?;
         let field = || {
             FieldRef::Field(
                 Table::Events

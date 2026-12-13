@@ -77,7 +77,7 @@ progress; `resume` reopens work and is not a lifecycle command.
 | archived (the trash) | full; any number of archived readings per record | through archive and as-of reads | live (restore), tombstoned |
 | tombstoned | none; a skeleton | no | never |
 
-Tombstoning is to the archive what archiving is to the live set: a second stage, reachable only from the first. (ruling 2026-02-03, cc:c7811684-01e8-45d9-bb81-84d8646379fb:d6e73771-976c-4671-bdf0-a8fdb2e6b32e). (ruling 2026-10-27, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:85104ca6-e6d0-4cab-842a-23ffa298ff38).
+Tombstoning is to the archive what archiving is to the live set: a second stage, reachable only from the first.
 
 **There is no automatic retention.** Nothing moves between states by age or by a schedule; material is kept until the operator or an agent archives it.
 
@@ -85,35 +85,35 @@ In primary mode, Polylogue's materials and the `polylogue.*` readings made from 
 
 ## Archive
 
-Archive (live → archived) is how anything is deleted, and there is no other way to delete. Archiving is reversible, like an operating system's trash. (ruling 2025-08-11, cc:505f40e8-3618-4857-81d3-e201f417a2ff:9833b29b-2a3a-4d64-9ee3-d04f6eb0748e). (ruling 2026-02-03, cc:7ef0e4c5-d017-412d-b3d8-42ad7d0c2819:89712340-bbdf-4b1b-9220-ce7b4fafbf20).
+Archive (live → archived) is how anything is deleted, and there is no other way to delete. Archiving is reversible, like an operating system's trash.
 
 - **Scope**: a reference, a query (for example `events where source:terminal until:2026-09-01`), a material, or a run.
 - **It moves the scope's live readings and their whole live chains** ([whole chains](#whole-chains-move-together)).
 - **The answer reports the cascade it moved**: readings by kind and reason, materials whose status changed, keyed aggregates dirtied. `--dry-run` reports the same cascade and writes nothing.
-- **It refuses if any part cannot move**, naming each reason. The checks run on every batch ([the operation is the unit](#the-operation-is-the-unit)): a refusal before the first batch commits changes nothing; a refusal after it ends the operation `stopped_early`, naming what moved. (ruling 2025-07, aistudio:Sinex core.events, audit.log refactoring:31).
+- **It refuses if any part cannot move**, naming each reason. The checks run on every batch ([the operation is the unit](#the-operation-is-the-unit)): a refusal before the first batch commits changes nothing; a refusal after it ends the operation `stopped_early`, naming what moved.
 
 ### Archive is not hiding
 
-An archived reading is in the trash and nothing more. A later replay of its material simply reads the record again, and a re-stage of identical bytes is admitted against the live set only. Nothing remembers archived records to keep them out of replay or re-import. (ruling 2026-10-27, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:d5d72ba0-797a-4efb-ab36-b9c318dd00d5).
+An archived reading is in the trash and nothing more. A later replay of its material simply reads the record again, and a re-stage of identical bytes is admitted against the live set only. Nothing remembers archived records to keep them out of replay or re-import.
 
 ## Restore
 
-Restore (archived → live) is the inverse of archive: it moves back the chains that left together. (ruling 2026-02-03, cc:c7811684-01e8-45d9-bb81-84d8646379fb:ccb4ca44-25d5-4cdb-9029-bcba7a2c67c0).
+Restore (archived → live) is the inverse of archive: it moves back the chains that left together.
 
 - **Scope**: an archive operation (undoing it), or a reference, query or material over archived readings. The chain restored with a reading is the set of readings that left the live set in the same operation as that reading, across all of that operation's batches.
-- **Refused while a different reading of the same record is live.** Archive that reading first; then the restore succeeds. (ruling 2026-03-11, codex:019cda9e-1b28-7ab0-af6c-f0eb8e602dcd@2026-03-11T15:17Z).
+- **Refused while a different reading of the same record is live.** Archive that reading first; then the restore succeeds.
 - A batch also refuses two readings that would occupy the same live slot. For keyless readings, material, offset, kind and output index identify that slot even when the sources differ.
 - **Also refused** for a tombstoned member, and for a member whose parent would not be live after the move. Refusal is per batch, as for archive.
 - **Keyed aggregates are not restored as rows.** Derived readings that are keyed aggregates (a day's figures, an episode) and request-made derived events (keyed `query:<hash>`) get their keys marked dirty, and the derivation produces new readings from what is live after the restore. Re-deriving from what is live is a new derivation, and the old aggregate reading stays archived.
 
 ## Replay
 
-Replay reads stored bytes again. It is a rescan of materials, not a procedure over events, and it is generic: it never runs a per-kind procedure. (ruling 2026-03-06, codex:019cbc74-e62a-7d93-987c-4848ca636a75@2026-03-06T05:30Z).
+Replay reads stored bytes again. It is a rescan of materials, not a procedure over events, and it is generic: it never runs a per-kind procedure.
 
-- **Scope is any set of records**: single events (their records), derived subtrees, whole materials, a binding, kinds, a time range, or a query's result. Replaying a derived event re-runs its derivation over its live parents, so synthesis events replay as subtrees. (ruling 2026-05-30, cc:3c91049e-3702-4e99-be65-81620e1f7552:e73554d4-91ea-403d-ad9a-62f4d0bcf128).
+- **Scope is any set of records**: single events (their records), derived subtrees, whole materials, a binding, kinds, a time range, or a query's result. Replaying a derived event re-runs its derivation over its live parents, so synthesis events replay as subtrees.
 - **The records' stored bytes are read again** through the real pipeline with the current parser, or with `--parser`, which also assigns a parser to material staged without one. Parser carry flows from stored evidence, including the state saved at the end of the previous part.
-- **Each new reading gets a new ID and becomes live; the reading it replaces is archived with its whole derived chain, reason `replay`.** That archival is what replay is: there are never two live readings of one record, and replay has no notion of skipping. Provenance never points to replaced readings. Replaying n times leaves n archived readings and one live one. (ruling 2026-10-27, cc-queued:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f@2026-10-27T23:04Z).
-- **No bit-for-bit promise.** A replay reads with today's parser and today's live parents, so its readings may differ from the ones it replaces. (ruling 2026-03-29, cc:ea2bf14e-10bb-42e9-9ff5-616882baaf1c:bbe835e2-4b30-498e-bc5b-d257f4d82323).
+- **Each new reading gets a new ID and becomes live; the reading it replaces is archived with its whole derived chain, reason `replay`.** That archival is what replay is: there are never two live readings of one record, and replay has no notion of skipping. Provenance never points to replaced readings. Replaying n times leaves n archived readings and one live one.
+- **No bit-for-bit promise.** A replay reads with today's parser and today's live parents, so its readings may differ from the ones it replaces.
 
 ### Outcomes per record
 
@@ -137,7 +137,7 @@ Replay reads stored bytes again. It is a rescan of materials, not a procedure ov
 ## Undo
 
 - **Undo refuses an unreadable replay selection.** The stored scope must name the selected materials as a list of material IDs. An absent or malformed selection changes nothing.
-- **Undo a replay**: archive the replay's chain (the readings it admitted, with their descendants), then restore the previous one (the readings it archived), as one operation, `undo <operation>`. It can be repeated forever, in either direction. It is refused, naming the records, if a later operation has made other readings of those records live; archiving those first makes it possible. (ruling 2026-03-06, codex:019cbc74-e62a-7d93-987c-4848ca636a75@2026-03-06T00:00Z).
+- **Undo a replay**: archive the replay's chain (the readings it admitted, with their descendants), then restore the previous one (the readings it archived), as one operation, `undo <operation>`. It can be repeated forever, in either direction. It is refused, naming the records, if a later operation has made other readings of those records live; archiving those first makes it possible.
 - **Undo an archive or a restore**: the inverse move, with the [restore refusals](#restore).
 - **Undo an import**: archive the material, which archives everything read from it.
 
@@ -145,7 +145,7 @@ Undo, archive, restore and replay are everyday features; tombstoning is the rare
 
 ## Whole chains move together
 
-**State order.** With live < archived < tombstoned, every event's state is at least each of its parents' states. So a live event's parents are all live, and a tombstoned event's descendants are all tombstoned. An archived output of a still-live parent, as a derivation version change produces, is allowed. (ruling 2025-07, aistudio:Sinex core.events, audit.log refactoring:44).
+**State order.** With live < archived < tombstoned, every event's state is at least each of its parents' states. So a live event's parents are all live, and a tombstoned event's descendants are all tombstoned. An archived output of a still-live parent, as a derivation version change produces, is allowed.
 
 - **The cascade is mandatory, never a flag**, whatever the reason for archiving: an operator's or agent's archive, replay, a newer reading, a version change.
 - **Every transition walks the chain** from the root through the stored parent IDs to the last derived event, including keyed aggregates. Each batch moves the complete chains it takes in one transaction.
@@ -178,7 +178,7 @@ A material is `live`, `archived` or `tombstoned`, and its status cascades to eve
 
 - The writer checks the material before committing its status change. An archive refuses if a reading remains live after its last batch. A tombstone refuses if any reading would retain more than its skeleton. A replay after acceptance or a restore behind the archive cursor can cause this conflict. The operation retains its accepted population and any committed batches. Clear the blocking reading or accept a fresh selection to include it.
 - **An archived material accepts no new readings.** Restore it before replaying it or sending a new producer reading. A new stage of identical bytes is a new, live material.
-- **Tombstoning a material** (it must be archived) removes its bytes, as a hole punch over its extents in the segment log, **only when nothing else is read from those bytes**: no other material of any status shares them. Otherwise the bytes stay, and the answer says which materials keep them. (ruling 2026-10-25, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:bb22ed76-059e-4bdf-9e7b-a61d5b9bb206).
+- **Tombstoning a material** (it must be archived) removes its bytes, as a hole punch over its extents in the segment log, **only when nothing else is read from those bytes**: no other material of any status shares them. Otherwise the bytes stay, and the answer says which materials keep them.
 - **A tombstoned material is never replayed.** A punch that was marked but not yet done is completed at the writer's next group, or when the segment opens after a crash, and never while an open backup hold covers the extent ([backup and restore](operations.md#backup-and-restore)).
 
 ## Tombstone
@@ -191,8 +191,8 @@ is a separate [deployment boundary](interfaces.md#callers).
 Tombstone (archived → tombstoned) is irreversible and allowed only on archived chains. A live member refuses a plain tombstone request. The [material-only scope](#material-only-readings) archives its live members before tombstoning them.
 
 - **It drops payloads and keeps a skeleton forever**: event ID, source, type, `ts_orig` with its quality, tombstone time, reason, operation, and the record's place (material, record offset, output index; for a derived event, its key hash, never the key's fields). Its parent references survive. Both `trace` and `descendants` can cross a tombstone and show its skeleton. The skeleton exposes only distinct IDs in UUID order, including for older tombstones whose original order is unknown. Tombstoning includes every descendant, so no live event cites a tombstoned parent.
-- **A tombstone destroys one interpretation; it does not stop new ones.** Replay of a live material and a re-stage of identical bytes produce new readings with new IDs, admitted normally. Nothing in admission consults tombstones to refuse a record. (ruling 2026-10-27, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:1b44f4a1-22ca-4107-9711-5b0311caa1fa).
-- **Tombstoned lineage stays dead in the provenance sense**: nothing new takes a tombstoned event as a parent, and a tombstoned chain is never restored. (ruling 2026-03-07, codex:019cbc74-e62a-7d93-987c-4848ca636a75@2026-03-07T05:50Z).
+- **A tombstone destroys one interpretation; it does not stop new ones.** Replay of a live material and a re-stage of identical bytes produce new readings with new IDs, admitted normally. Nothing in admission consults tombstones to refuse a record.
+- **Tombstoned lineage stays dead in the provenance sense**: nothing new takes a tombstoned event as a parent, and a tombstoned chain is never restored.
 - **To be rid of the data itself**, the operator tombstones the material ([material status](#material-status)). When the material is kept because it holds unrelated records, the tombstoned record stays recoverable by replay, and the answer and the material's status say so.
 - **Every place that held the payload is cleared**, in the same transaction or by its consumer at its position: the search read model, detector hits, annotations and embeddings of the readings, and every outside consumer, which the confirmed stream's tombstone notice tells to drop what it kept; the stream itself holds only references, which keep no more than the skeleton, so nothing on it is erased ([the confirmed stream](producers.md#the-confirmed-stream)). Backups made before the tombstone are outside Sinex's reach, and the answer says how many backup sets predate it.
 
@@ -265,11 +265,11 @@ Archiving moves no data, so archiving years of data costs what its state rows co
 
 The unique index on `(event_id, commit_seq)` supports both directions. A backward seek finds the latest transition through the requested position. A forward seek finds the first later transition when a snapshot needs to distinguish missing history.
 
-At commit position S an event is seen when `commit_seq ≤ S` and its last archive change at or before S, if any, left it live. A tombstoned reading appears in an as-of read as its skeleton. (ruling 2025-07, aistudio:Sinex - #3 grand discussion:56). The syntax is in [query](query.md).
+At commit position S an event is seen when `commit_seq ≤ S` and its last archive change at or before S, if any, left it live. A tombstoned reading appears in an as-of read as its skeleton. The syntax is in [query](query.md).
 
 ## Operations and actors
 
-Every user act that changes state is an **operation**: stage, archive, restore, replay, undo, tombstone, parser assignment, derivation switch, privacy detector or rule change, `same` and `distinct` decisions, backup hold and release. Manifests, runs and operations are three distinct records ([runs](events.md#producer-versions-runs-and-manifests)); an operation that ingests data also has a run. (ruling 2026-05-07, cc:5fdffc35-be4a-457f-bb6b-4caa52b152c3:fb339038-b974-4a13-919d-8b7742d88f97).
+Every user act that changes state is an **operation**: stage, archive, restore, replay, undo, tombstone, parser assignment, derivation switch, privacy detector or rule change, `same` and `distinct` decisions, backup hold and release. Manifests, runs and operations are three distinct records ([runs](events.md#producer-versions-runs-and-manifests)); an operation that ingests data also has a run.
 
 | Field | Meaning |
 |---|---|

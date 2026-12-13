@@ -49,9 +49,28 @@ pub(crate) async fn try_lock_for_tombstone(conn: &mut PgConnection) -> Result<bo
 /// A consumer can reach the same position again after a rebuild. Version
 /// each replacement atomically with its rows, separately from normal progress.
 #[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ProjectionPosition {
+pub(crate) struct ReadModelPosition {
     through: i64,
     generation: i64,
+}
+
+/// The commit position through which every read model a query uses has taken
+/// in commits: the search read model for words, text and ranking, the vector
+/// read model for similarity. Watches and follow reads both wait for it; a
+/// query using no read model is never held back (`i64::MAX`).
+pub async fn caught_up_through(
+    conn: &mut PgConnection,
+    reads: &sinex_query::ReadDependencies,
+) -> Result<i64> {
+    use crate::commit_log::consumer_position;
+    let mut through = i64::MAX;
+    if reads.search_text {
+        through = through.min(consumer_position(conn, SEARCH_TEXT).await?);
+    }
+    if !reads.embeddings.is_empty() {
+        through = through.min(consumer_position(conn, crate::vectors::CONSUMER).await?);
+    }
+    Ok(through)
 }
 
 pub(crate) async fn begin_rebuild(conn: &mut PgConnection, consumer: &str) -> Result<()> {
@@ -73,24 +92,22 @@ async fn search_empty(conn: &mut PgConnection) -> Result<bool> {
     )
 }
 
-pub(crate) async fn projection_position(
+pub(crate) async fn read_model_position(
     conn: &mut PgConnection,
     consumer: &str,
     cut: i64,
-) -> Result<ProjectionPosition> {
+) -> Result<ReadModelPosition> {
     let generation = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name=$1", consumer)
         .fetch_optional(&mut *conn)
         .await?
         .unwrap_or(0);
-    // A restored backup can be queried before the search worker starts.
-    let through = if consumer == SEARCH_TEXT && search_empty(conn).await? {
-        0
-    } else {
-        crate::commit_log::consumer_position(conn, consumer)
-            .await?
-            .min(cut)
-    };
-    Ok(ProjectionPosition {
+    // The daemon empties a restored copy's position before it serves queries
+    // (`start_empty_search_from_the_beginning`), so a position is never ahead
+    // of the rows it covers here.
+    let through = crate::commit_log::consumer_position(conn, consumer)
+        .await?
+        .min(cut);
+    Ok(ReadModelPosition {
         through,
         generation,
     })

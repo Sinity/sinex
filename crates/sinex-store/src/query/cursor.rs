@@ -15,9 +15,9 @@ pub(super) struct Availability {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub metadata: Option<MetadataPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub search_text: Option<crate::read_models::ProjectionPosition>,
+    pub search_text: Option<crate::read_models::ReadModelPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub embeddings: Option<crate::read_models::ProjectionPosition>,
+    pub embeddings: Option<crate::read_models::ReadModelPosition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub graph: Option<String>,
 }
@@ -253,9 +253,8 @@ pub(super) fn question_identity(
     ]))
 }
 pub(super) fn digest(value: &Json) -> Result<String> {
-    Ok(
-        blake3::hash(&serde_json::to_vec(value).map_err(|_| invalid())?)
-            .to_hex()
-            .to_string(),
-    )
+    Ok(canonical_json::canonical_hash("sinex-query-digest", value)
+        .map_err(|_| invalid())?
+        .to_hex()
+        .to_string())
 }

@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 /// Mutable inputs in addition to the common event cut and visibility policy.
 /// These are discovered after saved queries and field origins are resolved.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadDependencies {
     pub metadata: bool,
     pub coverage_version: bool,

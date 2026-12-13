@@ -513,20 +513,6 @@ pub fn reading_order(
     Box::new(move |record_offset| ReadingOrder(offset.saturating_add(record_offset as u64) as i64))
 }
 
-/// The records of a stored material the driver read: every framed record,
-/// or, for a rewrite aligned against the previous revision, only those the
-/// manifest lists as new (`records`), since the rest were read before.
-pub fn stored_records(
-    manifest: &sinex_model::Manifest,
-    bytes: &[u8],
-    framer: crate::Framer,
-) -> Vec<(usize, usize)> {
-    match &manifest.records {
-        Some(listed) => listed.clone(),
-        None => framer.frame(bytes).0,
-    }
-}
-
 /// Record ranges listed in the manifest take precedence over framing the bytes.
 pub fn stored_records_from(
     manifest: &sinex_model::Manifest,

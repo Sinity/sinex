@@ -200,7 +200,7 @@ pub(crate) async fn compile_with_stats(
     Ok((compiler.compile(q)?, stats))
 }
 
-pub(in crate::query) async fn compile_standing(
+pub(in crate::query) async fn compile_watch(
     conn: &mut sqlx::PgConnection,
     ctx: &Context,
     seq: i64,

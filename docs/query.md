@@ -31,8 +31,8 @@ between two stored ticks compares strictly between them and equals neither
 one. Unknown timestamps still give unknown comparisons, including under
 negation. Computed timestamps preserve nanoseconds through projection,
 comparison and sorting. For example, `(when + 0.000000001s) - when` is one
-nanosecond for a known `when`. Lifecycle question scopes and standing
-queries use the same comparisons.
+nanosecond for a known `when`. Lifecycle question scopes and watches
+use the same comparisons.
 Use `F:known` and `F:unknown` for presence tests, and `(A | B)` for a set of values. `glob(text, pattern)` performs case-sensitive whole-text matching with `*` as its only wildcard; `%`, `_` and backslash are literal. For example, `events where glob(source, "terminal.*") = true` selects that source family, while `source = "terminal.*"` names that exact source.
 
 `| group by F | first N` selects the first N original rows in each group, preserving the incoming order and each row's identity and provenance. It keeps the original row fields for later filters and projections.
@@ -127,7 +127,7 @@ through its registered bindings.
 | `result:<id>` | a kept result, read as a relation |
 
 Core units include `packs`, `notes` and `lanes` ([recall](recall.md)),
-and `watches`, `deliveries` and `prompts` ([signals](interfaces.md#signals)).
+and `watches`, `deliveries` and `prompts` ([watches](interfaces.md#watches)).
 Applications own their domain units and measures. Their inputs and published
 readings are available through declared kinds and ordinary queries. The
 [library](library.md#surfaces) and [analysis](evidence.md#surfaces) pages
@@ -384,7 +384,7 @@ keep their original position.
 
 ## Saved queries
 
-A query can be saved, named and invoked inside another query. (ruling 2026-07-09, cc-queued:3b0038ec-234c-44b8-bb88-fe222b44fe0f@2026-07-09T20:06Z).
+A query can be saved, named and invoked inside another query.
 
 ```sh
 sinex 'commands where cwd ^ $directory AND since:$period | count' \
@@ -411,7 +411,7 @@ sinex saved
   across schemas need a fixed event-type selection.
 - Relative times resolve at invocation and stay fixed for the continuation.
 - Saved request material carries the typed template beside the authored text. Reads,
-  authoring and standing queries resolve references throughout the template using
+  authoring and watches resolve references throughout the template using
   definitions visible to the caller. A join can invoke the same definition on both
   sides. Recursion through definition bodies is refused, including through a join
   or temporal condition.

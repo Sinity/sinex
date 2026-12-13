@@ -285,7 +285,7 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
             let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).cloned().collect();
             assert!(
                 !chunks.is_empty(),
-                "large frame must transfer encoded custody"
+                "large frame must transfer encoded frame bytes"
             );
             let mut encoded = Vec::new();
             let mut descriptor = None;

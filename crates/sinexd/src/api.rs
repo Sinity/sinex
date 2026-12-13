@@ -17,7 +17,7 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sinex_protocol::{Access, COMMANDS, DATA_NOTICE, Reply};
-use sinex_query::{self as query, Source, Stage, Table};
+use sinex_query::{self as query};
 use sinex_store::query::Page;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
@@ -336,23 +336,10 @@ async fn follow(
         Ok(q) => q,
         Err(e) => return respond(Reply::failed(e.failure(&params.query))),
     };
-    let follows_rows = matches!(
-        bound.source,
-        Source::Table {
-            table: Table::Events,
-            ..
-        }
-    ) && !bound.stages.iter().any(|s| {
-        matches!(
-            s,
-            Stage::Group(_) | Stage::GroupFirst { .. } | Stage::Limit(_) | Stage::AsOf(_)
-        )
-    });
-    if !follows_rows {
-        return respond(Reply::failed(Error::bad_request(
-            "follow takes a query over events, without grouping, limit or as of",
-        )));
+    if let Err(refused) = sinex_store::query::followable(&bound) {
+        return respond(Reply::failed(Error::from(refused)));
     }
+    let reads_needed = bound.read_dependencies(true);
     let (tx, rx) = mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
     let mut commits = state.commits.clone();
     let mut read_models = state.read_models.clone();
@@ -395,10 +382,10 @@ async fn follow(
             }
             commits.borrow_and_update();
             read_models.borrow_and_update();
-            let reads = api.reads.clone();
+            let (reads, needed) = (api.reads.clone(), reads_needed.clone());
             let now = match crate::request_deadline::run(duration, async move {
                 let mut conn = crate::request_deadline::acquire(&reads).await?;
-                Ok(sinex_store::query::follow_position(&mut conn).await?)
+                Ok(sinex_store::query::follow_position(&mut conn, &needed).await?)
             })
             .await
             {

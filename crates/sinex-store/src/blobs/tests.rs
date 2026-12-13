@@ -162,7 +162,9 @@ async fn scoped_plain_seek_owns_verified_bytes_and_rechecks_cancellation_on_cach
             .is_err()
     );
     let key = sinex_sealing::new_key().unwrap();
-    let sealed = blobs.put_sealed(bytes, &key).unwrap();
+    let sealed = blobs
+        .put_sealed_reader(std::io::Cursor::new(bytes), &key)
+        .unwrap();
     assert!(
         blobs
             .read_plain_seek(

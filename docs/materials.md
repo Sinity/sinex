@@ -23,7 +23,7 @@ removal is governed by the [material lifecycle](lifecycle.md#material-status).
 A location-only observation remains readable when the externally held file
 disappears, even though the file's bytes may then be unavailable.
 
-**Materials are source-shaped.** A material is a unit the source itself has: a file revision, a part of a growing file, a capture segment, an export member, a set of database rows. (ruling 2026-03-29, cc:ea2bf14e-10bb-42e9-9ff5-616882baaf1c:bbe835e2-4b30-498e-bc5b-d257f4d82323).
+**Materials are source-shaped.** A material is a unit the source itself has: a file revision, a part of a growing file, a capture segment, an export member, a set of database rows.
 
 - **Live databases are captured as rows.** Polls use a read transaction and
   retain typed rows. An explicitly supplied SQLite file is an original input.
@@ -107,7 +107,7 @@ Each question is answered in one place, written once, in the transaction that le
 
 ### Metadata
 
-An observation records every metadata item the acquisition can read, not a fixed whitelist: size; modification, change, access and birth times; inode, device, mode, owner, group, extended attributes and ACLs where the platform exposes them; host, mount and file system. An item that could not be read is recorded as unavailable with its reason, never as empty. Directory captures carry the same through PAX tar ([directory captures](sources.md#directory-captures)). (ruling 2026-08-16, cc:ec60fadc-f448-407d-baab-ce3741265a67:f0605a92-4adf-42b8-be2e-6c021a74dd9a).
+An observation records every metadata item the acquisition can read, not a fixed whitelist: size; modification, change, access and birth times; inode, device, mode, owner, group, extended attributes and ACLs where the platform exposes them; host, mount and file system. An item that could not be read is recorded as unavailable with its reason, never as empty. Directory captures carry the same through PAX tar ([directory captures](sources.md#directory-captures)).
 
 ## Bytes before rows
 

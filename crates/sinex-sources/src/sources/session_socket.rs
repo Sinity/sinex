@@ -571,7 +571,7 @@ pub fn queue_output(socket: &Path, line: &Value) -> std::io::Result<()> {
 }
 
 /// Place a complete report before the capture claims it. A socket write
-/// could fail after sending a prefix, and does not acknowledge custody.
+/// could fail after sending a prefix, and is not an acknowledgment that Sinex holds the bytes.
 pub fn queue_report(socket: &Path, line: &Value) -> std::io::Result<()> {
     let pending = socket.with_extension("pending");
     std::fs::create_dir_all(&pending)?;

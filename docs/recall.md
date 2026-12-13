@@ -106,7 +106,7 @@ agents can add their own.
 
 ### The day pack
 
-The day pack's sections, each with its drill-down: data quality (coverage from the read model, expected sources only); activity composition with unallocated and unknown time; projects and episodes; outcomes and open work; rest and rhythm; machine incidents; "Worth a look", with the selection rule named on each line ([descriptions](higher-layer.md#descriptions-not-insights)); unresolved gaps. Time at the machine comes from presence, or is unknown; it is never reported as zero over a span with presence evidence. A historical day is read either as known then or recomputed from current readings, and says which; a failed rebuild leaves the previous pack, labelled with its day, revision and reason. A scheduled delivery of the day pack is a signal rule firing `at` a local time.
+The day pack's sections, each with its drill-down: data quality (coverage from the read model, expected sources only); activity composition with unallocated and unknown time; projects and episodes; outcomes and open work; rest and rhythm; machine incidents; "Worth a look", with the selection rule named on each line ([descriptions](higher-layer.md#descriptions-not-insights)); unresolved gaps. Time at the machine comes from presence, or is unknown; it is never reported as zero over a span with presence evidence. A historical day is read either as known then or recomputed from current readings, and says which; a failed rebuild leaves the previous pack, labelled with its day, revision and reason. A scheduled delivery of the day pack is a watch firing `at` a local time.
 
 ### Historical previews
 
@@ -146,7 +146,7 @@ A **note** is an authored statement anchored in time or on events. It is the one
 | `body` | text, and/or a typed value of a declared **form** (`mood: 1..5`, `doing: free text`) |
 | `client_context` | what the noting client read itself at the press: the focused window, the terminal's foreground command and directory with its git identity. Never event references, because that context is not yet in Sinex when the key is pressed |
 | `prompt` | the signal delivery that asked, as parent, when there was one; the response latency follows |
-| `trigger` | optional: a standing query that resurfaces the note (a **tripwire**: `--when here` returns it at the next command in that repository) |
+| `trigger` | optional: a query that resurfaces the note (a **tripwire**: `--when here` returns it at the next command in that repository) |
 | `revises` | the note it revises; the earlier text stays readable |
 | author, `via` | computed by the daemon |
 
@@ -168,11 +168,11 @@ A **note** is an authored statement anchored in time or on events. It is the one
 - A note is withdrawn by a withdrawal record, as every authored record is. A tripwire fires once per period its trigger holds, under the signals evaluator's rules. Notes are records about the substrate, never a second model of it, and they obey the [authored-record rules](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md).
 - Self-report forms belong to [personal analysis](evidence.md#self-reports-and-intake).
   Sinex records their answers as authored evidence and delivers prompts only
-  when the operator has enabled their signal rules.
+  when the operator has enabled their watches.
 
 ## Agent arrival
 
-Agents rarely ask for history, so context is delivered at session start rather than waiting to be requested. (ruling 2026-10-11, cc:56c7f026-fd50-4480-b484-72f1299a534c:848fbe0c-20ce-41a5-8475-48322d93a787).
+Agents rarely ask for history, so context is delivered at session start rather than waiting to be requested.
 
 ### One brief, composed by Polylogue
 
@@ -193,7 +193,7 @@ Pending before past, every line cited:
 - A command with no recorded end says **end not recorded**.
 - Directories match by whole path components. Project lines use [project attribution](higher-layer.md#project-attribution), so a worktree and its main checkout share project lines and keep their own commands.
 - The pack is prepared per working directory seen in the last 7 days. A directory not yet prepared is answered "not yet computed" when computing would miss the deadline; a stale pack returns its reference and age. The request never rebuilds synchronously and never calls a model.
-- Each enabled passive signal rule scoped to the session's project adds its current matches as lines within the budget; an agent adds a line kind by writing such a rule and drops one by disabling it, both attributed and undoable.
+- Each enabled passive watch scoped to the session's project adds its current matches as lines within the budget; an agent adds a line kind by writing such a rule and drops one by disabling it, both attributed and undoable.
 
 ### Presence for agents
 

@@ -81,13 +81,3 @@ pub struct SavedQuery {
     pub template: Template,
     pub parameters: Vec<Parameter>,
 }
-
-impl SavedQuery {
-    /// The saved query this definition reads from, when it is built on one.
-    pub fn reference_name(&self) -> Option<String> {
-        match &self.template.relation.source {
-            syntax::Source::Saved { name, .. } => Some(name.clone()),
-            _ => None,
-        }
-    }
-}

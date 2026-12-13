@@ -101,7 +101,7 @@ Self-reports are [notes](recall.md#notes) with an instrument value: instrument a
 - Ordinal scales are analysed with rank methods; a mean over an ordinal scale is refused unless the request asks for it, and then carries a caveat.
 - `intake.dose` normalizes each intake answer through a versioned substance table (configuration); an answer with unknown time keeps an unknown time.
 - `exposure.level` (role `modeled`) is a one-compartment model over doses with the table's absorption and half-life; doses with unknown time are excluded and counted, never placed at a default time, and every exposure figure carries the specification band across the table's half-life range.
-- Prompts are signal rules. The operator enables individual self-report prompts.
+- Prompts are watches. The operator enables individual self-report prompts.
 An experiment's start act is the proposed authorization for its own scheduled
 prompts.
 

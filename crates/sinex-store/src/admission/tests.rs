@@ -1136,7 +1136,7 @@ async fn private_stage_discards_payloads_at_commit_and_reopens_from_template(
     // it once without depending on an exclusive lock on the template.
     let legacy = keyed("legacy-stage", 3, 1, 1);
     let mut tx = writer.begin().await.unwrap();
-    crate::stage::copy(tx.connection(), &[(0, &legacy)])
+    crate::admission_copy::copy(tx.connection(), &[(0, &legacy)])
         .await
         .unwrap();
     sqlx::query("INSERT INTO core.admission_stage SELECT * FROM pg_temp.admission_stage")

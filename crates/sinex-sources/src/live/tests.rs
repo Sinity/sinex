@@ -197,10 +197,10 @@ async fn fake_ingress_controlled(
                 let publisher = client.clone();
                 replies.spawn(async move {
                     let is_recorded = matches!(&work.body, ReplyBody::Recorded(_));
-                    let result = sinex_transport::replies::publish_json(
+                    let result = sinex_transport::replies::respond_json(
                         &publisher,
                         work.inbox.clone(),
-                        work.body,
+                        async move { Some(work.body) },
                         REPLY_IDLE,
                     )
                     .await;
@@ -1152,11 +1152,13 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
     let mut responder = tokio::spawn(async move {
         while let Some(message) = declarations.next().await {
             received.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            sinex_transport::replies::publish_json(
+            sinex_transport::replies::respond_json(
                 &client,
                 message.reply.unwrap().to_string(),
-                sinex_protocol::ProducerWelcome::Refused {
-                    reason: "producer bytes cannot be stored sealed".into(),
+                async move {
+                    Some(sinex_protocol::ProducerWelcome::Refused {
+                        reason: "producer bytes cannot be stored sealed".into(),
+                    })
                 },
                 Duration::from_secs(10),
             )

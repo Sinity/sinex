@@ -185,7 +185,7 @@ fn storage_faults_and_invalid_encodings_have_different_errors() {
     ));
 }
 #[devkit::test]
-fn locally_linked_and_remotely_transferred_custody_write_only_shared_encoding() {
+fn locally_linked_and_remotely_transferred_frame_bytes_write_only_shared_encoding() {
     let root = tempfile::tempdir().unwrap();
     let sender = tempfile::tempdir().unwrap();
     let bytes = b"{\"text\":\"synthetic repeated payload\"}\n".repeat(40_000);
@@ -251,7 +251,7 @@ mod group;
 fn a_real_input_io_failure_keeps_its_os_code_and_source() {
     let root = tempfile::tempdir().unwrap();
     // Linux rejects reads from unmapped address zero with EIO. This reaches
-    // frame custody through the codec's own filesystem reader.
+    // frame bytes through the codec's own filesystem reader.
     let input = std::fs::File::open("/proc/self/mem").unwrap();
     let failure = write(root.path(), "node", "read-failure", &name(b"x"), 1, input).unwrap_err();
     let source = std::error::Error::source(&failure)
@@ -296,7 +296,7 @@ fn a_real_descriptor_persist_failure_keeps_its_os_code() {
 }
 
 #[devkit::test]
-fn pinned_local_custody_survives_removed_source_names() {
+fn pinned_local_frame_bytes_survive_removed_source_names() {
     let root = tempfile::tempdir().unwrap();
     let spool = tempfile::tempdir().unwrap();
     let bytes = b"immutable spool bytes";

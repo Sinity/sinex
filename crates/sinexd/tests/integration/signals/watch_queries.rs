@@ -1,4 +1,4 @@
-//! Standing queries through the writer, reader and host deliverer.
+//! Watch queries through the writer, reader and host deliverer.
 use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -56,7 +56,7 @@ async fn a_text_watch_delivers_on_search_progress_alone(db: devkit::pg::TestData
     )
     .await;
 
-    // SHARE excludes index writes but allows the evaluator to read the old projection.
+    // SHARE excludes index writes but allows the evaluator to read the old read-model rows.
     let mut hold = conn.begin().await.unwrap();
     sqlx::query("LOCK TABLE core.search_text IN SHARE MODE")
         .execute(&mut *hold)

@@ -1,4 +1,5 @@
-//! One streaming text COPY stages a batch in its admission transaction.
+//! Copies one admission batch into its staging tables with one streaming text
+//! COPY in the admission transaction.
 #[cfg(test)]
 use crate::copy_text::{COPY_BYTES, JSON_STRING_BYTES};
 use crate::{Error, Result, copy_text::CopyText};

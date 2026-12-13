@@ -741,14 +741,10 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
     );
 }
 
-/// Old checkpoints stored a public projection and one entry per occurrence.
-/// Preserve an exact citation but never substitute that entry for a group
-/// crossing, or infer lineage from fields of the projection.
-#[devkit::test]
-async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_unknown_ones(
-    db: devkit::pg::TestDatabase,
-) {
-    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+/// A row whose readings are unknown (the signal checkpoint upgrade could not
+/// establish them) is withdrawn; a row naming its readings or none is delivered.
+#[test]
+fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
     let mut state = state();
     let own = rule("held", "notice");
     let rule_id = own.event;
@@ -760,8 +756,10 @@ async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_un
         tombstoned: 0,
     };
     let projected = json!({"result":"visible", "inputs":{"parents":["display only"]}});
+    let known = json!({"result": projected, "inputs": {"parents": [exact], "read": read}});
+    let unknown = json!({"result": projected, "inputs": null});
     let mut expected_withdrawn = BTreeSet::new();
-    for occurrence in ["native", "group", "missing", "empty", "forwarded"] {
+    for occurrence in ["native", "unknown", "empty", "forwarded"] {
         let forwarded = occurrence == "forwarded";
         let mut fired = delivery(
             if forwarded { "polylogue" } else { PRODUCT },
@@ -774,18 +772,16 @@ async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_un
             false,
         )
         .fired;
-        fired.basis[0].evidence = projected.clone();
+        fired.basis[0].evidence = known.clone();
         fired.basis[0].reference = format!("sinex:ev/{exact}");
         match occurrence {
-            "group" => {
-                fired.basis[0].reference = evaluate::rule_reference("held");
-                expected_withdrawn.insert(fired.id.clone());
-            }
-            "missing" => {
+            "unknown" => {
+                fired.basis[0].evidence = unknown.clone();
                 expected_withdrawn.insert(fired.id.clone());
             }
             "empty" => fired.basis.clear(),
             "forwarded" => {
+                fired.basis[0].evidence = projected.clone();
                 state.forwarded.insert(
                     fired.id.clone(),
                     Forwarded {
@@ -798,38 +794,6 @@ async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_un
         }
         assert!(state.host.submit_fired(fired));
     }
-    let mut legacy = json!(state);
-    legacy.as_object_mut().unwrap().remove("withdrawn");
-    legacy["rows"] = json!({});
-    legacy["evaluator"]["retractions"] = json!([[0, "refused-before-restart"]]);
-    legacy["inputs"] = json!({"held":{
-        "native":{"parents":[exact],"read":read},
-        "group":{"parents":[exact,EventId::new()],"read":read}
-    }});
-    sqlx::query(
-        "INSERT INTO core.signal_checkpoints (host,revision,state) VALUES ('fixture',1,$1)",
-    )
-    .bind(legacy)
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    let load = async |conn: &mut sqlx::PgConnection| {
-        sinex_store::signals::load(conn, "fixture")
-            .await
-            .unwrap()
-            .unwrap()
-            .checkpoint
-    };
-    let upgraded = load(&mut conn).await;
-    assert_eq!(upgraded.observed_seq, -1);
-    sinex_store::signals::save(&mut conn, "fixture", Some(1), &upgraded)
-        .await
-        .unwrap();
-    let mut state = load(&mut conn).await;
-    assert_eq!(
-        std::mem::take(&mut state.withdrawn),
-        BTreeSet::from(["refused-before-restart".into()])
-    );
     let released = state.host.advance(2, &calendar());
     let now = Timestamp::from_unix_secs(1_800_000_000).unwrap();
     let (events, mut records) = hand_off(&config(true), &mut state, released, mark(), now).unwrap();
@@ -857,6 +821,6 @@ async fn checkpoint_upgrade_preserves_certified_and_empty_bases_and_withdraws_un
         assert_eq!(parents(&event), expected);
     }
     assert_eq!(state.withdrawn, expected_withdrawn);
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 1);
     assert!(state.outbox.is_empty());
 }

@@ -129,9 +129,6 @@ impl Blobs {
     pub fn prepare_seekable(&self, reader: impl Read + Seek) -> Result<Prepared> {
         Ok(self.preparation()?.plain(reader, 3)?)
     }
-    pub fn put_sealed(&self, bytes: &[u8], key: &sinex_sealing::DataKey) -> Result<String> {
-        self.put_sealed_reader(std::io::Cursor::new(bytes), key)
-    }
     pub fn put_sealed_reader(
         &self,
         reader: impl Read + Seek,

@@ -1,6 +1,6 @@
 //! Signal adapters preserve record identity independently of displayed fields.
 use super::*;
-use crate::query::signals::validate_standing;
+use crate::query::signals::validate_watch;
 
 const SOURCE: crate::query::signals::SignalSource = crate::query::signals::SignalSource {
     name: "sinex.signals",
@@ -8,7 +8,7 @@ const SOURCE: crate::query::signals::SignalSource = crate::query::signals::Signa
     notification: "notification.shown",
 };
 
-pub(super) async fn standing_query(
+pub(super) async fn watch_query(
     conn: &mut PgConnection,
     text: &str,
     context: &Context,
@@ -19,7 +19,7 @@ pub(super) async fn standing_query(
 }
 
 #[devkit::test]
-async fn standing_queries_keep_fractional_instants_exact(db: devkit::pg::TestDatabase) {
+async fn watch_queries_keep_fractional_instants_exact(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -30,7 +30,7 @@ async fn standing_queries_keep_fractional_instants_exact(db: devkit::pg::TestDat
         ("2026-09-14T08:00:00.000000001Z", vec![]),
     ] {
         let text = format!("commands where when = {instant} | fields command");
-        let answer = standing_query(&mut conn, &text, &ctx(), seq).await.unwrap();
+        let answer = watch_query(&mut conn, &text, &ctx(), seq).await.unwrap();
         assert!(answer.incomplete.is_none());
         assert_eq!(
             answer.rows.iter().map(|row| row.event).collect::<Vec<_>>(),
@@ -40,7 +40,7 @@ async fn standing_queries_keep_fractional_instants_exact(db: devkit::pg::TestDat
 }
 
 #[devkit::test]
-async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
+async fn watch_queries_keep_record_and_group_keys_through_fields_and_replay(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -49,7 +49,7 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
     let ids = world(&mut conn).await;
     let mut tx = conn.begin().await.unwrap();
     let seq = current_seq(&mut tx).await.unwrap();
-    let plain = standing_query(
+    let plain = watch_query(
         &mut tx,
         "commands | sort by when | fields command",
         &ctx(),
@@ -82,7 +82,7 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
         .map(|row| row.identity.clone())
         .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(keys.len(), 5);
-    let group = standing_query(
+    let group = watch_query(
         &mut tx,
         "commands | group by cwd | count | sort by cwd | fields count",
         &ctx(),
@@ -172,7 +172,7 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
     assert_eq!(outcome.replaced, 1);
     tx.commit().await.unwrap();
     let seq = current_seq(&mut conn).await.unwrap();
-    let replayed = standing_query(
+    let replayed = watch_query(
         &mut conn,
         "commands | sort by when | fields command",
         &ctx(),
@@ -198,14 +198,14 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
 }
 
 #[devkit::test]
-async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::TestDatabase) {
+async fn signal_observations_do_not_feed_watch_event_queries(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
     let ids = world(&mut conn).await;
     let signal = admit_signal_outcome(&mut conn).await;
     let seq = current_seq(&mut conn).await.unwrap();
-    let answer = standing_query(
+    let answer = watch_query(
         &mut conn,
         "events | group by event_type | count",
         &ctx(),
@@ -223,7 +223,7 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
     assert!(answer.rows.iter().all(|row| row.parents.len() == 5));
     // An inner match also contributes to the outer reading, even when
     // neither event ID appears in the projection.
-    let near = standing_query(
+    let near = watch_query(
         &mut conn,
         "commands where near (events) within 0s | sort by when | fields command",
         &ctx(),
@@ -240,14 +240,14 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
         assert_eq!(parents, expected);
         assert_eq!(row.result.as_object().unwrap().len(), 1);
     }
-    let trace = standing_query(&mut conn, &format!("trace {signal}"), &ctx(), seq)
+    let trace = watch_query(&mut conn, &format!("trace {signal}"), &ctx(), seq)
         .await
         .unwrap();
     assert!(trace.rows.is_empty());
 }
 
 #[devkit::test]
-async fn standing_join_occurrences_follow_each_matching_record_through_replay(
+async fn watch_join_occurrences_follow_each_matching_record_through_replay(
     db: devkit::pg::TestDatabase,
 ) {
     use sinex_model::event_types::operator::LogEntry;
@@ -332,9 +332,7 @@ async fn standing_join_occurrences_follow_each_matching_record_through_replay(
         ];
         let mut occurrences = Vec::new();
         for (query, expected_parents) in cases {
-            let answer = standing_query(&mut conn, query, &context, seq)
-                .await
-                .unwrap();
+            let answer = watch_query(&mut conn, query, &context, seq).await.unwrap();
             assert!(answer.incomplete.is_none(), "{query}");
             assert_eq!(answer.rows.len(), expected_parents.len(), "{query}");
             let mut keys = Vec::new();
@@ -371,7 +369,7 @@ async fn standing_join_occurrences_follow_each_matching_record_through_replay(
 }
 
 #[devkit::test]
-async fn standing_live_matches_keep_the_outer_interval(db: devkit::pg::TestDatabase) {
+async fn watch_live_matches_keep_the_outer_interval(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -401,11 +399,9 @@ async fn standing_live_matches_keep_the_outer_interval(db: devkit::pg::TestDatab
     let seq = current_seq(&mut conn).await.unwrap();
     for (outer, expected_end) in [("intervals where open = false", Some(end)), ("now", None)] {
         let query = format!("{outer} | join (commands) on subject = command | fields state");
-        let answer = standing_query(&mut conn, &query, &ctx(), seq)
-            .await
-            .unwrap();
+        let answer = watch_query(&mut conn, &query, &ctx(), seq).await.unwrap();
         assert!(
-            validate_standing(&mut conn, &query, &ctx(), SOURCE)
+            validate_watch(&mut conn, &query, &ctx(), SOURCE)
                 .await
                 .unwrap()
         );
@@ -487,9 +483,7 @@ async fn privacy_key_rules_and_new_readings_do_not_refire_the_fact(db: devkit::p
     let ids = world(&mut conn).await;
     let seq = current_seq(&mut conn).await.unwrap();
     let question = "commands | sort by when | fields command";
-    let before = standing_query(&mut conn, question, &ctx(), seq)
-        .await
-        .unwrap();
+    let before = watch_query(&mut conn, question, &ctx(), seq).await.unwrap();
     let identity = before.rows[0].identity.clone();
     assert!(identity.starts_with("native:"));
     assert!(!identity.contains(&ids[0].1.to_string()));
@@ -563,9 +557,7 @@ async fn privacy_key_rules_and_new_readings_do_not_refire_the_fact(db: devkit::p
     let result = admit_signal_fixture(&mut conn, reread).await;
     assert_eq!(result.replaced, 1);
     let seq = current_seq(&mut conn).await.unwrap();
-    let after = standing_query(&mut conn, question, &ctx(), seq)
-        .await
-        .unwrap();
+    let after = watch_query(&mut conn, question, &ctx(), seq).await.unwrap();
     let current = after
         .rows
         .iter()
@@ -606,9 +598,7 @@ async fn privacy_key_rules_and_new_readings_do_not_refire_the_fact(db: devkit::p
     // output-time rules are built; docs/privacy.md describes that design), so
     // a rule written after both readings leaves the fact's identity
     // as it was.
-    let protected = standing_query(&mut conn, question, &ctx(), seq)
-        .await
-        .unwrap();
+    let protected = watch_query(&mut conn, question, &ctx(), seq).await.unwrap();
     assert_eq!(
         protected
             .rows
@@ -659,7 +649,7 @@ async fn keyless_record_coordinates_survive_rereading_and_distinguish_kinds_and_
     assert!(first.equivalence_key.is_none());
     assert_eq!(admit_signal_fixture(&mut conn, first).await.admitted, 1);
     let seq = current_seq(&mut conn).await.unwrap();
-    let before = standing_query(
+    let before = watch_query(
         &mut conn,
         "events where source = fixture.notes | fields event_type",
         &ctx(),
@@ -703,7 +693,7 @@ async fn keyless_record_coordinates_survive_rereading_and_distinguish_kinds_and_
         1
     );
     let seq = current_seq(&mut conn).await.unwrap();
-    let after = standing_query(
+    let after = watch_query(
         &mut conn,
         "events where source = fixture.notes | sort by output, event_type | fields event_type",
         &ctx(),
@@ -774,7 +764,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     assert_eq!(visible.total, 3);
     let masked = json!({"payload":{"withheld":"guarded"}});
     assert!(visible.rows.iter().all(|row| row == &masked));
-    let ordinary = standing_query(
+    let ordinary = watch_query(
         &mut conn,
         &format!("{notices} | fields payload"),
         &ctx(),
@@ -797,22 +787,20 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
         ),
         format!("commands where near ({notices}) within 5s | fields command"),
     ] {
-        let answer = standing_query(&mut conn, &query, &ctx(), seq)
-            .await
-            .unwrap();
+        let answer = watch_query(&mut conn, &query, &ctx(), seq).await.unwrap();
         assert_eq!(answer.rows.len(), 1, "{query}");
         let mut parents = answer.rows[0].parents.clone();
         parents.sort_unstable();
         assert_eq!(parents, expected, "{query}");
         assert_eq!(answer.rows[0].result, json!({"command":"anchor"}));
     }
-    let grouped = standing_query(&mut conn, &format!("{notices} | count"), &ctx(), seq)
+    let grouped = watch_query(&mut conn, &format!("{notices} | count"), &ctx(), seq)
         .await
         .unwrap();
     assert_eq!(grouped.rows[0].result, json!({"count":1}));
     assert_eq!(grouped.rows[0].parents, kept);
     for id in notifications {
-        let walk = standing_query(&mut conn, &format!("trace {id}"), &ctx(), seq)
+        let walk = watch_query(&mut conn, &format!("trace {id}"), &ctx(), seq)
             .await
             .unwrap();
         if id == kept[0] {
@@ -825,7 +813,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     }
 
     set_grants(&mut conn, "guarded").await.unwrap();
-    let answer = standing_query(
+    let answer = watch_query(
         &mut conn,
         "events where event_type = notification.shown | fields payload.app as app",
         &ctx(),
@@ -836,7 +824,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     assert_eq!(answer.rows.len(), 1);
     assert_eq!(answer.rows[0].parents, kept);
     assert_eq!(answer.rows[0].result["app"], "fixture");
-    let grouped = standing_query(
+    let grouped = watch_query(
         &mut conn,
         "events where event_type = notification.shown | group by payload.app | count",
         &ctx(),
@@ -859,9 +847,9 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
     let ids = world(&mut conn).await;
     let seq = current_seq(&mut conn).await.unwrap();
     let empty = "commands where when in 2026-08";
-    let answer = standing_query(&mut conn, empty, &ctx(), seq).await.unwrap();
+    let answer = watch_query(&mut conn, empty, &ctx(), seq).await.unwrap();
     assert!(answer.incomplete.is_none() && answer.rows.is_empty());
-    let count = standing_query(&mut conn, &format!("{empty} | count"), &ctx(), seq)
+    let count = watch_query(&mut conn, &format!("{empty} | count"), &ctx(), seq)
         .await
         .unwrap();
     assert!(count.incomplete.is_none());
@@ -869,7 +857,7 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
     assert_eq!(count.rows[0].result, json!({"count":0}));
     assert!(count.rows[0].parents.is_empty());
     assert_eq!(count.rows[0].observed, None);
-    let filled = standing_query(
+    let filled = watch_query(
         &mut conn,
         "commands where when in 2026-09 | group by day(when) | count | fill",
         &ctx(),
@@ -893,7 +881,7 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
 }
 
 #[devkit::test]
-async fn standing_history_cannot_exceed_the_evaluation_position(db: devkit::pg::TestDatabase) {
+async fn watch_history_cannot_exceed_the_evaluation_position(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -913,11 +901,9 @@ async fn standing_history_cannot_exceed_the_evaluation_position(db: devkit::pg::
     let query = "commands | fields command";
     for cut in [format!("seq {head}"), at] {
         let text = format!("{query} | as of {cut}");
-        let answer = standing_query(&mut conn, &text, &ctx(), head)
-            .await
-            .unwrap();
+        let answer = watch_query(&mut conn, &text, &ctx(), head).await.unwrap();
         assert_eq!(answer.rows.len(), 2, "{text}");
-        let error = standing_query(&mut conn, &text, &ctx(), position)
+        let error = watch_query(&mut conn, &text, &ctx(), position)
             .await
             .unwrap_err();
         assert!(
@@ -927,18 +913,14 @@ async fn standing_history_cannot_exceed_the_evaluation_position(db: devkit::pg::
     }
     let earlier = format!("{query} | as of seq {position}");
     for (text, through) in [(query, position), (earlier.as_str(), head)] {
-        let answer = standing_query(&mut conn, text, &ctx(), through)
-            .await
-            .unwrap();
+        let answer = watch_query(&mut conn, text, &ctx(), through).await.unwrap();
         assert_eq!(answer.rows.len(), 1);
         assert_eq!(answer.rows[0].event, Some(EventId(first[0].0)));
     }
 }
 
 #[devkit::test]
-async fn standing_and_paged_queries_validate_nested_vector_references(
-    db: devkit::pg::TestDatabase,
-) {
+async fn watch_and_paged_queries_validate_nested_vector_references(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -951,10 +933,10 @@ async fn standing_and_paged_queries_validate_nested_vector_references(
     let paged = run(&mut conn, &text, None, &ctx(), &Page::default())
         .await
         .unwrap_err();
-    let standing = standing_query(&mut conn, &text, &ctx(), seq)
+    let standing = watch_query(&mut conn, &text, &ctx(), seq)
         .await
         .unwrap_err();
-    let authored = validate_standing(&mut conn, &text, &ctx(), SOURCE)
+    let authored = validate_watch(&mut conn, &text, &ctx(), SOURCE)
         .await
         .unwrap_err();
     for error in [paged, standing, authored] {
@@ -966,13 +948,13 @@ async fn standing_and_paged_queries_validate_nested_vector_references(
 }
 
 #[devkit::test]
-async fn standing_authoring_checks_references_and_sql_shape(db: devkit::pg::TestDatabase) {
+async fn watch_authoring_checks_references_and_sql_shape(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
     let missing = format!("trace sinex:ev/{}", Uuid::now_v7());
     assert!(matches!(
-        validate_standing(&mut conn, &missing, &ctx(), SOURCE).await,
+        validate_watch(&mut conn, &missing, &ctx(), SOURCE).await,
         Err(Error::NotFound(_))
     ));
     for (query, reason) in [
@@ -984,7 +966,7 @@ async fn standing_authoring_checks_references_and_sql_shape(db: devkit::pg::Test
         ("query:missing", "no saved query named"),
         ("recall mark 18446744073709551615", "mark number"),
     ] {
-        let error = validate_standing(&mut conn, query, &ctx(), SOURCE)
+        let error = validate_watch(&mut conn, query, &ctx(), SOURCE)
             .await
             .unwrap_err();
         assert!(error.to_string().contains(reason), "{query}: {error}");
@@ -995,7 +977,7 @@ async fn standing_authoring_checks_references_and_sql_shape(db: devkit::pg::Test
         .execute(&mut *tx)
         .await
         .unwrap();
-    let error = validate_standing(&mut tx, "runs", &ctx(), SOURCE)
+    let error = validate_watch(&mut tx, "runs", &ctx(), SOURCE)
         .await
         .unwrap_err();
     assert!(
@@ -1005,9 +987,7 @@ async fn standing_authoring_checks_references_and_sql_shape(db: devkit::pg::Test
 }
 
 #[devkit::test]
-async fn standing_authoring_defers_row_expressions_and_calendar_inputs(
-    db: devkit::pg::TestDatabase,
-) {
+async fn watch_authoring_defers_row_expressions_and_calendar_inputs(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -1021,9 +1001,7 @@ async fn standing_authoring_defers_row_expressions_and_calendar_inputs(
         "commands | group by day(when) | count",
     ] {
         assert!(
-            !validate_standing(&mut tx, text, &ctx(), SOURCE)
-                .await
-                .unwrap(),
+            !validate_watch(&mut tx, text, &ctx(), SOURCE).await.unwrap(),
             "{text}"
         );
     }
@@ -1033,9 +1011,7 @@ async fn standing_authoring_defers_row_expressions_and_calendar_inputs(
         .unwrap();
     assert_eq!(days, 0);
     // Members is an array. The same expression must fail on the actual row.
-    let error = standing_query(&mut tx, query, &ctx(), seq)
-        .await
-        .unwrap_err();
+    let error = watch_query(&mut tx, query, &ctx(), seq).await.unwrap_err();
     assert!(
         matches!(&error, Error::Database(sqlx::Error::Database(db)) if db.code().as_deref() == Some("22023")),
         "{error}"
@@ -1043,7 +1019,7 @@ async fn standing_authoring_defers_row_expressions_and_calendar_inputs(
 }
 
 #[devkit::test]
-async fn standing_authoring_leaves_source_health_to_evaluation(db: devkit::pg::TestDatabase) {
+async fn watch_authoring_leaves_source_health_to_evaluation(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -1053,12 +1029,12 @@ async fn standing_authoring_leaves_source_health_to_evaluation(db: devkit::pg::T
     let seq = current_seq(&mut tx).await.unwrap();
     let reads = "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
                  WHERE relid = 'core.source_counts'::regclass";
-    validate_standing(&mut tx, query, &ctx(), SOURCE)
+    validate_watch(&mut tx, query, &ctx(), SOURCE)
         .await
         .unwrap();
     let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(before, 0, "neither matched rows nor source deadlines");
-    standing_query(&mut tx, query, &ctx(), seq).await.unwrap();
+    watch_query(&mut tx, query, &ctx(), seq).await.unwrap();
     let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
     assert!(after > 0);
 }

@@ -462,7 +462,9 @@ fn hand_off(
                 sinex_sources::sources::signals::SPEC.name,
                 sinex_model::Origin::Derived { parents },
                 sinex_model::ReadingOrder(i64::try_from(now.unix_ns())?),
-                *blake3::hash(&serde_json::to_vec(&recorded)?).as_bytes(),
+                *canonical_json::canonical_hash("sinex-signal-delivery", &recorded)
+                    .map_err(|error| Error::internal(error.to_string()))?
+                    .as_bytes(),
                 class,
             )?,
             read,

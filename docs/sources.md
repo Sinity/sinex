@@ -122,7 +122,7 @@ Decided target (2026-11-01): `expect` and `expires_after` replace the separate h
 
 ### External formats
 
-A source reads data as an external service or program produces it: the vendor's export, the program's database, the protocol's bytes. A format the operator once invented to hold data in the meantime is not a source format; exceptions exist but are the exception. Sinex therefore never ingests a stand-in tool's database, CSVs or merged products, temporary capture envelopes as a permanent format, merged sleep, hand-filtered piles, title classifications or merged web-history ledgers; their purposes are served by derivations over the primary inputs. (ruling 2026-10-28, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:3ae3257e-e70a-433a-be97-d1222670c284). (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:d716993a-f5d6-4422-aa5e-97d91e430d93).
+A source reads data as an external service or program produces it: the vendor's export, the program's database, the protocol's bytes. A format the operator once invented to hold data in the meantime is not a source format; exceptions exist but are the exception. Sinex therefore never ingests a stand-in tool's database, CSVs or merged products, temporary capture envelopes as a permanent format, merged sleep, hand-filtered piles, title classifications or merged web-history ledgers; their purposes are served by derivations over the primary inputs.
 
 Journal JSON exports from `journalctl -o json --all` are staged with
 `stage --parser journal-json PATH`, or discovered under the `journal-json`
@@ -189,7 +189,7 @@ bytes remain readable in their material.
 
 ### Window managers and terminals
 
-A window manager and a terminal are data sources, captured like any other (Hyprland and Kitty among them). Each sits behind an interface for its role, so the window, workspace and terminal-session kinds that derivations and views read do not depend on which program produced them, and adding another window manager or terminal is a new source behind the same interface. (ruling 2026-10-28, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:3ae3257e-e70a-433a-be97-d1222670c284).
+A window manager and a terminal are data sources, captured like any other (Hyprland and Kitty among them). Each sits behind an interface for its role, so the window, workspace and terminal-session kinds that derivations and views read do not depend on which program produced them, and adding another window manager or terminal is a new source behind the same interface.
 
 ## Inputs and materials
 
@@ -215,7 +215,7 @@ One driver per shape, shared by every source of that shape:
 
 ### SQLite as rows
 
-A database Sinex polls is captured as rows read in one committed read transaction, never as a page, file or WAL image, and there is no snapshot stream beside the row stream. (ruling 2026-10-24, chatgpt:6adb720d-d2fc-83e9-8eac-c9e1d7b39cbf:e9c41cc7-3782-4bb4-ba40-011b951b35f0).
+A database Sinex polls is captured as rows read in one committed read transaction, never as a page, file or WAL image, and there is no snapshot stream beside the row stream.
 
 - The database is opened read-only, never with the create flag, never with `immutable=1`, and never by copying the main file, WAL or `-shm`. A locked database reports `busy` for that poll and is retried without advancing the cursor.
 - Row values keep SQLite's value types: BLOBs stay bytes, integers keep their precision, and null differs from a missing column. Unknown columns and new tables are captured.
@@ -224,7 +224,7 @@ A database Sinex polls is captured as rows read in one committed read transactio
 
 ### Imports kept as received
 
-A file, archive or package the operator hands to Sinex (`stage`, `import`, a file drop) is stored byte-for-byte as received. (ruling 2026-10-24, chatgpt:6adb720d-d2fc-83e9-8eac-c9e1d7b39cbf:e9c41cc7-3782-4bb4-ba40-011b951b35f0).
+A file, archive or package the operator hands to Sinex (`stage`, `import`, a file drop) is stored byte-for-byte as received.
 
 - An account archive is stored as the archive, not as extracted files.
 - A SQLite file staged once (an export, a browser's history file) is stored as received, and its rows are also read in one read transaction into a rows part; events point into the rows part.
@@ -412,15 +412,15 @@ Decided target (2026-11-01). Three questions always have an exact answer: what d
 - **Silence has a deadline.** A continuous source silent past `silent_after` becomes `stalled`, records a `capture.gap` with reason `stalled`, and raises one interrupting notice per stall, with its evidence, the last success and a next action: "Shell history (Atuin) stopped: no record since Tue 3 Mar 09:14 although zsh history recorded 212 commands since; the reader reports `database busy` on every poll." Recovery clears it, and a later catch-up read never deletes the gap. An unchanged successful poll is never a stall, and low counts alone never raise one.
 - **Expiry race.** For a source with `expires_after`, status shows the margin between its last capture and the provider's expiry, and a notice fires before data is lost at the provider (interrupting when the margin is below one poll period). Placing such pollers on an always-on host is the structural fix ([placement](hosts.md#placement)).
 - **Export freshness.** For export-only providers, status shows the newest covered day per product and how old the newest export is, so "take a new export" is a prompt with a reason.
-- **Signals.** Stall (interrupting), expiry race, runaway volume, refusal-rate spike, disk runway below 14 days, new input, parser arrival and stage finished (passive) are shipped rules ([signals](interfaces.md#signals)).
+- **Signals.** Stall (interrupting), expiry race, runaway volume, refusal-rate spike, disk runway below 14 days, new input, parser arrival and stage finished (passive) are shipped rules ([watches](interfaces.md#watches)).
 
 ## Retention and redundancy
 
-**Nothing is deleted by time.** Not materials, spools, self-observation, gaps or the confirmed stream. There is no garbage collection of source materials; only crash-left unreferenced files are removed. Removing data is the operator's act through the [lifecycle](lifecycle.md), and disk space is the operator's concern. (ruling 2026-05-03, cc-queued:71f182b0-73fb-4faf-81e3-31d6b40d2bb2@2026-05-03T22:00:23Z). (ruling 2026-09-02, cc-queued:0704fd51-a688-4dc7-8b55-8e389e0703c5@2026-09-02T18:55:04Z). (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:d716993a-f5d6-4422-aa5e-97d91e430d93).
+**Nothing is deleted by time.** Not materials, spools, self-observation, gaps or the confirmed stream. There is no garbage collection of source materials; only crash-left unreferenced files are removed. Removing data is the operator's act through the [lifecycle](lifecycle.md), and disk space is the operator's concern.
 
 **Capture scope is chosen deliberately.** Self-capture loops are prevented at the feedback path. Known unwanted historical periods can be omitted from the acquisition selection before import; generated filesystem subtrees can be excluded through source settings. Journal messages are not discarded through substring lists or heuristics fitted to one machine's logs. These choices do not impose automatic retention on already stored material.
 
-**Redundancy is by design.** The same fact seen by several sources stays several records; [fusion](derivations.md#fusion) relates them where a family is defined. Only double import of the same content is prevented. (ruling 2025-06-12, cc:979c375c-989d-4b8a-8891-1541aaafe1d0:32f70e17-ab5f-4687-a6a3-ccff649985ae).
+**Redundancy is by design.** The same fact seen by several sources stays several records; [fusion](derivations.md#fusion) relates them where a family is defined. Only double import of the same content is prevented.
 
 **Sinex observes itself as a source.** Its own telemetry is captured as `sinex.telemetry` events backed by materials, through the same admission, commit log, visibility, replay and query path as every source ([storage](admission.md#storage-representation)). Activity derivations select their declared kinds and never treat these samples as operator activity. One snapshot of several gauges is one record. The write rate is bounded by declared sampling of current gauges, and nothing Sinex logs about its own capture is captured back into a loop. Excluding `sinex.telemetry` stops sampling and spooling.
 

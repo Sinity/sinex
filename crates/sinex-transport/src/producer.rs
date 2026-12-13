@@ -11,7 +11,7 @@ pub enum SubmitError {
     Reply(#[from] crate::replies::ReplyError),
     #[error("no acknowledgment for frame {0}")]
     NoAck(String),
-    #[error("Sinex refused encoded custody frame {frame}: {reason}")]
+    #[error("Sinex refused the bytes of frame {frame}: {reason}")]
     Refused {
         frame: String,
         reason: String,
@@ -274,8 +274,8 @@ pub async fn submit_frame(
     check_ack_for(frame, ack, expected_body, Some(&malformed))
 }
 
-/// Transfer encoded custody under the original authenticated frame namespace.
-/// The root is local sender custody, never a path accepted by the server.
+/// Transfer encoded frame bytes under the original authenticated frame namespace.
+/// The root is the sender's local frame bytes, never a path accepted by the server.
 #[allow(clippy::too_many_arguments)]
 pub async fn transfer_frame(
     client: &Client,
@@ -327,7 +327,7 @@ pub async fn transfer_frame(
             (client.server_info().max_payload.saturating_sub(framing) / 4 * 3).min(64 * 1024);
         if unit == 0 {
             return Err(SubmitError::Transport(
-                "server budget cannot hold encoded custody framing".into(),
+                "server budget cannot hold encoded frame bytes framing".into(),
             ));
         }
         let mut buffer = vec![0; unit];

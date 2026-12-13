@@ -23,7 +23,9 @@ async fn sealed_stored_seek_rechecks_the_unlock_even_for_a_cached_record(
     let blobs = sinex_store::Blobs::open(dir.path()).unwrap();
     let key = sinex_sealing::new_key().unwrap();
     let bytes = b"first\nother\n";
-    let name = blobs.put_sealed(bytes, &key).unwrap();
+    let name = blobs
+        .put_sealed_reader(std::io::Cursor::new(bytes), &key)
+        .unwrap();
     let unlock = crate::material_access::sealing::Unlock::new(
         sinex_sealing::Identity::generate(),
         std::time::Duration::from_secs(30),

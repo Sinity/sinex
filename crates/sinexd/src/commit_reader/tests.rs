@@ -342,7 +342,7 @@ async fn opening_reader_rewinds_restored_search_before_catch_up(db: devkit::pg::
 
     let mut observer = PgConnection::connect(&url).await.unwrap();
     assert_eq!(
-        sinex_store::query::follow_position(&mut observer)
+        sinex_store::query::follow_position(&mut observer, &text_reads())
             .await
             .unwrap(),
         1
@@ -353,7 +353,7 @@ async fn opening_reader_rewinds_restored_search_before_catch_up(db: devkit::pg::
     // A standing read on a different connection can now see the rewind,
     // even though no replay task has been started.
     assert_eq!(
-        sinex_store::query::follow_position(&mut observer)
+        sinex_store::query::follow_position(&mut observer, &text_reads())
             .await
             .unwrap(),
         0
@@ -368,7 +368,7 @@ async fn opening_reader_rewinds_restored_search_before_catch_up(db: devkit::pg::
         .unwrap()
         .unwrap();
     assert_eq!(
-        sinex_store::query::follow_position(&mut observer)
+        sinex_store::query::follow_position(&mut observer, &text_reads())
             .await
             .unwrap(),
         1
@@ -693,3 +693,11 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
 }
 
 mod search_memory;
+
+/// The reads of a query that uses the search read model.
+fn text_reads() -> sinex_query::ReadDependencies {
+    sinex_query::ReadDependencies {
+        search_text: true,
+        ..Default::default()
+    }
+}

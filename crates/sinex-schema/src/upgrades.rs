@@ -16,6 +16,7 @@ pub(crate) enum Step {
     SearchText,
     Lifecycle,
     ProducerOrders,
+    SignalCheckpoints,
 }
 
 impl Step {
@@ -38,6 +39,7 @@ impl Step {
             Self::SearchText => crate::search_text::upgrade(connection).await,
             Self::Lifecycle => crate::lifecycle::upgrade(connection).await,
             Self::ProducerOrders => crate::producer_orders::upgrade(connection).await,
+            Self::SignalCheckpoints => crate::signal_checkpoints::upgrade(connection).await,
         }
     }
 }
@@ -171,6 +173,7 @@ pub(crate) const STEPS: &[Step] = &[
         name: "ordered_parent_blocks",
         statements: crate::parent_blocks::upgrade,
     },
+    Step::SignalCheckpoints,
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

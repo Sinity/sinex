@@ -125,11 +125,12 @@ fn a_rewrite_reads_only_records_the_previous_revision_did_not_hold() {
     );
     assert_eq!(n.manifest.records, Some(vec![(4, 7)]));
     assert_eq!(
-        crate::drivers::stored_records(
+        crate::drivers::stored_records_from(
             &n.manifest,
-            crate::test_support::body(n),
+            &mut crate::test_support::body(n),
             crate::Framer::incremental(lines)
-        ),
+        )
+        .unwrap(),
         vec![(4, 7)]
     );
     // The cursor covers the whole rewritten file, skipped records included.

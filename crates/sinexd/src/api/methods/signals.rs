@@ -123,7 +123,7 @@ impl Api {
         } else {
             rule.validate(&configuration.configuration())
                 .map_err(Error::bad_value)?;
-            sinex_store::query::signals::validate_standing(
+            sinex_store::query::signals::validate_watch(
                 &mut conn,
                 &rule.query,
                 &self.context(),

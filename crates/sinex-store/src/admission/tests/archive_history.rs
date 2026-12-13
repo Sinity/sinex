@@ -101,7 +101,7 @@ async fn archive_history_preserves_archive_restore_archive_intervals_without_new
             latest
         );
     }
-    let changes = commit_log::changes_after(&mut conn, 0, 10).await.unwrap();
+    let changes = changes_after(&mut conn, 0, 10).await.unwrap();
     assert_eq!(
         changes
             .iter()
@@ -144,10 +144,7 @@ async fn archive_changes_and_positions_roll_back_together(db: devkit::pg::TestDa
     admit_one(&mut conn, &batch(vec![event.clone()])).await;
     for act in [Act::Archive, Act::Restore] {
         let before = commit_log::latest(&mut conn).await.unwrap();
-        let changes_before = commit_log::changes_after(&mut conn, 0, 10)
-            .await
-            .unwrap()
-            .len();
+        let changes_before = changes_after(&mut conn, 0, 10).await.unwrap().len();
         let operations_before = operations(&mut conn).await;
         let op = operation(&mut conn, act, event.id).await;
         let mut tx = conn.begin().await.unwrap();
@@ -156,10 +153,7 @@ async fn archive_changes_and_positions_roll_back_together(db: devkit::pg::TestDa
         tx.rollback().await.unwrap();
         assert_eq!(commit_log::latest(&mut conn).await.unwrap(), before);
         assert_eq!(
-            commit_log::changes_after(&mut conn, 0, 10)
-                .await
-                .unwrap()
-                .len(),
+            changes_after(&mut conn, 0, 10).await.unwrap().len(),
             changes_before
         );
         let page = commit_log::after(&mut conn, before, 10, i64::MAX)
@@ -214,12 +208,7 @@ async fn cancelling_an_archive_transaction_does_not_publish_partial_history_or_a
         "the aborted transaction releases its counter lock"
     );
     assert_eq!(visible(&mut conn, 1).await, 1);
-    assert!(
-        commit_log::changes_after(&mut conn, 0, 10)
-            .await
-            .unwrap()
-            .is_empty()
-    );
+    assert!(changes_after(&mut conn, 0, 10).await.unwrap().is_empty());
 }
 
 #[devkit::test]
@@ -283,4 +272,21 @@ async fn a_commit_page_ends_once_its_payloads_pass_the_byte_bound(db: devkit::pg
         .await
         .unwrap();
     assert_eq!(all.events.len(), 3);
+}
+
+/// Up to `limit` archive changes after `after`, in the order they committed.
+async fn changes_after(
+    conn: &mut PgConnection,
+    after: i64,
+    limit: i64,
+) -> crate::Result<Vec<commit_log::ArchiveChange>> {
+    Ok(sqlx::query_as!(
+        commit_log::ArchiveChange,
+        r#"SELECT change_seq, event_id, commit_seq, archived, reason, replaced_by, operation_id, recorded_at
+           FROM audit.archive_changes WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"#,
+        after,
+        limit,
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }

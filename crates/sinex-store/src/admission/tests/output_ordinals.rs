@@ -158,7 +158,7 @@ async fn largest_stored_output_round_trips_through_live_lookup_and_show(
         output
     );
     let mut tx = conn.begin().await.unwrap();
-    crate::stage::copy(tx.connection(), &[(i64::MAX, &event)])
+    crate::admission_copy::copy(tx.connection(), &[(i64::MAX, &event)])
         .await
         .unwrap();
     let staged: (i64, i64) =

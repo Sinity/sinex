@@ -28,10 +28,10 @@ async fn no_responders_is_a_transport_failure_and_the_original_request_can_retry
             serde_json::from_slice::<serde_json::Value>(&request.payload).unwrap(),
             expected
         );
-        publish_json(
+        respond_json(
             &responder,
             request.reply.unwrap().to_string(),
-            serde_json::json!({"recorded":true}),
+            async move { Some(serde_json::json!({"recorded":true})) },
             Duration::from_secs(2),
         )
         .await
@@ -85,12 +85,14 @@ async fn large_json_is_serialized_once_in_server_sized_units_and_verified_before
     let serialized = count.clone();
     let task = tokio::spawn(async move {
         let request = requests.next().await.unwrap();
-        publish_json(
+        respond_json(
             &responder,
             request.reply.unwrap().to_string(),
-            Counted {
-                count: serialized,
-                values: Generated(100_000),
+            async move {
+                Some(Counted {
+                    count: serialized,
+                    values: Generated(100_000),
+                })
             },
             Duration::from_secs(10),
         )
@@ -218,10 +220,10 @@ async fn a_disconnected_receiver_releases_the_serializer_after_idle_cancellation
     client.flush().await.unwrap();
     let publisher = client.clone();
     let task = tokio::spawn(async move {
-        publish_json(
+        respond_json(
             &publisher,
             inbox,
-            Generated(100_000),
+            async move { Some(Generated(100_000)) },
             Duration::from_millis(200),
         )
         .await
@@ -243,10 +245,10 @@ async fn a_wrong_flow_ack_does_not_acknowledge_another_stream_or_extend_its_dead
     client.flush().await.unwrap();
     let publisher = client.clone();
     let task = tokio::spawn(async move {
-        publish_json(
+        respond_json(
             &publisher,
             inbox,
-            Generated(100_000),
+            async move { Some(Generated(100_000)) },
             Duration::from_millis(200),
         )
         .await
@@ -275,10 +277,10 @@ async fn the_final_flow_ack_reaches_the_server_before_a_caller_runtime_quiesces(
     responder.flush().await.unwrap();
     let responding = tokio::spawn(async move {
         let request = requests.next().await.unwrap();
-        publish_json(
+        respond_json(
             &responder,
             request.reply.unwrap().to_string(),
-            vec![1u8, 2, 3],
+            async move { Some(vec![1u8, 2, 3]) },
             Duration::from_millis(300),
         )
         .await

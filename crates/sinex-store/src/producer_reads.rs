@@ -139,20 +139,5 @@ pub async fn descriptors(conn: &mut PgConnection, hash: &str) -> Result<Option<V
     )
 }
 
-pub async fn event_source(
-    conn: &mut PgConnection,
-    id: Uuid,
-) -> Result<
-    Option<(
-        String,
-        Option<i64>,
-        Option<String>,
-        Option<String>,
-        Option<String>,
-    )>,
-> {
-    Ok(sqlx::query_as("SELECT source,source_version,source_fingerprint,producer_family,producer_identity FROM core.events WHERE id=$1").bind(id).fetch_optional(conn).await?)
-}
-
 #[cfg(test)]
 mod tests;
