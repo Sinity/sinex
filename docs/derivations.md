@@ -8,9 +8,9 @@ Every computation from admitted evidence upward runs as a derivation: a declared
 parents, can be archived, and provides evidence for further work. Core
 derivations and published application results share [the event lifecycle](lifecycle.md).
 Applications may keep rebuildable views of those events.
-- **Materialize when the inputs are admitted, not when someone asks.** A derivation computed on request names in its declaration why it cannot be maintained correctly as inputs arrive. (ruling 2026-06-27, cc-queued:1944721d-4531-41be-8093-13454b62ebd6@2026-06-27T17:03:47Z).
-- **Never make things up.** Unknown time stays unknown; missing coverage is never a measured zero; a time overlap does not establish ownership, authorship, causation or attention. There are no free-floating confidence numbers or scalar scores: a method states its evidence, denominator and measured precision instead. (ruling 2026-03-27, cc-queued:14ea730a-aa86-433a-9bba-8be973977d5c@2026-03-27T08:47:07Z).
-- **Labels need construct validity.** A derived label or detection ships only when its declaration says what it measures, from which structured fields, with which denominator, and what agreement evidence supports it. (ruling 2026-03-27, cc-queued:14ea730a-aa86-433a-9bba-8be973977d5c@2026-03-27T22:55:51Z).
+- **Materialize when the inputs are admitted, not when someone asks.** A derivation computed on request names in its declaration why it cannot be maintained correctly as inputs arrive.
+- **Never make things up.** Unknown time stays unknown; missing coverage is never a measured zero; a time overlap does not establish ownership, authorship, causation or attention. There are no free-floating confidence numbers or scalar scores: a method states its evidence, denominator and measured precision instead.
+- **Labels need construct validity.** A derived label or detection ships only when its declaration says what it measures, from which structured fields, with which denominator, and what agreement evidence supports it.
 - **No sampling.** Nothing in the derived layer samples; were sampling ever needed for a stream, it would be deterministic so that replay reproduces it.
 
 ## Two shapes, one runner
@@ -28,7 +28,7 @@ Applications may keep rebuildable views of those events.
 - A computation runs off the runtime's worker threads. One key or one input can take minutes to compute; on a worker it would also hold the task that worker would run next, often the writer's or a read model's, and admission would wait for the computation.
 - Admission commits a derivation's outputs, the replacement of the key's previous output set, the derivation's saved position, its read ranges and the downstream dirty marks in one transaction. Previous outputs beyond the bound above are archived in the transactions before it, each with its own downstream dirty marks.
 - Two internal keys can select the same exact output reading. Replacing one key withdraws its own selection and coverage. The reading and its downstream evidence stay live while another key selects it. Each bounded transaction checks for a remaining selection before archiving. Replacing a source reading and archiving a provenance chain still follow the [lifecycle](lifecycle.md).
-- Membership history survives withdrawal and archival. At schema 62, an existing live link was read as a selection even when the old writer had omitted its withdrawal. The schema upgrade retains each link and its prior visibility. New key computations record exact selections and withdrawals.
+- Membership history survives withdrawal and archival. Each key computation records its exact selections and withdrawals, and an upgrade retains each existing link with its prior visibility.
 - A per-event pass that finds no event of its kinds up to the head it read at starts its next pass from that head, so an idle derivation reads only new commits. The saved position moves only with admitted outputs; after a restart, or when a version switch resets it, the next pass starts from the saved position. Compressed chunks wholly before a pass's start are skipped by their commit-position range.
 - Dirty keys are marked in the same transaction as the inputs that dirty them. There is no separate invalidation stream.
 - An input also dirties the keys whose stored outputs cover part of the range it can change ([stored outputs an input's range touches](#stored-outputs-an-inputs-range-touches)). Start and end boundaries are inclusive, and an output with no end or declared open overlaps every range that ends at or after its start.
@@ -297,7 +297,7 @@ Counts are checked non-negative integers; durations are integer nanoseconds; ove
 
 ## Fusion
 
-Fusion joins readings of the same occurrence seen by several sources, for a source family whose definition is written. It is a derived layer over source records, which stay live. The base case is separate records with no fusion: where no family is defined, consumers read each source's records directly and say that counts across sources are per source. (ruling 2026-10-28, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:3ae3257e-e70a-433a-be97-d1222670c284).
+Fusion joins readings of the same occurrence seen by several sources, for a source family whose definition is written. It is a derived layer over source records, which stay live. The base case is separate records with no fusion: where no family is defined, consumers read each source's records directly and say that counts across sources are per source.
 
 Handling may differ per family, because no single rule is right for every pair of sources. Fusing one shell command seen through zsh history, Atuin, Kitty and other sources into one derived layer is the motivating use.
 
@@ -357,7 +357,7 @@ Ambiguity is never silently resolved; the operator decides what a rule cannot.
 - **`withdraw-decision A B`** writes a withdrawal record that withdraws the caller's current decision on the pair; fusion then decides the pair by its rules again.
 - **The operator's decisions govern.** Agents' decisions are recorded with their evidence and shown in `duplicates`; they govern only for families whose declaration admits agent decisions, and only when they agree. The [caller contract](interfaces.md#callers) defines who can record a decision.
 - Status reports ambiguity per family: undecided pairs, decided pairs, and fused records with `ambiguous > 1`.
-- **Outputs of removed derivations are archived.** When the daemon starts, every registered derivation the build no longer has, such as the fusion derivations removed with the families that had no written definition (focus, visits, plays, clipboard, notifications, rest, posts, conversations), has its readings archived by one lifecycle operation (actor `sinex`), and its registration then ends. The derivation runner archives them before computing new outputs. This happens once: `undo` reverses the archive, and a later start leaves it reversed. A derivation turned off by configuration is still in the build and keeps its readings. Nothing is deleted.
+- **Outputs of removed derivations are archived.** When the daemon starts, every registered derivation the build does not have has its readings archived by one lifecycle operation (actor `sinex`), and its registration then ends. The derivation runner archives them before computing new outputs. This happens once: `undo` reverses the archive, and a later start leaves it reversed. A derivation turned off by configuration is still in the build and keeps its readings. Nothing is deleted.
 - **Per-event reading order is seeded on the worker.** The derivation worker reads each per-event producer’s saved order row before its first pass. Capture and serving can start while that read runs.
 
 ### The fused kinds
@@ -492,13 +492,13 @@ Derivations that call a model provider are off (default; open operator question)
 They stay off until the features are redesigned purpose first: search ranking, OCR beyond the local engine, speech transcription with speaker separation, model-written [narratives](higher-layer.md#narratives) and the [narrative corpus](higher-layer.md#the-narrative-corpus), classification, episode labels, and [model suggestions](higher-layer.md#model-suggestions). The decided inputs to that design:
 
 - Cloud processing is acceptable on privacy; cost, latency and capability decide between providers.
-- Cost is an operating setting, not a design driver or a condition for turning a feature on. (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:07bbe1df-c4cd-4c59-b07e-540182d93fdd).
-- Local models are first-class providers. (ruling 2026-05-30, cc:34a46275-7b63-44c2-ac47-bdf5388514a7:8b965461-8556-4cef-96c5-2a92532222d1).
+- Cost is an operating setting, not a design driver or a condition for turning a feature on.
+- Local models are first-class providers.
 - What reaches a provider follows the same [privacy](privacy.md) output rules as every other caller; there is no separate model allowlist.
 
 ### Local OCR
 
-Local OCR runs. It calls no provider and spends nothing, so the off switch above does not cover it. (ruling 2026-10-18, cc-queued:01d1e6dc-4672-468a-83b4-1956ce71dea2@2026-10-18T16:54:35Z).
+Local OCR runs. It calls no provider and spends nothing, so the off switch above does not cover it.
 
 - It is a deterministic-tool derivation of `screen.text` from stored frames, and runs by default when the engine is installed. Its producer version includes the engine and the engine's version.
 - `screen.text` is searchable.

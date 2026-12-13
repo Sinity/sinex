@@ -230,7 +230,7 @@ xtask test --profile fuzz -p sinex-fuzz` with `PROPTEST_CASES=200000`. The
 run without the usual per-test deadline; a longer run is the same command
 with a larger case count, not a separate command. The harness (`fuzz/`) is a workspace
 member, so its tests build in the same feature resolution as every other
-test. (ruling 2026-03-12, cc-queued:065c511c-e336-4e59-825b-eeefc71cdaae@2026-03-12T00:31:10Z).
+test.
 
 ## Benchmarks
 

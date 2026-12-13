@@ -174,10 +174,10 @@ Raw bytes are in the segment log of [hashed-blobs](https://github.com/Sinity/pol
 
 ## Schema evolution
 
-The schema is declared, never hand-altered. (ruling 2026-03-15, cc:11ccf3c6-2de1-4195-b2c6-0f44d825e6b5:6b6da473-0f02-456b-ada0-36e9e7809dfe).
+The schema is declared, never hand-altered.
 
 - **One description in Rust** (`sinex-schema`) generates the fresh DDL and every structural upgrade; nothing structural is written by hand.
-- **Upgrades preserve data.** Sinex holds captured data that cannot be fetched again, so it keeps numbered, data-preserving upgrades rather than recreating the store. (ruling 2026-03-08, cc:3a32c9d8-4a89-4424-887c-7a3c63af5c4d:4ba7e862-da6f-4705-a291-e6700d4d3248).
+- **Upgrades preserve data.** Sinex holds captured data that cannot be fetched again, so it keeps numbered, data-preserving upgrades rather than recreating the store.
 - **Data transformations are named steps** inside an upgrade. Upgrades are numbered when they land, so concurrent work never races for a number.
 - **Acknowledgment access paths.** The material's producer and its allowed source and family are read by material ID and acknowledgment number. Refusal status reads only the refused time range, and the latest malformed acknowledgment uses its producer and descending acknowledgment number. Successful unrelated acknowledgments do not enlarge those lookups; the indexes preserve unknown acknowledgment fields and all original outcomes.
 - **Explicit upgrade.** `sinexd admin upgrade` runs with the whole daemon stopped, in one transaction, and rolls back on failure; a writer holding the database refuses it. The NixOS module runs it as the `sinex-schema-upgrade` unit, which nothing starts on its own. A dry run reports what a step would change and writes nothing. `sinex-schema apply` is the same operation for development databases.
@@ -186,7 +186,7 @@ The schema is declared, never hand-altered. (ruling 2026-03-15, cc:11ccf3c6-2de1
 - **A build carries the steps from its landed version.** Steps every deployed database has passed are removed: the description then states that shape directly, and the build's landed version is the version they reached. A database older than the landed version, or newer than the build, is refused unchanged.
 
 - **Serving checks the installed version, declaration identity and reader privileges.** The startup command (`sinexd admin schema`) delegates creation on an empty database to the installer. On an initialized database it reads the installed identity without taking the writer lock or issuing static DDL. A change to bundled declarations needs a numbered upgrade. Authenticated producers still register their own kinds through ingress.
-- **Upgrades may pause capture.** Producers spool meanwhile; a deploy with zero lost capture time is not a requirement. (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:4e4fa8f3-a4b6-4258-8938-04c5b8513a40).
+- **Upgrades may pause capture.** Producers spool meanwhile; a deploy with zero lost capture time is not a requirement.
 - **Declarations are single.** Kinds, CHECK lists, streams, consumers, derivations and sources are each declared once in Rust and exported for the NixOS module ([operations.md](operations.md#deployment)).
 
 ## Performance

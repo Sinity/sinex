@@ -69,7 +69,7 @@ Each kind declaration names, per payload field, zero or more hints from one voca
 
 Each detector has a version; an edit is a new version.
 
-**A catalog of importable datasets ships as data**, settable through the Nix module, with NSFW terms and NSFW domains as the first sets. There are no health, finance, gambling or drug categories. (ruling 2026-08-10, cc:b0efeea2-f2e8-411f-90a4-bc7b3f278aba:f5345171-40be-432f-89ca-53df1a8c1bd6).
+**A catalog of importable datasets ships as data**, settable through the Nix module, with NSFW terms and NSFW domains as the first sets. There are no health, finance, gambling or drug categories.
 
 **Nothing in the catalog is enabled.** A dataset becomes a detector only when the operator imports it, and a detector has effect only through a rule.
 
@@ -155,7 +155,7 @@ The SQL reader role receives the public event views and explicit registry and co
 
 ## Sealing
 
-**Sealing is encryption of chosen values: a rule action on a field or a record.** (ruling 2026-10-11, cc:e3e37f29-2490-47ae-89ef-fd40b6242e9a:a41a76a5-2c20-4c90-b04a-b36b86ff9f24).
+**Sealing is encryption of chosen values: a rule action on a field or a record.**
 
 ### Keys
 

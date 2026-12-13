@@ -384,7 +384,7 @@ keep their original position.
 
 ## Saved queries
 
-A query can be saved, named and invoked inside another query. (ruling 2026-07-09, cc-queued:3b0038ec-234c-44b8-bb88-fe222b44fe0f@2026-07-09T20:06Z).
+A query can be saved, named and invoked inside another query.
 
 ```sh
 sinex 'commands where cwd ^ $directory AND since:$period | count' \

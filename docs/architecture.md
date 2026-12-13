@@ -21,7 +21,7 @@ retain the full future design.
 
 ## Scope
 
-- **Sinex's concepts are its own.** Polylogue is about AI work: sessions, their lineage, and the accumulated understanding of them (Pages, annotations, judgments). Sinex is the substrate. Similar words do not make a shared concept, and neither product bends a concept to fit the other. (ruling 2026-10-27, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:a5b1490b-01e2-4dd1-9c85-8370ccc4bfee).
+- **Sinex's concepts are its own.** Polylogue is about AI work: sessions, their lineage, and the accumulated understanding of them (Pages, annotations, judgments). Sinex is the substrate. Similar words do not make a shared concept, and neither product bends a concept to fit the other.
 - **Polylogue runs alone or on Sinex.** On Sinex (primary mode) Polylogue is an outside producer and consumer like any other: it sends its materials and readings through the ingress and reads the confirmed stream. Sinex has no AI-session parser of its own. What Polylogue sends is described in [Polylogue's primary mode](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md); the generic contract is [producers.md](producers.md).
 - **Media curation and personal analysis are separate applications.** They own
   their questions, rules, views and user workflows. Sinex owns source capture,
@@ -171,7 +171,7 @@ The writer's priorities and transaction are in [admission.md](admission.md#admis
 
 ## Throughput targets
 
-Targets are hardware-independent: every figure is reported as bytes per event, bytes kept per event, WAL per event, syncs per group and stage utilisation, together with the absolute rate on whichever host ran it. Host tuning is deployment configuration. (ruling 2026-10-27, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:453f3ef1-80cc-4269-8de5-13764daa556b).
+Targets are hardware-independent: every figure is reported as bytes per event, bytes kept per event, WAL per event, syncs per group and stage utilisation, together with the absolute rate on whichever host ran it. Host tuning is deployment configuration.
 
 | Target | Value |
 |---|---|

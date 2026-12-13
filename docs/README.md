@@ -51,14 +51,10 @@ How Polylogue uses Sinex is in Polylogue's
 
 - **One fact, one page.** Each page states what it owns and links to the page
   that owns anything else.
-- **Rulings.** A ruling is cited at the rule it binds as `(ruling DATE,
-  LOCATOR)`: its date and a locator in the source where the words were
-  written. The page states the decided behaviour in its own words; the
-  operator's private sessions are never quoted, because these pages are
-  public. Everything unlabelled is the design. The locator schemes are defined in
-  Polylogue's [documentation index](https://github.com/Sinity/polylogue/blob/master/docs/README.md),
-  shared by both products. A default the operator may still change is marked
-  "(default; open operator question)".
+- **Decisions.** A page states the decided behaviour in its own words and
+  carries no session identifiers or project history, because these pages are
+  public. Everything unlabelled is the design. A default the operator may
+  still change is marked "(default; open operator question)".
 - **Decided targets.** A section marked *decided target* states a decision
   (including the reviewed command surface) that the code does not implement yet. Its
   acceptance and the work is tracked outside the repository. Unmarked text

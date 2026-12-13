@@ -18,8 +18,8 @@ item's history, curation and verified copies is part of the workflow itself.
 The principles that shape every feature below:
 
 - **Exact bytes and acquisition context are kept.** Item identity, byte identity and evidence that two copies correspond are three separate things.
-- **Primary data is on disk as materials, and the library is rebuildable from them by replay.** (ruling 2026-06-04, cc-queued:6785a302-980f-4cd0-bc7c-b5e4b3f0f1e9@2026-06-04T16:15:54Z).
-- **Generated outputs are kept and reused, not regenerated.** (ruling 2026-06-09, cc-queued:70929a29-e133-4051-9646-34e8505cb67f@2026-06-09T12:21:22Z).
+- **Primary data is on disk as materials, and the library is rebuildable from them by replay.**
+- **Generated outputs are kept and reused, not regenerated.**
 - **The library uses the same evidence and admission contracts as other
   applications.** Library code owns curation and result semantics. Sinex
   stores the evidence, authored records and published derived readings. The
@@ -484,7 +484,7 @@ Web views come from common `web-shell` and print the CLI and MCP call that repro
 
 ## Privacy
 
-The library is private. (ruling 2026-10-11, cc-queued:56c7f026-fd50-4480-b484-72f1299a534c@2026-10-11T17:33:01Z). Library content stays out of public artifacts, and test fixtures are synthetic.
+The library is private. Library content stays out of public artifacts, and test fixtures are synthetic.
 
 - Library kinds declare [field hints](privacy.md#field-hints): `path` on copy paths, `free_text` on notes and descriptions, `caption` on captions, `person` on face labels, `url` on site URLs, `media` on renditions.
 - Library reads preserve [Sinex's disclosure rules](privacy.md#output-parity).

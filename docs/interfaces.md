@@ -20,7 +20,7 @@ function are common
   reader. Page size, presentation budget and deadline never change what was selected.
 - **One entry point for questions.** The query is the entry point; a new capability
   arrives as a table, an alias, a stage or a verb on rows, never as a top-level
-  command that restates a query. (ruling 2026-05-25, cc-queued:c2404522-7bba-4de3-936d-e08deb14262c@2026-05-25T00:40Z).
+  command that restates a query.
 - **Agents are primary users.** People and agents use the same operation
   definitions, with access checked and authorship recorded for each caller.
 
@@ -42,7 +42,7 @@ function are common
   help, completion and the shipped agent skill are generated from it. A command missing
   from the table fails closed.
 - **Every feature reachable through MCP is in the CLI**, and the reverse, unless the
-  table records a reason. (ruling 2026-07-29, cc-queued:d6f4b0c3-840b-47b6-bd57-5f1bd6c9c7d4@2026-07-29T01:12Z).
+  table records a reason.
 - **The write path.** Handlers hold only the read pool. Every write (stage, derived note,
   note, duplicate decision, curation, saved query, signal rule, archive request) goes to the one
   [admission function](admission.md) as a request material plus events.
@@ -72,7 +72,7 @@ that same operation table with a complete request, without a daemon.
 - **The daemon is required.** Commands go through `sinexd`. Only the declared
   offline diagnostics (`verify`, `status --offline`, `store verify`) read the
   database directly through the reader role, and completion works from the published
-  catalog file. (ruling 2026-09-14, cc:652ae14f-a036-496b-abfa-42e7574c9ec9:b8a68d64-772f-4d8c-8e95-435ce601d245).
+  catalog file.
 
 ## Failures
 
@@ -217,7 +217,7 @@ act or by session undo. Programs that derive continuously use the ingress as
 - Sinex ships a skill text **generated from the operation table**: what Sinex holds, the
   core operations, example queries with their `read_as`, the data notice, and the rule
   "cite event IDs". Sinex's NixOS module installs it into each harness's skill
-  directory; the target `sinex help --all` prints it for other installations. (ruling 2026-10-18, cc:ee52794c-8a9e-43b6-9fbc-9749c7e78e8f:12f1a067-cc5b-41b7-9209-297099d6b0c1).
+  directory; the target `sinex help --all` prints it for other installations.
 - The MCP `instructions` field carries its summary; each tool description is short and
   says when to use the tool.
 - Context reaches agents without their asking, through Polylogue's session-start brief
