@@ -52,12 +52,14 @@ pub(crate) async fn refusing(
     let declarer = client.clone();
     tokio::spawn(async move {
         while let Some(message) = declarations.next().await {
-            sinex_transport::replies::publish_json(
+            sinex_transport::replies::respond_json(
                 &declarer,
                 message.reply.unwrap().to_string(),
-                sinex_protocol::ProducerWelcome::Welcome {
-                    family: None,
-                    canonical_publisher: false,
+                async move {
+                    Some(sinex_protocol::ProducerWelcome::Welcome {
+                        family: None,
+                        canonical_publisher: false,
+                    })
                 },
                 std::time::Duration::from_secs(10),
             )
@@ -100,13 +102,15 @@ pub(crate) async fn refusing(
                     .cloned()
                     .collect()
             };
-            sinex_transport::replies::publish_json(
+            sinex_transport::replies::respond_json(
                 &responder,
                 message.reply.unwrap().to_string(),
-                sinex_protocol::RecordedPage {
-                    acknowledgments,
-                    next: None,
-                    ..Default::default()
+                async move {
+                    Some(sinex_protocol::RecordedPage {
+                        acknowledgments,
+                        next: None,
+                        ..Default::default()
+                    })
                 },
                 std::time::Duration::from_secs(10),
             )

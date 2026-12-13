@@ -297,23 +297,6 @@ pub struct ArchiveChange {
     pub recorded_at: OffsetDateTime,
 }
 
-/// Up to `limit` archive changes after `after`, in the order they committed.
-pub async fn changes_after(
-    conn: &mut PgConnection,
-    after: i64,
-    limit: i64,
-) -> Result<Vec<ArchiveChange>> {
-    Ok(sqlx::query_as!(
-        ArchiveChange,
-        r#"SELECT change_seq, event_id, commit_seq, archived, reason, replaced_by, operation_id, recorded_at
-           FROM audit.archive_changes WHERE change_seq > $1 ORDER BY change_seq LIMIT $2"#,
-        after,
-        limit,
-    )
-    .fetch_all(&mut *conn)
-    .await?)
-}
-
 /// The highest commit position so far.
 pub async fn latest(conn: &mut PgConnection) -> Result<i64> {
     Ok(

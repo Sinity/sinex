@@ -14,12 +14,14 @@ pub(crate) async fn hello(
         while let Some(message) = requests.next().await {
             let hello: ProducerHello = serde_json::from_slice(&message.payload).unwrap();
             assert_eq!(hello.version, sinex_protocol::PRODUCER_VERSION);
-            sinex_transport::replies::publish_json(
+            sinex_transport::replies::respond_json(
                 &client,
                 message.reply.unwrap().to_string(),
-                ProducerWelcome::Welcome {
-                    family: None,
-                    canonical_publisher: false,
+                async move {
+                    Some(ProducerWelcome::Welcome {
+                        family: None,
+                        canonical_publisher: false,
+                    })
                 },
                 std::time::Duration::from_secs(10),
             )

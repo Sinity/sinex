@@ -33,7 +33,9 @@ async fn protected_group_mode_keeps_plain_encoding_and_sealed_key_checks(
         key_ref: "synthetic".into(),
         key: [7; 32],
     };
-    let sealed = blobs.put_sealed(BODY, &key).unwrap();
+    let sealed = blobs
+        .put_sealed_reader(std::io::Cursor::new(BODY), &key)
+        .unwrap();
     assert!(
         blobs
             .read(&blobs.locate(&mut conn, &sealed).await.unwrap())

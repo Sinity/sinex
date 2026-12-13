@@ -150,20 +150,6 @@ async fn flow(
     .await
     .map_err(|_| ReplyError::Idle)?
 }
-/// `inbox` must already have been checked against the authenticated caller's inbox prefix.
-/// Cancellation drops the bounded channel, releasing the serializer and its DTO.
-pub async fn publish_json<T: Serialize + Send + 'static>(
-    client: &Client,
-    inbox: String,
-    value: T,
-    idle: Duration,
-) -> Result<(), ReplyError> {
-    let stream = stream_id(&inbox);
-    let flow_subject = format!("{inbox}.flow");
-    let acks = client.subscribe(flow_subject).await.map_err(transport)?;
-    client.flush().await.map_err(transport)?;
-    publish_with_acks(client, inbox, stream, acks, value, idle).await
-}
 /// Start cancellation observation before loading the response DTO, then serialize it once.
 pub async fn respond_json<T, F>(
     client: &Client,

@@ -75,11 +75,7 @@ impl StatelessParser for AtuinParser {
             None | Some(Value::Null) => None,
             Some(v) => Some(time(v.as_i64().record("deleted_at is not an integer")?)?),
         };
-        let extra: Map<String, Value> = row
-            .iter()
-            .filter(|(k, _)| !KNOWN.contains(&k.as_str()))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
+        let extra = super::fields::extra(row, KNOWN);
         let payload = CommandExecuted {
             native_id: text("id")?,
             command: text("command")?,

@@ -322,13 +322,15 @@ async fn answer_recorded(
     let request = requests.next().await.unwrap();
     let query: RecordedQuery = serde_json::from_slice(&request.payload).unwrap();
     assert_eq!(query.after, 0);
-    crate::replies::publish_json(
+    crate::replies::respond_json(
         daemon,
         request.reply.unwrap().to_string(),
-        RecordedPage {
-            acknowledgments,
-            next: None,
-            ..Default::default()
+        async move {
+            Some(RecordedPage {
+                acknowledgments,
+                next: None,
+                ..Default::default()
+            })
         },
         HINT_IDLE,
     )
@@ -511,10 +513,10 @@ async fn query_without_continuations_keeps_old_wire_shape() {
                 assert_eq!(previous.after, 0);
                 serde_json::json!({"acknowledgments":[],"next":null})
             };
-            let _ = crate::replies::publish_json(
+            let _ = crate::replies::respond_json(
                 &daemon,
                 request.reply.unwrap().to_string(),
-                value,
+                async move { Some(value) },
                 HINT_IDLE,
             )
             .await;
