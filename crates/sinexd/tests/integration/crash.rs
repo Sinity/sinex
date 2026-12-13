@@ -189,7 +189,11 @@ impl Target {
     fn new(inputs: &Inputs) -> Self {
         let db = devkit::pg::test_database().expect("run through `xtask test`");
         let url = db.url(None);
-        let store = inputs.dir.join(format!("store-{}", db.name));
+        // Test database names are reused once dropped; a store belongs to one
+        // database, so each target gets its own directory.
+        static TARGETS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = TARGETS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let store = inputs.dir.join(format!("store-{}-{n}", db.name));
         Self {
             _db: db,
             url,

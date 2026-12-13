@@ -409,11 +409,12 @@ impl Blobs {
                 reason,
             })
         };
-        if !state.recorded {
-            return refuse("the database records no segment at all");
-        }
         let Some(binding) = self.read_binding()? else {
-            return refuse("no binding records which database wrote the segment");
+            return refuse(if state.recorded {
+                "no binding records which database wrote the segment"
+            } else {
+                "the database records no segment at all"
+            });
         };
         if state.database.as_deref() != Some(binding.database.as_str()) {
             return refuse("the segment was last committed by a different database");
