@@ -15,7 +15,7 @@ use sinex_model::event_types::signal::{
 use sinex_model::{Class, EventPayload, Timestamp};
 use sinex_store::signals::{Checkpoint, Commit, Deliveries, Evidence, Forwarded, Pending};
 use sqlx::Connection;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use tokio::sync::{mpsc, watch};
 
@@ -29,6 +29,11 @@ const BASIS_CHANGED: &str = "basis_changed";
 
 fn millis(at: Timestamp) -> Result<i64> {
     i64::try_from(at.unix_ns() / 1_000_000).map_err(Error::from)
+}
+fn deadline_millis(at: Timestamp) -> Result<i64> {
+    // The host wakes on whole milliseconds. A fractional deadline must
+    // remain in the future until the source relation actually changes.
+    i64::try_from((at.unix_ns() + 999_999).div_euclid(1_000_000)).map_err(Error::from)
 }
 fn timestamp(at: i64) -> Result<Timestamp> {
     Timestamp::from_unix_ns(i128::from(at) * 1_000_000).map_err(Error::from)
@@ -108,6 +113,7 @@ pub(crate) async fn run(
     };
     let (notices, mut updates, worker) = outlets::notifications(&api, &config).await?;
     let mut resumed = false;
+    let mut source_changes = BTreeMap::new();
     // The first snapshot must also cover progress while signals were offline.
     // Keep a wake across a stale write or an unchanged clock until committed.
     let mut recheck = true;
@@ -128,7 +134,7 @@ pub(crate) async fn run(
             if recheck {
                 read_models.borrow_and_update();
             }
-            match step(&host, resumed, recheck).await? {
+            match step(&host, resumed, recheck, &mut source_changes, Timestamp::now).await? {
                 Step::Committed => {
                     resumed = true;
                     recheck = false;
@@ -175,11 +181,15 @@ pub(crate) async fn run(
 
 /// The saved checkpoint and its revision, or a fresh one before the first
 /// step commits.
-async fn load(host: &Host<'_>, conn: &mut sqlx::PgConnection) -> Result<(Option<u64>, Checkpoint)> {
+async fn load(
+    host: &Host<'_>,
+    conn: &mut sqlx::PgConnection,
+    now: Timestamp,
+) -> Result<(Option<u64>, Checkpoint)> {
     if let Some(saved) = sinex_store::signals::load(conn, &host.api.host).await? {
         return Ok((Some(saved.revision), saved.checkpoint));
     }
-    let start = millis(Timestamp::now())?.saturating_sub(1);
+    let start = millis(now)?.saturating_sub(1);
     Ok((
         None,
         Checkpoint {
@@ -204,10 +214,16 @@ async fn load(host: &Host<'_>, conn: &mut sqlx::PgConnection) -> Result<(Option<
     ))
 }
 
-/// One step of the deliverer: evaluate the rules if the store changed, take
+/// One step of the deliverer: evaluate the rules if their inputs changed, take
 /// in forwarded reports, advance the evaluator and the host policy to now,
 /// and commit what was handed off together with the new checkpoint.
-async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
+async fn step(
+    host: &Host<'_>,
+    resumed: bool,
+    recheck: bool,
+    source_changes: &mut BTreeMap<String, i64>,
+    clock: impl FnOnce() -> Timestamp,
+) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
     let _serial = api
         .writer
@@ -216,8 +232,8 @@ async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
         .lock_signals()
         .await;
     let mut conn = api.reads.acquire().await?;
-    let (revision, mut state) = load(host, &mut conn).await?;
-    let now = Timestamp::now();
+    let now = clock();
+    let (revision, mut state) = load(host, &mut conn, now).await?;
     let at = millis(now)?;
     let settings_changed = state.settings_identity != host.settings_identity;
     if settings_changed {
@@ -235,18 +251,18 @@ async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
         .into_iter()
         .chain(state.host.next_due())
         .filter(|due| *due > state.evaluator.now())
+        .chain(source_changes.values().copied())
         .min();
     // An incomplete evaluation has no answer yet. The read-model commit
     // that completes it need not move the writer's sequence number.
     let incomplete = !state.evaluator.incomplete().is_empty();
-    let reselect = !state.withdrawn.is_empty() || (recheck && incomplete);
-    if revision.is_some()
-        && resumed
-        && !settings_changed
-        && !reselect
-        && state.observed_seq == seq
-        && due.is_none_or(|due| due > at)
-    {
+    // Rebuild the in-memory deadlines when resuming, even at the same cut.
+    let reselect = revision.is_none()
+        || !resumed
+        || state.observed_seq != seq
+        || !state.withdrawn.is_empty()
+        || (recheck && incomplete);
+    if !settings_changed && !reselect && due.is_none_or(|due| due > at) {
         tx.rollback().await?;
         return Ok(Step::Wait { due, incomplete });
     }
@@ -258,14 +274,36 @@ async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
         });
     }
     let read_mark = sinex_store::ReadMark::now(&mut tx).await?;
-    if revision.is_none() || reselect || state.observed_seq != seq {
-        evaluate::evaluate(api, &mut tx, &mut state, now, seq, read_mark, calendar).await?;
+    let due_sources = if reselect {
+        BTreeSet::new()
+    } else {
+        source_changes
+            .iter()
+            .filter(|(_, due)| **due <= at)
+            .map(|(id, _)| id.clone())
+            .collect()
+    };
+    let next_changes = if reselect || !due_sources.is_empty() {
+        let next = evaluate::evaluate(
+            api,
+            &mut tx,
+            &mut state,
+            now,
+            seq,
+            read_mark,
+            calendar,
+            (!reselect).then_some(&due_sources),
+        )
+        .await?;
         // An advance also visits the previous checkpoint instant. Retracting
         // there would immediately fire again from the refused observation.
         for id in std::mem::take(&mut state.withdrawn) {
             state.evaluator.retract(&id, at)?;
         }
-    }
+        next
+    } else {
+        BTreeMap::new()
+    };
     absorb_reports(&mut tx, &mut state, seq).await?;
     tx.commit().await?;
     // After a restart, what was observed while down is taken in without
@@ -296,7 +334,18 @@ async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
     // check above is found by the next step's check and withdrawn there, so
     // the same frozen inputs are never retried twice.
     match persist(api, &mut conn, records, commit, now, &_serial).await {
-        Ok(()) => Ok(Step::Committed),
+        Ok(()) => {
+            // A stale write keeps the deadlines from the last accepted read.
+            if reselect {
+                *source_changes = next_changes;
+            } else {
+                for id in due_sources {
+                    source_changes.remove(&id);
+                }
+                source_changes.extend(next_changes);
+            }
+            Ok(Step::Committed)
+        }
         Err(Error::Write(WriteError::Stale(_))) => Ok(Step::Again),
         Err(error) => Err(error),
     }
@@ -672,9 +721,9 @@ async fn persist_update(
         .lock_signals()
         .await;
     let mut conn = api.reads.acquire().await?;
-    let (revision, mut state) = load(host, &mut conn).await?;
-    state.notifications = update.state;
     let at = Timestamp::now();
+    let (revision, mut state) = load(host, &mut conn, at).await?;
+    state.notifications = update.state;
     let now = millis(at)?;
     let records = update
         .receipts
@@ -712,7 +761,7 @@ async fn dispatch(
 ) -> Result<()> {
     let state = {
         let mut conn = host.api.reads.acquire().await?;
-        load(host, &mut conn).await?.1
+        load(host, &mut conn, Timestamp::now()).await?.1
     };
     requested.retain(|request| {
         request
@@ -769,7 +818,7 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
         .lock_signals()
         .await;
     let mut conn = api.reads.acquire().await?;
-    let (revision, mut state) = load(host, &mut conn).await?;
+    let (revision, mut state) = load(host, &mut conn, Timestamp::now()).await?;
     if state.outbox.remove(id).is_none() {
         return Ok(());
     }
@@ -807,11 +856,11 @@ async fn record_effect(
         .lock_signals()
         .await;
     let mut conn = api.reads.acquire().await?;
-    let (revision, mut state) = load(host, &mut conn).await?;
+    let at = Timestamp::now();
+    let (revision, mut state) = load(host, &mut conn, at).await?;
     if result == ::signals::DeliveryOutcome::Unknown && state.outbox.remove(id).is_none() {
         return Ok(false);
     }
-    let at = Timestamp::now();
     persist(
         api,
         &mut conn,

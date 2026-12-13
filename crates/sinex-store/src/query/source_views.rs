@@ -1,7 +1,7 @@
 //! Current source health and historical source evidence.
 
 use sinex_model::{
-    EventPayload,
+    EventPayload, Timestamp,
     event_types::{capture::Gap, coverage::SourceCoverage},
 };
 use std::sync::LazyLock;
@@ -9,8 +9,26 @@ use std::sync::LazyLock;
 pub(super) static CURRENT: LazyLock<String> =
     LazyLock::new(|| CURRENT_SQL.replace("{coverage_kind}", SourceCoverage::EVENT_TYPE));
 
+pub(super) async fn next_change(
+    conn: &mut sqlx::PgConnection,
+    at: jiff::Timestamp,
+) -> crate::Result<Option<Timestamp>> {
+    static NEXT_CHANGE: LazyLock<String> = LazyLock::new(|| {
+        let health = CURRENT
+            .replace("{now}", "$1::text")
+            .replace("{t}", "health");
+        format!("SELECT min(next_health_change) FROM {health}")
+    });
+    let next: Option<time::OffsetDateTime> = sqlx::query_scalar(&NEXT_CHANGE)
+        .bind(at.to_string())
+        .fetch_one(conn)
+        .await?;
+    Ok(next.map(Timestamp))
+}
+
 // Current health only seeks the newest boundary, missing reading and sighting
 // per visible class. Policy and run metadata are available at the head.
+// A boundary is inclusive. The change takes effect one PostgreSQL tick later.
 const CURRENT_SQL: &str = r#"(
     SELECT s.*, clock.evaluated_at, coalesce(sc.events, 0) AS events,
       sc.first_event, sc.last_event, sc.last_seen,
@@ -28,7 +46,13 @@ const CURRENT_SQL: &str = r#"(
         WHEN f.overdue THEN 'no coverage read within ' || s.every::text
         WHEN f.absent THEN 'not_present'
       END AS reason,
-      c.last_error
+      c.last_error,
+      CASE
+        WHEN s.exclusion IS NULL AND NOT c.missing
+          AND f.silent IS NOT TRUE AND f.overdue IS NOT TRUE THEN
+          least(b.silence, b.cadence, CASE WHEN NOT f.absent AND f.recent THEN b.quiet END)
+            + interval '1 microsecond'
+      END AS next_health_change
     FROM (
       SELECT r.name, r.shapes, r.version, r.event_types, r.purpose, r.expectation,
         r.silent_after, r.every, r.expires_after, r.exclusion FROM registry.sources r
@@ -69,10 +93,16 @@ const CURRENT_SQL: &str = r#"(
     ) c ON true
     CROSS JOIN LATERAL (
       SELECT
-        s.expectation = 'continuous' AND sc.last_seen < clock.evaluated_at - s.silent_after AS silent,
-        s.expectation = 'cadence' AND c.ended_at < clock.evaluated_at - s.every AS overdue,
+        CASE WHEN s.expectation = 'continuous' THEN sc.last_seen + s.silent_after END AS silence,
+        CASE WHEN s.expectation = 'cadence' THEN c.ended_at + s.every END AS cadence,
+        greatest(sc.last_seen, c.last_seen) + interval '1 hour' AS quiet
+    ) b
+    CROSS JOIN LATERAL (
+      SELECT
+        b.silence < clock.evaluated_at AS silent,
+        b.cadence < clock.evaluated_at AS overdue,
         coalesce(sc.events, 0) = 0 AND coalesce(c.readings, 0) = 0 AS absent,
-        greatest(sc.last_seen, c.last_seen) >= clock.evaluated_at - interval '1 hour' AS recent
+        clock.evaluated_at <= b.quiet AS recent
     ) f
 ) {t}"#;
 

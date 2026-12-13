@@ -147,6 +147,214 @@ fn handoffs(deliveries: Vec<::signals::Delivery>) -> ::signals::Handoffs {
     }
 }
 
+#[devkit::test]
+async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_either_deadline(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::writer::Priority;
+    use sinex_model::event_types::telemetry::SinexTelemetry;
+    use sinex_model::{
+        Batch, BatchKind, Event, Expectation, MaterialId, Origin, ReadingOrder, RecordLocation,
+        RecordOutcome, RunId,
+    };
+
+    const SOURCE: &str = "test.silence";
+    const FIRST: i64 = 1_800_000_000_000;
+    const SILENT_AFTER: i64 = 10_000;
+    let url = db.url(None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = crate::reader_context::ReaderContext::open_with_keys(
+        &url,
+        dir.path(),
+        crate::dirty_keys::Registered::new(
+            &[],
+            sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    let conn = &mut context.read_conn;
+    let mut sources = crate::catalog::registry_sources();
+    sources.push(sinex_store::registry::Source {
+        name: SOURCE.into(),
+        shapes: vec!["live-stream".into()],
+        version: 1,
+        event_types: vec![SinexTelemetry::EVENT_TYPE.into()],
+        purpose: "synthetic continuous source".into(),
+        expect: Expectation::Continuous {
+            silent_after: std::time::Duration::from_secs(10),
+        },
+        expires_after: None,
+    });
+    sinex_store::registry::write_sources(conn, &sources)
+        .await
+        .unwrap();
+
+    let config = config(false);
+    let (_stop, stop) = watch::channel(false);
+    let api = Api {
+        reads: sqlx::PgPool::connect(&url).await.unwrap(),
+        writer: Some(context.writer.clone()),
+        backup_copy: Default::default(),
+        backup_producers: None,
+        blobs: context.blobs.clone(),
+        zone: jiff::tz::TimeZone::get("UTC").unwrap(),
+        day_start: jiff::civil::Time::constant(4, 0, 0, 0),
+        derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
+        agent_grants: vec![],
+        unlock: Default::default(),
+        host: "synthetic".into(),
+        source_config: Arc::new(crate::binding_runner::Config {
+            signals: Some(config.clone()),
+            ..Default::default()
+        }),
+        source_status: Default::default(),
+        running_stages: Default::default(),
+        stop,
+        library_cache: dir.path().join("library-cache"),
+        library_roots: vec![],
+        sql_cursors: Default::default(),
+    };
+    let run = sinex_store::runs::start(
+        conn,
+        &sinex_store::runs::Manifest {
+            name: DELIVERIES,
+            kind: "derivation",
+            version: "1",
+            build: "synthetic",
+            emits: &[DeliveryRecorded::EVENT_TYPE],
+        },
+        &api.host,
+    )
+    .await
+    .unwrap();
+    let reply = api
+        .call(
+            sinex_protocol::Request::Watch {
+                action: "add".into(),
+                name: None,
+                rule: Some(
+                    json!({
+                        "name": "silence",
+                        "query": "sources where source = test.silence AND state = stalled | count",
+                        "fires": {"on_threshold": {"value": 0, "compare": ">"}},
+                    })
+                    .to_string(),
+                ),
+                page_size: None,
+                cursor: None,
+            },
+            sinex_protocol::Access::Operator,
+        )
+        .await;
+    assert!(
+        matches!(reply, sinex_protocol::Reply::Ok { .. }),
+        "{reply:?}"
+    );
+
+    let calendar = calendar();
+    let host = Host {
+        api: &api,
+        config: &config,
+        calendar: &calendar,
+        settings_identity: "synthetic",
+        run,
+    };
+    let mut deadlines = BTreeMap::new();
+    for (index, pulse) in [FIRST, FIRST + 20_000].into_iter().enumerate() {
+        let mut event = Event::build(
+            &SinexTelemetry {
+                component: "source".into(),
+                name: SOURCE.into(),
+                sampled_at: timestamp(pulse).unwrap(),
+                measures: Default::default(),
+            },
+            SOURCE,
+            Origin::Record {
+                location: RecordLocation {
+                    material: MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            },
+            ReadingOrder(0),
+            [0; 32],
+            Class::Open,
+        )
+        .unwrap();
+        event.id = EventId(uuid::Uuid::new_v7(uuid::Timestamp::from_unix(
+            uuid::NoContext,
+            u64::try_from(pulse / 1000).unwrap(),
+            0,
+        )));
+        crate::fixture_materials::register(conn, [&event])
+            .await
+            .unwrap();
+        context
+            .writer
+            .submit(
+                Priority::Live,
+                Batch {
+                    run: RunId::new(),
+                    kind: BatchKind::Api {
+                        actor: "test".into(),
+                    },
+                    records: vec![RecordOutcome::Events {
+                        location: None,
+                        events: vec![event],
+                    }],
+                    archive: vec![],
+                },
+            )
+            .await
+            .unwrap();
+
+        let cut = sinex_store::query::current_seq(conn).await.unwrap();
+        assert!(matches!(
+            step(&host, index > 0, false, &mut deadlines, || timestamp(pulse)
+                .unwrap())
+            .await
+            .unwrap(),
+            Step::Committed
+        ));
+        if index == 0 {
+            // Restart at the same writer position, with an empty memory schedule.
+            deadlines.clear();
+            assert!(matches!(
+                step(&host, false, true, &mut deadlines, || timestamp(pulse + 1)
+                    .unwrap())
+                .await
+                .unwrap(),
+                Step::Committed
+            ));
+        }
+        let equal = pulse + SILENT_AFTER;
+        assert!(matches!(
+            step(&host, true, false, &mut deadlines, || timestamp(equal).unwrap())
+                .await.unwrap(),
+            Step::Wait { due: Some(due), incomplete: false } if due == equal + 1
+        ));
+        assert_eq!(sinex_store::query::current_seq(conn).await.unwrap(), cut);
+        assert!(matches!(
+            step(&host, true, false, &mut deadlines, || timestamp(equal + 1)
+                .unwrap())
+            .await
+            .unwrap(),
+            Step::Committed
+        ));
+        let deliveries: Vec<i64> = sqlx::query_scalar(
+            "SELECT (payload#>>'{delivery,fired,at}')::bigint FROM core.events
+             WHERE event_type = 'signal.delivery' ORDER BY commit_seq",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        assert_eq!(deliveries, [FIRST + SILENT_AFTER + 1, equal + 1][..=index]);
+    }
+    drop(api);
+    context.close().await.unwrap();
+}
+
 /// A delivery is derived from the rule that fired and from every reading
 /// its matched row was computed from, including a group's selected readings.
 #[devkit::test]
