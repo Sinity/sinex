@@ -961,7 +961,9 @@ impl DerivationRunner {
                     return Ok(None);
                 }
                 let located = blobs.locate(&mut self.read, blob).await?;
-                blobs.read(&located).map(Some).map_err(Error::from)
+                off_worker(|| blobs.read(&located))
+                    .map(Some)
+                    .map_err(Error::from)
             }
         }
     }
@@ -979,7 +981,7 @@ impl DerivationRunner {
             .await?
             .ok_or_else(|| Error::not_found("its material is not stored"))?;
         let located = blobs.locate(&mut self.read, &blob).await?;
-        blobs.read(&located).map_err(Error::from)
+        off_worker(|| blobs.read(&located)).map_err(Error::from)
     }
 
     /// The bytes of the material member `event`'s record starts.
@@ -1000,8 +1002,7 @@ impl DerivationRunner {
             .filter(|member| member.stream_offset == location.record_offset)
             .ok_or_else(|| Error::not_found("its record starts no member of its material"))?;
         let located = blobs.locate(&mut self.read, &material.blob).await?;
-        blobs
-            .read_range(&located, member.stream_offset, member.length)
+        off_worker(|| blobs.read_range(&located, member.stream_offset, member.length))
             .map_err(Error::from)
     }
 
@@ -1447,8 +1448,8 @@ fn payload_bytes(payload: &Value) -> usize {
     }
 }
 
-/// Run a derivation's computation off the runtime's worker threads. One
-/// computation can take minutes; on a worker it would also hold the task that
+/// Run a derivation's computation or a blocking blob read off the runtime's
+/// worker threads. One computation can take minutes; on a worker it would also hold the task that
 /// worker runs next (the writer's, the read models'), which no other worker
 /// takes over, so admission would wait for the computation.
 fn off_worker<T>(compute: impl FnOnce() -> T) -> T {

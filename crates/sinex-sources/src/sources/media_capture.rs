@@ -377,6 +377,10 @@ fn capture_audio(
                 .status(&mut command)
                 .is_ok_and(|s| s.is_some_and(|s| s.success()));
             if ok {
+                // The recording is the only copy until the encoding and its
+                // directory entry are durable.
+                std::fs::File::open(&ogg)?.sync_all()?;
+                std::fs::File::open(spool)?.sync_all()?;
                 std::fs::remove_file(&wav)?;
                 (ogg, "ogg", "audio/ogg")
             } else {

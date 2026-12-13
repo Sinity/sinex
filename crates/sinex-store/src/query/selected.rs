@@ -86,7 +86,6 @@ pub(super) async fn capture(
     grants.sort();
     grants.dedup();
     let mut stored_selection = selection.to_stored(&query.source)?;
-    stored_selection["_query"] = json!(format!("{query:?}"));
     stored_selection["_template"] = sinex_query::template::identity(template)?;
     stored_selection["_fingerprint"] = json!(
         blake3::hash(
