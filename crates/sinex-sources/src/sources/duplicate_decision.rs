@@ -7,7 +7,7 @@ use sinex_model::{
     event_types::duplicate::Duplicate, json::JsonExt,
 };
 use sinex_source_core::{
-    DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, RecordResult,
+    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
@@ -18,7 +18,7 @@ use sinex_source_core::{
 
 pub const REQUEST: SourceSpec = SourceSpec {
     name: "duplicate.request",
-    origin: Origin::Request,
+    intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "decisions on whether two records are one occurrence",
     class: Class::Guarded,

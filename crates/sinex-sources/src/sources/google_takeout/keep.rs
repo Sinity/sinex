@@ -7,13 +7,13 @@ use serde_json::{Map, Value};
 use sinex_model::event_types::account::{NoteItem, NoteObserved};
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.keep",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "notes and checklists kept in Keep",
     parser: "google-keep",

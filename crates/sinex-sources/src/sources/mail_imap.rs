@@ -51,7 +51,7 @@ use sinex_source_core::Stateless;
 use sinex_source_core::binding;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -61,7 +61,7 @@ use std::time::Duration;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.imap",
-    origin: Origin::Input(Shape::ApiCursor),
+    intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::cadence_hours(1),
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",

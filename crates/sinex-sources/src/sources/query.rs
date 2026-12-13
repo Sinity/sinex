@@ -7,7 +7,7 @@ use sinex_model::{
     json::JsonExt,
 };
 use sinex_source_core::{
-    DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, RecordResult,
+    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
@@ -18,7 +18,7 @@ use sinex_source_core::{
 
 pub const REQUEST: SourceSpec = SourceSpec {
     name: "query.request",
-    origin: Origin::Request,
+    intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "moment marks and saved queries",
     class: Class::Guarded,

@@ -5,7 +5,7 @@ use sinex_model::{Class, EventId, Timestamp};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
-pub struct SignalRow {
+pub struct WatchRow {
     /// Logical subject, independent of the readings currently used as evidence.
     pub identity: String,
     pub reference: Option<String>,
@@ -26,8 +26,8 @@ pub enum Incomplete {
 }
 
 #[derive(Clone, Debug)]
-pub struct SignalAnswer {
-    pub rows: Vec<SignalRow>,
+pub struct WatchAnswer {
+    pub rows: Vec<WatchRow>,
     pub class: Class,
     pub incomplete: Option<Incomplete>,
     /// Next source-health transition that can change this answer without a commit.
@@ -37,7 +37,7 @@ pub struct SignalAnswer {
 /// The deliverer's registered producer and the kind that can echo a delivery.
 /// These names belong to the host catalog, outside the store.
 #[derive(Clone, Copy)]
-pub struct SignalSource {
+pub struct WatchSource {
     pub name: &'static str,
     pub parser: &'static str,
     pub notification: &'static str,
@@ -51,7 +51,7 @@ pub(super) enum Purpose {
 
 #[derive(Clone, Copy)]
 pub(super) struct Scope {
-    pub(super) source: SignalSource,
+    pub(super) source: WatchSource,
     pub(super) head: i64,
     pub(super) purpose: Purpose,
 }
@@ -69,7 +69,7 @@ async fn bind(
     conn: &mut PgConnection,
     text: &str,
     ctx: &Context,
-    source: SignalSource,
+    source: WatchSource,
     purpose: Purpose,
 ) -> Result<WatchQuery> {
     let mut ctx = ctx.clone();
@@ -91,12 +91,12 @@ async fn bind(
     }
     if !(0..=head).contains(&position) || !(0..=head).contains(&seq) {
         return Err(Error::Invalid(
-            "signal query position is outside the archive".into(),
+            "watch query position is outside the archive".into(),
         ));
     }
     if seq > position {
         return Err(Error::Invalid(
-            "signal query history exceeds the evaluation position".into(),
+            "watch query history exceeds the evaluation position".into(),
         ));
     }
     let dependencies = bound.read_dependencies(seq == head);
@@ -126,7 +126,7 @@ pub async fn validate_watch(
     conn: &mut PgConnection,
     text: &str,
     ctx: &Context,
-    own_source: SignalSource,
+    own_source: WatchSource,
 ) -> Result<bool> {
     let mut query = bind(conn, text, ctx, own_source, Purpose::Author).await?;
     if let Source::Walk { reference, .. } = &query.bound.source {
@@ -157,8 +157,8 @@ pub async fn evaluate(
     text: &str,
     ctx: &Context,
     position: i64,
-    own_source: SignalSource,
-) -> Result<SignalAnswer> {
+    own_source: WatchSource,
+) -> Result<WatchAnswer> {
     let mut query = bind(conn, text, ctx, own_source, Purpose::Evaluate(position)).await?;
     let grants = current_grants(conn).await?;
     let mut class = if grants.split(',').any(|grant| grant == "sealed") {
@@ -169,7 +169,7 @@ pub async fn evaluate(
         Class::Open
     };
     if crate::read_models::caught_up_through(conn, &query.dependencies).await? < query.seq {
-        return Ok(SignalAnswer {
+        return Ok(WatchAnswer {
             rows: Vec::new(),
             class,
             incomplete: Some(Incomplete::ReadModel),
@@ -187,7 +187,7 @@ pub async fn evaluate(
         // A late partner can complete an old match. Only the outer event
         // supplies its citation and effective interval.
         let outer = row.event.map(|id| reading(&readings, id)).transpose()?;
-        rows.push(SignalRow {
+        rows.push(WatchRow {
             identity: occurrence(&shape, &row.identity, &readings, &key)?,
             reference: row.event.map(|id| format!("sinex:ev/{id}")),
             event: row.event,
@@ -205,7 +205,7 @@ pub async fn evaluate(
     } else {
         None
     };
-    Ok(SignalAnswer {
+    Ok(WatchAnswer {
         rows,
         class,
         incomplete,
@@ -227,7 +227,7 @@ struct Selected {
 /// cannot match itself. Only this identity test reads the original
 /// notification payload; displayed values still come from
 /// core.visible_events. The notification kind is a declared name.
-pub(super) fn read_by_watches(t: &str, source: SignalSource) -> String {
+pub(super) fn read_by_watches(t: &str, source: WatchSource) -> String {
     let notification = source.notification.replace('\'', "''");
     format!(
         "({t}.event_type NOT LIKE 'signal.%' AND ({t}.event_type <> '{notification}' \
@@ -242,7 +242,7 @@ async fn select_rows(conn: &mut PgConnection, query: &mut WatchQuery) -> Result<
         let mut rows = Vec::new();
         for result in walk::walk_at(conn, *walk, reference, query.seq, query.scope.head).await? {
             let id: EventId = serde_json::from_value(result["id"].clone())
-                .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
+                .map_err(|_| Error::Invalid("watch walk lost its reading identity".into()))?;
             rows.push(Selected {
                 identity: id.to_string(),
                 event: Some(id),
@@ -332,7 +332,7 @@ async fn load_readings(
         .await?;
         if details.len() != batch.len() {
             return Err(Error::Invalid(
-                "signal query reading became unavailable".into(),
+                "watch query reading became unavailable".into(),
             ));
         }
         for detail in details {
@@ -376,7 +376,7 @@ async fn load_readings(
 fn reading(readings: &HashMap<EventId, Reading>, id: EventId) -> Result<&Reading> {
     readings
         .get(&id)
-        .ok_or_else(|| Error::Invalid("signal event is missing from its lineage".into()))
+        .ok_or_else(|| Error::Invalid("watched event is missing from its lineage".into()))
 }
 
 fn digest(key: &[u8; 32], subject: &impl Serialize) -> Result<String> {
@@ -395,18 +395,18 @@ fn occurrence(
         Identity::Event => {
             let id = identity
                 .parse()
-                .map_err(|_| Error::Invalid("invalid signal event identity".into()))?;
+                .map_err(|_| Error::Invalid("invalid watched event identity".into()))?;
             Ok(reading(readings, EventId(id))?.identity.clone())
         }
         Identity::Pair(left, right) => {
             // Each nested pair is itself a string. Metadata IDs can also be
             // integers. Never infer the shape from a value or the parent set.
             let parts: [Json; 2] = serde_json::from_str(identity)
-                .map_err(|_| Error::Invalid("invalid signal pair identity".into()))?;
+                .map_err(|_| Error::Invalid("invalid watched pair identity".into()))?;
             let part = |shape: &Identity, value: &Json| match value {
                 Json::String(text) => occurrence(shape, text, readings, key),
                 Json::Number(number) if matches!(shape, Identity::Text) => Ok(number.to_string()),
-                _ => Err(Error::Invalid("invalid signal pair component".into())),
+                _ => Err(Error::Invalid("invalid watched pair component".into())),
             };
             digest(
                 key,

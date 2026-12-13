@@ -32,7 +32,7 @@ pub async fn ledger_before_declaration_identity(conn: &mut PgConnection) {
     .unwrap();
 }
 
-/// The fusion projection stored liveness from schema 54 through 63.
+/// The fusion read model stored liveness from schema 54 through 63.
 pub(crate) async fn restore_fusion_liveness_column(conn: &mut PgConnection) {
     conn.execute("ALTER TABLE core.fusion_readings ADD COLUMN live boolean NOT NULL")
         .await
@@ -157,4 +157,10 @@ pub async fn published_before_references(conn: &mut PgConnection) {
     .execute(conn)
     .await
     .unwrap();
+}
+
+/// Run upgrade 70 (`signal_checkpoints`) alone over the stored checkpoints,
+/// so a daemon test can load and route what the upgrade wrote.
+pub async fn upgrade_signal_checkpoints(conn: &mut PgConnection) {
+    crate::signal_checkpoints::upgrade(conn).await.unwrap();
 }

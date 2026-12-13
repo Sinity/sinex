@@ -1,5 +1,5 @@
 use super::*;
-use crate::query::signals::{Incomplete, SignalSource, evaluate, validate_watch};
+use crate::query::signals::{Incomplete, WatchSource, evaluate, validate_watch};
 use crate::{AdmissionContext, NoDerivations};
 use serde_json::json;
 use sinex_model::event_types::{
@@ -315,14 +315,14 @@ async fn vector_grants_and_read_model_rollback_follow_the_source_parent(
     );
 }
 
-const SOURCE: SignalSource = SignalSource {
+const SOURCE: WatchSource = WatchSource {
     name: "fixture.signals",
     parser: "signals",
     notification: "notification.shown",
 };
 
 #[devkit::test]
-async fn watch_vector_reference_waits_for_projection_at_the_same_position(
+async fn watch_vector_reference_waits_for_the_vector_read_model_at_the_same_position(
     db: devkit::pg::TestDatabase,
 ) {
     use crate::query::{Page, current_seq, run};
@@ -423,13 +423,13 @@ async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDataba
     assert_eq!(first.total, 3);
     assert_eq!(first.rows, [json!({"id":query}), json!({"id":far})]);
     let next = Page::after(&first);
-    // Text catch-up cannot affect a projection of vector-ranked IDs.
+    // Text catch-up cannot affect a read of vector-ranked IDs.
     crate::read_models::tests::catch_up_search_text(&mut conn)
         .await
         .unwrap();
     let suffix = run(&mut conn, &text, None, &context, &next).await.unwrap();
     assert_eq!(suffix.rows, [json!({"id":near})]);
-    // The reference is projected, but a later candidate can still change the order.
+    // The reference is in the vector read model, but a later candidate can still change the order.
     let pending = evaluate(&mut conn, &text, &context, head, SOURCE)
         .await
         .unwrap();

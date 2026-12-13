@@ -49,7 +49,7 @@ incongruent with Sinex.
 The boards are drawn on an invented world (the user Iris on the host `kestrel`)
 and bind layout and what each view shows; where a board's wording or reference
 forms differ from these pages, the pages govern. The Backed view (Polylogue on
-Sinex) and Signals have no copied board: their drawn versions show behaviour the
+Sinex) and Notices have no copied board: their drawn versions show behaviour the
 design does not have, so they follow the status contract in
 [interfaces](interfaces.md#polylogue-on-sinex) and the nearest board's patterns.
 A view with no board follows the nearest baseline's patterns and the shell's tokens.
@@ -71,7 +71,7 @@ RESUME                                                          OPEN LOOPS
 
 TODAY ── lanes: rest · you (operator ▇ supervising ▅ unknown ░) · episodes · agents · incidents · coverage
 
-SIGNALS (2 unseen)               AWAITING YOU                       WORTH A LOOK
+NOTICES (2 unseen)               AWAITING YOU                       WORTH A LOOK
 capture: Atuin stalled 2 d       2 duplicate pairs (command family) check failed, no later pass (rule: open-failure)
 note returned: "check bench"     1 library comparison               typing time below prior range (rule: rhythm-outside-range)
 ```
@@ -85,7 +85,7 @@ note returned: "check bench"     1 library comparison               typing time 
 | resume | the top three candidate episodes, one line each, the first opening its resume pack with **Restore**, which runs the deployment's configured opener for the worktree, the agent session and still-open windows |
 | open loops | unfinished things gathered from episodes, failing checks with no later pass, waits, unanswered threads where the operator was addressed, tripwire notes; each with its evidence and a dismiss that is itself a recorded note. A recall section, not a queue to empty |
 | today | the day's lanes so far, with the coverage strip |
-| signals | passive notices not yet seen, from both products in primary mode, with an attention line (interruptions today, by whom, opened, dismissed at once) |
+| notices | passive notices not yet seen, from both products in primary mode, with an attention line (interruptions today, by whom, opened, dismissed at once) |
 | awaiting you | Sinex's review queue (`query:review`), with links to application-owned reviews such as library comparisons |
 | worth a look | lines chosen by declared selection rules, each naming its rule ([descriptions](higher-layer.md#descriptions-not-insights)); `query:resurface` items |
 
@@ -165,7 +165,7 @@ does not acknowledge it.
 
 Keys follow the shared table in `web-shell` (the same key means the same act in both products; a focused card rebinds keys visibly as a card layer): Today `g h`, Timeline `g t`, Day `g d`, Episodes `g e`, Sources `g s`, notices `g n`, the counterpart in the other product `g o`; `[` `]` previous and next day or period; `-` `=` zoom, `0` fits the selection; `G` jumps to now; `j` `k` and `Enter` move and descend, `Backspace` ascends; `r` recalls the moment under the cursor; `y` and `Y` copy the focused line's citation and the selection's URL; `a` writes a note at the cursor's instant or on the focused line; `c` compares; `/` opens the query box.
 
-**Counterparts** (decided target): each view maps to the matching place in Polylogue or names why none exists (a library item has none). A Day or Timeline selection maps to Polylogue's Timeline over the same span; an event of a `polylogue.*` kind to the Polylogue object it names; Signals to Signals. Every reference rendered in a page is a link to its product's view when that product is configured, and plain text with "not configured" when not; a standalone Sinex renders nothing of Polylogue and calls nothing of it.
+**Counterparts** (decided target): each view maps to the matching place in Polylogue or names why none exists (a library item has none). A Day or Timeline selection maps to Polylogue's Timeline over the same span; an event of a `polylogue.*` kind to the Polylogue object it names; Notices to Polylogue's notices. Every reference rendered in a page is a link to its product's view when that product is configured, and plain text with "not configured" when not; a standalone Sinex renders nothing of Polylogue and calls nothing of it.
 
 **Desktop integration:** two deployment-bound hotkeys, note (a one-line prompt that writes a note with client context) and recall now (a notification showing the moment pack's first lines, with open and note actions), both through the desktop's own services.
 

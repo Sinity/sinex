@@ -6,13 +6,13 @@ use crate::sources::fields;
 use sinex_model::event_types::media::BookStatus;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "reading.goodreads",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "books shelved and read, for long-horizon interest",
     parser: "goodreads-library",

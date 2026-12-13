@@ -302,7 +302,7 @@ struct Job {
 }
 
 /// Held while signal decisions are planned and committed.
-pub(crate) struct SignalTurn(tokio::sync::OwnedMutexGuard<()>);
+pub(crate) struct WatchTurn(tokio::sync::OwnedMutexGuard<()>);
 
 /// The longest the writer spends checking a planned read inside an
 /// admission transaction. A check that needs longer refuses the write as a
@@ -447,8 +447,8 @@ impl WriterHandle {
         &self.held_keys
     }
 
-    pub(crate) async fn lock_signals(&self) -> SignalTurn {
-        SignalTurn(self.signals.clone().lock_owned().await)
+    pub(crate) async fn lock_watches(&self) -> WatchTurn {
+        WatchTurn(self.signals.clone().lock_owned().await)
     }
 
     /// Concurrent retries share preparation; the persisted receipt remains the
@@ -578,7 +578,7 @@ impl WriterHandle {
     /// Signal records and their checkpoint commit together, under the planning turn.
     pub(crate) async fn submit_signals(
         &self,
-        turn: &SignalTurn,
+        turn: &WatchTurn,
         batch: Option<Batch>,
         checkpoint: sinex_store::signals::Commit,
         check: Option<AdmissionCheck>,
@@ -1331,7 +1331,7 @@ async fn save_signal_commit(
             let admitted = tx.admit(&delivery, keys).await?;
             if admitted.superseded_input != 0 {
                 return Err(WriteError::Stale(
-                    "signal delivery inputs stopped being available".into(),
+                    "delivery inputs stopped being available".into(),
                 ));
             }
             *outcome += admitted;

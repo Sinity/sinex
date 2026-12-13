@@ -15,7 +15,7 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordRead;
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows, recorded_removals};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ use time::format_description::well_known::Rfc3339;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.activitywatch",
-    origin: Origin::Input(Shape::SqliteRows),
+    intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     purpose: "attention, presence and recall",
     class: Class::Guarded,

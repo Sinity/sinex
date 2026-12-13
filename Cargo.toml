@@ -79,7 +79,7 @@ git-identity = { git = "https://github.com/Sinity/polylogue-sinex-common", branc
 command-surface = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master", default-features = false }
 signals = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 ranking = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
-signal-delivery = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
+delivery = { package = "signal-delivery", git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 references = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 hashed-blobs = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 # Test crates need fixtures. Only xtask runs the CLI and records history.

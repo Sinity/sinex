@@ -48,7 +48,7 @@ async fn assert_isolated(conn: &mut PgConnection, expected: &[&str]) {
         state.evaluator.incomplete(),
         std::slice::from_ref(&affected.active.version)
     );
-    assert!(state.withdrawn.is_empty());
+    assert!(state.cancelled.is_empty());
     assert_eq!(state.evaluator.next_due(), None);
     assert_eq!(
         sqlx::query_scalar::<_, i64>(WITHDRAWN)

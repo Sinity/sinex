@@ -1077,7 +1077,7 @@ impl Compiler<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        if let Some(source) = self.signal_source {
+        if let Some(source) = self.watch_source {
             let condition = |sql: &str| SqlFragment::text(Self::template(cols, sql));
             match table {
                 Table::Events | Table::Archive | Table::Drift => {

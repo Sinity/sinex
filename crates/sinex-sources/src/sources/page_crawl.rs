@@ -16,7 +16,7 @@ use sinex_model::{
 };
 use sinex_source_core::discovery::DiscoverySpec;
 use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordContext, RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::BTreeMap;
 use std::sync::Mutex;
@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "browser.page-crawl",
-    origin: Origin::Input(Shape::ApiCursor),
+    intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::OnDemand,
     purpose: "page content for recall and search over what was read",
     class: Class::Guarded,

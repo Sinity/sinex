@@ -29,7 +29,7 @@ test.
 | [evidence.md](evidence.md) | personal analysis application: constructs and metrics, figure cells, studies, experiments, forecasts and track records, places, money, retiring Lynchpin |
 | [query.md](query.md) | the query surface: tables, clocks and units, joins, paging, saved queries, kept results, citation forms, read, trace, related |
 | [recall.md](recall.md) | selections, the `recall` verb, recipes and packs, recall classes, lanes, notes, agent arrival |
-| [interfaces.md](interfaces.md) | the operation table and its transports, callers and powers, the CLI, MCP's three target tools, status, signals and the host deliverer, follow, latency budgets |
+| [interfaces.md](interfaces.md) | the operation table and its transports, callers and powers, the CLI, MCP's three target tools, status, watches and the host deliverer, follow, latency budgets |
 | [web.md](web.md) | Today, the reader web, keys and counterparts |
 | [library.md](library.md) | media library application: items with any locator, encounters, page captures, curation, rankings, the link to Polylogue |
 | [operations.md](operations.md) | deployment, the NixOS and Home Manager modules, configuration, backup and restore |

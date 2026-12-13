@@ -18,7 +18,7 @@ pub(crate) async fn upgrade(conn: &mut PgConnection) -> Result<(), crate::Error>
             continue;
         }
         rewrite(&mut state).map_err(|error| {
-            crate::Error::Declaration(format!("signal checkpoint {host}: {error}"))
+            crate::Error::Declaration(format!("watch checkpoint {host}: {error}"))
         })?;
         sqlx::query("UPDATE core.signal_checkpoints SET state=$2 WHERE host=$1")
             .bind(&host)
@@ -27,7 +27,7 @@ pub(crate) async fn upgrade(conn: &mut PgConnection) -> Result<(), crate::Error>
             .await?;
         changed += 1;
     }
-    eprintln!("sinex schema upgrade: {changed} signal checkpoints rewritten");
+    eprintln!("sinex schema upgrade: {changed} watch checkpoints rewritten");
     Ok(())
 }
 

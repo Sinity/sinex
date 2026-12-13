@@ -2,7 +2,7 @@
 use super::*;
 use crate::query::signals::validate_watch;
 
-const SOURCE: crate::query::signals::SignalSource = crate::query::signals::SignalSource {
+const SOURCE: crate::query::signals::WatchSource = crate::query::signals::WatchSource {
     name: "sinex.signals",
     parser: "signals",
     notification: "notification.shown",
@@ -13,7 +13,7 @@ pub(super) async fn watch_query(
     text: &str,
     context: &Context,
     seq: i64,
-) -> crate::Result<crate::query::signals::SignalAnswer> {
+) -> crate::Result<crate::query::signals::WatchAnswer> {
     crate::query::initialize_calendar(conn).await?;
     crate::query::signals::evaluate(conn, text, context, seq, SOURCE).await
 }

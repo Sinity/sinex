@@ -463,7 +463,7 @@ impl Api {
                                 .iter()
                                 .any(|step| matches!(step, Step::Read(_)))
                             {
-                                crate::request_deadline::handoff_read(conn).await?;
+                                crate::request_deadline::release_read_deadline(conn).await?;
                             }
                             StepOutcome::Done {
                                 reply: StepReply::Written(reply),

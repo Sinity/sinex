@@ -92,7 +92,7 @@ and sidecar imports use those roots as well, and the operator may select any
 readable path. The separate library application will use the public staging
 and producer boundaries.
 
-**What deployment configuration holds:** the logical day, the API's listen address and authentication, desktop notifications and the optional away command ([signals](interfaces.md#the-host-deliverer)), the database and NATS endpoints, the content store location, this host's name, and per-user facts such as account names on each service. Settings any author may change at run time (quiet hours, the interrupt budget, briefing switches) are the changeable catalog of [architecture.md](architecture.md#configuration-and-clocks), not deployment configuration.
+**What deployment configuration holds:** the logical day, the API's listen address and authentication, desktop notifications and the optional away command ([the host deliverer](interfaces.md#the-host-deliverer)), the database and NATS endpoints, the content store location, this host's name, and per-user facts such as account names on each service. Settings any author may change at run time (quiet hours, the interrupt budget, briefing switches) are the changeable catalog of [architecture.md](architecture.md#configuration-and-clocks), not deployment configuration.
 
 The session and capture binaries take one snapshot of their process environment for discovery. XDG directories, the session socket and desktop notification availability come from that snapshot. The current daemon resolves its library cache at startup as
 `XDG_CACHE_HOME/sinex/library`, or `HOME/.cache/sinex/library` when XDG cache is
@@ -137,7 +137,7 @@ services.sinex.captureNode = { enable = true; nats = "<sinex host>:4222"; keyFil
 |---|---|---|
 | `hosts.<name>.kind` | `workstation`, `server`, `phone` or `other`; chooses defaults only | — |
 | `hosts.<name>.producers.<component>.key` | the producer's public nkey; its private half is generated on that host with `sinex-capture key` and never leaves it | — |
-| `hosts.<name>.outOfContactAfter` | silence before an out-of-contact signal | server 15 min, workstation 1 h, phone 48 h |
+| `hosts.<name>.outOfContactAfter` | silence before an out-of-contact notice | server 15 min, workstation 1 h, phone 48 h |
 | `hosts.<name>.replaces` | the ID of a host this one continues (a reinstalled app) | none |
 | `inputs.<source>.<account>.placement` | the host whose producer polls a host-free input | the Sinex host |
 | transfer class per source | `immediate`, `unmetered`, `charging`; whether bulk data may use metered networks | discrete records `immediate`; media and sensor chunks `unmetered` on phones (open operator question) |
@@ -279,7 +279,7 @@ The decided client form is `sinex dev backup hold|prepare|release`, with
 requirements below; it does not create a second backup path. Current operational
 examples intentionally use the shipped command spelling.
 
-Admission continues while `pg_dump` holds its relation locks: batch payloads use the writer's temporary staging table, which logical dumps omit. The dump includes the declared empty staging template; the restored writer clones that layout through its normal claim path.
+Admission continues while `pg_dump` holds its relation locks: batch payloads use the writer's temporary admission scratch table, which logical dumps omit. The dump includes the declared empty template (`core.admission_stage`); the restored writer clones that layout through its normal claim path.
 
 Only one copy job runs at a time. Its stream owns the pause of Timescale's
 core compression policy; a durable backup hold does not. A separate reader waits for visible running

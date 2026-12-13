@@ -16,14 +16,14 @@ use sinex_source_core::drivers::api_cursor::ApiCursor;
 use sinex_source_core::drivers::held::HeldMaterial;
 use sinex_source_core::drivers::{Acquired, DriverError};
 use sinex_source_core::{
-    DeclaredSource, Expectation, Origin, Reader, RecordContext, RecordError, RecordResult, Shape,
+    DeclaredSource, Expectation, Intake, Reader, RecordContext, RecordError, RecordResult, Shape,
     SourceSpec, Stateless, StatelessParser, binding,
 };
 use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.gmail",
-    origin: Origin::Input(Shape::ApiCursor),
+    intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::cadence_hours(1),
     purpose: "mail and provider history",
     class: Class::Guarded,

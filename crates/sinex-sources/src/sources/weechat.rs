@@ -11,13 +11,13 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{ChatLineKind, ChatMessage};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.weechat-log",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(7),
     purpose: "chat recall and correspondence history",
     parser: "weechat-log",

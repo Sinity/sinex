@@ -24,7 +24,7 @@ use sinex_model::{Class, InputRef, Timestamp};
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::collections::BTreeMap;
 use std::io::BufReader;
@@ -34,7 +34,7 @@ use std::time::Duration;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.hyprland",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "focus intervals, attention and recall",
     // Window titles are free text that can contain anything.

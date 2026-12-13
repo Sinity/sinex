@@ -164,7 +164,7 @@ Analysis is **randomization inference** (Edgington and Onghena): the p-value is 
 3. **Issuers**: the operator, an agent session, or a **method forecaster** (a declaration of method, version, features, target family and origin times) that issues forecasts as derived events. Each target family ships **climatology**, **persistence** and **linear** forecasters.
 4. **Information by position**: `information_position`, the commit position at issue, defines what the issuer could have known; the list of event IDs the kind carries today goes.
 
-A **track record** is a standing `study.result` per issuer and target family with `design = forecast-evaluation`, scored by the common [scoring functions](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/ranking/README.md): Brier and log scores, pinball loss, interval coverage, CRPS, calibration bins, and skill against climatology and persistence on the same resolved set. A forecast counts only if it was issued before its target period and before any resolving evidence was committed. **Backtests** of method forecasters read the store as of the commit position Sinex had at each origin, so late data never improves a past record, and they are labelled and never mixed with prospective records.
+A **track record** is a standing `study.result` per issuer and target family with `design = forecast-evaluation`, scored by the analysis application's [forecast scoring](../crates/sinex-analysis/src/forecast.rs) on the same resolved set. The current build computes the Brier score and calibration bins; log scores, pinball loss, interval coverage, CRPS, and skill against climatology and persistence are decided targets. A forecast counts only if it was issued before its target period and before any resolving evidence was committed. **Backtests** of method forecasters read the store as of the commit position Sinex had at each origin, so late data never improves a past record, and they are labelled and never mixed with prospective records.
 
 ### Places and money
 
@@ -173,7 +173,7 @@ A **track record** is a standing `study.result` per issuer and target family wit
 
 ### How it reaches people
 
-No ritual and no notification class of its own: Today and Day (the rest lane with its usual range, the experiment line, forecasts due, "Worth a look" rules such as *registered study concluded*, *measured metric outside its usual range*, *agreement between instruments broke*); recipes (rest-and-body and money sections in the `day`, `period` and `compare` recipes, and a `study` recipe for agents); signals (experiment prompts and passive notices); and agents through the eight Sinex tools.
+No ritual and no notification class of its own: Today and Day (the rest lane with its usual range, the experiment line, forecasts due, "Worth a look" rules such as *registered study concluded*, *measured metric outside its usual range*, *agreement between instruments broke*); recipes (rest-and-body and money sections in the `day`, `period` and `compare` recipes, and a `study` recipe for agents); watches (experiment prompts and passive notices); and agents through the eight Sinex tools.
 
 Agent rules are enforced in the answer: a study result rendered for an agent carries its role and confirmatory flag in its first line; an association finding cannot be rendered through a causal template; an agent writing a study gets the forking-paths count in its answer.
 

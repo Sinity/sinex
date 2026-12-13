@@ -14,7 +14,7 @@ hashed-blobs.workspace = true
 rustix = { version = "1", features = ["fs"] }
 query-language.workspace = true
 signals.workspace = true
-signal-delivery.workspace = true
+delivery.workspace = true
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 ureq.workspace = true
 url.workspace = true

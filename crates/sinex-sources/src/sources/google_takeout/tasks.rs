@@ -20,7 +20,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{
     DocumentIndex, ExportArchive, Framing, PART_BYTES,
 };
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -32,7 +32,7 @@ const FRAMING: Framing = Framing::IndexedDocument {
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "google.tasks",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "tasks and their completion",
     parser: "google-tasks",

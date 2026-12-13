@@ -6,14 +6,14 @@ use sinex_model::Class;
 use sinex_model::event_types::desktop::DomainUsage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
     Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
 };
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.freedom",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "domain usage reported by Freedom, for attention analysis",
     class: Class::Guarded,

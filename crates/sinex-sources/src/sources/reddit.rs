@@ -11,14 +11,14 @@ use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::event_types::social::{PostPublished, VoteCast};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult, binding};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "social.reddit",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "what the operator wrote, voted on, saved and sent at Reddit",
     parser: "reddit-gdpr",

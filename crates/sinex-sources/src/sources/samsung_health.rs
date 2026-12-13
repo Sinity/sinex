@@ -24,7 +24,7 @@ use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{
     Framer, Parser, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
@@ -33,7 +33,7 @@ use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "health.samsung-export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-export",
@@ -46,7 +46,7 @@ pub const SPEC: SourceSpec = SourceSpec {
 /// The `jsons/` members: the columns Samsung stores beside a row.
 pub const ATTACHMENTS: SourceSpec = SourceSpec {
     name: "health.samsung-export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-attachments",

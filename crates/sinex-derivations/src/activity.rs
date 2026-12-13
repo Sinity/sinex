@@ -1,4 +1,4 @@
-//! Hourly operator windows, cross-day sessions and elementary agency signals.
+//! Hourly operator windows, cross-day sessions and elementary agency cues.
 //! Focus, commands, visits and copies describe context; they do not establish
 //! who generated it. Physical input requires recorded non-virtual provenance.
 //!
@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 
 mod coverage;
 pub use coverage::{InputCoverage, InputCoverageKey};
+mod cues;
 mod sessions;
-mod signals;
 mod spans;
 mod windows;
 pub use sessions::{ActivityProfile, ActivitySessionKey, ActivitySessions};

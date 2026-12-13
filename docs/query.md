@@ -440,7 +440,7 @@ definitions require qualification and never silently replace each other.
   resolved read context: its rows by reference, its total, its context and its author.
   It is cited as `sinex:result/<id>` and read as the relation `result:<id>` inside
   another query, where it reproduces at its read context.
-- Any answer that is cited, delivered (a brief, a signal delivery, a context pack) or
+- Any answer that is cited, delivered (a brief, a delivery, a context pack) or
   produced by a recipe is stored the same way. An interactive read is not.
 
 Query evaluations use `run:<id>`; producer executions remain runs with their

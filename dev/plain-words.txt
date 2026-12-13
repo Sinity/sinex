@@ -14,3 +14,14 @@ breakpoint hold -> wait for the next breakpoint
 encoded custody -> frame bytes
 signal rule -> watch rule
 signal rules -> watch rules
+standing query -> watch
+standing queries -> watches
+signal delivery -> delivery
+signal deliveries -> deliveries
+signal deliverer -> deliverer
+interrupting signal -> interrupting notice
+passive signal -> passive notice
+passive signals -> passive notices
+signal policy -> host policy
+stall alert -> stall notice
+stall alerts -> stall notices

@@ -28,13 +28,13 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const MBOX: SourceSpec = SourceSpec {
     name: "communication.mbox",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
@@ -49,7 +49,7 @@ pub const MBOX: SourceSpec = SourceSpec {
 
 pub const MAILDIR: SourceSpec = SourceSpec {
     name: "communication.maildir",
-    origin: Origin::Input(Shape::DirSnapshot),
+    intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::cadence_hours(1),
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",

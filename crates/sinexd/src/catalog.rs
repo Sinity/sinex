@@ -126,7 +126,7 @@ fn sources() -> Vec<CatalogSource> {
             // A source read several ways is as private as its most private
             // declaration.
             entry.class = entry.class.max(spec.class);
-            if let Some(shape) = spec.origin.shape()
+            if let Some(shape) = spec.intake.shape()
                 && !entry.shapes.contains(&shape.name())
             {
                 entry.shapes.push(shape.name());

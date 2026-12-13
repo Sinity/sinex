@@ -301,7 +301,7 @@ impl Api {
             .collect();
         let fusion =
             sinex_store::diagnostics::fusion_ambiguity(&mut conn, &fusion_families).await?;
-        let signals = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
+        let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
         let sources = sinex_store::query::source_rows(&mut conn, &context).await?;
         let waiting_histories = waiting_histories(&mut conn).await?;
         drop(conn);
@@ -334,7 +334,7 @@ impl Api {
            "zone": self.context().zone_name(),
            "day_start": self.day_start.to_string(),
            "producer_versions": producer_versions,
-           "signals":signals,
+           "watches":watches,
            "fusion":fusion,
            "exclusions": exclusions,
            "waiting_histories": waiting_histories,

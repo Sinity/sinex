@@ -1,10 +1,10 @@
 use super::*;
-use crate::registry::{Expectation, Origin, Shape, SourceSpec};
+use crate::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_model::Class;
 
 const SPEC: SourceSpec = SourceSpec {
     name: "test.source",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::OnDemand,
     expires_after: None,
     purpose: "tests",

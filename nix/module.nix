@@ -216,7 +216,7 @@ in
     signals = mkOption {
       type = types.nullOr types.attrs;
       default = null;
-      description = "The host deliverer's signal policy and deployment-owned outlets. The daemon validates interrupt_budget_per_hour, quiet_hours, notifications (bus_address, away_command), values, actions and outlet_timeout_ms as one configuration.";
+      description = "The host deliverer's policy (interrupt budget, quiet hours) and deployment-owned outlets for watch deliveries. The daemon validates interrupt_budget_per_hour, quiet_hours, notifications (bus_address, away_command), values, actions and outlet_timeout_ms as one configuration.";
     };
 
     nats = {
@@ -247,7 +247,7 @@ in
           options.canonicalKinds = mkOption { type = types.listOf types.attrs; default = []; description = "Kind declarations the operator installs that this credential may write without naming a source."; };
           options.writeKindPrefixes = mkOption { type = types.listOf types.str; default = []; description = "Kind prefixes this credential may write for its configured family."; };
           options.writeClasses = mkOption { type = types.listOf (types.enum [ "open" "guarded" "sealed" ]); default = []; description = "Classes this credential may offer for admission."; };
-          options.forwardSignals = mkOption { type = types.bool; default = false; description = "Allow this credential, its family's summary publisher, to forward its evaluator reports to this host's signal deliverer."; };
+          options.forwardSignals = mkOption { type = types.bool; default = false; description = "Allow this credential, its family's summary publisher, to forward its evaluator reports to this host's deliverer, which routes them as watch deliveries."; };
           options.canonicalKindPrefixes = mkOption { type = types.listOf types.str; default = []; description = "Summary kind prefixes only this credential publishes within its family; at most one credential per family may have any."; };
           options.readKindPrefixes = mkOption {
             type = types.listOf types.str; default = [];

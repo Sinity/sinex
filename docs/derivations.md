@@ -419,7 +419,7 @@ scopes with a run opened that day and still active need more input.
 
 The reader loads full events by ID in bounded groups for the resulting
 openings, their refreshes and their first closers. A refresh can change a
-label outside the candidate fields, so projection examines every refresh.
+label outside the candidate fields, so the reader examines every refresh.
 A shared closer is loaded once. Displaced openings, unrelated interruptions
 and the tail of a closed scope stay out of the input unless they also serve
 one of those roles. The usual event-time and commit ordering of the returned

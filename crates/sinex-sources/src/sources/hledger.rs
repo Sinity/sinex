@@ -14,7 +14,7 @@ use sinex_model::{
 };
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
 use std::path::PathBuf;
 
@@ -25,7 +25,7 @@ const TRANSACTIONS: Framing = Framing::Custom {
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "finance.hledger",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::continuous_days(30),
     purpose: "journal transactions and their postings",
     class: Class::Guarded,

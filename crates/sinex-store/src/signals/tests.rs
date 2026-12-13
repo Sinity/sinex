@@ -35,7 +35,7 @@ fn checkpoint(at: Timestamp) -> Checkpoint {
         ),
         notifications: Default::default(),
         rules: BTreeMap::new(),
-        withdrawn: BTreeSet::new(),
+        cancelled: BTreeSet::new(),
         open: BTreeMap::new(),
         outbox: BTreeMap::new(),
         forwarded: BTreeMap::new(),

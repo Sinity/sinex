@@ -120,7 +120,7 @@ fn state() -> Checkpoint {
         host: ::signals::HostPolicy::new(config(true).host_settings(), Default::default()),
         notifications: Default::default(),
         rules: Default::default(),
-        withdrawn: Default::default(),
+        cancelled: Default::default(),
         open: Default::default(),
         outbox: Default::default(),
         forwarded: Default::default(),
@@ -656,11 +656,11 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
     assert!(state.open.is_empty());
 }
 
-/// A delivery whose cited readings no longer stand is withdrawn: no delivery
+/// A delivery whose cited readings no longer stand is cancelled: no delivery
 /// event, no outlet work, one outcome saying its basis changed, and a fresh
 /// observation owed. The others in the same step are untouched.
 #[devkit::test]
-fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
+fn a_routing_whose_basis_changed_is_cancelled_and_the_rest_go_ahead() {
     let mut state = state();
     state
         .rules
@@ -695,10 +695,10 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
     assert_eq!(deliveries.len(), 2);
     assert!(state.outbox.contains_key(changed.id()));
     assert!(state.open.contains_key(changed.id()));
-    assert!(state.withdrawn.is_empty());
-    state.withdrawn.insert(changed.id().to_owned());
-    let deliveries = withdraw(&mut state, deliveries, &mut records, at).unwrap();
-    assert_eq!(state.withdrawn, BTreeSet::from([changed.id().to_owned()]));
+    assert!(state.cancelled.is_empty());
+    state.cancelled.insert(changed.id().to_owned());
+    let deliveries = cancel(&mut state, deliveries, &mut records, at).unwrap();
+    assert_eq!(state.cancelled, BTreeSet::from([changed.id().to_owned()]));
 
     let ids: Vec<String> = deliveries
         .iter()
@@ -729,9 +729,9 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
 }
 
 /// A row whose readings are unknown (the signal checkpoint upgrade could not
-/// establish them) is withdrawn; a row naming its readings or none is delivered.
+/// establish them) is cancelled; a row naming its readings or none is delivered.
 #[test]
-fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
+fn routing_cancels_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
     let mut state = state();
     let own = rule("held", "notice");
     let rule_id = own.event;
@@ -745,7 +745,7 @@ fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() 
     let projected = json!({"result":"visible", "inputs":{"parents":["display only"]}});
     let known = json!({"result": projected, "inputs": {"parents": [exact], "read": read}});
     let unknown = json!({"result": projected, "inputs": null});
-    let mut expected_withdrawn = BTreeSet::new();
+    let mut expected_cancelled = BTreeSet::new();
     for occurrence in ["native", "unknown", "empty", "forwarded"] {
         let forwarded = occurrence == "forwarded";
         let mut fired = delivery(
@@ -764,7 +764,7 @@ fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() 
         match occurrence {
             "unknown" => {
                 fired.basis[0].evidence = unknown.clone();
-                expected_withdrawn.insert(fired.id.clone());
+                expected_cancelled.insert(fired.id.clone());
             }
             "empty" => fired.basis.clear(),
             "forwarded" => {
@@ -785,7 +785,7 @@ fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() 
     let now = Timestamp::from_unix_secs(1_800_000_000).unwrap();
     let (events, mut records) =
         record_output(&config(true), &mut state, released, mark(), now).unwrap();
-    let kept = withdraw(&mut state, events, &mut records, now).unwrap();
+    let kept = cancel(&mut state, events, &mut records, now).unwrap();
     assert_eq!(kept.len(), 3);
     for (event, used) in kept {
         let fired = &event.payload["delivery"]["fired"];
@@ -808,7 +808,139 @@ fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() 
         expected.sort_unstable();
         assert_eq!(parents(&event), expected);
     }
-    assert_eq!(state.withdrawn, expected_withdrawn);
+    assert_eq!(state.cancelled, expected_cancelled);
     assert_eq!(records.len(), 1);
     assert!(state.outbox.is_empty());
+}
+
+/// A checkpoint in the first stored format (a public result per row, matched
+/// readings beside the evaluator, refusals as timed retractions) is rewritten
+/// by schema upgrade 70, loads as the current checkpoint and routes: an exact
+/// single-reading entry keeps its citation, an empty basis and a forwarded
+/// firing are delivered, and a group crossing or a row without an entry is
+/// cancelled rather than cited from a guess.
+#[devkit::test]
+async fn an_upgraded_first_format_checkpoint_loads_and_routes_certain_bases_only(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut state = state();
+    let own = rule("held", "notice");
+    let rule_id = own.event;
+    state.rules.insert("held".into(), own);
+    let exact = EventId::new();
+    let report = EventId::new();
+    let read = sinex_store::ReadMark {
+        changes: 2,
+        tombstoned: 0,
+    };
+    let forwarded_evidence = json!({"result": "visible", "inputs": {"parents": ["display only"]}});
+    let mut expected_cancelled = BTreeSet::from(["refused-before-restart".to_owned()]);
+    for occurrence in ["native", "group", "missing", "empty", "forwarded"] {
+        let forwarded = occurrence == "forwarded";
+        let mut fired = delivery(
+            if forwarded { "polylogue" } else { PRODUCT },
+            "held",
+            occurrence,
+            ::signals::Channel::Notice,
+            ::signals::Decision::Passive {
+                reason: ::signals::PassiveReason::RuleIsPassive,
+            },
+            false,
+        )
+        .fired;
+        fired.basis[0].reference = format!("sinex:ev/{exact}");
+        match occurrence {
+            "group" => {
+                fired.basis[0].reference = evaluate::rule_reference("held");
+                expected_cancelled.insert(fired.id.clone());
+            }
+            "missing" => {
+                expected_cancelled.insert(fired.id.clone());
+            }
+            "empty" => fired.basis.clear(),
+            "forwarded" => {
+                fired.basis[0].evidence = forwarded_evidence.clone();
+                state.forwarded.insert(
+                    fired.id.clone(),
+                    Forwarded {
+                        report,
+                        class: Class::Guarded,
+                    },
+                );
+            }
+            _ => {}
+        }
+        assert!(state.host.submit_fired(fired));
+    }
+    // The first format: each Sinex row's evidence was only its public result.
+    let mut legacy = json!(state);
+    for held in legacy["host"]["pending"]
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+    {
+        if held["fired"]["trigger"]["rule"]["product"] == PRODUCT {
+            for row in held["fired"]["basis"].as_array_mut().unwrap() {
+                row["evidence"] = json!("visible");
+            }
+        }
+    }
+    legacy.as_object_mut().unwrap().remove("withdrawn");
+    legacy["rows"] = json!({});
+    legacy["evaluator"]["retractions"] = json!([[0, "refused-before-restart"]]);
+    legacy["inputs"] = json!({"held": {
+        "native": {"parents": [exact], "read": read},
+        "group": {"parents": [exact, EventId::new()], "read": read},
+    }});
+    sqlx::query(
+        "INSERT INTO core.signal_checkpoints (host,revision,state) VALUES ('fixture',1,$1)",
+    )
+    .bind(legacy)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sinex_schema::test_support::upgrade_signal_checkpoints(&mut conn).await;
+    let mut state = sinex_store::signals::load(&mut conn, "fixture")
+        .await
+        .unwrap()
+        .unwrap()
+        .checkpoint;
+    assert_eq!(state.observed_seq, -1);
+    let released = state.host.advance(2, &calendar());
+    let now = Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    let (events, mut records) =
+        record_output(&config(true), &mut state, released, mark(), now).unwrap();
+    let kept = cancel(&mut state, events, &mut records, now).unwrap();
+    let mut delivered = Vec::new();
+    for (event, used) in kept {
+        let fired = &event.payload["delivery"]["fired"];
+        let occurrence = fired["trigger"]["occurrence"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let mut expected = match occurrence.as_str() {
+            "native" => {
+                assert_eq!(used, read);
+                assert_eq!(fired["basis"][0]["evidence"], json!("visible"));
+                vec![rule_id, exact]
+            }
+            "forwarded" => {
+                assert_eq!(fired["basis"][0]["evidence"], forwarded_evidence);
+                vec![report]
+            }
+            "empty" => {
+                assert_eq!(fired["basis"], json!([]));
+                vec![rule_id]
+            }
+            other => panic!("unexpected delivery {other}"),
+        };
+        expected.sort_unstable();
+        assert_eq!(parents(&event), expected);
+        delivered.push(occurrence);
+    }
+    delivered.sort_unstable();
+    assert_eq!(delivered, ["empty", "forwarded", "native"]);
+    assert_eq!(state.cancelled, expected_cancelled);
 }

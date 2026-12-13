@@ -9,13 +9,13 @@
 use super::cells::{CELL, Cell};
 use sinex_model::event_types::account::{ActionRecorded, VideoSearched, VideoWatched};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     name: "google.my-activity",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "searches, visits and app use recorded by the Google account",
     parser: "google-my-activity",
@@ -27,7 +27,7 @@ pub const MY_ACTIVITY: SourceSpec = SourceSpec {
 
 pub const YOUTUBE: SourceSpec = SourceSpec {
     name: "google.youtube-history",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "videos watched and searched for",
     parser: "google-youtube-history",

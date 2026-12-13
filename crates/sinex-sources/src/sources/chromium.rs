@@ -15,13 +15,13 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::{Path, PathBuf};
 
 pub const VISITS: SourceSpec = SourceSpec {
     name: "browser.chromium-visits",
-    origin: Origin::Input(Shape::SqliteRows),
+    intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     expires_after: Some(sinex_source_core::registry::days(90)),
     purpose: "browsing recall and the attention stream",
@@ -34,7 +34,7 @@ pub const VISITS: SourceSpec = SourceSpec {
 
 pub const URLS: SourceSpec = SourceSpec {
     name: "browser.chromium-urls",
-    origin: Origin::Input(Shape::SqliteRows),
+    intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     expires_after: Some(sinex_source_core::registry::days(90)),
     purpose: "browsing recall and page titles",

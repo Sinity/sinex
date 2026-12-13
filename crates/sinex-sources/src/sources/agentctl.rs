@@ -13,7 +13,7 @@ use crate::sources::fields;
 use serde_json::{Map, Value};
 use sinex_model::{event_types::work::AgentctlEvent, json::JsonExt};
 use sinex_source_core::{
-    Expectation, Framer, Origin, RecordContext, RecordError, Shape, SourceSpec, Stateless,
+    Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec, Stateless,
     StatelessParser, binding,
     discovery::{DiscoverySpec, Location},
     drivers::append_file::AppendFile,
@@ -21,7 +21,7 @@ use sinex_source_core::{
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "work.agentctl",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "the builds, tests and agent jobs run on this host, and how they ended",
     parser: "agentctl-events",

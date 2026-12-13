@@ -38,7 +38,7 @@ pub enum Pending {
 
 /// Private evaluator evidence. Only `result` leaves the checkpoint at routing.
 /// `inputs` is `None` only for a row whose readings the signal checkpoint
-/// schema upgrade could not establish; the daemon withdraws such a delivery
+/// schema upgrade could not establish; the daemon cancels such a delivery
 /// rather than cite readings it cannot name. An empty `parents` is a row known
 /// to have matched no readings.
 #[derive(Debug, Serialize, Deserialize)]
@@ -72,9 +72,10 @@ pub struct Checkpoint {
     pub host: ::signals::HostPolicy,
     pub notifications: ::signals::notifications::NotificationState,
     pub rules: BTreeMap<String, Rule>,
-    /// Retract these refused deliveries at the next fresh observation, even
+    /// Retract these cancelled deliveries at the next fresh observation, even
     /// when the commit position hasn't moved. Earlier rows may be stale.
-    pub withdrawn: BTreeSet<String>,
+    #[serde(rename = "withdrawn")]
+    pub cancelled: BTreeSet<String>,
     /// Routed current-state deliveries whose condition has not cleared:
     /// a released or cleared outcome refers back to them.
     pub open: BTreeMap<String, ::signals::Delivery>,
@@ -121,9 +122,9 @@ pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Option<Saved>> 
     row.map(|(revision, state)| {
         Ok(Saved {
             revision: u64::try_from(revision)
-                .map_err(|_| Error::Invalid("negative signal checkpoint revision".into()))?,
+                .map_err(|_| Error::Invalid("negative watch checkpoint revision".into()))?,
             checkpoint: serde_json::from_value(state)
-                .map_err(|error| Error::Invalid(format!("signal checkpoint: {error}")))?,
+                .map_err(|error| Error::Invalid(format!("watch checkpoint: {error}")))?,
         })
     })
     .transpose()
@@ -140,16 +141,16 @@ pub async fn save(
     let next = expected
         .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| Error::Invalid("signal checkpoint revision exceeds u64".into()))?;
+        .ok_or_else(|| Error::Invalid("watch checkpoint revision exceeds u64".into()))?;
     let stored = i64::try_from(next)
-        .map_err(|_| Error::Invalid("signal checkpoint revision exceeds bigint".into()))?;
+        .map_err(|_| Error::Invalid("watch checkpoint revision exceeds bigint".into()))?;
     let state =
         serde_json::to_value(checkpoint).map_err(|error| Error::Invalid(error.to_string()))?;
     let changed=match expected {
         None=>sqlx::query("INSERT INTO core.signal_checkpoints(host,revision,state) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(host).bind(stored).bind(state).execute(conn).await?.rows_affected(),
         Some(expected)=>sqlx::query("UPDATE core.signal_checkpoints SET revision=$2,state=$3 WHERE host=$1 AND revision=$4")
-            .bind(host).bind(stored).bind(state).bind(i64::try_from(expected).map_err(|_|Error::Invalid("signal checkpoint revision exceeds bigint".into()))?).execute(conn).await?.rows_affected(),
+            .bind(host).bind(stored).bind(state).bind(i64::try_from(expected).map_err(|_|Error::Invalid("watch checkpoint revision exceeds bigint".into()))?).execute(conn).await?.rows_affected(),
     };
     if changed != 1 {
         return Err(Error::StaleCheckpoint);

@@ -358,10 +358,10 @@ pub(crate) async fn rank_view(
     let next = if items.len() >= k {
         let proposal = ranking::next_set(&fit, &items, k, rule)?;
         json!({
-            "rule": format!("{:?}", proposal.rule),
+            "rule": selection_rule_json(&proposal.rule),
             "items": proposal.choices.iter().map(|choice| json!({
                 "item": choice.item,
-                "why": format!("{:?}", choice.why),
+                "why": choice_reason_json(&choice.why),
             })).collect::<Vec<_>>(),
         })
     } else {
@@ -398,4 +398,28 @@ pub(crate) async fn rank_view(
         })).collect::<Vec<_>>(),
         "judge_next": next,
     }))
+}
+
+/// The selection rule as the API names it, the same spelling `rule` accepts.
+fn selection_rule_json(rule: &ranking::SelectionRule) -> Value {
+    match rule {
+        ranking::SelectionRule::Information => json!({"rule": "information"}),
+        ranking::SelectionRule::Random { seed } => json!({"rule": "random", "seed": seed}),
+        ranking::SelectionRule::UncomparedFirst => json!({"rule": "uncompared-first"}),
+    }
+}
+
+/// Why a proposal chose an item, as a stable object rather than Rust's debug text.
+fn choice_reason_json(why: &ranking::ChoiceReason) -> Value {
+    match why {
+        ranking::ChoiceReason::Uncompared => json!({"reason": "uncompared"}),
+        ranking::ChoiceReason::Information { reduction } => {
+            json!({"reason": "information", "reduction": reduction})
+        }
+        ranking::ChoiceReason::Random => json!({"reason": "random"}),
+        ranking::ChoiceReason::Anchor => json!({"reason": "anchor"}),
+        ranking::ChoiceReason::NearestScore { anchor } => {
+            json!({"reason": "nearest_score", "anchor": anchor})
+        }
+    }
 }

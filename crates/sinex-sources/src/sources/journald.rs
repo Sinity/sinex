@@ -48,7 +48,7 @@ use sinex_source_core::discovery::{
     CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec, Location,
 };
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "machine.journald",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_hours(1),
     purpose: "machine timeline, service health, unit and boot intervals, and recall",
     // Journal messages carry command lines, paths and sometimes secrets.
@@ -330,7 +330,7 @@ fn read_entry(line: &[u8]) -> Result<Vec<JournalReading>, RecordError> {
 #[cfg(feature = "full")]
 pub const EXPORT_SPEC: SourceSpec = SourceSpec {
     name: "machine.journald-export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     parser: "journald-json-export",
     framer: sinex_source_core::Framer::export(

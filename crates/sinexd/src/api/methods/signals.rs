@@ -1,4 +1,4 @@
-//! Authored signal revisions are submitted as request material.
+//! Authored watch revisions are submitted as request material.
 use super::*;
 use crate::{Error, Result};
 use sinex_model::event_types::signal::{RuleWritten, SignalRecord};
@@ -42,9 +42,9 @@ impl Api {
             .source_config
             .signals
             .as_ref()
-            .ok_or_else(|| Error::not_configured("signals are not configured"))?;
+            .ok_or_else(|| Error::not_configured("watches are not configured"))?;
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
-        let _serial = writer.lock_signals().await;
+        let _serial = writer.lock_watches().await;
         // A temporary unlock cannot authorize an unattended query. Resolve
         // its references under the same durable grants the rule records.
         let guarded = caller.grants.split(',').any(|grant| grant == "guarded");
@@ -69,7 +69,7 @@ impl Api {
             .transpose()?;
         let name = name
             .or_else(|| submitted.as_ref().map(|rule| rule.name.clone()))
-            .ok_or_else(|| Error::bad_request("signal mutation requires a name"))?;
+            .ok_or_else(|| Error::bad_request("a watch change requires a name"))?;
         let prior = sinex_store::query::live_payload(&mut conn, "signal.rule", "name", &name)
             .await?
             .map(|(_, payload)| serde_json::from_value::<RuleWritten>(payload).map_err(Error::from))
@@ -77,7 +77,7 @@ impl Api {
         let (rule, mut version, shipped, prior_live) = match (action, submitted) {
             ("add", Some(rule)) => {
                 if name != rule.name {
-                    return Err(Error::bad_request("signal name differs from rule.name"));
+                    return Err(Error::bad_request("watch name differs from rule.name"));
                 }
                 let version = prior.map_or_else(
                     || ::signals::RuleVersion {
@@ -91,7 +91,7 @@ impl Api {
             }
             ("enable" | "disable" | "remove", None) => {
                 let mut active = prior
-                    .ok_or_else(|| Error::not_found("no visible authored signal with this name"))?
+                    .ok_or_else(|| Error::not_found("no visible authored watch with this name"))?
                     .active;
                 active.rule.enabled = action == "enable";
                 let prior_live = (!active.rule.enabled).then_some(active.live);
@@ -99,24 +99,24 @@ impl Api {
             }
             ("add", None) => {
                 return Err(Error::bad_request(
-                    "signal add requires --rule with the complete rule JSON",
+                    "watch add requires --rule with the complete rule JSON",
                 ));
             }
             ("enable" | "disable" | "remove", Some(_)) => {
                 return Err(Error::bad_request(
-                    "signal state changes do not accept a replacement rule",
+                    "watch state changes do not accept a replacement rule",
                 ));
             }
             _ => {
                 return Err(Error::bad_request(
-                    "signal action must be add, list, enable, disable or remove",
+                    "watch action must be add, list, enable, disable or remove",
                 ));
             }
         };
         version.revision = version
             .revision
             .checked_add(1)
-            .ok_or_else(|| Error::bad_request("signal revision exceeds u64"))?;
+            .ok_or_else(|| Error::bad_request("watch revision exceeds u64"))?;
         // A withdrawal must remain possible if the old query no longer binds.
         let live = if let Some(live) = prior_live {
             live
@@ -164,13 +164,13 @@ impl Api {
         )
         .await?;
         if done.outcome.admitted != 1 || done.outcome.failures != 0 {
-            return Err(Error::bad_request("signal revision was not admitted"));
+            return Err(Error::bad_request("watch revision was not admitted"));
         }
         let event = done
             .outcome
             .admitted_ids
             .first()
-            .ok_or_else(|| Error::bad_request("signal revision has no committed reading"))?;
+            .ok_or_else(|| Error::bad_request("watch revision has no committed reading"))?;
         Ok(data(
             json!({"citation":format!("sinex:ev/{event}"),"event":event,"material":done.material}),
         ))

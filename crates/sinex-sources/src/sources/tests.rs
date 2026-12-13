@@ -153,8 +153,8 @@ fn one_expectation_per_source_name() {
 }
 
 #[devkit::test]
-fn expectation_fits_origin() {
-    use sinex_source_core::{Expectation, Origin};
+fn expectation_fits_intake() {
+    use sinex_source_core::{Expectation, Intake};
     for format in formats() {
         for spec in (format.specs)() {
             if format.on_demand(spec) {
@@ -167,7 +167,7 @@ fn expectation_fits_origin() {
             }
             if spec.expect == Expectation::Export {
                 assert!(
-                    spec.origin != Origin::Request,
+                    spec.intake != Intake::Request,
                     "{}: an export is an input the operator takes",
                     spec.name
                 );

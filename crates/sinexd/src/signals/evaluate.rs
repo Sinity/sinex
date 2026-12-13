@@ -3,7 +3,7 @@
 use super::*;
 use crate::Result;
 use sinex_model::event_types::signal::RuleWritten;
-use sinex_store::query::signals::SignalAnswer;
+use sinex_store::query::signals::WatchAnswer;
 use sinex_store::signals::{Checkpoint, Evidence, Inputs};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -204,7 +204,7 @@ async fn rule_query(
     rule: &::signals::Rule,
     ctx: &sinex_query::Context,
     seq: i64,
-) -> Result<Option<SignalAnswer>> {
+) -> Result<Option<WatchAnswer>> {
     use sinex_store::Error as StoreError;
 
     let mut savepoint = conn.begin().await?;

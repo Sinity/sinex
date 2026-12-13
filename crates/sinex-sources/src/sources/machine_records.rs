@@ -27,7 +27,7 @@ use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
@@ -40,7 +40,7 @@ const fn line_spec(
 ) -> SourceSpec {
     SourceSpec {
         name,
-        origin: Origin::Input(Shape::AppendFile),
+        intake: Intake::Input(Shape::AppendFile),
         expect,
 
         purpose,
@@ -104,7 +104,7 @@ pub const CONFIG_DRIFT: SourceSpec = line_spec(
 );
 pub const EXPERIMENTS: SourceSpec = SourceSpec {
     name: "machine.experiments",
-    origin: Origin::Input(Shape::DirSnapshot),
+    intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::OnDemand,
     purpose: "machine experiment results with the conditions they ran under",
     parser: "machine-experiments",

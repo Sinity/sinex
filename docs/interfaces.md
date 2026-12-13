@@ -1,7 +1,7 @@
 # Interfaces
 
 Every way to reach Sinex: the operation table and its transports, callers and their
-powers, the CLI, MCP, status, watches and stall alerts, live reads, and the
+powers, the CLI, MCP, status, watches and stall notices, live reads, and the
 latency budgets. The query catalog and its behaviour are in [query](query.md); recall
 and agent arrival in [recall](recall.md); Today and the reader in
 [web](web.md). The shared mechanics (the `Operation` trait, request and answer
@@ -686,7 +686,7 @@ consume:
   files only, amber for screen, red for keyboard and screen; audio and accessibility
   count with screen. It is a capture indicator, part of capture status;
 - the count of quiet sources;
-- passive signals not yet seen;
+- passive notices not yet seen;
 - per binding, `producing_now` (an event admitted in the last 5 s).
 
 ### Polylogue on Sinex
@@ -741,7 +741,7 @@ An unknown start stays unknown.
   an agent through a saved query with `--watch` or `note --as watch` and runs as
   written. Status lists rules written by others since the operator last looked;
   disabling one is an authored revision.
-- **Passive by default:** a delivery appears in the inbox, Today's Signals pane, the
+- **Passive by default:** a delivery appears in the inbox, Today's notices pane, the
   status bar and the day pack. **Interrupting** only for rules marked so, under the
   one interrupt budget.
 - **Event kinds:** `signal.rule` (an authored rule revision), `signal.delivery` (one
@@ -766,7 +766,7 @@ An unknown start stays unknown.
 
 Sinex is the one deliverer on its host. A product whose grant has `forward_signals`
 (Polylogue on Sinex) sends its evaluator's reports (firings, cleared conditions, rule
-revisions and withdrawals, progress) in a signals frame through the producer path; each
+revisions and withdrawals, progress) in a forwarding frame through the producer path; each
 report is stored as a `signal.report` naming its authenticated producer and family. A
 report about any product but that family is refused, a cleared report takes effect only
 on that product's deliveries, and the `sinex` family cannot forward. Sinex's host policy takes
@@ -789,7 +789,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   read mark together at match time. For example, if a count crosses from one to
   two and reaches three while the notice is held, it still cites the first two
   readings. A group only cites members of that group. Replaying a cited reading
-  archives the delivery with the rest of the chain. Signal events and the
+  archives the delivery with the rest of the chain. `signal.*` events and the
   products' own captured notifications are excluded from watch inputs,
   including nested matches and rows returned by provenance walks.
   The private checkpoint keeps those inputs through delays and restarts. Only
@@ -797,11 +797,11 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   A local delivery with an empty basis or no contributing readings cites just its rule.
   Forwarded evidence stays as supplied and the delivery cites the first accepted
   firing report, even if a duplicate arrives before release.
-  A row whose contributing readings are unknown is withdrawn as `basis_changed`
+  A row whose contributing readings are unknown is cancelled as `basis_changed`
   rather than delivered with a guessed citation.
-- **A firing whose basis changed is withdrawn.** When a cited reading is archived (by a
+- **A firing whose basis changed is cancelled.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
-  routing its firing, the delivery is withdrawn: no delivery is recorded and no
+  routing its firing, the delivery is cancelled: no delivery is recorded and no
   outlet runs, only an outcome `not_sent` with reason `basis_changed`. Its inputs were
   read under a policy or from readings that no longer hold, so it is never shown as
   valid under the current ones. The next step reads the rules again even without a new
@@ -810,7 +810,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   readings selected now. Threshold, change and daily rules require a new
   crossing, change or day.
   The current build checks the cited readings against the lifecycle. Policy-change
-  withdrawal belongs to the output-time privacy design and is not built.
+  cancellation belongs to the output-time privacy design and is not built.
 - **Any producer may notify** (decided target, not built). A credentialed producer
   writes an attributed note, optionally with a cited target, `--notify` and
   `--interrupt`. `sinex note TEXT --notify --key K` is the script form; a later
@@ -818,7 +818,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   The same evaluator and host deliverer apply grouping, quiet hours and the
   interrupt budget. A second `notice.submitted` intake kind is not introduced.
 - **Own notifications are excluded** (decided target, not built). A notification captured by Sinex's D-Bus source
-  whose hints carry a product's delivery identifier is marked as a signal origin, and no
+  whose hints carry a product's delivery identifier is marked with its delivery origin (`signal_origin`), and no
   rule reads it.
 - **Decided target, not built:** `sinex status` prints presence, quiet, the budget, held notices and the last 24
   hours of interruptions.
@@ -843,7 +843,7 @@ Everything else is passive. Tripwires and prospective memory are [notes](recall.
 with trigger queries; none is enabled by shipping an example. An inhibiting rule folds the
 notices of the rules it names into its own notification while it is open. A late fact
 (older than the rule's `fresh_within`) is delivered passively. "Digest" is not a rule
-kind: the day pack and Today's Signals pane are the digest.
+kind: the day pack and Today's notices pane are the digest.
 
 No rule starts or resumes an agent session (default; open operator question): there is
 no agent-starting delivery, and the deployment's action commands include none that
@@ -858,7 +858,7 @@ The answer is a [note](recall.md#notes) with the delivery as parent and its late
 and notification actions answer with one click. The operator enables each prompt
 before it can be sent.
 
-### Stall alerts
+### Stall notices
 
 - The stall rule fires from the source's declared expectation (`silent_after` or `every`) and its
   recorded poll outcomes. It tells apart an unchanged successful poll, an event-driven
@@ -941,7 +941,7 @@ Journey budgets on top:
 - the machine section answers within Polylogue's 100 ms deadline;
 - confirmed delivery to `follow` and outside handlers arrives under 5 s after a row is
   queryable;
-- a stall alert arrives within the source's `silent_after` or `every` plus one evaluator tick and
+- a stall notice arrives within the source's `silent_after` or `every` plus one evaluator tick and
   measured delivery delay.
 
 A miss is recorded with its measurement, never met by relaxing the number. Measurement

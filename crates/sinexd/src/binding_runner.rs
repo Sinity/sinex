@@ -581,7 +581,7 @@ impl Bindings {
                     reader
                         .source
                         .spec()
-                        .origin
+                        .intake
                         .shape()
                         .map_or("source's", |shape| shape.name())
                 )),

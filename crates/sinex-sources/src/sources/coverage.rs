@@ -5,7 +5,7 @@ use sinex_model::{
     event_types::coverage::{CoverageState, SourceCoverage},
 };
 use sinex_source_core::{
-    DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, RecordResult,
+    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{
@@ -16,7 +16,7 @@ use sinex_source_core::{
 
 pub const OBSERVATION: SourceSpec = SourceSpec {
     name: "source.observation",
-    origin: Origin::Request,
+    intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "source read outcomes and coverage observations",
     parser: "source-observation",

@@ -16,7 +16,7 @@ use sinex_model::{
     event_types::operator::{LogEntry, SteeringRow},
 };
 use sinex_source_core::{
-    Binding, DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, RecordResult,
+    Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     Shape, Source, SourceSpec, Stateless, StatelessParser, binding,
     discovery::{DiscoverySpec, Location},
     drivers::{
@@ -27,7 +27,7 @@ use sinex_source_core::{
 
 pub const RAW_LOG: SourceSpec = SourceSpec {
     name: "operator.raw-log",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(7),
     purpose: "the operator's quick notes, as primary data",
     parser: "operator-raw-log",
@@ -130,7 +130,7 @@ const STEERING: [SourceSpec; 3] = [
 const fn steering_spec(parser: &'static str) -> SourceSpec {
     SourceSpec {
         name: "operator.steering",
-        origin: Origin::Input(Shape::SqliteRows),
+        intake: Intake::Input(Shape::SqliteRows),
         expect: Expectation::continuous_days(30),
         purpose: "commitments, forecasts and reviews the operator keeps",
         parser,

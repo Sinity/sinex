@@ -28,13 +28,13 @@ use sinex_source_core::DeclaredSource;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.notifications",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall and the day's interruptions",
     // Message bodies are anything any program chose to show.

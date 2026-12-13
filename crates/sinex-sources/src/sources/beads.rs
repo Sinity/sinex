@@ -18,14 +18,14 @@ use sinex_model::{InputRef, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, ApiCursor, Page};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "work.beads",
-    origin: Origin::Input(Shape::ApiCursor),
+    intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::cadence_hours(1),
     purpose: "the issues work was planned and tracked in, beside the commits and jobs that did it",
     parser: "beads-issues",

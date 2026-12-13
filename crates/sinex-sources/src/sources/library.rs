@@ -19,7 +19,7 @@
 use serde_json::{Value, json};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{Framing, frame_lines};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, binding};
 use std::path::{Component, PathBuf};
 
@@ -53,7 +53,7 @@ pub use scan::{Known, LibraryReader, LibraryScan, ScanParser, ScanState, scan_so
 
 pub const SCAN: SourceSpec = SourceSpec {
     name: "library.scan",
-    origin: Origin::Input(Shape::DirSnapshot),
+    intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::cadence_days(1),
     purpose: "the media library",
     parser: "library-scan",
@@ -65,7 +65,7 @@ pub const SCAN: SourceSpec = SourceSpec {
 
 pub const REQUEST: SourceSpec = SourceSpec {
     name: "library.request",
-    origin: Origin::Request,
+    intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "the media library",
     parser: "library-request",

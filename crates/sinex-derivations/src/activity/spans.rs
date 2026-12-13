@@ -1,4 +1,4 @@
-use super::signals::{Signal, absence_scope, pieces};
+use super::cues::{Cue, absence_scope, pieces};
 use super::*;
 use sinex_model::event_types::activity::{ActivitySpan, Agency};
 
@@ -31,7 +31,7 @@ impl Keyed for ActivitySpans {
         }
         let absence: Vec<_> = pieces
             .iter()
-            .filter(|piece| piece.signal == Signal::Absent)
+            .filter(|piece| piece.cue == Cue::Absent)
             .collect();
         let mut outputs = Vec::new();
         for (scope, mut scoped) in scopes {
@@ -44,7 +44,7 @@ impl Keyed for ActivitySpans {
             let mut changes = BTreeMap::<i128, (Vec<usize>, Vec<usize>)>::new();
             let mut point_events = BTreeMap::<i128, Vec<&Event>>::new();
             for (index, piece) in pieces.iter().enumerate() {
-                if piece.signal == Signal::Physical {
+                if piece.cue == Cue::Physical {
                     point_events
                         .entry(piece.start)
                         .or_default()
@@ -75,13 +75,13 @@ impl Keyed for ActivitySpans {
                 if active.is_empty() {
                     continue;
                 }
-                let has = |signal| active.iter().any(|piece| piece.signal == signal);
-                let operator = has(Signal::Operator);
-                let recorded_absence = has(Signal::Absent);
-                let physical_coverage = has(Signal::Coverage);
-                let no_input = has(Signal::NoInput) && !operator;
+                let has = |cue| active.iter().any(|piece| piece.cue == cue);
+                let operator = has(Cue::Operator);
+                let recorded_absence = has(Cue::Absent);
+                let physical_coverage = has(Cue::Coverage);
+                let no_input = has(Cue::NoInput) && !operator;
                 let afk_report = active.iter().any(|piece| {
-                    piece.signal == Signal::PresenceReport && piece.payload["status"] == "afk"
+                    piece.cue == Cue::PresenceReport && piece.payload["status"] == "afk"
                 });
                 let absent =
                     recorded_absence || no_input || (!physical_coverage && !operator && afk_report);
@@ -89,9 +89,9 @@ impl Keyed for ActivitySpans {
                     Agency::Mixed
                 } else if operator {
                     Agency::Operator
-                } else if has(Signal::Delegated) {
+                } else if has(Cue::Delegated) {
                     Agency::Delegated
-                } else if has(Signal::Playback) {
+                } else if has(Cue::Playback) {
                     Agency::Passive
                 } else {
                     Agency::Unknown
@@ -99,10 +99,7 @@ impl Keyed for ActivitySpans {
                 let mut agency_evidence: Vec<_> = active
                     .iter()
                     .filter(|piece| {
-                        !matches!(
-                            piece.signal,
-                            Signal::Focus | Signal::PresenceReport | Signal::Coverage
-                        )
+                        !matches!(piece.cue, Cue::Focus | Cue::PresenceReport | Cue::Coverage)
                     })
                     .map(|piece| cite(piece.event))
                     .collect();
@@ -128,10 +125,10 @@ impl Keyed for ActivitySpans {
                     .collect();
                 parents.sort_by_key(|event| stable(event));
                 parents.dedup_by_key(|event| event.id);
-                let strings = |field: &str, signal| {
+                let strings = |field: &str, cue| {
                     let mut values: Vec<_> = active
                         .iter()
-                        .filter(|piece| piece.signal == signal)
+                        .filter(|piece| piece.cue == cue)
                         .filter_map(|piece| {
                             piece
                                 .payload
@@ -144,8 +141,8 @@ impl Keyed for ActivitySpans {
                     values.dedup();
                     values
                 };
-                let mut reports = strings("status", Signal::PresenceReport);
-                reports.extend(strings("state", Signal::PresenceReport));
+                let mut reports = strings("status", Cue::PresenceReport);
+                reports.extend(strings("state", Cue::PresenceReport));
                 reports.sort();
                 reports.dedup();
                 let span = ActivitySpan {
@@ -168,7 +165,7 @@ impl Keyed for ActivitySpans {
                     ended_at: timestamp(end),
                     window: None,
                     agency,
-                    delegated: has(Signal::Delegated),
+                    delegated: has(Cue::Delegated),
                     agency_evidence,
                     presence: if operator && recorded_absence {
                         "mixed"
@@ -184,7 +181,7 @@ impl Keyed for ActivitySpans {
                         "exact"
                     } else if operator
                         && active.iter().any(|piece| {
-                            piece.signal == Signal::Operator && piece.reason == Some("recorded_act")
+                            piece.cue == Cue::Operator && piece.reason == Some("recorded_act")
                         })
                     {
                         "recorded_act"
@@ -203,9 +200,9 @@ impl Keyed for ActivitySpans {
                     }
                     .into(),
                     presence_claims: reports,
-                    focus: strings("record", Signal::Focus),
-                    apps: strings("app", Signal::Focus),
-                    titles: strings("title", Signal::Focus),
+                    focus: strings("record", Cue::Focus),
+                    apps: strings("app", Cue::Focus),
+                    titles: strings("title", Cue::Focus),
                     display: if active
                         .iter()
                         .any(|piece| piece.reason == Some("display_off"))
@@ -215,7 +212,7 @@ impl Keyed for ActivitySpans {
                         "unknown"
                     }
                     .into(),
-                    playback: has(Signal::Playback),
+                    playback: has(Cue::Playback),
                     input_records: u64::try_from(
                         point_events
                             .range(start..end)

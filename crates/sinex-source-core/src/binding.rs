@@ -299,7 +299,7 @@ impl InputFormat {
     /// Whether `spec`'s records are written only on request: there is no
     /// input to discover, so silence means nothing.
     pub fn on_demand(&self, spec: &SourceSpec) -> bool {
-        self.plan.is_none() || spec.origin == crate::registry::Origin::Request
+        self.plan.is_none() || spec.intake == crate::registry::Intake::Request
     }
 }
 

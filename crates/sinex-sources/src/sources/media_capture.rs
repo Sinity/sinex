@@ -22,7 +22,7 @@ use sinex_source_core::discovery::{
     CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec,
 };
 use sinex_source_core::drivers::media::{self, Media};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordContext, RecordError};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "session.media",
-    origin: Origin::Input(Shape::Media),
+    intake: Intake::Input(Shape::Media),
     expect: Expectation::continuous_days(2),
     purpose: "recall: what was on screen and said; screen text and transcripts",
     // Whatever was on screen or within the microphone's reach.

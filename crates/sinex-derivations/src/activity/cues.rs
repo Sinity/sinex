@@ -2,7 +2,7 @@ use super::*;
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Signal {
+pub(super) enum Cue {
     Operator,
     Physical,
     PresenceReport,
@@ -19,7 +19,7 @@ pub(super) struct Piece<'a> {
     pub start: i128,
     pub end: i128,
     pub scope: String,
-    pub signal: Signal,
+    pub cue: Cue,
     pub event: &'a Event,
     /// The stored payload, or a focus, play or rest record in its family's
     /// common payload.
@@ -49,13 +49,13 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
         let payload = &event.payload;
         let kind = event.event_type.as_str();
         let family = [
-            (&FOCUS, Signal::Focus, None),
-            (&PLAYS, Signal::Playback, None),
-            (&REST, Signal::Absent, Some("sleep")),
+            (&FOCUS, Cue::Focus, None),
+            (&PLAYS, Cue::Playback, None),
+            (&REST, Cue::Absent, Some("sleep")),
         ]
         .into_iter()
         .find(|(family, ..)| family.admits(kind, payload));
-        if let Some((family, signal, reason)) = family {
+        if let Some((family, cue, reason)) = family {
             let Some(common) = family.read(event) else {
                 continue;
             };
@@ -66,7 +66,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
                 start: at.unix_ns(),
                 end: end.unix_ns(),
                 scope: scope(payload, kind),
-                signal,
+                cue,
                 event,
                 payload: Cow::Owned(common),
                 reason,
@@ -76,17 +76,17 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
         let Some((start, end)) = geometry(kind, payload, at) else {
             continue;
         };
-        let (signal, reason) = match kind {
+        let (cue, reason) = match kind {
             "key.pressed" | "pointer.button" | "pointer.moved" | "pointer.scrolled"
                 if physical(event) =>
             {
-                (Signal::Physical, None)
+                (Cue::Physical, None)
             }
-            "presence.span" | "presence.interval" => (Signal::PresenceReport, None),
+            "presence.span" | "presence.interval" => (Cue::PresenceReport, None),
             "state.interval" => match (payload["state_kind"].as_str(), payload["label"].as_str()) {
-                (Some("desktop.lock"), Some("locked")) => (Signal::Absent, Some("lock")),
-                (Some("desktop.display"), Some("off")) => (Signal::Absent, Some("display_off")),
-                (Some("machine.suspend"), Some("suspended")) => (Signal::Absent, Some("suspend")),
+                (Some("desktop.lock"), Some("locked")) => (Cue::Absent, Some("lock")),
+                (Some("desktop.display"), Some("off")) => (Cue::Absent, Some("display_off")),
+                (Some("machine.suspend"), Some("suspended")) => (Cue::Absent, Some("suspend")),
                 _ => continue,
             },
             "journal.entry"
@@ -95,21 +95,19 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
                         message.starts_with("Performing sleep operation")
                     }) =>
             {
-                (Signal::Absent, Some("suspend"))
+                (Cue::Absent, Some("suspend"))
             }
-            "operator_log.entry" if event.source == "operator.raw-log" => (Signal::Operator, None),
-            "input.coverage" => (Signal::Coverage, None),
-            "work.act" if payload["agency"] == "operator" => {
-                (Signal::Operator, Some("recorded_act"))
-            }
-            "work.act" if payload["agency"] == "delegated" => (Signal::Delegated, None),
+            "operator_log.entry" if event.source == "operator.raw-log" => (Cue::Operator, None),
+            "input.coverage" => (Cue::Coverage, None),
+            "work.act" if payload["agency"] == "operator" => (Cue::Operator, Some("recorded_act")),
+            "work.act" if payload["agency"] == "delegated" => (Cue::Delegated, None),
             _ => continue,
         };
         pieces.push(Piece {
             start,
             end,
             scope: scope(payload, kind),
-            signal,
+            cue,
             event,
             payload: Cow::Borrowed(payload),
             reason,
@@ -120,7 +118,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
     // never bridge its gaps or extend it beyond the last observed input.
     let physical: Vec<_> = pieces
         .iter()
-        .filter(|piece| piece.signal == Signal::Physical)
+        .filter(|piece| piece.cue == Cue::Physical)
         .cloned()
         .collect();
     for pair in physical.windows(2) {
@@ -134,7 +132,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
             .is_some_and(|(first, next)| !first.is_empty() && first == next);
         let interrupted = pieces.iter().any(|piece| {
             piece.scope == first.scope
-                && piece.signal == Signal::Focus
+                && piece.cue == Cue::Focus
                 && piece.start > first.start
                 && piece.start < next.start
         });
@@ -145,14 +143,14 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
         if first.scope == next.scope && (next.start - first.start <= BOUT_NS || quiet) {
             pieces.push(Piece {
                 end: next.start,
-                signal: Signal::Operator,
+                cue: Cue::Operator,
                 reason: quiet.then_some("reading_gap"),
                 ..first.clone()
             });
             pieces.push(Piece {
                 start: first.start,
                 end: next.start,
-                signal: Signal::Operator,
+                cue: Cue::Operator,
                 reason: quiet.then_some("reading_gap"),
                 ..next.clone()
             });
@@ -162,7 +160,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
     // A missing capture interval leaves it unknown.
     let coverage: Vec<_> = pieces
         .iter()
-        .filter(|piece| piece.signal == Signal::Coverage)
+        .filter(|piece| piece.cue == Cue::Coverage)
         .cloned()
         .collect();
     for interval in coverage {
@@ -178,7 +176,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
                 pieces.push(Piece {
                     start,
                     end,
-                    signal: Signal::NoInput,
+                    cue: Cue::NoInput,
                     reason: Some("no_input"),
                     ..interval.clone()
                 });
@@ -188,7 +186,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
         if last + 180 * SECOND < interval.end {
             pieces.push(Piece {
                 start: last + 180 * SECOND,
-                signal: Signal::NoInput,
+                cue: Cue::NoInput,
                 reason: Some("no_input"),
                 ..interval
             });
@@ -199,7 +197,7 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
 
 /// Whether this piece is an absence overlapping `from..=until`.
 pub(super) fn absence_overlaps(piece: &Piece<'_>, from: i128, until: i128) -> bool {
-    piece.signal == Signal::Absent && piece.start <= until && piece.end >= from
+    piece.cue == Cue::Absent && piece.start <= until && piece.end >= from
 }
 
 /// Sleep describes the person across devices. Suspend describes every seat

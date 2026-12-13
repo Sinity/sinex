@@ -95,7 +95,7 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 | Field | Meaning |
 |---|---|
 | name | `<area>.<name>`, from the vocabulary |
-| origin | an input of one of the [input shapes](#input-shapes), or requests through the API (records the operator or an agent writes, stored as the request's bytes); a producer is a transport, not an origin |
+| intake | an input of one of the [input shapes](#input-shapes), or requests through the API (records the operator or an agent writes, stored as the request's bytes); a producer is a transport, not an intake |
 | change model | one of the [change models](#change-models), carried by the shape's driver settings; a shape's typed change-model settings (for example the SQLite `deletion_check` cadence) are source options |
 | canonical locations and discovery rule | where the input lives and how its roots expand ([capture by default](#capture-by-default)) |
 | material-only records | a source can declare records it stores without emitting a reading; capture-lake bindings can select this for their ordinary records through an explicit source setting |
@@ -412,7 +412,7 @@ Decided target (2026-11-01). Three questions always have an exact answer: what d
 - **Silence has a deadline.** A continuous source silent past `silent_after` becomes `stalled`, records a `capture.gap` with reason `stalled`, and raises one interrupting notice per stall, with its evidence, the last success and a next action: "Shell history (Atuin) stopped: no record since Tue 3 Mar 09:14 although zsh history recorded 212 commands since; the reader reports `database busy` on every poll." Recovery clears it, and a later catch-up read never deletes the gap. An unchanged successful poll is never a stall, and low counts alone never raise one.
 - **Expiry race.** For a source with `expires_after`, status shows the margin between its last capture and the provider's expiry, and a notice fires before data is lost at the provider (interrupting when the margin is below one poll period). Placing such pollers on an always-on host is the structural fix ([placement](hosts.md#placement)).
 - **Export freshness.** For export-only providers, status shows the newest covered day per product and how old the newest export is, so "take a new export" is a prompt with a reason.
-- **Signals.** Stall (interrupting), expiry race, runaway volume, refusal-rate spike, disk runway below 14 days, new input, parser arrival and stage finished (passive) are shipped rules ([watches](interfaces.md#watches)).
+- **Watches.** Stall (interrupting), expiry race, runaway volume, refusal-rate spike, disk runway below 14 days, new input, parser arrival and stage finished (passive) are shipped rules ([watches](interfaces.md#watches)).
 
 ## Retention and redundancy
 

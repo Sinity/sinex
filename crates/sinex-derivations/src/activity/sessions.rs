@@ -185,7 +185,7 @@ impl Keyed for ActivitySessions {
                     .push((event, window));
             }
         }
-        let signal_pieces = super::signals::pieces(inputs);
+        let cue_pieces = super::cues::pieces(inputs);
         let mut outputs = Vec::new();
         let mut wait = None;
         for (scope, mut windows) in by_scope {
@@ -193,9 +193,9 @@ impl Keyed for ActivitySessions {
             let mut groups: Vec<Vec<(&Event, ActivityWindow)>> = Vec::new();
             let mut end = i128::MIN;
             for (event, window) in windows {
-                let boundary = signal_pieces.iter().any(|piece| {
-                    super::signals::absence_scope(piece, &scope)
-                        && super::signals::absence_overlaps(piece, end, window.started_at.unix_ns())
+                let boundary = cue_pieces.iter().any(|piece| {
+                    super::cues::absence_scope(piece, &scope)
+                        && super::cues::absence_overlaps(piece, end, window.started_at.unix_ns())
                 });
                 let closed = boundary
                     || groups
@@ -222,11 +222,11 @@ impl Keyed for ActivitySessions {
                     .max()
                     .unwrap();
                 let last = &group.last().unwrap().1;
-                let boundary = signal_pieces
+                let boundary = cue_pieces
                     .iter()
                     .filter(|piece| {
-                        super::signals::absence_scope(piece, &scope)
-                            && piece.signal == super::signals::Signal::Absent
+                        super::cues::absence_scope(piece, &scope)
+                            && piece.cue == super::cues::Cue::Absent
                             && piece.start >= end.unix_ns()
                             && piece.start - end.unix_ns() < threshold
                     })
@@ -371,11 +371,11 @@ impl Keyed for ActivitySessions {
                         .chain(delegated.iter().map(|(event, _)| *event))
                         .chain(boundary.map(|piece| piece.event))
                         .chain(
-                            signal_pieces
+                            cue_pieces
                                 .iter()
                                 .filter(|piece| {
-                                    super::signals::absence_scope(piece, &scope)
-                                        && piece.signal == super::signals::Signal::Absent
+                                    super::cues::absence_scope(piece, &scope)
+                                        && piece.cue == super::cues::Cue::Absent
                                         && piece.start <= first.started_at.unix_ns()
                                         && piece.end >= first.started_at.unix_ns() - threshold
                                 })

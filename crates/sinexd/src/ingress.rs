@@ -760,7 +760,7 @@ impl Ingest {
     ) -> Result<(Option<SourceProgress>, Vec<RecordOutcome>), Check> {
         if m.parser == "signals" {
             return Err(Check::Configuration(
-                "host signal material requires the typed signal ingress".into(),
+                "host watch material requires the typed forwarding ingress".into(),
             ));
         }
         let present = self

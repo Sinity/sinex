@@ -1,5 +1,5 @@
 use super::*;
-use crate::{DeclaredSource, Expectation, Origin, RecordError, Shape, SourceSpec};
+use crate::{DeclaredSource, Expectation, Intake, RecordError, Shape, SourceSpec};
 use crate::{Stateless, StatelessParser};
 use sinex_model::event_types::CommandImported;
 use sinex_model::{Class, Timestamp};
@@ -59,7 +59,7 @@ fn batches_are_drained_lazily() {
     let source = DeclaredSource {
         spec: SourceSpec {
             name: "test.counting",
-            origin: Origin::Input(Shape::AppendFile),
+            intake: Intake::Input(Shape::AppendFile),
             expect: Expectation::OnDemand,
             expires_after: None,
             purpose: "test",
@@ -189,7 +189,7 @@ fn backfill_of_a_large_file_peaks_well_under_its_size() {
     let source = DeclaredSource {
         spec: SourceSpec {
             name: "test.counting",
-            origin: Origin::Input(Shape::AppendFile),
+            intake: Intake::Input(Shape::AppendFile),
             expect: Expectation::OnDemand,
             expires_after: None,
             purpose: "test",
@@ -263,7 +263,7 @@ fn stored_original_length_does_not_replace_decoded_record_coordinates() {
     let source = DeclaredSource {
         spec: SourceSpec {
             name: "test.counting",
-            origin: Origin::Input(Shape::ExportArchive),
+            intake: Intake::Input(Shape::ExportArchive),
             expect: Expectation::OnDemand,
             expires_after: None,
             purpose: "test",
@@ -340,7 +340,7 @@ fn cursor_read_failure_is_reported_before_a_batch_and_stops_later_progress() {
     let source = DeclaredSource {
         spec: SourceSpec {
             name: "test.counting",
-            origin: Origin::Input(Shape::AppendFile),
+            intake: Intake::Input(Shape::AppendFile),
             expect: Expectation::OnDemand,
             expires_after: None,
             purpose: "test",

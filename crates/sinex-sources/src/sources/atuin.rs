@@ -11,13 +11,13 @@ use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.atuin-history",
-    origin: Origin::Input(Shape::SqliteRows),
+    intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     purpose: "command fusion and shell recall",
     parser: "atuin-history",

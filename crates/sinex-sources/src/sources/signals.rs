@@ -7,7 +7,7 @@ use sinex_model::{
     json::JsonExt,
 };
 use sinex_source_core::{
-    DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, RecordResult,
+    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     SourceSpec, Stateless, StatelessParser,
     discovery::DiscoverySpec,
     drivers::{Acquired, NewMaterial, export_archive::Framing},
@@ -17,7 +17,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     name: "sinex.signals",
     parser: "signals",
     parser_version: 2,
-    origin: Origin::Request,
+    intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "authored watch rules, delivery outcomes and forwarded evaluator reports",
     event_types: &["signal.rule", "signal.outcome", "signal.report"],
@@ -119,7 +119,7 @@ impl StatelessParser for SignalParser {
                 .manifest
                 .details
                 .str(name)
-                .record_with(|| format!("signal material lacks its {name}"))
+                .record_with(|| format!("watch material lacks its {name}"))
         };
         if record.str("kind") == Some("signals") {
             let at = context
@@ -127,7 +127,7 @@ impl StatelessParser for SignalParser {
                 .details
                 .get("received_at")
                 .cloned()
-                .record("signal frame lacks receipt clock")?;
+                .record("watch frame lacks its arrival time")?;
             let at: Timestamp = serde_json::from_value(at).record("invalid record")?;
             return forwarded_reports(
                 &Value::Object(record.clone()),
@@ -175,7 +175,7 @@ pub fn forwarded_reports(
     let sinex_protocol::Ingress::Signals { reports, .. } =
         serde_json::from_value(frame.clone()).record("invalid record")?
     else {
-        return Err(RecordError::new("not a signal frame"));
+        return Err(RecordError::new("not a watch frame"));
     };
     reports
         .into_iter()
@@ -230,12 +230,11 @@ pub fn material(
     let mut framed = Vec::new();
     for record in records {
         let start = bytes.len();
-        serde_json::to_writer(&mut bytes, record).expect("typed signal record serializes");
+        serde_json::to_writer(&mut bytes, record).expect("typed watch record serializes");
         bytes.push(b'\n');
         framed.push((start, bytes.len()));
     }
-    let order =
-        i64::try_from(at.unix_ns()).expect("current signal receipt clock fits reading order");
+    let order = i64::try_from(at.unix_ns()).expect("current arrival time fits reading order");
     Acquired {
         memory: None,
         input: InputRef {

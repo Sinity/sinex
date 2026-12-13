@@ -51,7 +51,7 @@ pub(crate) fn event<'a>(
     let grant = write(grants, producer)?;
     if kind.starts_with("signal.") {
         return Err(Error::internal(
-            "host signal records require the typed signal ingress capability",
+            "host watch records require the typed forwarding ingress capability",
         ));
     }
     if !matches(&grant.kind_prefixes, kind) || !grant.classes.contains(&class) {
@@ -184,12 +184,12 @@ pub(crate) fn validate(grants: &fetch::ProducerGrants) -> Result<()> {
         }
         if write.forward_signals && write.family == "sinex" {
             return Err(Error::internal(format!(
-                "signal forwarding cannot use the sinex family, this host's own product, for {identity}"
+                "forwarding cannot use the sinex family, this host's own product, for {identity}"
             )));
         }
         if write.forward_signals && write.canonical_prefixes.is_empty() {
             return Err(Error::internal(format!(
-                "signal forwarding requires the canonical family namespace for {identity}"
+                "forwarding requires the canonical family namespace for {identity}"
             )));
         }
         if write

@@ -241,7 +241,7 @@ pub(crate) struct Compiler<'c> {
     /// An explicit historical read uses evidence even when it names the head.
     source_history: bool,
     /// Watch queries exclude the deliverer at every input relation.
-    signal_source: Option<crate::query::signals::SignalSource>,
+    watch_source: Option<crate::query::signals::WatchSource>,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
@@ -489,7 +489,7 @@ impl<'c> Compiler<'c> {
             seq,
             at_head: false,
             source_history: false,
-            signal_source: None,
+            watch_source: None,
             next: 0,
             calendar: None,
             indexed_words: false,

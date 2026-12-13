@@ -123,7 +123,7 @@ pub enum Error {
     #[error("the batch would archive {} previous outputs; archive them first", .0.len())]
     ArchiveFirst(Vec<uuid::Uuid>),
     /// The signal checkpoint moved since it was read.
-    #[error("signal checkpoint changed; evaluate the committed state again")]
+    #[error("watch checkpoint changed; evaluate the committed state again")]
     StaleCheckpoint,
     #[error(
         "{0}: its class is sealed, so it must be sealed where its material is stored; it arrived unsealed"

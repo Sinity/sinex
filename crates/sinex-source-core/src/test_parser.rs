@@ -1,7 +1,7 @@
 use crate::RecordResult;
 use crate::drivers::export_archive::{Framing, frame_whole};
 use crate::{
-    DeclaredSource, Expectation, Framer, Origin, RecordContext, RecordError, Shape, SourceSpec,
+    DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec,
 };
 use crate::{Stateless, StatelessParser};
 use sinex_model::json::JsonExt;
@@ -56,7 +56,7 @@ pub(crate) fn source() -> DeclaredSource<Stateless<NotesParser>> {
             name: "synthetic.notes",
             parser: "synthetic-notes",
             parser_version: 1,
-            origin: Origin::Input(Shape::DirSnapshot),
+            intake: Intake::Input(Shape::DirSnapshot),
             expect: Expectation::OnDemand,
             expires_after: None,
             purpose: "test",

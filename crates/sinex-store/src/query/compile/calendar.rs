@@ -235,7 +235,7 @@ async fn prepare_compiler<'c>(
         Some(scope) => scope.head == seq,
         None => crate::query::current_seq(conn).await? == seq,
     };
-    compiler.signal_source = scope.map(|scope| scope.source);
+    compiler.watch_source = scope.map(|scope| scope.source);
     if !needs_calendar(q) {
         return Ok((compiler, Stats::default()));
     }

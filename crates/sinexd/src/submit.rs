@@ -1,7 +1,7 @@
 //! One path from an acquisition to the writer, for bindings and API requests.
 use crate::stage::Totals;
 use crate::writer::{
-    AdmissionCheck, Precondition, Priority, SignalTurn, StageCheckpoint, WriterHandle,
+    AdmissionCheck, Precondition, Priority, StageCheckpoint, WatchTurn, WriterHandle,
 };
 use crate::{Error, Result};
 use serde_json::Value;
@@ -61,7 +61,7 @@ impl Submitter<'_> {
         &self,
         acquired: drivers::Acquired,
         checkpoint: sinex_store::signals::Commit,
-        turn: &SignalTurn,
+        turn: &WatchTurn,
     ) -> Result<Submission> {
         let mut checkpoint = Some(checkpoint);
         self.submit_using(
@@ -331,7 +331,7 @@ pub(crate) async fn request_step(
 /// What a request's admission must also hold.
 enum Admission<'a> {
     Plain,
-    Signals(&'a SignalTurn, sinex_store::signals::Commit),
+    Signals(&'a WatchTurn, sinex_store::signals::Commit),
     Planned(Precondition),
     Request(crate::writer::RequestStep),
 }
@@ -345,7 +345,7 @@ pub(crate) async fn request_checkpoint(
     host: &str,
     acquired: drivers::Acquired,
     checkpoint: sinex_store::signals::Commit,
-    turn: &SignalTurn,
+    turn: &WatchTurn,
 ) -> Result<Submission> {
     request_inner(
         conn,
