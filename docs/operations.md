@@ -357,6 +357,10 @@ sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgres
 
 If the command fails or is interrupted, retry in a fresh database. Restore
 the segment prefixes and the available producer state before starting Sinex.
+Always put back a database and the segment from the same backup: the segment's
+owner record may lag the newest commit after a crash, so it cannot catch every
+older copy of the same database put back against a newer segment
+([materials](materials.md)).
 A backup whose producers were not all copied says so in its manifest.
 
 The restored core answers as it did at the boundary. Its snapshot includes
