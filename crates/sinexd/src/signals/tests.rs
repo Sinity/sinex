@@ -236,7 +236,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         identity: sinex_sealing::Identity::generate()
             .to_string()
             .expose_secret()
-            .clone(),
+            .to_owned(),
         minutes: Some(5),
     };
     assert!(matches!(
