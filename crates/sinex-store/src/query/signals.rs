@@ -168,7 +168,7 @@ pub async fn evaluate(
     } else {
         Class::Open
     };
-    if !projections_ready(conn, &query.dependencies, query.seq).await? {
+    if crate::read_models::caught_up_through(conn, &query.dependencies).await? < query.seq {
         return Ok(SignalAnswer {
             rows: Vec::new(),
             class,
@@ -221,24 +221,28 @@ struct Selected {
     result: Json,
 }
 
-// Only the identity test reads the original notification. The compiler and
-// provenance walks still obtain all displayed values from core.visible_events.
-pub(super) const DELIVERY_NOTIFICATIONS: &str = "SELECT n.id FROM core.events n
-    WHERE n.payload #>> '{extra,signal_origin}' IS NOT NULL";
+/// The one rule for which events a watch reads, as a SQL condition on the
+/// events alias `t`: never a signal event, and never a notification Sinex
+/// captured whose hints carry a product's delivery identifier, so a delivery
+/// cannot match itself. Only this identity test reads the original
+/// notification payload; displayed values still come from
+/// core.visible_events. The notification kind is a declared name.
+pub(super) fn read_by_watches(t: &str, source: SignalSource) -> String {
+    let notification = source.notification.replace('\'', "''");
+    format!(
+        "({t}.event_type NOT LIKE 'signal.%' AND ({t}.event_type <> '{notification}' \
+         OR NOT EXISTS (SELECT 1 FROM core.events n WHERE n.id = {t}.id \
+         AND n.payload #>> '{{extra,signal_origin}}' IS NOT NULL)))"
+    )
+}
 
 async fn select_rows(conn: &mut PgConnection, query: &mut Standing) -> Result<Vec<Selected>> {
     if let Source::Walk { walk, reference } = &query.bound.source {
         // Walk nodes have fixed event metadata but a grant-masked payload.
         let mut rows = Vec::new();
-        let mut notifications = Vec::new();
         for result in walk::walk_at(conn, *walk, reference, query.seq, query.scope.head).await? {
             let id: EventId = serde_json::from_value(result["id"].clone())
                 .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
-            match result["event_type"].as_str() {
-                Some(kind) if kind.starts_with("signal.") => continue,
-                Some(kind) if kind == query.scope.source.notification => notifications.push(id.0),
-                _ => {}
-            }
             rows.push(Selected {
                 identity: id.to_string(),
                 event: Some(id),
@@ -246,15 +250,23 @@ async fn select_rows(conn: &mut PgConnection, query: &mut Standing) -> Result<Ve
                 result,
             });
         }
-        if !notifications.is_empty() {
-            let sql = format!("{DELIVERY_NOTIFICATIONS} AND n.id = ANY($1)");
-            let excluded: std::collections::HashSet<_> = sqlx::query_scalar::<_, uuid::Uuid>(&sql)
-                .bind(&notifications)
+        if !rows.is_empty() {
+            let ids: Vec<uuid::Uuid> = rows
+                .iter()
+                .filter_map(|row| row.event)
+                .map(|id| id.0)
+                .collect();
+            let sql = format!(
+                "SELECT e.id FROM core.events e WHERE e.id = ANY($1) AND {}",
+                read_by_watches("e", query.scope.source)
+            );
+            let readable: std::collections::HashSet<_> = sqlx::query_scalar::<_, uuid::Uuid>(&sql)
+                .bind(&ids)
                 .fetch_all(conn)
                 .await?
                 .into_iter()
                 .collect();
-            rows.retain(|row| row.event.is_none_or(|id| !excluded.contains(&id.0)));
+            rows.retain(|row| row.event.is_some_and(|id| readable.contains(&id.0)));
         }
         return Ok(rows);
     }

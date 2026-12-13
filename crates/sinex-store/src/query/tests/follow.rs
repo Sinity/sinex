@@ -7,7 +7,7 @@ async fn follow_position_waits_for_search_read_model(db: devkit::pg::TestDatabas
     admit_commands(&mut conn, &[("cargo build", "/src/tide")]).await;
     let committed = current_seq(&mut conn).await.unwrap();
     assert!(committed > 0);
-    assert_eq!(follow_position(&mut conn).await.unwrap(), 0);
+    assert_eq!(follow_position(&mut conn, &text_reads()).await.unwrap(), 0);
 
     let mut indexer = PgConnection::connect(&url).await.unwrap();
     let mut tx = indexer.begin().await.unwrap();
@@ -24,9 +24,12 @@ async fn follow_position_waits_for_search_read_model(db: devkit::pg::TestDatabas
     )
     .await
     .unwrap();
-    assert_eq!(follow_position(&mut conn).await.unwrap(), 0);
+    assert_eq!(follow_position(&mut conn, &text_reads()).await.unwrap(), 0);
     tx.commit().await.unwrap();
-    assert_eq!(follow_position(&mut conn).await.unwrap(), committed);
+    assert_eq!(
+        follow_position(&mut conn, &text_reads()).await.unwrap(),
+        committed
+    );
 }
 
 #[devkit::test]
@@ -46,7 +49,7 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
     )
     .await;
     catch_up_search_text(&mut conn).await.unwrap();
-    let through = follow_position(&mut conn).await.unwrap();
+    let through = follow_position(&mut conn, &text_reads()).await.unwrap();
     let later = admit_commands(&mut conn, &[("cargo later", "/src/tide")]).await;
     catch_up_search_text(&mut conn).await.unwrap();
     let context = ctx();
@@ -82,7 +85,7 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
         expected
     );
 
-    let next = follow_position(&mut conn).await.unwrap();
+    let next = follow_position(&mut conn, &text_reads()).await.unwrap();
     let answer = read_follow(&mut conn, text, &context, &Page::default(), through, next)
         .await
         .unwrap();
@@ -98,4 +101,12 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
             .collect::<std::collections::BTreeSet<_>>(),
         expected
     );
+}
+
+/// The reads of a query that uses the search read model.
+fn text_reads() -> sinex_query::ReadDependencies {
+    sinex_query::ReadDependencies {
+        search_text: true,
+        ..Default::default()
+    }
 }

@@ -1081,19 +1081,11 @@ impl Compiler<'_> {
             let condition = |sql: &str| SqlFragment::text(Self::template(cols, sql));
             match table {
                 Table::Events | Table::Archive | Table::Drift => {
-                    // Only notifications need a private lookup. Filter before
-                    // grouping, ranking or taking a limited set of partners.
-                    let notifications = crate::query::signals::DELIVERY_NOTIFICATIONS;
-                    let mut filter = condition(
-                        "{t}.event_type NOT LIKE 'signal.%' AND CASE WHEN {t}.event_type = ",
-                    );
-                    filter.param(source.notification).push(Self::template(
-                        cols,
-                        &format!(
-                            " THEN NOT EXISTS ({notifications} AND n.id = {{t}}.id) ELSE true END"
-                        ),
-                    ));
-                    out.push(filter);
+                    // Filter before grouping, ranking or taking a limited set
+                    // of partners.
+                    out.push(condition(&crate::query::signals::read_by_watches(
+                        "{t}", source,
+                    )));
                 }
                 Table::Runs | Table::Materials | Table::Sources => {
                     let (field, value) = match table {

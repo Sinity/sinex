@@ -41,7 +41,7 @@ use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
 use follow::FollowRange;
-pub use follow::{follow_position, read_follow};
+pub use follow::{follow_position, followable, read_follow};
 pub use walk::{read_events, read_live_event, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
@@ -807,21 +807,6 @@ async fn require_projected_references(
         crate::vectors::require_projection(conn, *reference).await?;
     }
     Ok(())
-}
-
-/// A standing query may conclude that nothing matches only after every
-/// projection it uses has handled the selected cut. A reader advances its
-/// position even on pages where none of the events contribute any rows.
-async fn projections_ready(
-    conn: &mut PgConnection,
-    reads: &ReadDependencies,
-    seq: i64,
-) -> Result<bool> {
-    use crate::{commit_log::consumer_position, read_models::SEARCH_TEXT, vectors::CONSUMER};
-    if reads.search_text && consumer_position(conn, SEARCH_TEXT).await? < seq {
-        return Ok(false);
-    }
-    Ok(reads.embeddings.is_empty() || consumer_position(conn, CONSUMER).await? >= seq)
 }
 
 /// Consumer writes and positions commit together. Once indexed through the

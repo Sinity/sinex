@@ -273,7 +273,7 @@ async fn continuation_tracks_search_in_a_saved_relation(db: devkit::pg::TestData
         continuations.push((text, page["page"]["cursor"].as_str().unwrap().to_owned()));
     }
     lock.rollback().await.unwrap();
-    while sinex_store::query::follow_position(&mut w.reads.acquire().await.unwrap())
+    while sinex_store::query::follow_position(&mut w.reads.acquire().await.unwrap(), &text_reads())
         .await
         .unwrap()
         < head
@@ -287,5 +287,13 @@ async fn continuation_tracks_search_in_a_saved_relation(db: devkit::pg::TestData
         );
         let (_, stale) = query(&w, OPERATOR, text, Some(1), Some(&cursor)).await;
         assert_eq!(stale["error"]["kind"], "stale_cursor", "{stale}");
+    }
+}
+
+/// The reads of a query that uses the search read model.
+fn text_reads() -> sinex_query::ReadDependencies {
+    sinex_query::ReadDependencies {
+        search_text: true,
+        ..Default::default()
     }
 }
