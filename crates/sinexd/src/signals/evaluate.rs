@@ -9,17 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 
 /// Observe the authored rules in the snapshot at `seq`. A timer alone selects
 /// only the rules due. The returned deadlines replace those of the selected rules.
-#[allow(clippy::too_many_arguments)]
 pub(super) async fn evaluate(
-    api: &Api,
+    host: &Host<'_>,
     conn: &mut sqlx::PgConnection,
     state: &mut Checkpoint,
     at: Timestamp,
     seq: i64,
     read: sinex_store::ReadMark,
-    calendar: &::signals::DayCalendar,
     subset: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, i64>> {
+    let (api, calendar) = (host.api, host.calendar);
     let now = millis(at)?;
     let mut deadlines = BTreeMap::new();
     sinex_store::query::set_grants(conn, "guarded").await?;

@@ -289,13 +289,12 @@ async fn step(
     };
     let next_changes = if reselect || !due_sources.is_empty() {
         let next = evaluate::evaluate(
-            api,
+            host,
             &mut tx,
             &mut state,
             now,
             seq,
             read_mark,
-            calendar,
             (!reselect).then_some(&due_sources),
         )
         .await?;

@@ -42,7 +42,7 @@ async fn assert_isolated(conn: &mut PgConnection, expected: &[&str]) {
         .unwrap();
     assert_eq!(
         state.evaluator.incomplete(),
-        [affected.active.version.clone()]
+        std::slice::from_ref(&affected.active.version)
     );
     assert!(state.withdrawn.is_empty());
     assert_eq!(state.evaluator.next_due(), None);

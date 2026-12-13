@@ -903,16 +903,16 @@ impl<'c> Compiler<'c> {
         };
         select.push(SqlFragment::text(format!("{event_id} AS \"_event_id\"")));
         select.push(SqlFragment::text(format!("{parents} AS \"_parents\"")));
-        let when = self.main_time(&base)?;
+        let when = self.main_time(base)?;
         let mut timestamp = when.clone();
         timestamp.push(" AS \"_t\"");
         select.push(timestamp);
-        let (mut start, mut end, mut inclusive, mut has_span) = self.span_metadata(&base)?;
+        let (mut start, mut end, mut inclusive, mut has_span) = self.span_metadata(base)?;
         start.push(" AS \"_s\"");
         end.push(" AS \"_e\"");
         inclusive.push(" AS \"_inclusive\"");
         has_span.push(" AS \"_has_span\"");
-        let mut reach_unindexed = self.reach_unindexed(&base);
+        let mut reach_unindexed = self.reach_unindexed(base);
         reach_unindexed.push(" AS \"_reach_unindexed\"");
         select.extend([start, end, inclusive, has_span, reach_unindexed]);
         Ok(())
