@@ -37,8 +37,9 @@ impl Blobs {
             "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
             SEGMENT,
         )
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await?;
+        let database = database_identity(conn).await?;
         let mut state = self.state()?;
         if state.writer.is_some() || !state.groups.is_empty() {
             return Err(crate::Error::Invalid(
@@ -47,6 +48,8 @@ impl Blobs {
         }
         state.committed_end = u64::try_from(end.unwrap_or(0))
             .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        state.recorded = end.is_some();
+        state.database = Some(database);
         state.initialized = true;
         Ok(())
     }
@@ -68,6 +71,10 @@ impl Blobs {
         names: &[String],
     ) -> Result<Commit> {
         self.state()?.require_known_punch()?;
+        if self.state()?.database.is_none() {
+            let database = database_identity(&mut *conn).await?;
+            self.state()?.database = Some(database);
+        }
         // Marked bytes that remain in this writer are intact. Reuse the
         // descriptor so admitting the hash cannot strand an older held range.
         let required: BTreeSet<Hash> = names
@@ -209,6 +216,7 @@ impl Blobs {
         for blob in &commit.chunk_lists {
             state.unrecorded_chunk_lists.remove(blob);
         }
+        let mut advanced = false;
         for group in commit.groups {
             state
                 .writer
@@ -228,9 +236,25 @@ impl Blobs {
                 ));
             }
             state.groups.remove(0);
+            state.recorded = true;
+            advanced = true;
+        }
+        if advanced {
+            self.write_binding(&state)?;
         }
         Ok(())
     }
+}
+
+/// The PostgreSQL cluster and database a store's segment is bound to. A
+/// restored dump or a new database has a different identity.
+async fn database_identity(conn: &mut sqlx::PgConnection) -> Result<String> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT (pg_control_system()).system_identifier::text || '/' || oid::text AS "identity!"
+           FROM pg_database WHERE datname = current_database()"#
+    )
+    .fetch_one(conn)
+    .await?)
 }
 /// Bytes already committed by admission need no separate filesystem marker ledger.
 pub async fn commit_pending_extents(

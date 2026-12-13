@@ -460,7 +460,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
         // The exit code comes from the shared failure table.
         Err(e) => {
             eprintln!("sinexd: {e}");
-            std::process::ExitCode::from(e.failure().kind.exit_code())
+            std::process::ExitCode::from(e.exit_code())
         }
     }
 }

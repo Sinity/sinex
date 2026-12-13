@@ -129,6 +129,21 @@ pub enum Error {
         "{0}: its class is sealed, so it must be sealed where its material is stored; it arrived unsealed"
     )]
     Unsealed(String),
+    /// The segment file is longer than this database's committed end and the
+    /// extra bytes cannot be shown to be an interrupted append of this database.
+    #[error(
+        "{segment} holds {length} bytes but this database has committed only {committed} of them; {reason}. \
+         Sinex refuses to start rather than cut bytes that may exist nowhere else. \
+         Start Sinex with the database this store belongs to, or restore the segment prefix that matches this database. \
+         Only if this database is certainly the newest one that wrote the store are the extra bytes an interrupted append, \
+         and `truncate -s {committed} {segment}` removes them"
+    )]
+    SegmentAhead {
+        segment: std::path::PathBuf,
+        length: u64,
+        committed: u64,
+        reason: &'static str,
+    },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

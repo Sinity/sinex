@@ -683,6 +683,9 @@ in
         # Tesseract reads text from screen segments (screen.text).
         path = [ pkgs.tesseract pkgs.poppler-utils pkgs.coreutils postgres ];
         serviceConfig = restartPolicy // {
+          # 78: the database schema is older than this build. Restarting
+          # cannot help until the operator runs the schema upgrade.
+          RestartPreventExitStatus = [ 78 ];
           User = cfg.user;
           Group = cfg.group;
           RuntimeDirectory = "sinex";

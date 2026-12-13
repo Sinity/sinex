@@ -889,3 +889,99 @@ async fn selected_readers_survive_commit_ack_and_rollback_without_duplicate_appe
         original
     );
 }
+
+/// A store with two committed admissions, returning the segment path and the
+/// committed end after the first one.
+async fn two_commits(conn: &mut sqlx::PgConnection, root: &std::path::Path) -> (PathBuf, u64) {
+    let blobs = Blobs::open(root).unwrap();
+    let first = blobs.put(b"first admission").unwrap();
+    commit_pending_extents(conn, &blobs, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let path = root.join(SEGMENT);
+    let first_end = std::fs::metadata(&path).unwrap().len();
+    let second = blobs.put(b"second admission").unwrap();
+    commit_pending_extents(conn, &blobs, std::slice::from_ref(&second))
+        .await
+        .unwrap();
+    (path, first_end)
+}
+
+async fn refused_without_change(conn: &mut sqlx::PgConnection, root: &std::path::Path) {
+    let path = root.join(SEGMENT);
+    let before = std::fs::read(&path).unwrap();
+    let reopened = Blobs::open(root).unwrap();
+    let error = reopened.recover(conn).await.unwrap_err();
+    assert!(
+        matches!(error, crate::Error::SegmentAhead { .. }),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[devkit::test]
+async fn a_database_without_a_segment_record_never_truncates_stored_bytes(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    two_commits(&mut conn, root.path()).await;
+    sqlx::query("TRUNCATE core.blob_segments, core.blob_extents")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+}
+
+#[devkit::test]
+async fn an_older_database_never_truncates_a_segment_committed_further(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (_, first_end) = two_commits(&mut conn, root.path()).await;
+    // A restored database that saw only the first admission.
+    sqlx::query("UPDATE core.blob_segments SET committed_end=$1")
+        .bind(first_end as i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+}
+
+#[devkit::test]
+async fn a_segment_bound_to_another_database_is_not_truncated(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    two_commits(&mut conn, root.path()).await;
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let tail = blobs.put(b"appended, never committed").unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    drop(blobs.commit_extents(&mut tx, &[tail]).await.unwrap());
+    tx.rollback().await.unwrap();
+    drop(blobs);
+    let binding = root.path().join(BINDING);
+    let text = std::fs::read_to_string(&binding).unwrap();
+    let committed = text
+        .lines()
+        .find(|line| line.starts_with("committed"))
+        .unwrap();
+    std::fs::write(&binding, format!("database 1/1\n{committed}\n")).unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+    // The same tail bound to this database is an interrupted append.
+    std::fs::write(&binding, text).unwrap();
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    let boundary: i64 = sqlx::query_scalar("SELECT committed_end FROM core.blob_segments")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(root.path().join(SEGMENT)).unwrap().len(),
+        boundary as u64
+    );
+}

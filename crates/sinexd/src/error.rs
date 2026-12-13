@@ -50,6 +50,10 @@ pub(crate) enum Error {
     Nats(String),
 }
 
+/// sysexits `EX_CONFIG`; no shared failure kind uses it. The NixOS module
+/// lists it in `RestartPreventExitStatus`.
+pub(crate) const SCHEMA_UPGRADE_NEEDED_EXIT: u8 = 78;
+
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
 impl Error {
@@ -133,6 +137,20 @@ impl Error {
     /// The shared failure this error is reported as.
     pub(crate) fn failure(self) -> Failure {
         self.into()
+    }
+
+    /// The process exit status. A schema older than this build exits with
+    /// [`SCHEMA_UPGRADE_NEEDED_EXIT`] so a supervisor stops restarting a daemon
+    /// that cannot start until the operator runs `sinexd admin upgrade`.
+    pub(crate) fn exit_code(self) -> u8 {
+        use sinex_schema::Error::UpgradeNeeded;
+        match self {
+            Self::Schema(UpgradeNeeded { .. })
+            | Self::Store(sinex_store::Error::Schema(UpgradeNeeded { .. })) => {
+                SCHEMA_UPGRADE_NEEDED_EXIT
+            }
+            other => other.failure().kind.exit_code(),
+        }
     }
 }
 

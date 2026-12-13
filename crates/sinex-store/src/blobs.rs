@@ -33,6 +33,14 @@ pub enum Verified {
 }
 
 const SEGMENT: &str = "segments/current.hb";
+/// Names the database that last committed into [`SEGMENT`] and the end it
+/// committed. Written after each acknowledged commit, so it never names more
+/// than a committed database row does.
+const BINDING: &str = "segments/current.binding";
+struct Binding {
+    database: String,
+    committed: u64,
+}
 struct PendingChunk {
     hash: Hash,
     held: Option<Located>,
@@ -45,6 +53,10 @@ struct State {
     unrecorded_chunk_lists: BTreeMap<Hash, Vec<PendingChunk>>,
     groups: Vec<Arc<SyncedGroup>>,
     committed_end: u64,
+    /// Whether the database has a committed-end row for [`SEGMENT`].
+    recorded: bool,
+    /// The connected database's identity, read before the first append.
+    database: Option<String>,
     initialized: bool,
     punch_incomplete: bool,
 }
@@ -363,6 +375,7 @@ impl Blobs {
             ));
         }
         if state.writer.is_none() {
+            self.refuse_foreign_tail(state)?;
             state.writer = Some(SegmentWriter::open(
                 self.root(),
                 SEGMENT,
@@ -370,7 +383,88 @@ impl Blobs {
                 &[],
                 self.0.mode,
             )?);
+            self.write_binding(state)?;
         }
+        Ok(())
+    }
+
+    /// Opening the writer cuts the segment back to the committed end. Allow
+    /// that only for a tail this database appended and never committed: the
+    /// binding must name this database and no end beyond the one it records.
+    fn refuse_foreign_tail(&self, state: &State) -> Result<()> {
+        let segment = self.root().join(SEGMENT);
+        let length = match std::fs::metadata(&segment) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if length <= state.committed_end {
+            return Ok(());
+        }
+        let refuse = |reason| {
+            Err(crate::Error::SegmentAhead {
+                segment: segment.clone(),
+                length,
+                committed: state.committed_end,
+                reason,
+            })
+        };
+        if !state.recorded {
+            return refuse("the database records no segment at all");
+        }
+        let Some(binding) = self.read_binding()? else {
+            return refuse("no binding records which database wrote the segment");
+        };
+        if state.database.as_deref() != Some(binding.database.as_str()) {
+            return refuse("the segment was last committed by a different database");
+        }
+        if binding.committed > state.committed_end {
+            return refuse(
+                "this database committed further before, so it is older than the segment",
+            );
+        }
+        Ok(())
+    }
+
+    fn read_binding(&self) -> Result<Option<Binding>> {
+        let text = match std::fs::read_to_string(self.root().join(BINDING)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut database = None;
+        let mut committed = None;
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("database", value)) => database = Some(value.to_owned()),
+                Some(("committed", value)) => committed = value.parse().ok(),
+                _ => {}
+            }
+        }
+        match (database, committed) {
+            (Some(database), Some(committed)) => Ok(Some(Binding {
+                database,
+                committed,
+            })),
+            _ => Err(crate::Error::Invalid(format!(
+                "{} is not a segment binding",
+                self.root().join(BINDING).display()
+            ))),
+        }
+    }
+
+    /// Replace the binding with the database and end this writer now holds.
+    fn write_binding(&self, state: &State) -> Result<()> {
+        let Some(database) = &state.database else {
+            return Ok(());
+        };
+        let path = self.root().join(BINDING);
+        let partial = path.with_extension("binding.partial");
+        std::fs::write(
+            &partial,
+            format!("database {database}\ncommitted {}\n", state.committed_end),
+        )?;
+        std::fs::rename(&partial, &path)?;
         Ok(())
     }
 
