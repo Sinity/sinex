@@ -372,6 +372,108 @@ async fn filled_recall_keeps_recorded_buckets_before_its_window_and_intersects_f
 }
 
 #[devkit::test]
+async fn gap_replay_keeps_the_occurrence_and_cites_the_current_reading(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::{ArchiveRequest, ReplayScope, event_types::capture::Gap};
+
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let context = ctx();
+    let query = "gaps | fields stream";
+    assert!(bind("gaps | fields payload.reason", &context).is_err());
+    assert!(bind("gaps | fields event_type", &context).is_err());
+    let material = MaterialId::new();
+    let mut previous = None;
+    for archived in [0, 1] {
+        let event = Event::build(
+            &Gap {
+                stream: "input".into(),
+                start: Some(Timestamp::from_unix_secs(BASE).unwrap()),
+                end: None,
+                reason: "disconnected".into(),
+                sequence: None,
+            },
+            "fixture.capture",
+            Origin::Record {
+                location: RecordLocation {
+                    material,
+                    record_offset: 0,
+                },
+                output_index: 0,
+            },
+            ReadingOrder(1),
+            [1; 32],
+            Class::Open,
+        )
+        .unwrap();
+        let id = event.id;
+        let operation = OperationId::new();
+        let batch = Batch {
+            run: RunId::new(),
+            kind: BatchKind::Replay {
+                operation,
+                source: None,
+                host: None,
+            },
+            records: vec![RecordOutcome::Events {
+                location: None,
+                events: vec![event],
+            }],
+            archive: vec![ArchiveRequest::Replay {
+                operation,
+                scope: ReplayScope {
+                    materials: vec![material],
+                    ..Default::default()
+                },
+                failed_records: vec![],
+            }],
+        };
+        let mut tx = conn.begin().await.unwrap();
+        let outcome = tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
+        assert_eq!((outcome.replay_archived, outcome.admitted), (archived, 1));
+        tx.commit().await.unwrap();
+
+        let page = read_page(&mut conn, query, &context, &Page::default())
+            .await
+            .unwrap();
+        assert_eq!(page.answer.rows, [json!({"stream":"input"})]);
+        assert_eq!(page.event_ids, [None]);
+
+        let seq = current_seq(&mut conn).await.unwrap();
+        let answer =
+            crate::query::signals::standing_query(&mut conn, query, &context, seq, "sinex.signals")
+                .await
+                .unwrap();
+        assert!(answer.incomplete.is_none());
+        assert_eq!(answer.rows.len(), 1);
+        let row = &answer.rows[0];
+        assert_eq!(row.result, page.answer.rows[0]);
+        assert_eq!(row.event, Some(id));
+        assert_eq!(row.reference, Some(format!("sinex:ev/{id}")));
+        assert_eq!(row.parents, [id]);
+        assert_eq!(row.observed, id.ts_coided());
+        let events = crate::query::signals::standing_query(
+            &mut conn,
+            "events where event_type = capture.gap | fields source",
+            &context,
+            seq,
+            "sinex.signals",
+        )
+        .await
+        .unwrap();
+        assert_eq!(events.rows.len(), 1);
+        assert_eq!(row.identity, events.rows[0].identity);
+        if let Some((old_id, identity)) = previous {
+            assert_ne!(id, old_id);
+            assert_eq!(row.identity, identity);
+        }
+        previous = Some((id, row.identity.clone()));
+    }
+}
+
+#[devkit::test]
 async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
     db: devkit::pg::TestDatabase,
 ) {

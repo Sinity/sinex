@@ -294,9 +294,15 @@ impl Table {
         }
     }
 
-    /// Whether rows are events, with payloads, text and provenance.
+    /// Whether the query exposes general event fields, payloads and text.
     pub fn is_events(self) -> bool {
         matches!(self, Table::Events | Table::Archive | Table::Drift)
+    }
+
+    /// Each base row identifies one reading, even when the table exposes
+    /// only a restricted view of it, as with capture gaps.
+    pub fn has_event_identity(self) -> bool {
+        self.is_events() || self == Table::Gaps
     }
 
     /// Fields shown when the query names none.

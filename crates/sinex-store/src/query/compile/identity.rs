@@ -45,7 +45,7 @@ pub(in crate::query) enum Identity {
 
 impl Identity {
     pub(in crate::query) fn of(plan: &Plan) -> Self {
-        let base = if plan.source.table().is_events() {
+        let base = if plan.source.table().has_event_identity() {
             Self::Event
         } else {
             Self::Text

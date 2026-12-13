@@ -26,6 +26,7 @@ pub(crate) struct Compiled {
     pub count: SqlFragment,
     pub columns: Vec<String>,
     pub keys: Vec<(String, bool)>,
+    table: Table,
     exact_times: BTreeSet<String>,
     withheld_columns: Vec<String>,
 }
@@ -126,13 +127,20 @@ impl Compiled {
 
     /// The visible row and the exact coordinates used for the next seek.
     pub(super) fn page_record(&self) -> String {
+        // Page event IDs enable full event reads and traces. A restricted
+        // view keeps its reading for lineage without granting those views.
+        let event_id = if self.table.is_events() {
+            r#"q."_event_id""#
+        } else {
+            "NULL::uuid"
+        };
         let keys = self.keys.iter().map(|(name, _)| {
             let key = format!("q.\"{name}\"");
             // Preserve decimal precision, bounds and JSON null versus SQL NULL.
             format!("CASE WHEN pg_typeof({key}) IN ('numeric'::regtype, 'jsonb'::regtype, 'text[]'::regtype, 'uuid[]'::regtype) THEN to_jsonb({key}::text) ELSE to_jsonb({key}) END")
         }).collect::<Vec<_>>().join(", ");
         format!(
-            r#"jsonb_build_object('row',({}),'keys',jsonb_build_array({keys}),'types',q."_key_types",'id',q."_row_identity",'event_id',q."_event_id")"#,
+            r#"jsonb_build_object('row',({}),'keys',jsonb_build_array({keys}),'types',q."_key_types",'id',q."_row_identity",'event_id',{event_id})"#,
             self.json_object()
         )
     }
@@ -666,8 +674,8 @@ impl<'c> Compiler<'c> {
             return Err(invalid("similar ranks event rows"));
         }
         if q.stages.iter().any(|s| matches!(s, Stage::AsOf(_)))
-            && !table.is_events()
-            && !matches!(table, Table::Sources | Table::Gaps)
+            && !table.has_event_identity()
+            && table != Table::Sources
         {
             return Err(invalid(format!(
                 "`as of` supports event and source observations. {} have no commit history",
@@ -890,15 +898,15 @@ impl<'c> Compiler<'c> {
             "NULL::jsonb".into()
         };
         select.push(SqlFragment::text(format!("{withheld} AS \"_withheld\"")));
-        let mut id = SqlFragment::text(Self::template(base, fields::tiebreak(table)));
-        id.push(" AS \"_id\"");
-        select.push(id);
-        let event_id = if table.is_events() {
-            Self::template(base, fields::tiebreak(table))
+        let id = Self::template(base, fields::tiebreak(table));
+        select.push(SqlFragment::text(format!("{id} AS \"_id\"")));
+        let (event_id, parents) = if table.has_event_identity() {
+            (id.as_str(), format!("ARRAY[{id}]::uuid[]"))
         } else {
-            "NULL::uuid".into()
+            ("NULL::uuid", "ARRAY[]::uuid[]".into())
         };
         select.push(SqlFragment::text(format!("{event_id} AS \"_event_id\"")));
+        select.push(SqlFragment::text(format!("{parents} AS \"_parents\"")));
         let when = self.main_time(&base)?;
         let mut timestamp = when.clone();
         timestamp.push(" AS \"_t\"");
@@ -911,17 +919,6 @@ impl<'c> Compiler<'c> {
         let mut reach_unindexed = self.reach_unindexed(&base);
         reach_unindexed.push(" AS \"_reach_unindexed\"");
         select.extend([start, end, inclusive, has_span, reach_unindexed]);
-        let parents = if table.is_events() {
-            format!(
-                "ARRAY[{}]::uuid[]",
-                Self::template(base, fields::tiebreak(table))
-            )
-        } else {
-            "ARRAY[]::uuid[]".into()
-        };
-        let mut parents = SqlFragment::text(parents);
-        parents.push(" AS \"_parents\"");
-        select.push(parents);
         Ok(())
     }
 
@@ -1480,6 +1477,7 @@ impl<'c> Compiler<'c> {
         Ok(Compiled {
             answer,
             count,
+            table: state.table,
             columns: state.columns,
             keys,
             exact_times: if native.is_some() {
