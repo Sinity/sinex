@@ -2,8 +2,7 @@
 use super::Computation;
 use serde_json::Value;
 use sinex_model::Event;
-use std::borrow::Cow;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
@@ -58,27 +57,26 @@ impl Comparison {
         old: impl Iterator<Item = (&'a str, Option<&'a str>, &'a Value)>,
         new: &'a [Event],
     ) {
-        fn indexed<'a>(
-            rows: impl Iterator<Item = (&'a str, Option<&'a str>, &'a Value)>,
-        ) -> BTreeMap<Cow<'a, str>, &'a Value> {
-            rows.enumerate()
-                .map(|(i, (kind, key, payload))| {
-                    (
-                        key.map_or_else(|| Cow::Owned(format!("{kind}:{i}")), Cow::Borrowed),
-                        payload,
-                    )
-                })
-                .collect()
+        // A trial already fixes the producer. Pair occurrences within the
+        // remaining identity, including outputs without an equivalence key.
+        let mut prior = BTreeMap::new();
+        for (kind, identity, payload) in old {
+            prior
+                .entry((kind, identity))
+                .or_insert_with(VecDeque::new)
+                .push_back(payload);
         }
-        let mut old = indexed(old);
-        for (id, payload) in indexed(new.iter().map(event_value)) {
-            match old.remove(&id) {
+        for (kind, identity, payload) in new.iter().map(event_value) {
+            match prior
+                .get_mut(&(kind, identity))
+                .and_then(VecDeque::pop_front)
+            {
                 None => self.note(Change::Added, key, None, Some(payload)),
                 Some(previous) if previous == payload => self.same += 1,
                 Some(previous) => self.note(Change::Changed, key, Some(previous), Some(payload)),
             }
         }
-        for payload in old.into_values() {
+        for payload in prior.into_values().flatten() {
             self.note(Change::Removed, key, Some(payload), None);
         }
     }

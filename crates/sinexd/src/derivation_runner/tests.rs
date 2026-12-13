@@ -742,6 +742,42 @@ async fn a_chunk_lock_queued_behind_a_derivation_read_does_not_stall_admission(
     );
 }
 
+#[test]
+fn comparison_pairs_each_output_within_its_type_and_optional_key() {
+    let output = |kind: &str, key: Option<&str>, value: i64| {
+        let mut event = atuin("a", "example", 0, 0, 1);
+        event.event_type = kind.to_owned();
+        event.equivalence_key = key.map(|key| sinex_model::EquivalenceKey(key.to_owned()));
+        event.payload = json!(value);
+        event
+    };
+    let old = [
+        output("a", None, 1),
+        output("a", Some("a:0"), 2),
+        output("b", Some("a:0"), 3),
+        output("a", None, 4),
+    ];
+    let new = [
+        output("b", Some("a:0"), 3),
+        output("a", None, 1),
+        output("a", Some("a:0"), 5),
+        output("c", Some("a:0"), 6),
+    ];
+    let mut cmp = Comparison {
+        limit: 1,
+        ..Comparison::default()
+    };
+    cmp.outputs(&Value::Null, old.iter().map(comparison::event_value), &new);
+    assert_eq!(
+        (cmp.same, cmp.changed, cmp.added, cmp.removed),
+        (2, 1, 1, 1)
+    );
+    let examples = cmp.stored_examples();
+    assert_eq!(examples[0]["old"], 2);
+    assert_eq!(examples[0]["new"], 5);
+    assert_eq!(examples[2]["old"], 4);
+}
+
 #[devkit::test]
 async fn compare_shows_a_derivation_update_before_switching(db: devkit::pg::TestDatabase) {
     let w = World::new(db).await;
