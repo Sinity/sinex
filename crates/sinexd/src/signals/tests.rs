@@ -140,8 +140,8 @@ fn mark() -> sinex_store::ReadMark {
     sinex_store::ReadMark::default()
 }
 
-fn handoffs(deliveries: Vec<::signals::Delivery>) -> ::signals::Handoffs {
-    ::signals::Handoffs {
+fn output(deliveries: Vec<::signals::Delivery>) -> ::signals::AdvanceOutput {
+    ::signals::AdvanceOutput {
         deliveries,
         ..Default::default()
     }
@@ -418,10 +418,10 @@ fn a_delivery_cites_its_rule_and_the_readings_its_row_was_computed_from() {
         }),
     });
     handed.fired.basis.insert(0, later);
-    let (events, records) = hand_off(
+    let (events, records) = record_output(
         &config(true),
         &mut state,
-        handoffs(vec![handed.clone()]),
+        output(vec![handed.clone()]),
         sinex_store::ReadMark {
             changes: 5,
             tombstoned: 0,
@@ -463,10 +463,10 @@ fn a_forwarded_delivery_cites_its_report_and_an_unknown_one_is_refused() {
     );
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
     assert!(
-        hand_off(
+        record_output(
             &config(true),
             &mut state,
-            handoffs(vec![handed.clone()]),
+            output(vec![handed.clone()]),
             mark(),
             at
         )
@@ -480,14 +480,8 @@ fn a_forwarded_delivery_cites_its_report_and_an_unknown_one_is_refused() {
             class: Class::Open,
         },
     );
-    let (events, _) = hand_off(
-        &config(true),
-        &mut state,
-        handoffs(vec![handed]),
-        mark(),
-        at,
-    )
-    .unwrap();
+    let (events, _) =
+        record_output(&config(true), &mut state, output(vec![handed]), mark(), at).unwrap();
     assert_eq!(parents(&events[0].0), vec![report]);
     assert_eq!(events[0].0.class, Class::Open);
     assert!(state.forwarded.is_empty());
@@ -545,10 +539,10 @@ fn each_decision_owes_the_outlet_it_names() {
         },
     );
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
-    let (_, records) = hand_off(
+    let (_, records) = record_output(
         &config(true),
         &mut state,
-        handoffs(vec![
+        output(vec![
             shown.clone(),
             written.clone(),
             run.clone(),
@@ -594,14 +588,7 @@ fn each_decision_owes_the_outlet_it_names() {
     // Without desktop notifications, an interrupting decision owes nothing.
     let mut quiet = self::state();
     quiet.rules.insert("shown".into(), rule("shown", "notice"));
-    hand_off(
-        &config(false),
-        &mut quiet,
-        handoffs(vec![shown]),
-        mark(),
-        at,
-    )
-    .unwrap();
+    record_output(&config(false), &mut quiet, output(vec![shown]), mark(), at).unwrap();
     assert!(quiet.outbox.is_empty());
 }
 
@@ -629,10 +616,10 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
         true,
     );
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
-    hand_off(
+    record_output(
         &config(true),
         &mut state,
-        handoffs(vec![shown.clone(), unsent.clone()]),
+        output(vec![shown.clone(), unsent.clone()]),
         mark(),
         at,
     )
@@ -650,10 +637,10 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
         at: 2,
         outcome: ::signals::Outcome::Cleared,
     };
-    let (_, records) = hand_off(
+    let (_, records) = record_output(
         &config(true),
         &mut state,
-        ::signals::Handoffs {
+        ::signals::AdvanceOutput {
             outcomes: vec![cleared(shown.id()), cleared(unsent.id())],
             ..Default::default()
         },
@@ -669,7 +656,7 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
     assert!(state.open.is_empty());
 }
 
-/// A handoff whose cited readings no longer stand is withdrawn: no delivery
+/// A delivery whose cited readings no longer stand is withdrawn: no delivery
 /// event, no outlet work, one outcome saying its basis changed, and a fresh
 /// observation owed. The others in the same step are untouched.
 #[devkit::test]
@@ -697,10 +684,10 @@ fn a_handoff_whose_basis_changed_is_withdrawn_and_the_rest_go_ahead() {
         true,
     );
     let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
-    let (deliveries, mut records) = hand_off(
+    let (deliveries, mut records) = record_output(
         &config(true),
         &mut state,
-        handoffs(vec![changed.clone(), kept.clone()]),
+        output(vec![changed.clone(), kept.clone()]),
         mark(),
         at,
     )
@@ -796,7 +783,8 @@ fn handoff_withdraws_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() 
     }
     let released = state.host.advance(2, &calendar());
     let now = Timestamp::from_unix_secs(1_800_000_000).unwrap();
-    let (events, mut records) = hand_off(&config(true), &mut state, released, mark(), now).unwrap();
+    let (events, mut records) =
+        record_output(&config(true), &mut state, released, mark(), now).unwrap();
     let kept = withdraw(&mut state, events, &mut records, now).unwrap();
     assert_eq!(kept.len(), 3);
     for (event, used) in kept {

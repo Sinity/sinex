@@ -193,7 +193,7 @@ pub fn link_encoded(
     let source_file = std::fs::File::open(source).map_err(Error::Storage)?;
     link_file(root, producer, frame, descriptor, source, source_file)
 }
-/// Hand off a pinned immutable spool inode. If its name was removed meanwhile,
+/// Pass on a pinned immutable spool inode. If its name was removed meanwhile,
 /// the pinned file still supplies the encoding without reopening that name.
 pub fn link_file(
     root: &Path,

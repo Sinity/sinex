@@ -677,7 +677,7 @@ impl Producer {
         let frame = self.frame_for_message(frame, &body);
         let root = self.frame_root(shared);
         if let Some(material) = material {
-            snapshots.handoff(root, &self.name, frame.frame(), &material.blob)?;
+            snapshots.place_in_frame(root, &self.name, frame.frame(), &material.blob)?;
         }
         if let Ingress::LargeFrame { blob, length, .. } = &frame {
             frame_bytes::write(

@@ -3,7 +3,7 @@
 //! then an agent's, then imported values, then proposals. An explicit empty
 //! property stops fallback; two different values at the deciding level are a
 //! conflict; no value at all is unknown. Nothing is picked by time. Which
-//! records are current is the `authored` currency function's answer; this
+//! records are current is the `authored` crate's `CurrentRevisions` answer; this
 //! module only ranks them.
 use serde::Serialize;
 use serde_json::Value;

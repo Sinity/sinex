@@ -4349,7 +4349,7 @@
       },
       "expiresAfterSeconds": null,
       "name": "sinex.signals",
-      "purpose": "authored signal rules, delivery outcomes and forwarded evaluator reports",
+      "purpose": "authored watch rules, delivery outcomes and forwarded evaluator reports",
       "shapes": []
     },
     {

@@ -14,7 +14,7 @@ fn firing(product: &str, rows: Vec<Value>) -> Value {
 
 /// A matched row keeps its old entry only when the entry named exactly the
 /// reading the row cites; any other row's readings become unknown. Refused
-/// handoffs become withdrawals and the rules are evaluated again.
+/// refused deliveries become withdrawals and the rules are evaluated again.
 #[devkit::test]
 async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawals(
     db: devkit::pg::TestDatabase,

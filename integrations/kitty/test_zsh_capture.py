@@ -3,7 +3,7 @@
 Run with Kitty's Python and zsh and atuin on PATH:
   kitty +runpy 'import runpy, sys; runpy.run_path(sys.argv[1], run_name="__main__")' integrations/kitty/test_zsh_capture.py
 
-The fixture intercepts both producers at the handoff to the durable queue.
+The fixture intercepts both producers where they write to the durable queue.
 """
 
 import base64

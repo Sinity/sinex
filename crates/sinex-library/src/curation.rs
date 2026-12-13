@@ -5,9 +5,9 @@
 //! definition for planning a write, for the slot digests a record stores and
 //! for the slots a loaded record occupies. Which revisions are current is
 //! never decided here: [`Snapshot`] loads the live records a question needs
-//! and the `authored` crate's currency function answers it.
+//! and the `authored` crate's `CurrentRevisions` answers it.
 use authored::{
-    Currency, Header, History, Part, Revision, RootState, Target as Withdrawn, UniqueSlot,
+    CurrentRevisions, Header, History, Part, Revision, RootState, Target as Withdrawn, UniqueSlot,
     Uniqueness, WhenHeld,
 };
 use serde::de::DeserializeOwned;
@@ -184,7 +184,7 @@ pub fn header(record: &Curation) -> Result<Header> {
 
 /// Live curation records held in memory with the shared lookups, loaded on
 /// demand. Whatever a question touches is loaded with everything that can
-/// change its currency: every revision of each loaded record, and every
+/// change which revisions are current: every revision of each loaded record, and every
 /// withdrawal naming one of them, transitively.
 #[derive(Default)]
 pub struct Snapshot {
@@ -241,7 +241,7 @@ impl Snapshot {
         Ok(())
     }
 
-    /// Load these records and everything their currency depends on.
+    /// Load these records and everything deciding their current revisions depends on.
     pub async fn load_roots(
         &mut self,
         conn: &mut Conn,
@@ -287,7 +287,7 @@ impl Snapshot {
     }
 
     /// Load the records whose payload `field` is one of `values`, with their
-    /// currency closure. Returns their roots.
+    /// current-revision closure. Returns their roots.
     pub async fn load_where(
         &mut self,
         conn: &mut Conn,
@@ -346,7 +346,7 @@ impl Snapshot {
         self.holders(&slots)
     }
 
-    /// Every live record of one kind, with its currency closure.
+    /// Every live record of one kind, with its current-revision closure.
     pub async fn load_kind(&mut self, conn: &mut Conn, kind: CurationKind) -> Result<()> {
         self.load_where(conn, &["kind"], &[kind.as_str().to_owned()])
             .await
@@ -356,11 +356,13 @@ impl Snapshot {
     /// The current revisions of a loaded record: one, none when it is
     /// withdrawn, several when it is in conflict.
     pub fn heads(&mut self, root: &str) -> Result<Vec<Revision>> {
-        Currency::new(&mut self.history).heads(root).map_err(cycle)
+        CurrentRevisions::new(&mut self.history)
+            .heads(root)
+            .map_err(cycle)
     }
 
     pub fn state(&mut self, root: &str) -> Result<RootState> {
-        Currency::new(&mut self.history)
+        CurrentRevisions::new(&mut self.history)
             .root_state(root)
             .map_err(cycle)
     }
@@ -374,10 +376,10 @@ impl Snapshot {
                     .unwrap_or_else(|never| match never {}),
             );
         }
-        let mut currency = Currency::new(&mut self.history);
+        let mut current = CurrentRevisions::new(&mut self.history);
         let mut by_root: BTreeMap<String, Vec<Revision>> = BTreeMap::new();
         for holder in found {
-            if currency.current(&holder).map_err(cycle)? {
+            if current.current(&holder).map_err(cycle)? {
                 by_root.entry(holder.root.clone()).or_default().push(holder);
             }
         }
@@ -397,10 +399,10 @@ impl Snapshot {
     }
 }
 
-fn cycle(error: authored::CurrencyError<std::convert::Infallible>) -> Error {
+fn cycle(error: authored::CurrentRevisionsError<std::convert::Infallible>) -> Error {
     match error {
-        authored::CurrencyError::Cycle(revision) => Error::Cycle(revision),
-        authored::CurrencyError::Source(never) => match never {},
+        authored::CurrentRevisionsError::Cycle(revision) => Error::Cycle(revision),
+        authored::CurrentRevisionsError::Source(never) => match never {},
     }
 }
 

@@ -330,7 +330,7 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
     let refs = lines.lines().collect::<std::collections::BTreeSet<_>>();
     assert_eq!(refs.len(), 2, "unknown occurrence was not executed twice");
     // Action and value outlets finish independently. The action outcome does
-    // not establish that either value handoff has reached its file yet.
+    // not establish that either value delivery has reached its file yet.
     wait_scalar(&mut conn, &attempts("value", "delivered"), 2).await;
     // The value target receives the whole delivery (common signals: a value
     // delivery is written to its configured target).

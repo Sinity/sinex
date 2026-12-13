@@ -1,7 +1,7 @@
 //! The host's signal deliverer. Sinex's rules are read through its own query
 //! engine and evaluated by the shared evaluator; evaluator reports other
 //! products forward are taken in beside them; the one host policy routes
-//! every firing; the outlets show, send away, write or run what it hands off.
+//! every firing; the outlets show, send away, write or run what it routes.
 use crate::{Error, Result};
 mod config;
 mod evaluate;
@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 const PRODUCT: &str = "sinex";
 /// The derivation that writes deliveries.
 pub(crate) const DELIVERIES: &str = "sinex.signals.deliveries";
-/// Why a withdrawn handoff was not sent: the readings it cited no longer
+/// Why a withdrawn delivery was not sent: the readings it cited no longer
 /// remain live.
 const BASIS_CHANGED: &str = "basis_changed";
 
@@ -189,7 +189,7 @@ async fn load(
                 host.config.host_settings(),
                 ::signals::InterruptBudget {
                     per_hour: host.config.interrupt_budget_per_hour,
-                    handoffs: vec![],
+                    charged: vec![],
                 },
             ),
             notifications: Default::default(),
@@ -206,7 +206,7 @@ async fn load(
 
 /// One step of the deliverer: evaluate the rules if their inputs changed, take
 /// in forwarded reports, advance the evaluator and the host policy to now,
-/// and commit what was handed off together with the new checkpoint.
+/// and commit what was routed together with the new checkpoint.
 async fn step(
     host: &Host<'_>,
     resumed: bool,
@@ -296,14 +296,14 @@ async fn step(
     absorb_reports(&mut tx, &mut state, seq).await?;
     tx.commit().await?;
     // After a restart, what was observed while down is taken in without
-    // handing anything off for past instants.
-    let handoffs = if resumed {
+    // routing anything for past instants.
+    let output = if resumed {
         state.evaluator.advance(at, calendar, &mut state.host)
     } else {
         state.evaluator.resume(at, calendar, &mut state.host)
     }
     .map_err(Error::from)?;
-    let (deliveries, mut records) = hand_off(config, &mut state, handoffs, read_mark, now)?;
+    let (deliveries, mut records) = record_output(config, &mut state, output, read_mark, now)?;
     state
         .withdrawn
         .extend(changed_basis(&mut conn, &deliveries).await?);
@@ -397,14 +397,14 @@ async fn absorb_reports(
     Ok(())
 }
 
-/// Turn one advance's handoffs into events and outlet work: a derived
-/// delivery event per handoff, an outcome record per outcome, and the
+/// Turn one advance's output into events and outlet work: a derived
+/// delivery event per delivery, an outcome record per outcome, and the
 /// notices, clears, values and actions the outlets still owe.
 #[allow(clippy::type_complexity)]
-fn hand_off(
+fn record_output(
     config: &Config,
     state: &mut Checkpoint,
-    handoffs: ::signals::Handoffs,
+    output: ::signals::AdvanceOutput,
     read_mark: sinex_store::ReadMark,
     now: Timestamp,
 ) -> Result<(
@@ -414,7 +414,7 @@ fn hand_off(
     let mut deliveries = Vec::new();
     let mut records = Vec::new();
     let desktop = config.notifications.is_some();
-    'handoff: for mut delivery in handoffs.deliveries {
+    'delivery: for mut delivery in output.deliveries {
         let id = delivery.id().to_owned();
         let rule = &delivery.fired.trigger.rule;
         let own = (rule.product == PRODUCT)
@@ -438,7 +438,7 @@ fn hand_off(
                 let Evidence { result, inputs } = serde_json::from_value(row.evidence.take())?;
                 let Some(inputs) = inputs else {
                     state.withdrawn.insert(id);
-                    continue 'handoff;
+                    continue 'delivery;
                 };
                 row.evidence = result;
                 parents.extend(inputs.parents);
@@ -519,7 +519,7 @@ fn hand_off(
             state.open.insert(id, delivery);
         }
     }
-    for record in handoffs.outcomes {
+    for record in output.outcomes {
         let id = record.delivery.clone();
         match &record.outcome {
             ::signals::Outcome::Cleared => {
@@ -556,7 +556,7 @@ fn hand_off(
         records.push(outcome(&id, record.outcome, timestamp(record.at)?));
     }
     if desktop {
-        for summary in handoffs.summaries {
+        for summary in output.summaries {
             state.outbox.insert(
                 summary.id.clone(),
                 Pending::Notice {

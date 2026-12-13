@@ -26,11 +26,11 @@ fn checkpoint(at: Timestamp) -> Checkpoint {
                 away_command: false,
                 deep_work_deferral: ::signals::DeepWorkDeferral::default(),
             },
-            // One charged handoff: only agents' and producers' interrupting
-            // handoffs enter the host budget.
+            // One charged delivery: only agents' and producers' interrupting
+            // deliveries enter the host budget.
             ::signals::InterruptBudget {
                 per_hour: 2,
-                handoffs: vec![clock],
+                charged: vec![clock],
             },
         ),
         notifications: Default::default(),
@@ -91,7 +91,7 @@ async fn public_policy_is_available_only_for_one_committed_config_and_exposes_co
     for private in [
         "evaluator",
         "host",
-        "handoffs",
+        "handoffs", // plain-words: allow (stored budget field name)
         "consumed",
         "pending",
         "notifications",
@@ -145,7 +145,7 @@ async fn stale_checkpoint_never_overwrites_consumption_or_new_settings(
     tx.commit().await.unwrap();
     let mut stale = state.clone();
     stale.settings_identity = "stale".into();
-    stale.host.budget.handoffs.clear();
+    stale.host.budget.charged.clear();
     let mut tx = conn.begin().await.unwrap();
     assert!(save(&mut tx, "fixture", Some(1), &stale).await.is_err());
     tx.rollback().await.unwrap();

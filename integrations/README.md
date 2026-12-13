@@ -88,7 +88,7 @@ observed at capture time. Failed probes leave that identity unknown.
 Run the watcher and worktree checks with
 `python3 -B integrations/kitty/test_watcher.py`.
 Use Kitty's Python for native span checks and the four-PTY zsh and Atuin test.
-The PTY test uses temporary history databases and intercepts both queue handoffs.
+The PTY test uses temporary history databases and intercepts both queue writes.
 
 ```sh
 kitty +runpy 'import runpy; runpy.run_path("integrations/kitty/test_watcher.py", run_name="__main__")'

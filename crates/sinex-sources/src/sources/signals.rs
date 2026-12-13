@@ -1,4 +1,4 @@
-//! Authored signal rules, the host deliverer's outcomes and the evaluator
+//! Authored watch rules, the host deliverer's outcomes and the evaluator
 //! reports other products forward.
 use serde_json::{Map, Value, json};
 use sinex_model::{
@@ -19,7 +19,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     origin: Origin::Request,
     expect: Expectation::OnDemand,
-    purpose: "authored signal rules, delivery outcomes and forwarded evaluator reports",
+    purpose: "authored watch rules, delivery outcomes and forwarded evaluator reports",
     event_types: &["signal.rule", "signal.outcome", "signal.report"],
     framer: Framer::export(
         frame_complete,
@@ -148,7 +148,7 @@ impl StatelessParser for SignalParser {
                 rule.active.via = detail("via")?.into();
                 if rule.name != rule.active.rule.name || rule.active.version.product != "sinex" {
                     return Err(RecordError::new(
-                        "signal rule identity differs from its host product",
+                        "watch rule identity differs from its host product",
                     ));
                 }
             }

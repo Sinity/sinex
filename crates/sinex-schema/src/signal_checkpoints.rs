@@ -1,7 +1,7 @@
 //! Signal checkpoints once kept each rule's matched readings beside the
-//! evaluator, keyed by occurrence, and the evaluator's refused handoffs as
+//! evaluator, keyed by occurrence, and the evaluator's refused deliveries as
 //! timed retractions. The current checkpoint keeps each matched row's
-//! readings inside the row (`evidence.inputs`) and refused handoffs as
+//! readings inside the row (`evidence.inputs`) and refused deliveries as
 //! `withdrawn` delivery identities. This step rewrites every stored
 //! checkpoint in that shape once.
 use serde_json::Value;
@@ -71,12 +71,12 @@ fn rewrite(state: &mut Value) -> Result<(), String> {
             }
         }
     }
-    // Open deliveries had already been handed off; only pending firings and
+    // Open deliveries had already been routed; only pending firings and
     // firings the host policy holds can still be delivered.
     for pending in entries(&mut evaluator["pending"]) {
         basis(pending, &row)?;
     }
-    // A refused handoff was queued at the old checkpoint instant. It becomes
+    // A refused delivery was queued at the old checkpoint instant. It becomes
     // a withdrawal applied at the next fresh observation, so the evaluator
     // cannot fire again from rows read before the refusal.
     let refused = evaluator

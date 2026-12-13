@@ -146,7 +146,7 @@ The resume card is the boxed rendering of an episode's resume pack, an activity 
 3. **Trail**: the last operator and agent acts in time order (edits with file and line where captured, commands with exit status, prompts and the agent's last answer heading, commits, pages), with the last-edit location first, because it is the resumption cue with measured support.
 4. **Open**: failing checks with no later pass on the same commit, unanswered agent questions, unchecked todos, a closed task without verification, uncommitted changes.
 5. **Since you left**: what agents, CI or reviewers did after the suspension.
-6. **Next**: only recorded next steps (todo, handoff, journal, task notes); unknown otherwise. The card never writes an intention for the operator.
+6. **Next**: only recorded next steps (todo, continuation, journal, task notes); unknown otherwise. The card never writes an intention for the operator.
 7. **Restore**: commands that reopen the context: `polylogue continue <session>`, the worktree path, the pull-request URL, and the windows to refocus through the window identity adapter when still open.
 8. **Coverage and caveats**: sources missing in the period, inferred attributions, contradictions.
 

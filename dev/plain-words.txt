@@ -1,0 +1,16 @@
+# Words this repository replaced, each with what to write instead.
+# Format: word or phrase -> replacement. Checked by `cargo xtask check`
+# through devkit::vocabulary::check; a line containing `plain-words: allow`
+# is skipped, for a name an outside or stored format fixes.
+#
+# Not listed: "currency" (money in finance sources) and "seat" (a Linux
+# input seat in capture scopes) keep their ordinary meanings here.
+handoff -> routing (the host deliverer routes a firing)
+handoffs -> routings, or deliveries
+handed off -> routed
+hand off -> route, or pass
+hands off -> routes
+breakpoint hold -> wait for the next breakpoint
+encoded custody -> frame bytes
+signal rule -> watch rule
+signal rules -> watch rules

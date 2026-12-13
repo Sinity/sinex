@@ -1,4 +1,4 @@
-//! Signal rules, the host deliverer's deliveries and their outcomes, and the
+//! Watch rules, the host deliverer's deliveries and their outcomes, and the
 //! evaluator reports other products forward. The evaluator checkpoint is
 //! daemon state, not events.
 use crate::Timestamp;
@@ -16,7 +16,7 @@ pub struct RuleWritten {
     pub written_at: Timestamp,
 }
 
-/// One handoff by the host deliverer: the firing, its route decision, the
+/// One routing by the host deliverer: the firing, its route decision, the
 /// holds it waited through and the attention the decision was taken under.
 /// It never changes; later news is an outcome.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
@@ -28,7 +28,9 @@ pub struct DeliveryRecorded {
     pub handed_at: Timestamp,
 }
 
-/// What happened to a delivery after its handoff: an outlet's attempt, shown,
+// The registered signal.outcome schema carries this text; changing it needs a
+// new kind version.
+#[doc = " What happened to a delivery after its handoff: an outlet's attempt, shown,"] // plain-words: allow
 /// opened, acknowledged, snoozed, released, cleared, closed or seen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]

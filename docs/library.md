@@ -60,7 +60,7 @@ A record's identity is its **root** (the ID of its first revision); `sinex:curat
 
 Curation and duplicate decisions retain their recorded authored times when
 converted to the shared authored header. Other authored inputs can have an
-unknown original time; currency and revision identity do not depend on that
+unknown original time; which revisions are current and revision identity do not depend on that
 time.
 
 ### Requests and authorship
@@ -84,14 +84,14 @@ current daemon plans and admits these requests internally.
 - A curation record cites its subject (an item, revision, rendition or part; a collection by its root) as a **typed reference in its payload**. It is never a derived event of the reading it describes or corrects, so replaying the subject does not break it; the reference resolves to the subject's new reading by its key.
 - Imported values keep their source citation, and proposals keep their method; neither is relabelled as the operator's. Imports and proposals fork on a stale base instead of being refused, so the order in which they arrive cannot change the result.
 
-### Withdrawals and currency
+### Withdrawals and current revisions
 
 Untag, uncollect, a withdrawal and undo are each a **withdrawal record**: its own authored act naming the records or revisions it withdraws, with its author.
 
 - A revision is **withdrawn** while a withdrawal that is not itself withdrawn names it or its root, and **current** when it is not withdrawn and no revision descending from it through `revises` is not withdrawn (the descendant rule of common [`authored`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md)). In R1←R2←R3, withdrawing R2 leaves R3 current; withdrawing R3 as well makes R1 current; withdrawing the withdrawal of R2 makes R2 current again.
 - The withdrawn record stays live as history; the current value is computed from all live records. Withdrawing a withdrawal restores the earlier record's effect.
 - **Undo** of a request is a new withdrawal of every revision it wrote. It never restores a snapshot. If a later record revises or withdraws any of them, undo reports a conflict and changes nothing.
-- A withdrawal is not deletion and does not use the lifecycle. Archiving and tombstoning remain the operator's deletion of materials and readings, and they apply to library request materials like to any other material ([the lifecycle](lifecycle.md)); an archived record leaves the live side and currency is computed without it.
+- A withdrawal is not deletion and does not use the lifecycle. Archiving and tombstoning remain the operator's deletion of materials and readings, and they apply to library request materials like to any other material ([the lifecycle](lifecycle.md)); an archived record leaves the live side and current revisions are decided without it.
 - Curation records are never replaced by a newer reading (`replace = repeat`): records seen through different materials stay separate ([identity](events.md#identity)), and withdrawals carry the meaning a replacement would otherwise have to.
 
 ### Revisions and conflicts
@@ -376,7 +376,7 @@ The grade is shown wherever content stands in for a visit: search hits, the read
 - The library offers a scrolling thumbnail grid and a list view, showing previews, labels, shown tags and properties, ratings, view statistics, collection membership, revision and availability ([the reader web](web.md)).
 - Search covers titles, tags, properties and extracted content; results sort by declared metadata or by a fitted ranking; exact provenance is inspectable without leaving the library.
 - Paging reaches every matching item, and an explicit selection is kept across pages. A query or page refresh never silently changes a fixed selection, and a delayed thumbnail or playback result never replaces the current selection.
-- Keyboard navigation, selection, bulk tagging, rating and collecting, side-by-side judging and video playback through the exact-target handoff are part of the interface. Audio plays on explicit request, not on hover, because hover audio is noisy while scrolling.
+- Keyboard navigation, selection, bulk tagging, rating and collecting, side-by-side judging and video playback through the exact-target link are part of the interface. Audio plays on explicit request, not on hover, because hover audio is noisy while scrolling.
 - **Use over time.** Library views, opens and file-change events on an item's copies resolve to the item ID, so a query returns an item's tags together with its usage timeline (items with a tag joined to `library.view` and `file.changed` on their copies), and the activity timeline shows which library item was in use.
 
 ## Opening and views
@@ -398,7 +398,7 @@ Decided target (2026-11-01). Agents fetch pages, sessions mention URLs and files
 - **Polylogue exposes a unit `locators`**: one row per URL, path or attachment in a message or tool call, with `session`, `message`, `at`, `kind` (`mentioned`, `fetched`, `search-result`, `attachment`, `generated`, `file-written`, `file-read`), the canonical `locator` from the same common canonicalizer, `digest` when the bytes are known, and `by` (`human`, `model`, `tool`).
 - **The library reads it by federation, never by copying** ([mixed queries](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md)). The item page's *In AI sessions* panel is `pl.locators where locator = <item locator>`, and `encountered_by:` and `mentioned_in:` accept `pl.` relations. With Polylogue unreachable, that panel shows unavailable with the reason and every other panel is unchanged.
 - **The reverse direction.** Polylogue's reader decorates a URL or path with its library state (saved, captured, rated, tags) through one batched federated lookup per rendered page of messages; with Sinex unreachable the decoration is omitted with a footnote, never guessed.
-- Generated images and uploaded attachments become `part:` items whose bytes stay in Polylogue as a reference-only rendition opened through Polylogue's content handoff.
+- Generated images and uploaded attachments become `part:` items whose bytes stay in Polylogue as a reference-only rendition opened through Polylogue's content link.
 
 ## Agents
 
@@ -417,7 +417,7 @@ structured conflict, unsupported and unavailable outcomes.
 - Library scan, import and request materials follow [the one lifecycle](lifecycle.md): live, archived, tombstoned.
 - Archiving one scan's material archives the item and availability readings derived from it and removes only that scan's support; another live scan can still support the item. Authored curation stays live and shows "target lacks live support" until support returns. Restoring or replaying the scan reads it again normally.
 - Tombstoning an item's original material removes its bytes only when no other material or rendition reads them, so equal-byte items are untouched.
-- Withdrawing a curation act is not deletion ([withdrawals](#withdrawals-and-currency)).
+- Withdrawing a curation act is not deletion ([withdrawals](#withdrawals-and-current-revisions)).
 
 ## Surfaces
 
@@ -488,7 +488,7 @@ The library is private. Library content stays out of public artifacts, and test 
 
 - Library kinds declare [field hints](privacy.md#field-hints): `path` on copy paths, `free_text` on notes and descriptions, `caption` on captions, `person` on face labels, `url` on site URLs, `media` on renditions.
 - Library reads preserve [Sinex's disclosure rules](privacy.md#output-parity).
-  Items, shown values, search, previews, thumbnails, cached handoffs and old
+  Items, shown values, search, previews, thumbnails, cached links and old
   references respect the caller's current access. A cache is scoped to what
   its reader may see.
 

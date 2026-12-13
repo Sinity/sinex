@@ -848,7 +848,7 @@ async fn stored_currency_equals_the_shared_function_on_generated_histories(
             }
         }
         for expected in reference {
-            // Each record read on its own loads what its currency needs.
+            // Each record read on its own loads what deciding its current revisions needs.
             let mut snapshot = Snapshot::new();
             let root = format!("c{case}{}", expected.root);
             snapshot

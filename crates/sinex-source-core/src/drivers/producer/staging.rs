@@ -1,5 +1,5 @@
 //! A poll prepares one encoded file per material. The original spool keeps
-//! the bytes until acknowledgment, and the frame handoff makes its copy durable.
+//! the bytes until acknowledgment, and placing it in the frame makes its copy durable.
 use super::*;
 use hashed_blobs::{EncodedBlob, Preparation};
 use std::io::{Read, Write};
@@ -47,7 +47,7 @@ impl Snapshots {
             .map_err(|error| Error::Local(error.to_string()))?;
         EncodedBlob::decode(&bytes).map_err(|error| Error::Local(error.to_string()))
     }
-    pub(super) fn handoff(
+    pub(super) fn place_in_frame(
         &self,
         root: &Path,
         producer: &str,

@@ -359,9 +359,9 @@ pub(crate) async fn rank_view(
         let proposal = ranking::next_set(&fit, &items, k, rule)?;
         json!({
             "rule": format!("{:?}", proposal.rule),
-            "items": proposal.seats.iter().map(|seat| json!({
-                "item": seat.item,
-                "why": format!("{:?}", seat.why),
+            "items": proposal.choices.iter().map(|choice| json!({
+                "item": choice.item,
+                "why": format!("{:?}", choice.why),
             })).collect::<Vec<_>>(),
         })
     } else {

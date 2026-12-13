@@ -745,7 +745,7 @@ An unknown start stays unknown.
   status bar and the day pack. **Interrupting** only for rules marked so, under the
   one interrupt budget.
 - **Event kinds:** `signal.rule` (an authored rule revision), `signal.delivery` (one
-  handoff by the host deliverer, derived from the rule or forwarded report that fired
+  routing by the host deliverer, derived from the rule or forwarded report that fired
   and the readings its rows were computed from) and `signal.outcome` (what happened to
   a delivery afterwards: an outlet's attempt, shown, cleared, closed), plus
   `signal.report` for evaluator reports another product forwards. Decided target, not
@@ -801,7 +801,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   rather than delivered with a guessed citation.
 - **A firing whose basis changed is withdrawn.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
-  handing its firing off, the handoff is withdrawn: no delivery is recorded and no
+  routing its firing, the delivery is withdrawn: no delivery is recorded and no
   outlet runs, only an outcome `not_sent` with reason `basis_changed`. Its inputs were
   read under a policy or from readings that no longer hold, so it is never shown as
   valid under the current ones. The next step reads the rules again even without a new

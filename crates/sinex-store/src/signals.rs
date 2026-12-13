@@ -36,7 +36,7 @@ pub enum Pending {
     },
 }
 
-/// Private evaluator evidence. Only `result` leaves the checkpoint at handoff.
+/// Private evaluator evidence. Only `result` leaves the checkpoint at routing.
 /// `inputs` is `None` only for a row whose readings the signal checkpoint
 /// schema upgrade could not establish; the daemon withdraws such a delivery
 /// rather than cite readings it cannot name. An empty `parents` is a row known
@@ -72,10 +72,10 @@ pub struct Checkpoint {
     pub host: ::signals::HostPolicy,
     pub notifications: ::signals::notifications::NotificationState,
     pub rules: BTreeMap<String, Rule>,
-    /// Retract these refused handoffs at the next fresh observation, even
+    /// Retract these refused deliveries at the next fresh observation, even
     /// when the commit position hasn't moved. Earlier rows may be stale.
     pub withdrawn: BTreeSet<String>,
-    /// Handed-off current-state deliveries whose condition has not cleared:
+    /// Routed current-state deliveries whose condition has not cleared:
     /// a released or cleared outcome refers back to them.
     pub open: BTreeMap<String, ::signals::Delivery>,
     pub outbox: BTreeMap<String, Pending>,
@@ -86,7 +86,7 @@ pub struct Checkpoint {
     pub observed_seq: i64,
 }
 
-/// The deliveries one step handed off: derived events, each citing its rule
+/// The deliveries one step routed: derived events, each citing its rule
 /// or forwarded report and the readings its rows matched, with the read mark
 /// those readings were selected under, written by the deliverer's run.
 pub struct Deliveries {
@@ -215,7 +215,7 @@ pub async fn public_host_policy(
         });
     }
     let budget = &saved.checkpoint.host.budget;
-    // The host budget records only charged (agent and producer) handoffs.
+    // The host budget records only charged (agent and producer) interrupting deliveries.
     let used = u64::try_from(budget.used(now))
         .map_err(|_| Error::Invalid("interrupt budget count exceeds u64".into()))?;
     let per_hour = u64::try_from(budget.per_hour)

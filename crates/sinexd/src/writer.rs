@@ -1297,7 +1297,7 @@ async fn save_side_write(
 }
 
 /// A signal checkpoint may be accompanied by several deliveries. Each is
-/// admitted in the same transaction before recording the handoff.
+/// admitted in the same transaction before recording the routing.
 async fn save_signal_commit(
     tx: &mut sinex_store::AdmissionTransaction<'_>,
     keys: &dyn DirtyKeys,

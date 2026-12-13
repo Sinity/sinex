@@ -1273,7 +1273,7 @@ async fn local_material_is_one_frame() {
     std::fs::write(&source, &bytes).unwrap();
     let blob = snapshots.put_file(&source).unwrap();
     snapshots
-        .handoff(root.path(), "local", "one-material", &blob)
+        .place_in_frame(root.path(), "local", "one-material", &blob)
         .unwrap();
     let frame = Ingress::Material {
         frame: "one-material".into(),

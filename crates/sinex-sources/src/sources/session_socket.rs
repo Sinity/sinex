@@ -546,7 +546,7 @@ pub fn git_identity(cwd: &Path, timeout: Duration) -> Option<GitIdentity> {
     })
 }
 
-/// Queue paired Kitty output through the same durable handoff as shell
+/// Queue paired Kitty output through the same durable queue as shell
 /// completions. General terminal events still use the integration socket.
 pub fn queue_output(socket: &Path, line: &Value) -> std::io::Result<()> {
     let execution = line["execution"]
