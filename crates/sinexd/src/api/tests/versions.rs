@@ -2,6 +2,68 @@
 use super::*;
 
 #[devkit::test]
+async fn public_document_comparison_reports_unreadable_pdfs_and_continues(
+    db: devkit::pg::TestDatabase,
+) {
+    crate::document_text::pdf_reader().expect("the development shell provides pdftotext");
+    let w = world(db).await;
+    let files = tempfile::tempdir().unwrap();
+    for (name, bytes) in [
+        (
+            "missing-pages.pdf",
+            b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF\n".as_slice(),
+        ),
+        ("missing-catalog.pdf", b"%PDF-1.4\n%%EOF\n".as_slice()),
+        ("readable.txt", b"synthetic document text\n".as_slice()),
+    ] {
+        let path = files.path().join(name);
+        std::fs::write(&path, bytes).unwrap();
+        let (_, body) = call_unbounded(
+            &w,
+            Some(OPERATOR),
+            json!({"method":"library-add","path":path}),
+        )
+        .await;
+        assert_eq!(body["outcome"], "ok", "{body}");
+        assert_eq!(body["result"]["copies_admitted"], 1, "{body}");
+    }
+    drop(files);
+
+    let (status, body) = call_unbounded(
+        &w,
+        Some(AGENT),
+        json!({"method":"recompute","derivation":"document.text","compare":true,"examples":0}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "ok", "{body}");
+    let id = body["result"]["comparison"].as_i64().unwrap();
+    let summary = body["result"]["summary"].as_str().unwrap();
+    assert!(summary.contains("refused 2"), "{summary}");
+    assert!(summary.contains("input_unreadable"), "{summary}");
+    assert!(!summary.contains(".pdf"), "{summary}");
+
+    let (_, body) = call_unbounded(
+        &w,
+        Some(READ),
+        json!({"method":"comparisons","derivation":"document.text"}),
+    )
+    .await;
+    assert_eq!(body["outcome"], "ok", "{body}");
+    let row = &body["result"]["rows"][0];
+    assert_eq!(row["id"], id);
+    assert_eq!(row["keys"], 3);
+    assert_eq!(row["added"], 1);
+    assert_eq!(row["removed"], 0);
+    assert_eq!(row["context"]["refused"], 2);
+    assert_eq!(
+        row["context"]["refusal_reasons"],
+        json!(["input_unreadable"])
+    );
+    assert_eq!(row["examples"], json!([]));
+}
+
+#[devkit::test]
 async fn public_compare_and_switch_record_actor_refuse_reuse_and_accept_later_inputs(
     db: devkit::pg::TestDatabase,
 ) {

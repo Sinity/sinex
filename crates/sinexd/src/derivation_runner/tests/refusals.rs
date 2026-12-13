@@ -400,6 +400,23 @@ async fn temporary_input_failure_keeps_progress_and_creates_no_terminal_refusal(
         failure.code.as_deref(),
         Some("derivation_input_unavailable")
     );
+    let failure = runner
+        .compare("test.refusing.event", None, 3)
+        .await
+        .unwrap_err()
+        .failure();
+    assert!(failure.retryable);
+    assert_eq!(
+        failure.code.as_deref(),
+        Some("derivation_input_unavailable")
+    );
+    assert_eq!(
+        world
+            .count("SELECT count(*) FROM derivation.comparisons")
+            .await,
+        0,
+        "a successful prefix does not publish an incomplete trial"
+    );
     assert_eq!(
         world
             .count("SELECT count(*) FROM derivation.refusals")
@@ -608,6 +625,85 @@ async fn keep_history_switch_preserves_refusals_until_explicit_recompute(
     next.catch_up().await.unwrap();
     assert!(diagnosis(&world).await.is_empty());
     assert_eq!(products(&world).await, ["bad=1"]);
+}
+
+#[devkit::test]
+async fn keyed_comparison_with_typed_refusal_preserves_outputs_and_switch_eligibility(
+    db: devkit::pg::TestDatabase,
+) {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let world = World::with_keys(db, vec![producer::<1, true>(&mode, &calls)]).await;
+    world
+        .admit(vec![zsh("bad", 0, 0), zsh("good", 1, 10)])
+        .await;
+    let mut old = world
+        .driver_with(vec![producer::<1, true>(&mode, &calls)], vec![])
+        .await;
+    old.catch_up().await.unwrap();
+    mode.store(2, Ordering::SeqCst);
+    world.admit(vec![zsh("bad", 2, 20)]).await;
+    old.catch_up().await.unwrap();
+    old.end_runs().await.unwrap();
+    world.admit(vec![zsh("good", 3, 30)]).await;
+
+    let mut conn = PgConnection::connect(&world.url).await.unwrap();
+    let refusal = "SELECT to_jsonb(r) FROM derivation.refusals r WHERE derivation='test.refusing'";
+    let before: Value = sqlx::query_scalar(refusal)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    let reason = "unstorable_character: NUL in payload at \"/command\"";
+    assert_eq!(before["reason"], reason);
+    let mut next = world
+        .driver_with(vec![producer::<2, true>(&mode, &calls)], vec![])
+        .await;
+    let partial = next
+        .compare("test.refusing", Some((at(0), at(1))), 1)
+        .await
+        .unwrap();
+    assert_eq!((partial.keys, partial.refused, partial.removed), (1, 1, 0));
+    let failure = next
+        .switch("test.refusing", partial.id.unwrap(), "fixture")
+        .await
+        .unwrap_err()
+        .failure();
+    assert!(failure.message.contains("full comparison"), "{failure:?}");
+
+    let whole = next.compare("test.refusing", None, 1).await.unwrap();
+    assert_eq!(
+        (whole.keys, whole.refused, whole.changed, whole.removed),
+        (2, 1, 1, 0)
+    );
+    let id = whole.id.unwrap();
+    let context: Value =
+        sqlx::query_scalar("SELECT context FROM derivation.comparisons WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(context["refused"], 1);
+    assert_eq!(context["refusal_reasons"], json!([reason]));
+    assert_eq!(products(&world).await, ["bad=1", "good=1"]);
+    let after: Value = sqlx::query_scalar(refusal)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
+
+    next.switch("test.refusing", id, "fixture").await.unwrap();
+    let selected: i64 =
+        sqlx::query_scalar("SELECT version FROM registry.derivations WHERE name='test.refusing'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(selected, 2);
+    assert_eq!(products(&world).await, ["bad=1", "good=1"]);
+    let after: Value = sqlx::query_scalar(refusal)
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(after, before);
 }
 
 #[devkit::test]
