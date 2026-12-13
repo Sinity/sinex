@@ -101,7 +101,7 @@ pub(super) async fn evaluate(
         // fires and never reports a change until it reads completely again.
         let answer = if readable {
             match query(conn, &rule.rule.query, &api.context_at(at)?, seq).await {
-                Ok(answer) => Some(answer).filter(|answer| answer.complete),
+                Ok(answer) => Some(answer).filter(|answer| answer.incomplete.is_none()),
                 Err(reason) => {
                     eprintln!("sinexd: signals: rule {}: {reason}", rule.rule.name);
                     None

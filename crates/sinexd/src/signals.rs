@@ -58,7 +58,7 @@ enum Step {
     Again,
     /// Nothing to do until the store changes, the instant passes, or the
     /// desktop deliverer reports.
-    Wait(Option<i64>),
+    Wait { due: Option<i64>, incomplete: bool },
 }
 
 /// What every part of the deliverer reads: the daemon, the deployment's
@@ -76,6 +76,7 @@ pub(crate) async fn run(
     api: Api,
     settings_identity: String,
     mut commits: watch::Receiver<u64>,
+    mut read_models: watch::Receiver<()>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let config =
@@ -107,6 +108,9 @@ pub(crate) async fn run(
     };
     let (notices, mut updates, worker) = outlets::notifications(&api, &config).await?;
     let mut resumed = false;
+    // The first snapshot must also cover progress while signals were offline.
+    // Keep a wake across a stale write or an unchanged clock until committed.
+    let mut recheck = true;
     // Requests sent to the desktop deliverer by this process, so a request
     // whose result is not persisted yet is not sent again.
     let mut requested = BTreeSet::new();
@@ -120,16 +124,31 @@ pub(crate) async fn run(
                 persist_update(&host, update).await?;
                 continue;
             }
-            match step(&host, resumed).await? {
+            commits.borrow_and_update();
+            if recheck {
+                read_models.borrow_and_update();
+            }
+            match step(&host, resumed, recheck).await? {
                 Step::Committed => {
                     resumed = true;
+                    recheck = false;
                     dispatch(&host, &notices, &mut requested).await?;
                 }
                 Step::Again => {}
-                Step::Wait(due) => {
-                    let woken = wait(due, &mut commits, &mut stop, &mut updates);
-                    if let Some(update) = woken.await {
-                        persist_update(&host, update).await?;
+                Step::Wait { due, incomplete } => {
+                    tokio::select! {
+                        _ = commits.changed() => {}
+                        _ = stop.changed() => {}
+                        update = updates.recv() => if let Some(update) = update {
+                            persist_update(&host, update).await?;
+                        },
+                        _ = wait_until(due) => {}
+                        changed = read_models.changed(), if incomplete => {
+                            if changed.is_err() {
+                                break;
+                            }
+                            recheck = true;
+                        }
                     }
                 }
             }
@@ -188,7 +207,7 @@ async fn load(host: &Host<'_>, conn: &mut sqlx::PgConnection) -> Result<(Option<
 /// One step of the deliverer: evaluate the rules if the store changed, take
 /// in forwarded reports, advance the evaluator and the host policy to now,
 /// and commit what was handed off together with the new checkpoint.
-async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
+async fn step(host: &Host<'_>, resumed: bool, recheck: bool) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
     let _serial = api
         .writer
@@ -217,7 +236,10 @@ async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
         .chain(state.host.next_due())
         .filter(|due| *due > state.evaluator.now())
         .min();
-    let reselect = !state.withdrawn.is_empty();
+    // An incomplete evaluation has no answer yet. The read-model commit
+    // that completes it need not move the writer's sequence number.
+    let incomplete = !state.evaluator.incomplete().is_empty();
+    let reselect = !state.withdrawn.is_empty() || (recheck && incomplete);
     if revision.is_some()
         && resumed
         && !settings_changed
@@ -226,11 +248,14 @@ async fn step(host: &Host<'_>, resumed: bool) -> Result<Step> {
         && due.is_none_or(|due| due > at)
     {
         tx.rollback().await?;
-        return Ok(Step::Wait(due));
+        return Ok(Step::Wait { due, incomplete });
     }
     if at <= state.evaluator.now() {
         tx.rollback().await?;
-        return Ok(Step::Wait(Some(state.evaluator.now().saturating_add(1))));
+        return Ok(Step::Wait {
+            due: Some(state.evaluator.now().saturating_add(1)),
+            incomplete: false,
+        });
     }
     let read_mark = sinex_store::ReadMark::now(&mut tx).await?;
     if revision.is_none() || reselect || state.observed_seq != seq {
@@ -804,21 +829,6 @@ async fn record_effect(
     )
     .await?;
     Ok(true)
-}
-
-/// Wait for a commit, stop, the next due instant or a desktop update.
-async fn wait(
-    due: Option<i64>,
-    commits: &mut watch::Receiver<u64>,
-    stop: &mut watch::Receiver<bool>,
-    updates: &mut mpsc::UnboundedReceiver<signal_delivery::NotificationUpdate>,
-) -> Option<signal_delivery::NotificationUpdate> {
-    tokio::select! {
-        _ = commits.changed() => None,
-        _ = stop.changed() => None,
-        update = updates.recv() => update,
-        _ = wait_until(due) => None,
-    }
 }
 
 async fn wait_until(due: Option<i64>) {

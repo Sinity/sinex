@@ -452,7 +452,7 @@ async fn serve(
         let (signals_api, c, s) = (reader_api.clone(), commits.clone(), stop.clone());
         tasks.spawn(
             "signals",
-            crate::signals::run(signals_api, settings_identity, c, s),
+            crate::signals::run(signals_api, settings_identity, c, read_models.clone(), s),
         );
     }
     let config = api::Config {

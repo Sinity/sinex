@@ -799,6 +799,21 @@ async fn validate_references(
     Ok(())
 }
 
+/// A standing query may conclude that nothing matches only after every
+/// projection it uses has handled the selected cut. A reader advances its
+/// position even on pages where none of the events contribute any rows.
+async fn projections_ready(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+    seq: i64,
+) -> Result<bool> {
+    use crate::{commit_log::consumer_position, read_models::SEARCH_TEXT, vectors::CONSUMER};
+    if reads.search_text && consumer_position(conn, SEARCH_TEXT).await? < seq {
+        return Ok(false);
+    }
+    Ok(reads.embeddings.is_empty() || consumer_position(conn, CONSUMER).await? >= seq)
+}
+
 /// Consumer writes and positions commit together. Once indexed through the
 /// event cut, later progress cannot add text or rank to a visible reading.
 async fn availability(
