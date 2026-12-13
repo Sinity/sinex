@@ -198,7 +198,7 @@ async fn signal_start_stays_unknown_for_plain_history_after_reevaluation() {
         .unwrap()
         .unwrap();
     let deliveries: Vec<(Value, i64)> = sqlx::query_as(
-        "SELECT d.payload->'delivery'->'fired', (extract(epoch FROM p.ts_coided)*1000)::bigint
+        "SELECT d.payload->'delivery'->'fired', trunc(extract(epoch FROM p.ts_coided)*1000)::bigint
          FROM core.events d JOIN core.events p ON p.id = ANY(core.event_parent_ids(d.id))
          WHERE d.event_type='signal.delivery' AND p.event_type='command.imported'
          ORDER BY p.record_offset",
