@@ -100,7 +100,6 @@ async fn maintenance_budget_is_capped_only_for_search_and_restored_on_commit(
         .execute(&mut conn)
         .await
         .unwrap();
-    let mut worker = ReadModelRunner(Box::new(SearchText));
     for (maintenance, expected) in [("32MB", "32MB"), ("1GB", "512MB")] {
         sqlx::query("SELECT set_config('maintenance_work_mem',$1,false),set_config('sinex.expected_search_memory',$2,false)")
             .bind(maintenance)
@@ -108,8 +107,7 @@ async fn maintenance_budget_is_capped_only_for_search_and_restored_on_commit(
             .execute(&mut conn)
             .await
             .unwrap();
-        worker
-            .handle(&page.events, page.up_to.unwrap(), &mut conn)
+        apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
             .await
             .unwrap();
         assert_eq!(work_bytes(&mut conn).await, 4 * 1024 * 1024);
@@ -148,9 +146,7 @@ async fn transient_failure_restores_memory(db: devkit::pg::TestDatabase, code: &
     .execute(&mut conn)
     .await
     .unwrap();
-    let mut worker = ReadModelRunner(Box::new(SearchText));
-    let error = worker
-        .handle(&page.events, page.up_to.unwrap(), &mut conn)
+    let error = apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
         .await
         .unwrap_err();
     let Error::Store(sinex_store::Error::Database(sqlx::Error::Database(error))) = error else {
@@ -158,7 +154,7 @@ async fn transient_failure_restores_memory(db: devkit::pg::TestDatabase, code: &
     };
     assert_eq!(error.code().as_deref(), Some(code));
     assert_eq!(work_bytes(&mut conn).await, 4 * 1024 * 1024);
-    assert_eq!(worker.position(&mut conn).await.unwrap(), 0);
+    assert_eq!(position(&mut conn, &SearchText).await, 0);
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.search_text")
         .fetch_one(&mut conn)
         .await
@@ -168,8 +164,7 @@ async fn transient_failure_restores_memory(db: devkit::pg::TestDatabase, code: &
         .execute(&mut conn)
         .await
         .unwrap();
-    worker
-        .handle(&page.events, page.up_to.unwrap(), &mut conn)
+    apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
         .await
         .unwrap();
     assert_eq!(work_bytes(&mut conn).await, 4 * 1024 * 1024);

@@ -12,7 +12,7 @@
 //! own pool and writes through the writer. The source tasks and signals are
 //! added here by their lanes.
 use crate::api::{self, Api};
-use crate::commit_reader::{self, Consumer, ReadModelRunner};
+use crate::commit_reader;
 use crate::dirty_keys::Registered;
 use crate::{Error, Result};
 use crate::{binding_runner, derivation_runner, ingress, publisher, telemetry, writer};
@@ -358,16 +358,12 @@ async fn serve(
         }
     });
 
-    let mut consumers: Vec<Box<dyn Consumer>> = Vec::new();
-    for model in commit_reader::read_models() {
-        consumers.push(Box::new(ReadModelRunner(model)));
-    }
     let reader_conn = connect(&o.database, "sinex.read_models").await?;
+    let reader = commit_reader::Reader::open(reader_conn, commit_reader::read_models())
+        .await
+        .map_err(|error| error.within("opening read models"))?;
     let (c, s) = (commits.clone(), stop.clone());
-    tasks.spawn(
-        "commit-log reader",
-        commit_reader::run(reader_conn, consumers, c, read_models_tx, s),
-    );
+    tasks.spawn("commit-log reader", reader.run(c, read_models_tx, s));
 
     let telemetry_js = js.clone();
     let confirmed = subjects.confirmed_stream();

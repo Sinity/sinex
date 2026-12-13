@@ -66,7 +66,7 @@ impl ReadModel for Counter {
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            for e in events {
+            for e in events.iter().filter(|e| self.wants(&e.row.event_type)) {
                 sqlx::query("INSERT INTO test_counter (seq, command) VALUES ($1, $2)")
                     .bind(e.row.commit_seq)
                     .bind(e.row.payload["command"].as_str())
@@ -76,6 +76,12 @@ impl ReadModel for Counter {
             Ok(())
         })
     }
+}
+
+async fn position(conn: &mut PgConnection, model: &dyn ReadModel) -> i64 {
+    commit_log::consumer_position(conn, model.name())
+        .await
+        .unwrap()
 }
 
 async fn counted(conn: &mut PgConnection) -> i64 {
@@ -133,16 +139,13 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
         let url = url.clone();
         let (stop_tx, stop) = watch::channel(false);
         let task = tokio::spawn(async move {
-            let consumers: Vec<Box<dyn Consumer>> =
-                vec![Box::new(ReadModelRunner(Box::new(Counter)))];
-            run(
+            let reader = Reader::open(
                 PgConnection::connect(&url).await.unwrap(),
-                consumers,
-                commits,
-                watch::channel(()).0,
-                stop,
+                vec![Box::new(Counter)],
             )
             .await
+            .unwrap();
+            reader.run(commits, watch::channel(()).0, stop).await
         });
         (stop_tx, task)
     };
@@ -322,6 +325,67 @@ async fn admit_one_at_a_time(
 }
 
 #[devkit::test]
+async fn opening_reader_rewinds_restored_search_before_catch_up(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut admitted = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    let event = imported("synthetic restore", 0);
+    let event_id = event.id.0;
+    admit_one_at_a_time(&mut admitted, [event]).await;
+    // A backup retains the old position and omits the search index rows.
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut admitted)
+        .await
+        .unwrap();
+    commit_log::set_consumer_position(&mut admitted, SearchText.name(), 1)
+        .await
+        .unwrap();
+
+    let mut observer = PgConnection::connect(&url).await.unwrap();
+    assert_eq!(
+        sinex_store::query::follow_position(&mut observer)
+            .await
+            .unwrap(),
+        1
+    );
+    let reader = Reader::open(PgConnection::connect(&url).await.unwrap(), read_models())
+        .await
+        .unwrap();
+    // A standing read on a different connection can now see the rewind,
+    // even though no replay task has been started.
+    assert_eq!(
+        sinex_store::query::follow_position(&mut observer)
+            .await
+            .unwrap(),
+        0
+    );
+
+    let (_commits, commits) = watch::channel(0);
+    let (completed, mut progress) = watch::channel(());
+    let (stop_tx, stop) = watch::channel(false);
+    let task = tokio::spawn(reader.run(commits, completed, stop));
+    tokio::time::timeout(Duration::from_secs(15), progress.changed())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        sinex_store::query::follow_position(&mut observer)
+            .await
+            .unwrap(),
+        1
+    );
+    let indexed: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM core.visible_search_text WHERE event_id=$1)",
+    )
+    .bind(event_id)
+    .fetch_one(&mut observer)
+    .await
+    .unwrap();
+    assert!(indexed);
+    stop_tx.send(true).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+#[devkit::test]
 async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::pg::TestDatabase) {
     use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -359,18 +423,16 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
         let commits = watch::channel(0);
         let task = tokio::spawn(async move {
             let (_commits_tx, commits_rx) = commits;
-            run_pages(
+            let reader = Reader::open(
                 PgConnection::connect(&conn_url).await.unwrap(),
                 vec![
-                    Box::new(ReadModelRunner(Box::new(FailingSearch { fail, rejected }))),
-                    Box::new(ReadModelRunner(Box::new(EmbeddingVectors))),
+                    Box::new(FailingSearch { fail, rejected }),
+                    Box::new(EmbeddingVectors),
                 ],
-                commits_rx,
-                completed,
-                stop,
-                2,
             )
             .await
+            .unwrap();
+            reader.run_pages(commits_rx, completed, stop, 2).await
         });
         (stop_tx, progress, task)
     };
@@ -379,13 +441,13 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
         // The retry timer must wake the reader even though the writer is idle.
         attempts.recv().await.unwrap();
         attempts.recv().await.unwrap();
-        while EmbeddingVectors.position(&mut conn).await.unwrap() < 3 {
+        while position(&mut conn, &EmbeddingVectors).await < 3 {
             progress.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
-    assert_eq!(SearchText.position(&mut conn).await.unwrap(), 0);
+    assert_eq!(position(&mut conn, &SearchText).await, 0);
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.visible_search_text")
             .fetch_one(&mut conn)
@@ -402,7 +464,7 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
 
     fail.store(false, Ordering::Relaxed);
     tokio::time::timeout(Duration::from_secs(15), async {
-        while SearchText.position(&mut conn).await.unwrap() < 3 {
+        while position(&mut conn, &SearchText).await < 3 {
             progress.changed().await.unwrap();
         }
     })
@@ -419,8 +481,8 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
     tx.commit().await.unwrap();
     let (stop, mut progress, reader) = start();
     tokio::time::timeout(Duration::from_secs(15), async {
-        while SearchText.position(&mut conn).await.unwrap() < 4
-            || EmbeddingVectors.position(&mut conn).await.unwrap() < 4
+        while position(&mut conn, &SearchText).await < 4
+            || position(&mut conn, &EmbeddingVectors).await < 4
         {
             progress.changed().await.unwrap();
         }
@@ -469,25 +531,18 @@ async fn a_held_vector_lock_leaves_search_free_to_read_the_next_page(db: devkit:
     let (_commits, commits) = watch::channel(0);
     let (stop_tx, stop) = watch::channel(false);
     let (completed, mut progress) = watch::channel(());
-    let reader = tokio::spawn(run_pages(
-        PgConnection::connect(&url).await.unwrap(),
-        read_models()
-            .into_iter()
-            .map(|model| Box::new(ReadModelRunner(model)) as Box<dyn Consumer>)
-            .collect(),
-        commits,
-        completed,
-        stop,
-        3,
-    ));
+    let reader = Reader::open(PgConnection::connect(&url).await.unwrap(), read_models())
+        .await
+        .unwrap();
+    let reader = tokio::spawn(reader.run_pages(commits, completed, stop, 3));
     tokio::time::timeout(Duration::from_secs(15), async {
-        while SearchText.position(&mut conn).await.unwrap() < 4 {
+        while position(&mut conn, &SearchText).await < 4 {
             progress.changed().await.unwrap();
         }
     })
     .await
     .unwrap();
-    assert_eq!(EmbeddingVectors.position(&mut conn).await.unwrap(), 0);
+    assert_eq!(position(&mut conn, &EmbeddingVectors).await, 0);
     let search: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM core.visible_search_text WHERE event_id=$1)",
     )
@@ -499,7 +554,7 @@ async fn a_held_vector_lock_leaves_search_free_to_read_the_next_page(db: devkit:
 
     held.rollback().await.unwrap();
     tokio::time::timeout(Duration::from_secs(15), async {
-        while EmbeddingVectors.position(&mut conn).await.unwrap() < 4 {
+        while position(&mut conn, &EmbeddingVectors).await < 4 {
             progress.changed().await.unwrap();
         }
     })
@@ -548,13 +603,10 @@ async fn maintenance_batches_immediate_backlog_and_flushes_small_tail(
     let (sender, mut batches) = tokio::sync::mpsc::unbounded_channel();
     let (_commits, commits) = watch::channel(0);
     let (stop_tx, stop) = watch::channel(false);
-    let reader = tokio::spawn(run(
-        conn,
-        vec![Box::new(ReadModelRunner(Box::new(BatchSizes(sender))))],
-        commits,
-        watch::channel(()).0,
-        stop,
-    ));
+    let reader = Reader::open(conn, vec![Box::new(BatchSizes(sender))])
+        .await
+        .unwrap();
+    let reader = tokio::spawn(reader.run(commits, watch::channel(()).0, stop));
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(30), batches.recv())
             .await
@@ -629,8 +681,9 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
         .unwrap();
     assert!(gap.events.is_empty());
     assert_eq!(gap.up_to, Some(3));
-    let mut consumer = ReadModelRunner(Box::new(SearchText));
-    consumer.handle(&gap.events, 3, &mut conn).await.unwrap();
+    apply_page(&mut conn, &SearchText, &gap.events, 3)
+        .await
+        .unwrap();
     assert_eq!(
         commit_log::consumer_position(&mut conn, sinex_store::read_models::SEARCH_TEXT)
             .await

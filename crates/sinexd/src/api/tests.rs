@@ -262,21 +262,13 @@ async fn start_read_models(
     completed: watch::Sender<()>,
     stop: watch::Receiver<bool>,
 ) -> tokio::task::JoinHandle<Result<()>> {
-    tokio::spawn(crate::commit_reader::run(
-        <sqlx::PgConnection as sqlx::Connection>::connect(url)
-            .await
-            .unwrap(),
-        crate::commit_reader::read_models()
-            .into_iter()
-            .map(|model| {
-                Box::new(crate::commit_reader::ReadModelRunner(model))
-                    as Box<dyn crate::commit_reader::Consumer>
-            })
-            .collect(),
-        commits,
-        completed,
-        stop,
-    ))
+    let conn = <sqlx::PgConnection as sqlx::Connection>::connect(url)
+        .await
+        .unwrap();
+    let reader = crate::commit_reader::Reader::open(conn, crate::commit_reader::read_models())
+        .await
+        .unwrap();
+    tokio::spawn(reader.run(commits, completed, stop))
 }
 
 async fn call(w: &World, token: Option<&str>, body: Value) -> (StatusCode, Value) {
