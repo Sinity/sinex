@@ -19,7 +19,17 @@ const REPEATED_SOURCES: &str = r#"(
         WHEN f.overdue THEN 'no coverage read within ' || s.every::text
         WHEN f.absent THEN 'not_present'
       END AS reason,
-      c.last_error
+      c.last_error,
+      -- Derive the next transition independently from the raw readings.
+      -- All comparisons above include the exact boundary in the old state.
+      CASE WHEN s.exclusion IS NULL AND NOT coalesce(c.missing OR f.silent OR f.overdue, false)
+        THEN least(
+          CASE WHEN s.expectation = 'continuous' THEN sc.last_seen + s.silent_after END,
+          CASE WHEN s.expectation = 'cadence' THEN c.ended_at + s.every END,
+          CASE WHEN f.recent AND NOT f.absent
+            THEN greatest(sc.last_seen, c.last_seen) + interval '1 hour' END
+        ) + interval '1 microsecond'
+      END AS next_health_change
     FROM (
       SELECT r.name, r.shapes, r.version, r.event_types, r.purpose, r.expectation,
         r.silent_after, r.every, r.expires_after, r.exclusion FROM registry.sources r
