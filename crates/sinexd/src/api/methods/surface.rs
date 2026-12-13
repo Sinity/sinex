@@ -755,13 +755,18 @@ fn read_continuation(
     let mut request = metadata.request().clone();
     request.arguments = serde_json::to_value(arguments)?;
     request.cursor = cursor;
-    let identity = blake3::hash(&serde_json::to_vec(&(
-        metadata.caller().scope(),
-        metadata.caller().authorship(),
-        &request.operation,
-        &request.arguments,
-        &request.cursor,
-    ))?);
+    // Object member order in client arguments must not change the identity.
+    let identity = canonical_json::canonical_hash(
+        "sinex-read-continuation",
+        &(
+            metadata.caller().scope(),
+            metadata.caller().authorship(),
+            &request.operation,
+            &request.arguments,
+            &request.cursor,
+        ),
+    )
+    .map_err(|error| Error::internal(error.to_string()))?;
     request.request_id = format!("read:{}", identity.to_hex());
     Ok(request)
 }

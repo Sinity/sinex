@@ -253,9 +253,8 @@ pub(super) fn question_identity(
     ]))
 }
 pub(super) fn digest(value: &Json) -> Result<String> {
-    Ok(
-        blake3::hash(&serde_json::to_vec(value).map_err(|_| invalid())?)
-            .to_hex()
-            .to_string(),
-    )
+    Ok(canonical_json::canonical_hash("sinex-query-digest", value)
+        .map_err(|_| invalid())?
+        .to_hex()
+        .to_string())
 }
