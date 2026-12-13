@@ -1600,4 +1600,4 @@ impl<'c> Compiler<'c> {
     }
 }
 
-mod identity;
+pub(super) mod identity;

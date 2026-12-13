@@ -34,32 +34,42 @@ pub(super) fn retained_membership(plan: &Plan) -> String {
     Identity::of(plan).matches(r#"q."_row_identity""#, "s.identity")
 }
 
-enum Identity {
+/// Shape of the compiler's private row identity. Matches only add evidence.
+/// A group replaces the incoming subject, and a join preserves both subjects.
+pub(in crate::query) enum Identity {
+    Event,
     Text,
     Group,
     Pair(Box<Self>, Box<Self>),
 }
 
 impl Identity {
-    fn of(plan: &Plan) -> Self {
-        plan.stages
-            .iter()
-            .fold(Self::Text, |outer, stage| match stage {
-                Stage::Group(_) => Self::Group,
-                Stage::Join(join) => {
-                    let inner = Self::of(&join.inner);
-                    match (&outer, &inner) {
-                        (Self::Text, Self::Text) => Self::Text,
-                        _ => Self::Pair(Box::new(outer), Box::new(inner)),
-                    }
-                }
-                _ => outer,
-            })
+    pub(in crate::query) fn of(plan: &Plan) -> Self {
+        let base = if plan.source.table().is_events() {
+            Self::Event
+        } else {
+            Self::Text
+        };
+        plan.stages.iter().fold(base, |outer, stage| match stage {
+            Stage::Group(_) => Self::Group,
+            Stage::Join(join) => Self::Pair(Box::new(outer), Box::new(Self::of(&join.inner))),
+            _ => outer,
+        })
+    }
+
+    fn contains_group(&self) -> bool {
+        match self {
+            Self::Event | Self::Text => false,
+            Self::Group => true,
+            Self::Pair(left, right) => left.contains_group() || right.contains_group(),
+        }
     }
 
     fn matches(&self, current: &str, retained: &str) -> String {
         match self {
-            Self::Text => format!("{current} = {retained}"),
+            Self::Event | Self::Text => format!("{current} = {retained}"),
+            // Keep ungrouped pairs opaque for retained membership.
+            Self::Pair(..) if !self.contains_group() => format!("{current} = {retained}"),
             // JSONB equality follows grouping equality for numeric scale,
             // including numbers nested inside arrays and objects.
             Self::Group => format!("{current}::jsonb = {retained}::jsonb"),
