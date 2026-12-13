@@ -77,10 +77,11 @@ async fn bind(
     let input = sinex_query::template::parse(text, &ctx)?;
     let bound = saved::resolve(conn, input).await?.bind(&ctx)?;
     let head = current_seq(conn).await?;
-    let mut seq = match purpose {
+    let position = match purpose {
         Purpose::Author => head,
         Purpose::Evaluate(position) => position,
     };
+    let mut seq = position;
     for stage in &bound.stages {
         match stage {
             Stage::AsOf(AsOf::Seq(position)) => seq = *position,
@@ -88,9 +89,14 @@ async fn bind(
             _ => {}
         }
     }
-    if seq < 0 || seq > head {
+    if !(0..=head).contains(&position) || !(0..=head).contains(&seq) {
         return Err(Error::Invalid(
             "signal query position is outside the archive".into(),
+        ));
+    }
+    if seq > position {
+        return Err(Error::Invalid(
+            "signal query history exceeds the evaluation position".into(),
         ));
     }
     let dependencies = bound.read_dependencies(seq == head);
@@ -144,7 +150,8 @@ pub(super) async fn check_sql(conn: &mut PgConnection, mut query: SqlFragment) -
 }
 
 /// The caller supplies one repeatable read snapshot and the rule's current
-/// grants. No page boundary or presentation field determines occurrence identity.
+/// grants. Explicit history can select an earlier cut, never a later one.
+/// No page boundary or presentation field determines occurrence identity.
 pub async fn evaluate(
     conn: &mut PgConnection,
     text: &str,
@@ -169,6 +176,7 @@ pub async fn evaluate(
             next_change: None,
         });
     }
+    require_projected_references(conn, &query.dependencies).await?;
     let selected = select_rows(conn, &mut query).await?;
     let shape = Identity::of(&query.bound);
     let secret = crate::store_secret::key(conn).await?;

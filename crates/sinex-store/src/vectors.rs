@@ -80,9 +80,9 @@ pub fn index_vector(vector: &[f64]) -> IndexVector {
     }
 }
 
-/// Resolve a query reference under the caller's current grants and read
-/// position. A missing index vector is an explicit lag, never an empty answer.
-pub async fn validate_reference(
+/// Resolve the original embedding at the caller's cut, even if the vector
+/// consumer has not yet seen it.
+pub(crate) async fn validate_reference(
     conn: &mut PgConnection,
     reference: Uuid,
     position: i64,
@@ -105,8 +105,31 @@ pub async fn validate_reference(
     if cosine(&embedding.vector, &embedding.vector).is_none() {
         return Err(Error::Invalid("embedding_query_direction_unknown".into()));
     }
-    let coverage=sqlx::query_scalar!(r#"SELECT coverage AS "coverage!" FROM core.visible_embedding_vectors WHERE embedding_id=$1"#,reference)
-        .fetch_optional(conn).await?.ok_or_else(||Error::Invalid("embedding_index_vector_pending".into()))?;
+    // The projection's visibility view also requires a readable target.
+    let visible = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM core.visible_events
+            WHERE id=$1 AND commit_seq<=$2 AND core.class_visible(class)) AS "visible!""#,
+        embedding.target.0,
+        position
+    )
+    .fetch_one(conn)
+    .await?;
+    if !visible {
+        return Err(Error::Invalid("embedding_reference_unavailable".into()));
+    }
+    Ok(())
+}
+
+/// Ranking needs a reference in the projection, including for exact fallback.
+/// Without it every candidate would silently receive an unknown score.
+pub(crate) async fn require_projection(conn: &mut PgConnection, reference: Uuid) -> Result<()> {
+    let coverage = sqlx::query_scalar!(
+        r#"SELECT coverage AS "coverage!" FROM core.visible_embedding_vectors WHERE embedding_id=$1"#,
+        reference
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| Error::Invalid("embedding_index_vector_pending".into()))?;
     if coverage == "unavailable" {
         return Err(Error::Invalid("embedding_index_vector_unavailable".into()));
     }
@@ -127,6 +150,7 @@ pub async fn indexed_candidates(
     targets: Option<&[Uuid]>,
 ) -> Result<Vec<(Uuid, Uuid, f64)>> {
     validate_reference(conn, reference, position).await?;
+    require_projection(conn, reference).await?;
     let row=sqlx::query!(r#"SELECT space,dimensions,projected::text AS projected,coverage AS "coverage!" FROM core.visible_embedding_vectors WHERE embedding_id=$1"#,reference).fetch_one(&mut *conn).await?;
     let (Some(space), Some(dimensions), Some(vector)) = (row.space, row.dimensions, row.projected)
     else {

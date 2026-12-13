@@ -799,6 +799,16 @@ async fn validate_references(
     Ok(())
 }
 
+async fn require_projected_references(
+    conn: &mut PgConnection,
+    reads: &ReadDependencies,
+) -> Result<()> {
+    for reference in &reads.embeddings {
+        crate::vectors::require_projection(conn, *reference).await?;
+    }
+    Ok(())
+}
+
 /// A standing query may conclude that nothing matches only after every
 /// projection it uses has handled the selected cut. A reader advances its
 /// position even on pages where none of the events contribute any rows.
@@ -937,7 +947,8 @@ impl ReadPage {
         {
             return Err(Error::StaleCursor);
         }
-        validate_references(tx, &self.dependencies, self.seq).await
+        validate_references(tx, &self.dependencies, self.seq).await?;
+        require_projected_references(tx, &self.dependencies).await
     }
     fn resolved(&self) -> ResolvedRead {
         ResolvedRead {

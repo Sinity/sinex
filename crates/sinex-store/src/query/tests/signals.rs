@@ -893,6 +893,49 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
 }
 
 #[devkit::test]
+async fn standing_history_cannot_exceed_the_evaluation_position(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let first = admit_commands(&mut conn, &[("first", "/")]).await;
+    let position = current_seq(&mut conn).await.unwrap();
+    let later = admit_commands(&mut conn, &[("later", "/")]).await;
+    let head = current_seq(&mut conn).await.unwrap();
+    let persisted: time::OffsetDateTime =
+        sqlx::query_scalar("SELECT ts_persisted FROM core.events WHERE id=$1")
+            .bind(later[0].0)
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    let at = persisted
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let query = "commands | fields command";
+    for cut in [format!("seq {head}"), at] {
+        let text = format!("{query} | as of {cut}");
+        let answer = standing_query(&mut conn, &text, &ctx(), head)
+            .await
+            .unwrap();
+        assert_eq!(answer.rows.len(), 2, "{text}");
+        let error = standing_query(&mut conn, &text, &ctx(), position)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&error, Error::Invalid(reason) if reason.contains("exceeds the evaluation position")),
+            "{text}: {error}"
+        );
+    }
+    let earlier = format!("{query} | as of seq {position}");
+    for (text, through) in [(query, position), (earlier.as_str(), head)] {
+        let answer = standing_query(&mut conn, text, &ctx(), through)
+            .await
+            .unwrap();
+        assert_eq!(answer.rows.len(), 1);
+        assert_eq!(answer.rows[0].event, Some(EventId(first[0].0)));
+    }
+}
+
+#[devkit::test]
 async fn standing_and_paged_queries_validate_nested_vector_references(
     db: devkit::pg::TestDatabase,
 ) {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::query::signals::{Incomplete, SignalSource, evaluate, validate_standing};
 use crate::{AdmissionContext, NoDerivations};
 use serde_json::json;
 use sinex_model::event_types::{
@@ -314,6 +315,86 @@ async fn vector_grants_and_read_model_rollback_follow_the_source_parent(
     );
 }
 
+const SOURCE: SignalSource = SignalSource {
+    name: "fixture.signals",
+    parser: "signals",
+    notification: "notification.shown",
+};
+
+#[devkit::test]
+async fn standing_vector_reference_waits_for_projection_at_the_same_position(
+    db: devkit::pg::TestDatabase,
+) {
+    use crate::query::{Page, current_seq, run};
+
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let documents = [
+        target("other", Class::Open),
+        target("query", Class::Open),
+        target("guarded", Class::Guarded),
+    ];
+    let [other, query, guarded] = documents.each_ref().map(|event| event.id);
+    admit(&mut conn, documents.to_vec()).await;
+    let (zero, _) = embedding(&mut conn, other, vec![0.0, 0.0]).await;
+    let (masked, _) = embedding(&mut conn, guarded, vec![0.0, 1.0]).await;
+    let (reference, payload) = embedding(&mut conn, query, vec![1.0, 0.0]).await;
+    let head = current_seq(&mut conn).await.unwrap();
+    let context = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let question = |id: EventId| {
+        format!(
+            "events where event_type = operator_log.entry AND similar:sinex:ev/{id} | fields id | limit 1"
+        )
+    };
+    for (id, reason) in [
+        (EventId::new(), "embedding_reference_unavailable"),
+        (payload.supplied, "embedding_reference_unavailable"),
+        (masked, "embedding_reference_unavailable"),
+        (zero, "embedding_query_direction_unknown"),
+    ] {
+        let text = question(id);
+        for error in [
+            validate_standing(&mut conn, &text, &context, SOURCE)
+                .await
+                .unwrap_err(),
+            evaluate(&mut conn, &text, &context, head, SOURCE)
+                .await
+                .unwrap_err(),
+        ] {
+            assert!(
+                matches!(&error, Error::Invalid(message) if message == reason),
+                "{text}: {error}"
+            );
+        }
+    }
+
+    let text = question(reference);
+    validate_standing(&mut conn, &text, &context, SOURCE)
+        .await
+        .unwrap();
+    let pending = evaluate(&mut conn, &text, &context, head, SOURCE)
+        .await
+        .unwrap();
+    assert_eq!(pending.incomplete, Some(Incomplete::Projection));
+    assert!(pending.rows.is_empty());
+    assert!(matches!(
+        run(&mut conn, &text, None, &context, &Page::default()).await,
+        Err(Error::Invalid(reason)) if reason == "embedding_index_vector_pending"
+    ));
+
+    initialize(&mut conn).await.unwrap();
+    assert_eq!(current_seq(&mut conn).await.unwrap(), head);
+    let answer = evaluate(&mut conn, &text, &context, head, SOURCE)
+        .await
+        .unwrap();
+    assert_eq!(answer.incomplete, None);
+    assert_eq!(answer.rows.len(), 1);
+    assert_eq!(answer.rows[0].event, Some(query));
+    let page = run(&mut conn, &text, None, &context, &Page::default())
+        .await
+        .unwrap();
+    assert_eq!(page.rows, [json!({"id":query})]);
+}
+
 #[devkit::test]
 async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDatabase) {
     use crate::query::{Page, current_seq, run};
@@ -348,6 +429,12 @@ async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDataba
         .unwrap();
     let suffix = run(&mut conn, &text, None, &context, &next).await.unwrap();
     assert_eq!(suffix.rows, [json!({"id":near})]);
+    // The reference is projected, but a later candidate can still change the order.
+    let pending = evaluate(&mut conn, &text, &context, head, SOURCE)
+        .await
+        .unwrap();
+    assert_eq!(pending.incomplete, Some(Incomplete::Projection));
+    assert!(pending.rows.is_empty());
     let plain = "events where event_type = operator_log.entry | sort by id | fields id";
     let plain_first = run(&mut conn, plain, None, &context, &Page::first(1))
         .await
