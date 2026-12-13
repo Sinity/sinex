@@ -36,9 +36,9 @@ const SEGMENT: &str = "segments/current.hb";
 /// Names the database that last committed into [`SEGMENT`] and the end it
 /// committed. Written after each acknowledged commit, so it never names more
 /// than a committed database row does.
-const BINDING: &str = "segments/current.binding";
+const OWNER: &str = "segments/current.owner";
 const WRITER_LOCK: &str = "segments/current.lock";
-struct Binding {
+struct SegmentOwner {
     database: String,
     committed: u64,
 }
@@ -385,8 +385,8 @@ impl Blobs {
             self.refuse_foreign_tail(state)?;
             let writer =
                 SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], self.0.mode)?;
-            // A writer is installed only once its binding is durable.
-            self.write_binding(state)?;
+            // A writer is installed only once its owner record is durable.
+            self.write_owner(state)?;
             state.writer = Some(writer);
             state.writer_lock = Some(lock);
         }
@@ -415,7 +415,7 @@ impl Blobs {
 
     /// Opening the writer cuts the segment back to the committed end. Allow
     /// that only for a tail this database appended and never committed: the
-    /// binding must name this database and no end beyond the one it records.
+    /// owner record must name this database and no end beyond the one it records.
     fn refuse_foreign_tail(&self, state: &State) -> Result<()> {
         let segment = self.root().join(SEGMENT);
         let length = match std::fs::metadata(&segment) {
@@ -434,20 +434,20 @@ impl Blobs {
                 reason,
             })
         };
-        let Ok(binding) = self.read_binding() else {
-            return refuse("its binding cannot be read");
+        let Ok(owner) = self.read_owner() else {
+            return refuse("its owner record cannot be read");
         };
-        let Some(binding) = binding else {
+        let Some(owner) = owner else {
             return refuse(if state.recorded {
-                "no binding records which database wrote the segment"
+                "no owner record names which database wrote the segment"
             } else {
                 "the database records no segment at all"
             });
         };
-        if state.database.as_deref() != Some(binding.database.as_str()) {
+        if state.database.as_deref() != Some(owner.database.as_str()) {
             return refuse("the segment was last committed by a different database");
         }
-        if binding.committed > state.committed_end {
+        if owner.committed > state.committed_end {
             return refuse(
                 "this database committed further before, so it is older than the segment",
             );
@@ -455,8 +455,8 @@ impl Blobs {
         Ok(())
     }
 
-    fn read_binding(&self) -> Result<Option<Binding>> {
-        let text = match std::fs::read_to_string(self.root().join(BINDING)) {
+    fn read_owner(&self) -> Result<Option<SegmentOwner>> {
+        let text = match std::fs::read_to_string(self.root().join(OWNER)) {
             Ok(text) => text,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(error) => return Err(error.into()),
@@ -471,24 +471,24 @@ impl Blobs {
             }
         }
         match (database, committed) {
-            (Some(database), Some(committed)) => Ok(Some(Binding {
+            (Some(database), Some(committed)) => Ok(Some(SegmentOwner {
                 database,
                 committed,
             })),
             _ => Err(crate::Error::Invalid(format!(
-                "{} is not a segment binding",
-                self.root().join(BINDING).display()
+                "{} is not a segment owner record",
+                self.root().join(OWNER).display()
             ))),
         }
     }
 
-    /// Replace the binding with the database and end this writer now holds.
-    fn write_binding(&self, state: &State) -> Result<()> {
+    /// Replace the owner record with the database and end this writer now holds.
+    fn write_owner(&self, state: &State) -> Result<()> {
         let Some(database) = &state.database else {
             return Ok(());
         };
-        let path = self.root().join(BINDING);
-        let partial = path.with_extension("binding.partial");
+        let path = self.root().join(OWNER);
+        let partial = path.with_extension("owner.partial");
         let mut file = std::fs::File::create(&partial)?;
         std::io::Write::write_all(
             &mut file,
@@ -496,7 +496,7 @@ impl Blobs {
         )?;
         file.sync_all()?;
         std::fs::rename(&partial, &path)?;
-        std::fs::File::open(path.parent().expect("binding parent"))?.sync_all()?;
+        std::fs::File::open(path.parent().expect("owner parent"))?.sync_all()?;
         Ok(())
     }
 

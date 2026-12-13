@@ -952,7 +952,7 @@ async fn an_older_database_never_truncates_a_segment_committed_further(
 }
 
 #[devkit::test]
-async fn a_segment_bound_to_another_database_is_not_truncated(db: devkit::pg::TestDatabase) {
+async fn a_segment_owned_by_another_database_is_not_truncated(db: devkit::pg::TestDatabase) {
     use sqlx::Connection;
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
     let root = tempfile::tempdir().unwrap();
@@ -964,16 +964,16 @@ async fn a_segment_bound_to_another_database_is_not_truncated(db: devkit::pg::Te
     drop(blobs.commit_extents(&mut tx, &[tail]).await.unwrap());
     tx.rollback().await.unwrap();
     drop(blobs);
-    let binding = root.path().join(BINDING);
-    let text = std::fs::read_to_string(&binding).unwrap();
+    let owner = root.path().join(OWNER);
+    let text = std::fs::read_to_string(&owner).unwrap();
     let committed = text
         .lines()
         .find(|line| line.starts_with("committed"))
         .unwrap();
-    std::fs::write(&binding, format!("database 1/1\n{committed}\n")).unwrap();
+    std::fs::write(&owner, format!("database 1/1\n{committed}\n")).unwrap();
     refused_without_change(&mut conn, root.path()).await;
-    // The same tail bound to this database is an interrupted append.
-    std::fs::write(&binding, text).unwrap();
+    // The same tail owned by this database is an interrupted append.
+    std::fs::write(&owner, text).unwrap();
     let reopened = Blobs::open(root.path()).unwrap();
     reopened.recover(&mut conn).await.unwrap();
     let boundary: i64 = sqlx::query_scalar("SELECT committed_end FROM core.blob_segments")
