@@ -70,7 +70,7 @@ fn delivery(
                 occurrence: trigger.occurrence.clone(),
                 reference: "sinex:ev/0190a1b2-0000-7000-8000-000000000001".into(),
                 observed: 1,
-                start: 1,
+                start: Some(1),
                 end: None,
                 origin: ::signals::Origin::Source,
                 evidence: if product == PRODUCT {

@@ -136,25 +136,26 @@ pub(super) async fn evaluate(
                     // occurrences apart; a reread clock is not a new fact.
                     period: "native".into(),
                 };
-                let old = state.evaluator.observed_row(&rule.version, &occurrence);
-                let start = row
-                    .start
-                    .map(millis)
-                    .transpose()?
-                    .or_else(|| old.map(|row| row.start))
-                    .unwrap_or(now);
                 let observed = row
                     .observed
                     .map(millis)
                     .transpose()?
-                    .or_else(|| old.map(|row| row.observed))
+                    .or_else(|| {
+                        state
+                            .evaluator
+                            .observed_row(&rule.version, &occurrence)
+                            .map(|row| row.observed)
+                    })
                     .unwrap_or(now)
                     .min(now);
                 rows.push(::signals::Row {
                     occurrence,
                     reference: row.reference.unwrap_or_else(|| rule_reference.clone()),
                     observed,
-                    start,
+                    // The query carries the cited reading's time even when
+                    // projected out. A prior checkpoint may contain an
+                    // evaluation time in place of an unknown start.
+                    start: row.start.map(millis).transpose()?,
                     end: row.end.map(millis).transpose()?,
                     origin: ::signals::Origin::Source,
                     evidence: serde_json::to_value(Evidence {

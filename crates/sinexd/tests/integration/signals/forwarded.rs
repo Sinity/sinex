@@ -37,7 +37,7 @@ fn fired(occurrence: &str, at: i64, current: bool) -> ::signals::Report {
             occurrence: trigger.occurrence.clone(),
             reference: format!("polylogue:session/{occurrence}"),
             observed: at,
-            start: at,
+            start: Some(at),
             end: None,
             origin: ::signals::Origin::Source,
             evidence: json!({"synthetic": occurrence}),
@@ -216,6 +216,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
     .await;
     assert!(other_product.refusal().is_some(), "{other_product:?}");
 
+    let original_firing = fired("session-a", at, false);
     let first = submit(
         &polylogue,
         &subjects,
@@ -227,7 +228,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
                 enabled: true,
             },
             progress(at),
-            fired("session-a", at, false),
+            original_firing.clone(),
         ],
     )
     .await;
@@ -242,10 +243,23 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         decisions(&mut conn).await,
         vec![json!({"decision":"show","send_away":false})]
     );
-    let cited:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM core.events d CROSS JOIN LATERAL core.event_parents_of(d.id) c JOIN core.events r ON r.id=c.parent WHERE d.event_type='signal.delivery' AND r.event_type='signal.report')").fetch_one(&mut conn).await.unwrap();
-    assert!(
-        cited,
-        "a forwarded delivery cites the report that carried it"
+    let (delivered, parser_version): (Value, i32) = sqlx::query_as(
+        "SELECT d.payload->'delivery'->'fired', m.parser_version
+         FROM core.events d CROSS JOIN LATERAL core.event_parents_of(d.id) c
+         JOIN core.events r ON r.id=c.parent JOIN raw.materials m ON m.id=r.material_id
+         WHERE d.event_type='signal.delivery' AND r.event_type='signal.report'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        ::signals::Report::Fired(serde_json::from_value(delivered).unwrap()),
+        original_firing,
+        "the delivery preserves the forwarded identity and timing"
+    );
+    assert_eq!(
+        u32::try_from(parser_version).unwrap(),
+        sinex_sources::sources::signals::SPEC.parser_version
     );
 
     let second = submit(

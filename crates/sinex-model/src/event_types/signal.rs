@@ -21,7 +21,7 @@ pub struct RuleWritten {
 /// It never changes; later news is an outcome.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]
-#[event(version=3,type="signal.delivery",key=["delivery_id"],replace=repeat,time=handed_at,quality=captured)]
+#[event(version=4,type="signal.delivery",key=["delivery_id"],replace=repeat,time=handed_at,quality=captured)]
 pub struct DeliveryRecorded {
     pub delivery_id: String,
     pub delivery: signals::Delivery,
@@ -43,7 +43,7 @@ pub struct OutcomeRecorded {
 /// with the authenticated producer and family that sent it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]
-#[event(version=2,type="signal.report",key=location,replace=repeat,time=received_at,quality=captured)]
+#[event(version=3,type="signal.report",key=location,replace=repeat,time=received_at,quality=captured)]
 pub struct ReportReceived {
     pub producer: String,
     /// The producer's authenticated family: the only product it may report for.

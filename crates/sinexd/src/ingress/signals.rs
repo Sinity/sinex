@@ -4,6 +4,7 @@ use super::*;
 use crate::Result;
 use serde_json::json;
 use sinex_model::{MaterialId, Origin, Payloads, ReadingOrder, RecordLocation};
+use sinex_sources::sources::signals::SPEC;
 
 impl Ingest {
     pub(super) async fn signal_run(&mut self, producer: &str) -> Result<sinex_model::RunId> {
@@ -11,16 +12,15 @@ impl Ingest {
         if let Some(run) = self.runs.get(&key) {
             return Ok(*run);
         }
-        let spec = sinex_sources::sources::signals::SPEC;
-        let version = spec.parser_version.to_string();
+        let version = SPEC.parser_version.to_string();
         let run = sinex_store::runs::start(
             &mut self.conn,
             &sinex_store::runs::Manifest {
-                name: spec.parser,
+                name: SPEC.parser,
                 kind: "source",
                 version: &version,
                 build: crate::build_identity::current()?,
-                emits: spec.event_types,
+                emits: SPEC.event_types,
             },
             &self.host,
         )
@@ -111,8 +111,8 @@ impl Ingest {
                 length,
                 part_index: 0,
                 previous_part: None,
-                parser: "signals".into(),
-                parser_version: 1,
+                parser: SPEC.parser.into(),
+                parser_version: SPEC.parser_version,
                 manifest: sinex_model::Manifest::from_json(
                     json!({"media_type":"application/x-sinex-signals-frame","authenticated_producer":producer,"authenticated_family":write.family,"received_at":at}),
                 ),
@@ -129,7 +129,7 @@ impl Ingest {
             .map(|(index, record)| {
                 record
                     .build(
-                        "sinex.signals",
+                        SPEC.name,
                         Origin::Record {
                             location: RecordLocation {
                                 material,

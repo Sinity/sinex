@@ -307,7 +307,7 @@ fn observation(identity: String, reference: String, at: i64) -> ::signals::Row {
         },
         reference,
         observed: at,
-        start: at,
+        start: Some(at),
         end: None,
         origin: ::signals::Origin::Source,
         evidence: json!({"fixture":true}),

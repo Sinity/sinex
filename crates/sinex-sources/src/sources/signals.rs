@@ -16,6 +16,7 @@ use sinex_source_core::{
 pub const SPEC: SourceSpec = SourceSpec {
     name: "sinex.signals",
     parser: "signals",
+    parser_version: 2,
     origin: Origin::Request,
     expect: Expectation::OnDemand,
     purpose: "authored signal rules, delivery outcomes and forwarded evaluator reports",

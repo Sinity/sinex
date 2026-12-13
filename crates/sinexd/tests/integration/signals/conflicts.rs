@@ -2,34 +2,6 @@
 //! anything else it is taken again.
 use super::*;
 
-/// A daemon whose only committers are the deliverer and the requests a test
-/// makes, with a quiet host policy.
-async fn quiet_daemon(
-    database: &str,
-    root: &Path,
-    nats: &devkit::nats::TestNats,
-    allowed: &[&str],
-) -> (daemon::Process, std::path::PathBuf, PgConnection) {
-    let store = root.join("store");
-    let socket = root.join("api.sock");
-    std::fs::create_dir(root.join("tokens")).unwrap();
-    std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
-    daemon::sources(&root.join("sources.json"), allowed);
-    let mut config: Value =
-        serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":4,"quiet_hours":null,"notifications":null,"values":{},"actions":{},"outlet_timeout_ms":1000});
-    std::fs::write(
-        root.join("sources.json"),
-        serde_json::to_vec(&config).unwrap(),
-    )
-    .unwrap();
-    let mut process = start(database, &store, root, nats);
-    ready(&mut process, &socket).await;
-    let mut conn = PgConnection::connect(database).await.unwrap();
-    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
-    (process, socket, conn)
-}
-
 const WITHDRAWN: &str = "SELECT count(*) FROM core.events WHERE event_type='signal.outcome' AND payload->'outcome'->'result'->>'reason'='basis_changed'";
 
 /// Replaying the mark a pending firing cites archives that reading and makes a

@@ -121,8 +121,104 @@ async fn ready(process: &mut daemon::Process, socket: &Path) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
+/// A daemon whose only committers are the deliverer and the requests a test
+/// makes, with a quiet host policy.
+async fn quiet_daemon(
+    database: &str,
+    root: &Path,
+    nats: &devkit::nats::TestNats,
+    allowed: &[&str],
+) -> (daemon::Process, std::path::PathBuf, PgConnection) {
+    let store = root.join("store");
+    let socket = root.join("api.sock");
+    std::fs::create_dir(root.join("tokens")).unwrap();
+    std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
+    daemon::sources(&root.join("sources.json"), allowed);
+    let mut config: Value =
+        serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
+    config["signals"] = json!({"interrupt_budget_per_hour":4,"quiet_hours":null,"notifications":null,"values":{},"actions":{},"outlet_timeout_ms":1000});
+    std::fs::write(
+        root.join("sources.json"),
+        serde_json::to_vec(&config).unwrap(),
+    )
+    .unwrap();
+    let mut process = start(database, &store, root, nats);
+    ready(&mut process, &socket).await;
+    let mut conn = PgConnection::connect(database).await.unwrap();
+    wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
+    (process, socket, conn)
+}
+
 fn rule(name: &str, deliver: &str) -> Value {
     json!({"name":name,"query":"events where event_type = operator.mark","fires":"on_new","for":0,"min_change":1,"deliver":deliver,"target":if deliver=="value"{Some("recorded")}else{None},"command":if deliver=="action"{Some("controlled")}else{None},"interrupt":false,"quiet_hours":null,"rate_limit":null,"scope":null,"enabled":true})
+}
+
+#[devkit::test]
+async fn signal_start_stays_unknown_for_plain_history_after_reevaluation() {
+    let db = devkit::pg::test_database().unwrap();
+    let nats = devkit::nats::test_nats().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (process, socket, mut conn) =
+        quiet_daemon(&db.url(None), root.path(), &nats, &["sinex.signals"]).await;
+    let mut watch = rule("history", "notice");
+    watch["query"] = json!("events where event_type = command.imported | fields id");
+    ok(
+        &socket,
+        json!({"method":"watch","action":"add","name":"history","rule":watch.to_string()}),
+    );
+    wait_scalar(&mut conn, ADOPTED, 1).await;
+
+    let history = root.path().join("history");
+    std::fs::write(&history, "plain command\n: 1600000000:0;timed command\n").unwrap();
+    let staged = ok(
+        &socket,
+        json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+    );
+    assert_eq!(staged["result"], "ok", "{staged}");
+    wait_scalar(
+        &mut conn,
+        "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
+        2,
+    )
+    .await;
+
+    // A later commit forces a fresh query of both occurrences. Compare its
+    // checkpoint with the original deliveries and the readings they cited.
+    moment_note(&socket, "reevaluate history");
+    wait_scalar(
+        &mut conn,
+        "SELECT count(*) FROM core.signal_checkpoints WHERE (state->>'observed_seq')::bigint >=
+         (SELECT max(commit_seq) FROM core.events WHERE event_type='operator.mark')",
+        1,
+    )
+    .await;
+    process.stop().await;
+    let saved = sinex_store::signals::load(&mut conn, "fixture")
+        .await
+        .unwrap()
+        .unwrap();
+    let deliveries: Vec<(Value, i64)> = sqlx::query_as(
+        "SELECT d.payload->'delivery'->'fired', (extract(epoch FROM p.ts_coided)*1000)::bigint
+         FROM core.events d JOIN core.events p ON p.id = ANY(core.event_parent_ids(d.id))
+         WHERE d.event_type='signal.delivery' AND p.event_type='command.imported'
+         ORDER BY p.record_offset",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(deliveries.len(), 2);
+    for ((payload, observed), start) in deliveries.into_iter().zip([None, Some(1_600_000_000_000)])
+    {
+        let fired: ::signals::Fired = serde_json::from_value(payload).unwrap();
+        let row = &fired.basis[0];
+        assert_eq!((row.start, row.observed), (start, observed));
+        let evaluator = &saved.checkpoint.evaluator;
+        assert!(evaluator.now() > fired.matched);
+        let again = evaluator
+            .observed_row(&fired.trigger.rule, &row.occurrence)
+            .unwrap();
+        assert_eq!((again.start, again.observed), (start, observed));
+    }
 }
 
 /// An action is recorded unknown and committed before its command starts; an
