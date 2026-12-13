@@ -217,7 +217,9 @@ Every event records the producer version of the parser or derivation that made i
 - **Each key is compared in one snapshot.** The new version's outputs are computed from the key's inputs, and the key's stored outputs are read, in the same snapshot, so both sides saw the same inputs. Different keys are compared at different commit positions; the comparison records the positions it ran between.
 - **A key behind its inputs is counted.** A key that was dirty in its snapshot has stored outputs older than its newest inputs, so its difference may come from those inputs and not from the version. The same holds for a per-event input after the derivation's saved position. Such keys are compared like the others, and the comparison reports how many there were.
 - Per-event comparisons match prior unarchived outputs by exact parent membership; an output citing several inputs participates in each input's comparison.
-- A comparison that covered only a time range cannot select a version.
+- **A deterministic refusal counts as a tried input or key.** The trial continues and counts it in `keys`, in `behind` when applicable and in `refused`. It contributes no output differences, even when the prior version produced outputs. A successful empty result can still report removals. Trials leave accepted outputs, production positions and refusal records in place.
+- The summary and stored comparison context report `refused` and up to five distinct safe diagnoses (`refusal_reasons`). The examples limit applies, with at least one diagnosis on refusal even at `--examples 0`. These diagnoses omit rejected values, keys and reader error text.
+- An unavailable input or transient failure stops the trial without storing a comparison. A whole trial with deterministic refusals can select a version under the usual rules. A comparison that covered only a time range cannot.
 
 `recompute DERIVATION --switch ID` consumes one full comparison that the running build made of the same declaration under the same settings. Inputs committed, archived or restored after the comparison do not refuse it, because no switch depends on them standing still:
 

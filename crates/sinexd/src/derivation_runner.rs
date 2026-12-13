@@ -26,7 +26,9 @@
 use crate::writer::{Priority, WriteError, WriterHandle};
 use crate::{Error, Result};
 use serde_json::Value;
-use sinex_derivations::{AnyKeyed, AnyPerEvent, Env, Input, KeyView, Reads};
+use sinex_derivations::{
+    AnyKeyed, AnyPerEvent, ComputationError, Env, Input, KeyView, Reads, Wait,
+};
 use sinex_model::derivation::InputQuery;
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Batch, BatchKind, Event, ReadingOrder, RecordOutcome, RunId, Timestamp};
@@ -522,27 +524,23 @@ impl DerivationRunner {
             .ok_or_else(|| Error::internal(format!("no run for derivation {name}")))
     }
 
-    /// Compute a key and read what is stored for it, in one snapshot and
-    /// without writing anything: the key's computed outputs, its stored
-    /// outputs, and whether it was dirty, which means its stored outputs were
-    /// made before its newest inputs.
+    /// Compare both sides of a key in one snapshot, including its dirty mark.
     async fn compare_key(
         &mut self,
-        index: usize,
+        d: &dyn AnyKeyed,
         key: &Value,
         env: &Env,
-    ) -> Result<(Vec<Event>, Vec<derivations::OutputValue>, bool)> {
-        sinex_store::query::initialize_calendar(&mut self.read).await?;
+        cmp: &mut Comparison,
+    ) -> Result<()> {
         let mut snapshot = self.read.begin().await?;
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
-        let d = &self.keyed[index];
         let name = d.name();
         let t = Instant::now();
         let inputs = if let Some(ids) = d.exact_inputs(key, env) {
             Some(exact_inputs(&mut snapshot, ids).await?)
         } else if d.stores_inputs(key) {
             Some(
-                stored_inputs(&mut snapshot, d.as_ref(), &[key], env)
+                stored_inputs(&mut snapshot, d, &[key], env)
                     .await?
                     .pop()
                     .unwrap_or_default(),
@@ -558,34 +556,37 @@ impl DerivationRunner {
         } else {
             None
         };
-        let read = t.elapsed();
-        let t = Instant::now();
-        let derivation = self.keyed[index].as_ref();
-        // A key the declaration has no query for computes to nothing, as in
-        // the runner's own pass.
-        let mut computed = match &inputs {
-            Some(inputs) => off_worker(|| derivation.compute(key, inputs, env)),
-            None => sinex_derivations::Computed::default(),
-        };
-        if let Some(error) = &computed.error {
-            return Err(Error::internal(error));
-        }
-        let output_read = Instant::now();
-        let stored = derivations::key_output_values(&mut snapshot, name, key).await?;
-        let output_read = output_read.elapsed();
-        if provenance::stamps(name) && !computed.outputs.is_empty() {
-            let position = derivations::head(&mut snapshot).await?;
-            provenance::stamp(&mut snapshot, &stored, position, &mut computed.outputs).await?;
-        }
-        let compute = t.elapsed();
-        let t = Instant::now();
         let dirty = sinex_store::query::key_dirty(&mut snapshot, name, key).await?;
+        let counts = self.counts.entry(name.to_owned()).or_default();
+        counts.read += t.elapsed();
+        counts.inputs += inputs.as_ref().map_or(0, Vec::len);
+        let t = Instant::now();
+        let result = compute_key(d, key, inputs, env);
+        counts.compute += t.elapsed();
+        if let Some((mut outputs, _)) = cmp.account(dirty, result) {
+            let t = Instant::now();
+            let stored = derivations::key_output_values(&mut snapshot, name, key).await?;
+            counts.read += t.elapsed();
+            if provenance::stamps(name) && !outputs.is_empty() {
+                let t = Instant::now();
+                let position = derivations::head(&mut snapshot).await?;
+                provenance::stamp(&mut snapshot, &stored, position, &mut outputs).await?;
+                counts.compute += t.elapsed();
+            }
+            cmp.outputs(
+                key,
+                stored.iter().map(|e| {
+                    (
+                        e.event_type.as_str(),
+                        e.equivalence_key.as_deref(),
+                        &e.payload,
+                    )
+                }),
+                &outputs,
+            );
+        }
         snapshot.commit().await?;
-        let c = self.counts.entry(name.to_owned()).or_default();
-        c.read += read + output_read + t.elapsed();
-        c.compute += compute - output_read;
-        c.inputs += inputs.map_or(0, |inputs| inputs.len());
-        Ok((computed.outputs, stored, dirty))
+        Ok(())
     }
 
     /// Recompute keys through the shared batched computation engine.
@@ -771,23 +772,11 @@ impl DerivationRunner {
         let mut batch = PositionBatch::default();
         let mut failed = 0;
         for (i, c) in events.iter().enumerate() {
-            let outcome = if refused.contains(&c.event.id.0) {
-                PositionOutcome::RecordedRefusal
+            let outputs = if refused.contains(&c.event.id.0) {
+                None
             } else {
-                let reads = self.per_event[index].reads(&c.event);
-                let derived = match self.bytes_of(reads, &c.event).await {
-                    Ok(bytes) => {
-                        let input = Input {
-                            event: &c.event,
-                            bytes: bytes.as_deref(),
-                        };
-                        let d = &self.per_event[index];
-                        off_worker(|| d.derive(input, env))
-                    }
-                    Err(error) => Err(error.into()),
-                };
-                match derived {
-                    Ok(derived) => {
+                match self.compute_event(index, &c.event, env).await? {
+                    Computation::Outputs(derived) => {
                         let start = batch.outputs.len();
                         for mut event in derived {
                             hash_version(&mut event, name, version);
@@ -795,23 +784,23 @@ impl DerivationRunner {
                             batch.bytes += payload_bytes(&event.payload);
                             batch.outputs.push(event);
                         }
-                        PositionOutcome::Outputs(start..batch.outputs.len())
+                        Some(start..batch.outputs.len())
                     }
-                    Err(error @ sinex_derivations::ComputationError::Unavailable(_)) => {
-                        return Err(
-                            Error::from(error).within(format!("{name}: input {}", c.event.id))
-                        );
-                    }
-                    Err(error) => {
+                    Computation::Refused(reason) => {
                         failed += 1;
-                        PositionOutcome::Refused(error.failure_reason())
+                        batch.refused.push(RefusedWork {
+                            input: RefusedInput::Input(c.event.id.0),
+                            input_seq: c.commit_seq,
+                            reason,
+                        });
+                        None
                     }
                 }
             };
             batch.items.push(PositionInput {
                 id: c.event.id.0,
                 position: c.commit_seq,
-                outcome,
+                outputs,
             });
             if batch.full() || i + 1 == events.len() {
                 let batch = std::mem::take(&mut batch);
@@ -837,31 +826,19 @@ impl DerivationRunner {
     ) -> Result<()> {
         let name = self.per_event[index].name();
         let run = self.run_of(name)?;
-        let PositionBatch { items, outputs, .. } = batch;
+        let PositionBatch {
+            items,
+            outputs,
+            refused,
+            ..
+        } = batch;
         let n = outputs.len();
-        let failures: Vec<_> = items
-            .iter()
-            .filter_map(|item| match &item.outcome {
-                PositionOutcome::Refused(reason) => Some(RefusedWork {
-                    input: RefusedInput::Input(item.id),
-                    input_seq: item.position,
-                    reason: reason.clone(),
-                }),
-                _ => None,
-            })
-            .collect();
         // Diagnose failed inputs before their position can cover them. If a
         // later output write is interrupted, its retry recognizes these IDs.
-        if !failures.is_empty() {
-            admit_refusals(&self.writer, name, run, failures, None, read).await?;
+        if !refused.is_empty() {
+            admit_refusals(&self.writer, name, run, refused, None, read).await?;
         }
-        let inputs = items
-            .iter()
-            .filter_map(|item| {
-                matches!(&item.outcome, PositionOutcome::Outputs(_)).then_some(item.id)
-            })
-            .collect();
-        let batch = Arc::new(Batch {
+        let position_batch = |inputs, position, events| Batch {
             run,
             kind: BatchKind::Derived {
                 derivation: name.to_owned(),
@@ -874,10 +851,16 @@ impl DerivationRunner {
             },
             records: vec![RecordOutcome::Events {
                 location: None,
-                events: outputs,
+                events,
             }],
             archive: vec![],
-        });
+        };
+        let inputs = items
+            .iter()
+            .filter(|item| item.outputs.is_some())
+            .map(|item| item.id)
+            .collect();
+        let batch = Arc::new(position_batch(inputs, position, outputs));
         let mut failed = 0;
         let out = match self.writer.submit(Priority::Derived, batch.clone()).await {
             Ok(out) => out,
@@ -888,87 +871,37 @@ impl DerivationRunner {
                     unreachable!()
                 };
                 let mut out = sinex_store::Outcome::default();
-                for item in &items {
-                    match &item.outcome {
-                        PositionOutcome::Outputs(range) => {
-                            if items.len() == 1 {
-                                admit_refusals(
-                                    &self.writer,
-                                    name,
-                                    run,
-                                    vec![RefusedWork {
-                                        input: RefusedInput::Input(item.id),
-                                        input_seq: item.position,
-                                        reason: initial
-                                            .content_refusal()
-                                            .expect("data refusal has a diagnosis"),
-                                    }],
-                                    Some(item.position),
-                                    read,
-                                )
-                                .await?;
-                                failed += 1;
-                                continue;
-                            }
-                            let result = self
-                                .writer
-                                .submit(
-                                    Priority::Derived,
-                                    Batch {
-                                        run,
-                                        kind: BatchKind::Derived {
-                                            derivation: name.to_owned(),
-                                            scope: DerivedScope::Position {
-                                                inputs: vec![item.id],
-                                                position: item.position,
-                                                read,
-                                            }
-                                            .to_value(),
-                                        },
-                                        records: vec![RecordOutcome::Events {
-                                            location: None,
-                                            events: events[range.clone()].to_vec(),
-                                        }],
-                                        archive: vec![],
-                                    },
-                                )
-                                .await;
-                            match result {
-                                Ok(admitted) => out += &admitted,
-                                Err(error @ WriteError::InvalidData(_)) => {
-                                    admit_refusals(
-                                        &self.writer,
-                                        name,
-                                        run,
-                                        vec![RefusedWork {
-                                            input: RefusedInput::Input(item.id),
-                                            input_seq: item.position,
-                                            reason: error
-                                                .content_refusal()
-                                                .expect("data refusal has a diagnosis"),
-                                        }],
-                                        Some(item.position),
-                                        read,
-                                    )
-                                    .await?;
-                                    failed += 1;
+                let single = items.len() == 1;
+                for item in items {
+                    let mut refusals = Vec::new();
+                    if let Some(range) = item.outputs {
+                        let reason = if single {
+                            initial.content_refusal()
+                        } else {
+                            let unit = position_batch(
+                                vec![item.id],
+                                item.position,
+                                events[range].to_vec(),
+                            );
+                            match self.writer.submit(Priority::Derived, unit).await {
+                                Ok(admitted) => {
+                                    out += &admitted;
+                                    continue;
                                 }
+                                Err(error @ WriteError::InvalidData(_)) => error.content_refusal(),
                                 Err(error) => return Err(Error::from(error).within(name)),
                             }
-                        }
-                        PositionOutcome::Refused(_) | PositionOutcome::RecordedRefusal => {
-                            // These IDs have already committed their diagnosis.
-                            admit_refusals(
-                                &self.writer,
-                                name,
-                                run,
-                                vec![],
-                                Some(item.position),
-                                read,
-                            )
-                            .await?;
-                        }
+                        };
+                        failed += 1;
+                        refusals.push(RefusedWork {
+                            input: RefusedInput::Input(item.id),
+                            input_seq: item.position,
+                            reason: reason.expect("data refusal has a diagnosis"),
+                        });
                     }
+                    // Previously diagnosed inputs only need the position write.
+                    admit_refusals(&self.writer, name, run, refusals, Some(item.position), read)
+                        .await?;
                 }
                 out
             }
@@ -983,7 +916,35 @@ impl DerivationRunner {
         Ok(())
     }
 
-    /// The stored bytes a derivation that `reads` them reads for `event`.
+    /// Production and trials classify the same byte reads and reader failures.
+    /// Only a completed calculation can advance progress or finish a trial.
+    async fn compute_event(
+        &mut self,
+        index: usize,
+        event: &Event,
+        env: &Env,
+    ) -> Result<Computation<Vec<Event>>> {
+        let reads = self.per_event[index].reads(event);
+        let bytes = self.bytes_of(reads, event).await;
+        let d = &self.per_event[index];
+        let result = bytes.map_err(ComputationError::from).and_then(|bytes| {
+            let input = Input {
+                event,
+                bytes: bytes.as_deref(),
+            };
+            off_worker(|| d.derive(input, env))
+        });
+        match result {
+            Ok(outputs) => Ok(Computation::Outputs(outputs)),
+            Err(error @ ComputationError::Unavailable(_)) => {
+                let safe = ComputationError::Unavailable(error.failure_reason());
+                Err(Error::from(safe).within(d.name()))
+            }
+            Err(error) => Ok(Computation::Refused(error.failure_reason())),
+        }
+    }
+
+    /// The stored bytes selected by the derivation for this event.
     async fn bytes_of(&mut self, reads: Reads, event: &Event) -> Result<Option<Vec<u8>>> {
         match reads {
             Reads::Nothing => Ok(None),
@@ -1090,87 +1051,64 @@ impl DerivationRunner {
         Ok(())
     }
 
-    /// Compute `name` over its keys (optionally only keys touched by inputs in
-    /// `range`) and compare with the stored outputs, writing nothing: the
-    /// comparison for a derivation change.
-    ///
-    /// Inputs keep arriving while it runs, and it holds nothing still. Each
-    /// key is compared in one snapshot of its own, so its two sides agree on
-    /// the inputs they saw; a key that was dirty in that snapshot is counted
-    /// as behind its inputs, because its difference may come from an input
-    /// the stored outputs had not been computed from yet. The comparison
-    /// records the commit positions it ran between.
+    /// Store a trial only once every key or input has a result. Capture
+    /// continues throughout, so record both ends of the observed history.
     pub(crate) async fn compare(
         &mut self,
         name: &str,
         range: Option<(Timestamp, Timestamp)>,
         examples: usize,
     ) -> Result<Comparison> {
-        if !self.keyed.iter().any(|d| d.name() == name) {
-            if range.is_some() {
-                return Err(Error::internal(
-                    "per-event comparisons cover the full producer history",
-                ));
-            }
-            return self.compare_per_event(name, examples).await;
-        }
-        let index = self
-            .keyed
-            .iter()
-            .position(|d| d.name() == name)
-            .ok_or_else(|| Error::internal(format!("no keyed derivation {name}")))?;
-        let input_types: Vec<String> = self.keyed[index]
-            .inputs_types()
-            .iter()
-            .map(|kind| (*kind).to_owned())
-            .collect();
-        let from = derivations::head(&mut self.read).await?;
-        let (keys, _) = self.find_keys(name, range).await?;
-        let env = self.env();
         let mut cmp = Comparison {
-            keys: keys.len(),
+            limit: examples,
             ..Comparison::default()
         };
-        let version = self.keyed[index].version_for(&self.time_settings);
-        for key in keys {
-            let (computed, stored, dirty) = self.compare_key(index, &key, &env).await?;
-            cmp.behind += usize::from(dirty);
-            compare_outputs(
-                &mut cmp,
-                &key,
-                stored.iter().map(|e| {
-                    (
-                        e.event_type.as_str(),
-                        e.equivalence_key.as_deref(),
-                        &e.payload,
-                    )
-                }),
-                &computed,
-                examples,
-            );
-        }
+        let env = self.env();
+        let from = derivations::head(&mut self.read).await?;
+        let (spec, kind, version) =
+            if let Some(d) = self.keyed.iter().find(|d| d.name() == name).cloned() {
+                let (keys, _) = self.find_keys(name, range).await?;
+                sinex_store::query::initialize_calendar(&mut self.read).await?;
+                for key in keys {
+                    self.compare_key(d.as_ref(), &key, &env, &mut cmp).await?;
+                }
+                (d.spec(), "keyed", d.version_for(&self.time_settings))
+            } else {
+                if range.is_some() {
+                    return Err(Error::internal(
+                        "per-event comparisons cover the full producer history",
+                    ));
+                }
+                let index = self
+                    .per_event
+                    .iter()
+                    .position(|d| d.name() == name)
+                    .ok_or_else(|| Error::internal(format!("no derivation {name}")))?;
+                self.compare_per_event(index, &env, &mut cmp).await?;
+                let d = &self.per_event[index];
+                (d.spec(), "per_event", d.version())
+            };
         let through = derivations::head(&mut self.read).await?;
-        let count = |n: usize| i64::try_from(n).unwrap_or(i64::MAX);
-        cmp.id = Some(
-            derivations::store_comparison(
-                &mut self.read,
-                &derivations::StoredComparison {
-                    id: 0,
-                    derivation: name.to_owned(),
-                    version: i64::from(version),
-                    range: range.map(|(from, until)| (Some(from), Some(until))),
-                    made_at: Timestamp::now(),
-                    keys: count(cmp.keys),
-                    unchanged: count(cmp.same),
-                    added: count(cmp.added),
-                    changed: count(cmp.changed),
-                    removed: count(cmp.removed),
-                    context: serde_json::json!({"build": self.build, "positions": {"from": from, "through": through}, "behind": cmp.behind, "input_types": input_types, "output_types": self.keyed[index].output_types(), "kind": "keyed", "history": self.keyed[index].history_policy(), "now": env.now, "settings": self.time_settings.label()}),
-                    examples: cmp.stored_examples(),
-                },
-            )
-            .await?,
-        );
+        let trial = derivations::StoredComparison {
+            id: 0,
+            derivation: name.to_owned(),
+            version: i64::from(version),
+            range: range.map(|(from, until)| (Some(from), Some(until))),
+            made_at: Timestamp::now(),
+            keys: i64::try_from(cmp.keys)?,
+            unchanged: i64::try_from(cmp.same)?,
+            added: i64::try_from(cmp.added)?,
+            changed: i64::try_from(cmp.changed)?,
+            removed: i64::try_from(cmp.removed)?,
+            context: serde_json::json!({
+                "build": self.build, "positions": {"from": from, "through": through},
+                "behind": cmp.behind, "refused": cmp.refused, "refusal_reasons": cmp.refusal_reasons,
+                "input_types": spec.inputs, "output_types": spec.outputs,
+                "kind": kind, "history": spec.history, "now": env.now, "settings": self.time_settings.label(),
+            }),
+            examples: cmp.stored_examples(),
+        };
+        cmp.id = Some(derivations::store_comparison(&mut self.read, &trial).await?);
         Ok(cmp)
     }
 
@@ -1316,30 +1254,17 @@ impl DerivationRunner {
         Ok(())
     }
 
-    async fn compare_per_event(&mut self, name: &str, examples: usize) -> Result<Comparison> {
-        let index = self
-            .per_event
-            .iter()
-            .position(|d| d.name() == name)
-            .ok_or_else(|| Error::internal(format!("no derivation {name}")))?;
-        let inputs: Vec<String> = self.per_event[index]
-            .inputs_types()
-            .iter()
-            .map(|kind| (*kind).to_owned())
-            .collect();
-        let outputs: Vec<String> = self.per_event[index]
-            .output_types()
-            .iter()
-            .map(|kind| (*kind).to_owned())
-            .collect();
-        let version = self.per_event[index].version();
-        let from = derivations::head(&mut self.read).await?;
-        let mut cmp = Comparison::default();
-        let env = self.env();
+    async fn compare_per_event(
+        &mut self,
+        index: usize,
+        env: &Env,
+        cmp: &mut Comparison,
+    ) -> Result<()> {
+        let d = &self.per_event[index];
+        let name = d.name();
+        let inputs: Vec<String> = d.inputs_types().iter().map(|s| (*s).to_owned()).collect();
         let mut after = 0;
         loop {
-            // An input after the saved position has no stored outputs yet,
-            // whatever the version: it is behind, like a dirty key.
             let derived_to = derivations::position(&mut self.read, name).await?;
             let page = derivations::after_seq(
                 &mut self.read,
@@ -1349,97 +1274,47 @@ impl DerivationRunner {
                 sinex_store::PAGE_BYTES,
             )
             .await?;
-            let Some(last) = page.last() else { break };
+            let Some(last) = page.last() else {
+                return Ok(());
+            };
             after = last.commit_seq;
             for row in page {
-                let reads = self.per_event[index].reads(&row.event);
-                let bytes = self.bytes_of(reads, &row.event).await?;
-                let d = &self.per_event[index];
-                let input = Input {
-                    event: &row.event,
-                    bytes: bytes.as_deref(),
-                };
-                let new = off_worker(|| d.derive(input, &env)).map_err(Error::internal)?;
-                let old = derivations::children_outputs(&mut self.read, name, row.event.id).await?;
-                compare_outputs(
-                    &mut cmp,
-                    &serde_json::json!({"input": row.event.id}),
-                    old.iter().map(|e| {
-                        (
-                            e.event_type.as_str(),
-                            e.equivalence_key.as_ref().map(|k| k.0.as_str()),
-                            &e.payload,
-                        )
-                    }),
-                    &new,
-                    examples,
-                );
-                cmp.keys += 1;
-                cmp.behind += usize::from(row.commit_seq > derived_to);
+                let result = self.compute_event(index, &row.event, env).await?;
+                if let Some(outputs) = cmp.account(row.commit_seq > derived_to, result) {
+                    let old =
+                        derivations::children_outputs(&mut self.read, name, row.event.id).await?;
+                    cmp.outputs(
+                        &serde_json::json!({"input": row.event.id}),
+                        old.iter().map(comparison::event_value),
+                        &outputs,
+                    );
+                }
             }
         }
-        let through = derivations::head(&mut self.read).await?;
-        cmp.id = Some(derivations::store_comparison(&mut self.read, &derivations::StoredComparison {
-            id: 0, derivation: name.to_owned(), version: i64::from(version), range: None, made_at: Timestamp::now(),
-            keys: i64::try_from(cmp.keys)?, unchanged: i64::try_from(cmp.same)?,
-            added: i64::try_from(cmp.added)?, changed: i64::try_from(cmp.changed)?, removed: i64::try_from(cmp.removed)?,
-            context: serde_json::json!({"build": self.build, "positions": {"from": from, "through": through}, "behind": cmp.behind, "input_types": inputs, "output_types": outputs, "kind": "per_event", "history": self.per_event[index].history_policy(), "now": env.now, "settings": self.time_settings.label()}),
-            examples: cmp.stored_examples(),
-        }).await?);
-        Ok(cmp)
     }
 }
 
-fn compare_outputs<'a>(
-    cmp: &mut Comparison,
+/// A deterministic refusal has a publishable diagnosis and no output diff.
+/// Retryable failures leave the enclosing operation through `Result`.
+enum Computation<T> {
+    Outputs(T),
+    Refused(String),
+}
+
+fn compute_key(
+    derivation: &dyn AnyKeyed,
     key: &Value,
-    old: impl Iterator<Item = (&'a str, Option<&'a str>, &'a Value)>,
-    new: &[Event],
-    examples: usize,
-) {
-    fn output_key<'a>(
-        event_type: &str,
-        key: Option<&'a str>,
-        index: usize,
-    ) -> std::borrow::Cow<'a, str> {
-        key.map_or_else(|| format!("{event_type}:{index}").into(), Into::into)
-    }
-    let old: BTreeMap<_, _> = old
-        .enumerate()
-        .map(|(i, (kind, key, payload))| (output_key(kind, key, i), payload))
-        .collect();
-    let new: BTreeMap<_, _> = new
-        .iter()
-        .enumerate()
-        .map(|(i, event)| {
-            (
-                output_key(
-                    &event.event_type,
-                    event.equivalence_key.as_ref().map(|k| k.0.as_str()),
-                    i,
-                ),
-                event,
-            )
-        })
-        .collect();
-    let note = |cmp: &mut Comparison, change, old: Option<&Value>, new| {
-        let index = cmp.examples.len();
-        cmp.note(change, key, None, new, examples);
-        if let Some(example) = cmp.examples.get_mut(index) {
-            example.2 = old.cloned();
-        }
+    inputs: Option<Vec<Event>>,
+    env: &Env,
+) -> Computation<(Vec<Event>, Option<Wait>)> {
+    // No query means the key has a known empty output set.
+    let computed = match inputs {
+        Some(inputs) => off_worker(|| derivation.compute(key, &inputs, env)),
+        None => sinex_derivations::Computed::default(),
     };
-    for (key_id, event) in &new {
-        match old.get(key_id) {
-            None => note(cmp, Change::Added, None, Some(*event)),
-            Some(previous) if **previous == event.payload => cmp.same += 1,
-            Some(previous) => note(cmp, Change::Changed, Some(previous), Some(*event)),
-        }
-    }
-    for (key_id, event) in &old {
-        if !new.contains_key(key_id) {
-            note(cmp, Change::Removed, Some(event), None);
-        }
+    match computed.error {
+        Some(error) => Computation::Refused(error.failure_reason()),
+        None => Computation::Outputs((computed.outputs, computed.wait)),
     }
 }
 
@@ -1488,7 +1363,9 @@ mod comparison;
 mod counts;
 
 mod provenance;
-pub(crate) use comparison::{Change, Comparison};
+#[cfg(test)]
+use comparison::Change;
+pub(crate) use comparison::Comparison;
 pub(crate) use counts::Counts;
 
 #[cfg(test)]
@@ -1534,6 +1411,7 @@ impl Segment {
 #[derive(Default)]
 struct PositionBatch {
     items: Vec<PositionInput>,
+    refused: Vec<RefusedWork>,
     outputs: Vec<Event>,
     bytes: usize,
 }
@@ -1543,12 +1421,8 @@ struct PositionBatch {
 struct PositionInput {
     id: uuid::Uuid,
     position: i64,
-    outcome: PositionOutcome,
-}
-enum PositionOutcome {
-    Outputs(std::ops::Range<usize>),
-    Refused(String),
-    RecordedRefusal,
+    /// None for a diagnosed refusal. An empty range is a successful input.
+    outputs: Option<std::ops::Range<usize>>,
 }
 
 impl PositionBatch {
@@ -2068,46 +1942,41 @@ async fn compute_one(
     env: &Env,
 ) -> Result<()> {
     let (key, dirty_seq) = &work[index];
+    counts.inputs += inputs.as_ref().map_or(0, Vec::len);
     let t = Instant::now();
-    let input_count = inputs.as_ref().map_or(0, Vec::len);
-    let mut computed = match &inputs {
-        Some(inputs) => off_worker(|| derivation.compute(key, inputs, env)),
-        None => sinex_derivations::Computed::default(),
-    };
-    drop(inputs);
-    if let Some(error) = &computed.error {
-        counts.compute += t.elapsed();
-        counts.inputs += input_count;
-        segment.computed.push(index);
-        segment.refused.push(RefusedWork {
-            input: RefusedInput::Key(key.clone()),
-            input_seq: segment.position,
-            reason: error.failure_reason(),
-        });
-        return Ok(());
-    }
-    if provenance::stamps(derivation.name()) && !computed.outputs.is_empty() {
+    let mut result = compute_key(derivation, key, inputs, env);
+    if let Computation::Outputs((events, _)) = &mut result
+        && provenance::stamps(derivation.name())
+        && !events.is_empty()
+    {
         let prior = derivations::key_output_values(conn, derivation.name(), key).await?;
-        provenance::stamp(conn, &prior, segment.position, &mut computed.outputs).await?;
+        provenance::stamp(conn, &prior, segment.position, events).await?;
     }
     counts.compute += t.elapsed();
-    counts.inputs += input_count;
-    segment.outputs += computed.outputs.len();
-    segment.bytes += computed
-        .outputs
-        .iter()
-        .map(|e| payload_bytes(&e.payload))
-        .sum::<usize>();
     segment.computed.push(index);
-    segment.scopes.push(ComputedKey {
-        key: key.clone(),
-        dirty_seq: *dirty_seq,
-        wait: computed.wait,
-    });
-    segment.records.push(RecordOutcome::Events {
-        location: None,
-        events: computed.outputs,
-    });
+    match result {
+        Computation::Refused(reason) => segment.refused.push(RefusedWork {
+            input: RefusedInput::Key(key.clone()),
+            input_seq: segment.position,
+            reason,
+        }),
+        Computation::Outputs((events, wait)) => {
+            segment.outputs += events.len();
+            segment.bytes += events
+                .iter()
+                .map(|e| payload_bytes(&e.payload))
+                .sum::<usize>();
+            segment.scopes.push(ComputedKey {
+                key: key.clone(),
+                dirty_seq: *dirty_seq,
+                wait,
+            });
+            segment.records.push(RecordOutcome::Events {
+                location: None,
+                events,
+            });
+        }
+    }
     Ok(())
 }
 
