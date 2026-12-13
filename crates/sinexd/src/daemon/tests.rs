@@ -489,15 +489,14 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
     );
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM core.ingress_frames WHERE producer='synthetic-shutdown' AND frame='held-publication'")
         .fetch_one(&mut observer).await.unwrap(), 0);
-    assert!(
-        !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)"
-        )
-        .bind(pid)
-        .fetch_one(&mut observer)
-        .await
-        .unwrap()
-    );
+    // The writer's backend exits. PostgreSQL removes it from
+    // pg_stat_activity after the client side has closed, so wait for it.
+    until(
+        &mut observer,
+        "SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
+        pid,
+    )
+    .await;
     sqlx::query("SELECT pg_advisory_unlock(927162)")
         .execute(&mut blocker)
         .await

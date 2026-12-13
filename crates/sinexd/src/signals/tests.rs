@@ -239,13 +239,19 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
             .to_owned(),
         minutes: Some(5),
     };
+    // These calls set the test up; the wall-clock read budget of a request
+    // is not what it checks, and a loaded machine can exhaust the default.
+    let unbounded = |request| sinex_protocol::Call {
+        request,
+        deadline: command_surface::Deadline::None,
+    };
     assert!(matches!(
-        api.call(unlock, Access::Operator).await,
+        api.call(unbounded(unlock), Access::Operator).await,
         Reply::Ok { .. }
     ));
     let reply = api
         .call(
-            Request::Watch {
+            unbounded(Request::Watch {
                 action: "add".into(),
                 name: None,
                 rule: Some(
@@ -258,7 +264,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
                 ),
                 page_size: None,
                 cursor: None,
-            },
+            }),
             sinex_protocol::Access::Operator,
         )
         .await;
@@ -268,7 +274,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     );
 
     assert!(matches!(
-        api.call(Request::Lock, Access::Operator).await,
+        api.call(unbounded(Request::Lock), Access::Operator).await,
         Reply::Ok { .. }
     ));
     let calendar = calendar();
