@@ -173,6 +173,11 @@ impl<'c> CopyText<'c> {
         Ok(())
     }
 
+    /// End a row after its fields have been written.
+    pub async fn end_row(&mut self) -> Result<()> {
+        self.raw(b"\n").await
+    }
+
     /// Flush the final bounded fragment and complete this COPY.
     pub async fn finish(mut self) -> Result<u64> {
         self.flush().await?;
