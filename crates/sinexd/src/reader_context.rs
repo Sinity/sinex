@@ -18,6 +18,7 @@ pub(crate) struct ReaderContext {
 }
 
 impl ReaderContext {
+    #[cfg(test)]
     pub(crate) async fn open(
         database: &str,
         store: &Path,

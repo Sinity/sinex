@@ -78,6 +78,8 @@ pub(crate) fn keyed_with(
     all.push(Box::new(stored::StoredProducts));
     all
 }
+
+#[cfg(test)]
 pub(crate) fn keyed() -> Vec<Box<dyn sinex_derivations::AnyKeyed>> {
     keyed_with(&sinex_derivations::Configuration::default())
 }
