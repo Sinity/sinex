@@ -205,7 +205,7 @@ pub(in crate::query) async fn compile_standing(
     ctx: &Context,
     seq: i64,
     q: &Plan,
-    signal_source: &str,
+    signal_source: crate::query::signals::SignalSource,
 ) -> Result<Compiled> {
     let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q, Some(signal_source)).await?;
     compiler.compile(q)
@@ -228,7 +228,7 @@ async fn prepare_compiler<'c>(
     ctx: &'c Context,
     seq: i64,
     q: &Plan,
-    signal_source: Option<&'c str>,
+    signal_source: Option<crate::query::signals::SignalSource>,
 ) -> Result<(Compiler<'c>, Stats)> {
     let mut compiler = Compiler::new(ctx, seq);
     compiler.at_head = crate::query::current_seq(conn).await? == seq;

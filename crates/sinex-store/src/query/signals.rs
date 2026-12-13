@@ -36,6 +36,15 @@ pub struct SignalAnswer {
     pub read_as: i64,
 }
 
+/// The deliverer's registered producer and the kind that can echo a delivery.
+/// These names belong to the host catalog, outside the store.
+#[derive(Clone, Copy)]
+pub struct SignalSource {
+    pub name: &'static str,
+    pub parser: &'static str,
+    pub notification: &'static str,
+}
+
 /// The caller supplies one repeatable read snapshot and the rule's current
 /// grants. No page boundary or presentation field determines occurrence identity.
 pub async fn standing_query(
@@ -43,7 +52,7 @@ pub async fn standing_query(
     text: &str,
     ctx: &Context,
     seq: i64,
-    own_source: &str,
+    own_source: SignalSource,
 ) -> Result<SignalAnswer> {
     let mut ctx = ctx.clone();
     ctx.catalog = Some(catalog(conn, None).await?);
@@ -150,7 +159,7 @@ struct Selected {
 // Only the identity test reads the original notification. The compiler and
 // provenance walks still obtain all displayed values from core.visible_events.
 pub(super) const DELIVERY_NOTIFICATIONS: &str = "SELECT n.id FROM core.events n
-    WHERE n.event_type = 'notification.shown' AND n.payload #>> '{extra,signal_origin}' IS NOT NULL";
+    WHERE n.payload #>> '{extra,signal_origin}' IS NOT NULL";
 
 async fn select_rows(
     conn: &mut PgConnection,
@@ -158,7 +167,7 @@ async fn select_rows(
     ctx: &Context,
     seq: i64,
     head: i64,
-    own_source: &str,
+    own_source: SignalSource,
 ) -> Result<Vec<Selected>> {
     if let Source::Walk { walk, reference } = &bound.source {
         // Walk nodes have fixed event metadata but a grant-masked payload.
@@ -169,7 +178,7 @@ async fn select_rows(
                 .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
             match result["event_type"].as_str() {
                 Some(kind) if kind.starts_with("signal.") => continue,
-                Some("notification.shown") => notifications.push(id.0),
+                Some(kind) if kind == own_source.notification => notifications.push(id.0),
                 _ => {}
             }
             rows.push(Selected {

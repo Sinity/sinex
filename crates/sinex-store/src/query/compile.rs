@@ -241,7 +241,7 @@ pub(crate) struct Compiler<'c> {
     /// An explicit historical read uses evidence even when it names the head.
     source_history: bool,
     /// Standing queries exclude the deliverer at every input relation.
-    signal_source: Option<&'c str>,
+    signal_source: Option<crate::query::signals::SignalSource>,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,

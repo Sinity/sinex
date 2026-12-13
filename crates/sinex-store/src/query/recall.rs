@@ -19,7 +19,7 @@ pub(super) async fn select(
     source: &Source,
     ctx: &Context,
     seq: i64,
-    signal_source: Option<&str>,
+    signal_source: Option<crate::query::signals::SignalSource>,
 ) -> Result<Selection> {
     match source {
         Source::Recall { from, to } => Ok(Selection::Window {
@@ -175,7 +175,7 @@ async fn latest(
     filter: Option<Expr>,
     ctx: &Context,
     seq: i64,
-    signal_source: Option<&str>,
+    signal_source: Option<crate::query::signals::SignalSource>,
 ) -> Result<Option<Json>> {
     let alias = Alias::from_name("shell-sessions").expect("shell sessions declared");
     let selector = Plan {

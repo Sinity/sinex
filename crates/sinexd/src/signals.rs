@@ -50,7 +50,11 @@ pub(crate) async fn query(
         text,
         ctx,
         seq,
-        sinex_sources::sources::signals::SPEC.name,
+        sinex_store::query::signals::SignalSource {
+            name: sinex_sources::sources::signals::SPEC.name,
+            parser: sinex_sources::sources::signals::SPEC.parser,
+            notification: sinex_model::event_types::session::NotificationShown::EVENT_TYPE,
+        },
     )
     .await
     .map_err(Error::from)

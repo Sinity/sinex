@@ -1,5 +1,12 @@
 //! Signal adapters preserve record identity independently of displayed fields.
 use super::*;
+pub(super) const SOURCE: crate::query::signals::SignalSource =
+    crate::query::signals::SignalSource {
+        name: "sinex.signals",
+        parser: "signals",
+        notification: "notification.shown",
+    };
+
 async fn standing_query(
     conn: &mut PgConnection,
     text: &str,
@@ -7,7 +14,7 @@ async fn standing_query(
     seq: i64,
 ) -> crate::Result<crate::query::signals::SignalAnswer> {
     crate::query::initialize_calendar(conn).await?;
-    crate::query::signals::standing_query(conn, text, context, seq, "sinex.signals").await
+    crate::query::signals::standing_query(conn, text, context, seq, SOURCE).await
 }
 
 #[devkit::test]
