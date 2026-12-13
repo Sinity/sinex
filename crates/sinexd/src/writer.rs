@@ -247,7 +247,7 @@ pub(crate) enum SideWrite {
     Stage(StageCheckpoint),
     /// A request step's answer; a retry of the step is answered from it.
     Request(RequestStep),
-    /// A complete signal decision, including any handed-off deliveries.
+    /// A complete watch decision, including any dispatched deliveries.
     Signals(Box<sinex_store::signals::Commit>),
 }
 
@@ -1297,7 +1297,7 @@ async fn save_side_write(
 }
 
 /// A signal checkpoint may be accompanied by several deliveries. Each is
-/// admitted in the same transaction before recording the routing.
+/// admitted in the same transaction before recording the dispatch.
 async fn save_signal_commit(
     tx: &mut sinex_store::AdmissionTransaction<'_>,
     keys: &dyn DirtyKeys,

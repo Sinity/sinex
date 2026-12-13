@@ -9,7 +9,7 @@ envelopes, the failure-to-exit-and-HTTP table, latency classes and deadlines, SS
 framing, the status figure format) are the common
 [`command-surface`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/command-surface/README.md)
 crate's, including the answer contract every surface uses (envelope, section status,
-value states, budget fitting, errors); the watch rule schema, evaluator and route
+value states, budget fitting, errors); the watch rule schema, evaluator and decision
 function are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md).
 
@@ -705,7 +705,7 @@ creates one, `sinex watches` lists them, and full rules use
 `sinex query:NAME note RULE-JSON --as watch`. A watch's rule is stored as a
 `signal.rule` event; the `signal.*` kinds and the shared evaluator keep their names.
 
-The rule schema, the evaluator, the route function, the interrupt budget, inhibition,
+The rule schema, the evaluator, the decision function (`decide`), the interrupt budget, inhibition,
 outcomes, `wait`, `backtest` and desktop notifications are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md);
 its conformance cases run in Sinex. What Sinex supplies:
@@ -745,18 +745,18 @@ An unknown start stays unknown.
   status bar and the day pack. **Interrupting** only for rules marked so, under the
   one interrupt budget.
 - **Event kinds:** `signal.rule` (an authored rule revision), `signal.delivery` (one
-  routing by the host deliverer, derived from the rule or forwarded report that fired
+  dispatch by the host deliverer, derived from the rule or forwarded report that fired
   and the readings its rows were computed from) and `signal.outcome` (what happened to
   a delivery afterwards: an outlet's attempt, shown, cleared, closed), plus
   `signal.report` for evaluator reports another product forwards. Decided target, not
   built: form definitions for elicitation.
   The evaluator and host policy checkpoint is daemon state, not events. Every delivery
-  stores its route decision, holds and attention, so "why did this fire" and "why
+  stores its decision, holds and attention, so "why did this fire" and "why
   didn't it interrupt" are both queries.
 - **Acts:** `sinex delivery:ID read`, `judge accept|reject`, `judge defer --until 1h`,
   and `sinex set quiet 14:00|off`. `sinex 'QUERY' --wait D [--hold D] [--until-empty]` blocks until the query first
   matches or empties, recording nothing; `sinex query:NAME read --view backtest --from 30d` replays a rule
-  over stored history with the route decisions it would have received, and writes
+  over stored history with the decisions it would have received, and writes
   nothing.
 - **Three deliveries, one mechanism:** a notice, a value, an action. An action names
   only a command already in configuration, runs outside `sinexd` with the triggering
@@ -770,7 +770,7 @@ revisions and withdrawals, progress) in a forwarding frame through the producer 
 report is stored as a `signal.report` naming its authenticated producer and family. A
 report about any product but that family is refused, a cleared report takes effect only
 on that product's deliveries, and the `sinex` family cannot forward. Sinex's host policy takes
-them in beside its own rules' reports and routes their firings under the host's
+them in beside its own rules' reports and dispatches their firings under the host's
 attention, budget and quiet hours; a forwarded current-state firing is held until its
 producer reports being up to date. A forwarded value or action is recorded not sent,
 because its configured outlet belongs to its own product. Polylogue shows only its own
@@ -801,7 +801,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   rather than delivered with a guessed citation.
 - **A firing whose basis changed is cancelled.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
-  routing its firing, the delivery is cancelled: no delivery is recorded and no
+  dispatching its firing, the delivery is cancelled: no delivery is recorded and no
   outlet runs, only an outcome `not_sent` with reason `basis_changed`. Its inputs were
   read under a policy or from readings that no longer hold, so it is never shown as
   valid under the current ones. The next step reads the rules again even without a new

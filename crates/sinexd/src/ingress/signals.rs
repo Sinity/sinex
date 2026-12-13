@@ -49,7 +49,7 @@ impl Ingest {
         }
         if *class == sinex_model::Class::Sealed {
             return Err(Check::Configuration(
-                "forwarded reports are routed in the open and cannot be sealed".into(),
+                "forwarded reports are dispatched in the open and cannot be sealed".into(),
             ));
         }
         let at = Timestamp::now();

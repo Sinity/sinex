@@ -5,19 +5,19 @@
 #
 # Not listed: "currency" (money in finance sources) and "seat" (a Linux
 # input seat in capture scopes) keep their ordinary meanings here.
-handoff -> routing (the host deliverer routes a firing)
-handoffs -> routings, or deliveries
-handed off -> routed
-hand off -> route, or pass
-hands off -> routes
+# Not listed: "signal rule" and "signal delivery". The check splits at dots,
+# so they would match the stored kinds `signal.rule` and `signal.delivery`,
+# which the generated catalog names and cannot mark; prose says watch rule
+# and delivery.
+handoff -> dispatch (the host deliverer dispatches a firing)
+handoffs -> dispatches, or deliveries
+handed off -> dispatched
+hand off -> dispatch, or pass
+hands off -> dispatches
 breakpoint hold -> wait for the next breakpoint
 encoded custody -> frame bytes
-signal rule -> watch rule
-signal rules -> watch rules
 standing query -> watch
 standing queries -> watches
-signal delivery -> delivery
-signal deliveries -> deliveries
 signal deliverer -> deliverer
 interrupting signal -> interrupting notice
 passive signal -> passive notice

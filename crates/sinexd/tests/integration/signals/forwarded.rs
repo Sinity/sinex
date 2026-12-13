@@ -93,7 +93,7 @@ async fn decisions(conn: &mut PgConnection) -> Vec<Value> {
         .unwrap()
 }
 
-/// A forwarded agent firing is routed by this host's policy: it spends the
+/// A forwarded agent firing is dispatched by this host's policy: it spends the
 /// host's one interrupt budget, so a second one in the hour is passive. A
 /// forwarded current-state firing waits until its producer reports being up
 /// to date. Only a producer granted forwarding may forward, and only its own

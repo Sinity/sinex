@@ -1,5 +1,5 @@
 use super::*;
-use ::signals::DeliveryOutcome;
+use ::signals::AttemptResult;
 use axum::{Router, http::StatusCode, routing::post};
 use std::sync::{
     Arc,
@@ -63,10 +63,10 @@ const DEADLINE: Duration = Duration::from_secs(5);
 #[devkit::test]
 async fn async_value_http_has_one_request_and_distinguishes_success_from_refusal() {
     for (status, expected) in [
-        (StatusCode::OK, DeliveryOutcome::Delivered),
+        (StatusCode::OK, AttemptResult::Delivered),
         (
             StatusCode::FORBIDDEN,
-            DeliveryOutcome::NotSent("value_http_status".into()),
+            AttemptResult::NotSent("value_http_status".into()),
         ),
     ] {
         let server = server(status, None, None).await;
@@ -87,7 +87,7 @@ async fn async_value_http_does_not_follow_a_redirect() {
     .await;
     assert_eq!(
         http_value(&redirect.url, b"synthetic-value".to_vec(), DEADLINE).await,
-        DeliveryOutcome::NotSent("value_http_status".into())
+        AttemptResult::NotSent("value_http_status".into())
     );
     assert_eq!(redirect.requests.load(Ordering::SeqCst), 1);
     assert_eq!(destination.requests.load(Ordering::SeqCst), 0);
@@ -111,7 +111,7 @@ async fn value_http_past_its_deadline_after_sending_is_unknown_and_sent_once() {
     tokio::time::timeout(Duration::from_secs(3), entered.notified())
         .await
         .unwrap();
-    assert_eq!(task.await.unwrap(), DeliveryOutcome::Unknown);
+    assert_eq!(task.await.unwrap(), AttemptResult::Unknown);
     assert_eq!(server.requests.load(Ordering::SeqCst), 1);
 }
 
@@ -121,7 +121,7 @@ async fn file_value_is_synced_and_published_once_with_private_staging_cleanup() 
     let path = directory.path().join("value");
     assert_eq!(
         file_value(&path, b"synthetic-value").await,
-        DeliveryOutcome::Delivered
+        AttemptResult::Delivered
     );
     assert_eq!(std::fs::read(&path).unwrap(), b"synthetic-value");
     assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
@@ -168,7 +168,7 @@ async fn value_https_preserves_certificate_validation_and_sanitizes_its_response
     let response = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
     assert_eq!(
         response,
-        DeliveryOutcome::NotSent("value_http_connect".into())
+        AttemptResult::NotSent("value_http_connect".into())
     );
     assert!(
         !serde_json::to_string(&response)
@@ -199,7 +199,7 @@ async fn accepted_value_http_does_not_require_an_unrelated_streaming_response_bo
     let result = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
     task.abort();
     let _ = task.await;
-    assert_eq!(result, DeliveryOutcome::Delivered);
+    assert_eq!(result, AttemptResult::Delivered);
 }
 
 /// A command that exits unsuccessfully sent nothing it vouches for; one
@@ -223,11 +223,11 @@ async fn failed_command_is_not_sent_and_a_command_past_its_deadline_stays_unknow
     };
     assert_eq!(
         command_effect(&command, "fail", DEADLINE).await,
-        DeliveryOutcome::NotSent("action_exit".into())
+        AttemptResult::NotSent("action_exit".into())
     );
     assert_eq!(
         command_effect(&command, "synthetic-reference", Duration::from_millis(500)).await,
-        DeliveryOutcome::Unknown
+        AttemptResult::Unknown
     );
     assert_eq!(
         std::fs::read_to_string(&sink).unwrap(),

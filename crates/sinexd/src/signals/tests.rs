@@ -578,7 +578,7 @@ fn each_decision_owes_the_outlet_it_names() {
         vec![outcome(
             forwarded.id(),
             ::signals::Outcome::Attempt {
-                result: ::signals::DeliveryOutcome::NotSent(
+                result: ::signals::AttemptResult::NotSent(
                     "outlet_not_configured_on_this_host".into()
                 ),
             },
@@ -660,7 +660,7 @@ fn a_cleared_delivery_is_closed_once_shown_and_never_shown_otherwise() {
 /// event, no outlet work, one outcome saying its basis changed, and a fresh
 /// observation owed. The others in the same step are untouched.
 #[devkit::test]
-fn a_routing_whose_basis_changed_is_cancelled_and_the_rest_go_ahead() {
+fn a_dispatch_whose_basis_changed_is_cancelled_and_the_rest_go_ahead() {
     let mut state = state();
     state
         .rules
@@ -722,7 +722,7 @@ fn a_routing_whose_basis_changed_is_cancelled_and_the_rest_go_ahead() {
         vec![(
             changed.id(),
             &::signals::Outcome::Attempt {
-                result: ::signals::DeliveryOutcome::NotSent(BASIS_CHANGED.into()),
+                result: ::signals::AttemptResult::NotSent(BASIS_CHANGED.into()),
             }
         )]
     );
@@ -731,7 +731,7 @@ fn a_routing_whose_basis_changed_is_cancelled_and_the_rest_go_ahead() {
 /// A row whose readings are unknown (the signal checkpoint upgrade could not
 /// establish them) is cancelled; a row naming its readings or none is delivered.
 #[test]
-fn routing_cancels_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
+fn dispatch_cancels_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
     let mut state = state();
     let own = rule("held", "notice");
     let rule_id = own.event;
@@ -815,12 +815,12 @@ fn routing_cancels_rows_with_unknown_inputs_and_keeps_known_and_empty_bases() {
 
 /// A checkpoint in the first stored format (a public result per row, matched
 /// readings beside the evaluator, refusals as timed retractions) is rewritten
-/// by schema upgrade 70, loads as the current checkpoint and routes: an exact
+/// by schema upgrade 70, loads as the current checkpoint and dispatches: an exact
 /// single-reading entry keeps its citation, an empty basis and a forwarded
 /// firing are delivered, and a group crossing or a row without an entry is
 /// cancelled rather than cited from a guess.
 #[devkit::test]
-async fn an_upgraded_first_format_checkpoint_loads_and_routes_certain_bases_only(
+async fn an_upgraded_first_format_checkpoint_loads_and_dispatches_certain_bases_only(
     db: devkit::pg::TestDatabase,
 ) {
     use sqlx::Connection;

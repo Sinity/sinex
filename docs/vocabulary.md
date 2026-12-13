@@ -8,7 +8,7 @@ day setting, operation, failure kind, deadline class) are named in common's
 [vocabulary](https://github.com/Sinity/polylogue-sinex-common/blob/master/docs/vocabulary.md)
 (including reference, locator, selector, authored record, current, order key, answer,
 envelope, section status, value state, seen mark, transform, order relation, coverage
-state, delivery, outcome, route, attention, inhibition, lane and series row).
+state, delivery, outcome, decision function, attention, inhibition, lane and series row).
 
 ## Capture
 
@@ -187,11 +187,11 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **here pack**: the pack for a working directory, Sinex's machine section in an agent's brief.
 - **watch**: a saved query with a delivery rule; the one way Sinex surfaces anything without being asked (`sinexctl watch`; decided surface `save NAME --watch`). Its rule is stored as a `signal.rule` event, and **signal** names only the stored `signal.*` kinds and the shared evaluator, not a second concept.
 - **firing**: the evaluator's finding that a watch's rule matched rows; its **basis** is the matched rows with the readings each was computed from (a fused record's basis is a different thing, under Derived data).
-- **routing**: the host deliverer deciding a firing and passing it on; a routed firing becomes one **delivery** (`signal.delivery`), and what happens to it afterwards is an **outcome** (`signal.outcome`).
-- **deliverer**: the daemon task that records deliveries for this host and runs their outlets; it also routes firings forwarded by other products.
+- **dispatch**: the host deliverer deciding a firing and passing it on; a dispatched firing becomes one **delivery** (`signal.delivery`), and what happens to it afterwards is an **outcome** (`signal.outcome`).
+- **deliverer**: the daemon task that records deliveries for this host and runs their outlets; it also dispatches firings forwarded by other products.
 - **outlet**: where a delivery goes: a desktop notification, a value written to a configured file or loopback URL, or a configured action command.
 - **cancellation**: a firing refused before delivery because a reading it cited changed; it leaves only a `not_sent` outcome with reason `basis_changed` (the checkpoint stores the cancelled identities in its `withdrawn` field). A **withdrawal** is only an authored record taking back an earlier one (`withdraw`, a rule's `withdrawn` revision).
-- **held firing**: a firing the shared route function keeps until quiet hours, the interrupt budget or a forwarded current-state check allow its release; status lists them as held notices.
+- **held firing**: a firing the shared decision function keeps until quiet hours, the interrupt budget or a forwarded current-state check allow its release; status lists them as held notices.
 - **notice**: a delivery's content, **passive** (inbox, Today, status bar) or **interrupting** (a desktop notification, under the interrupt budget); the **inbox** is the list of notices. A stall raises a **stall notice**.
 - **status**: what Sinex holds, what it failed to read and what it has not processed.
 - **live read**: a resumable read of new matching events, `read --follow` in the decided surface.

@@ -16,7 +16,7 @@ pub struct Rule {
     pub class: Class,
 }
 
-/// An outlet a handed-off delivery still needs: a desktop notification, a
+/// An outlet a dispatched delivery still needs: a desktop notification, a
 /// value written to a configured target, or a configured action command.
 /// Removed once its attempt is recorded, so a restart never sends twice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -36,7 +36,7 @@ pub enum Pending {
     },
 }
 
-/// Private evaluator evidence. Only `result` leaves the checkpoint at routing.
+/// Private evaluator evidence. Only `result` leaves the checkpoint at dispatch.
 /// `inputs` is `None` only for a row whose readings the signal checkpoint
 /// schema upgrade could not establish; the daemon cancels such a delivery
 /// rather than cite readings it cannot name. An empty `parents` is a row known
@@ -76,7 +76,7 @@ pub struct Checkpoint {
     /// when the commit position hasn't moved. Earlier rows may be stale.
     #[serde(rename = "withdrawn")]
     pub cancelled: BTreeSet<String>,
-    /// Routed current-state deliveries whose condition has not cleared:
+    /// Dispatched current-state deliveries whose condition has not cleared:
     /// a released or cleared outcome refers back to them.
     pub open: BTreeMap<String, ::signals::Delivery>,
     pub outbox: BTreeMap<String, Pending>,
@@ -87,7 +87,7 @@ pub struct Checkpoint {
     pub observed_seq: i64,
 }
 
-/// The deliveries one step routed: derived events, each citing its rule
+/// The deliveries one step dispatched: derived events, each citing its rule
 /// or forwarded report and the readings its rows matched, with the read mark
 /// those readings were selected under, written by the deliverer's run.
 pub struct Deliveries {

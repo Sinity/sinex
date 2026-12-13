@@ -86,7 +86,7 @@ The time rules stand ([time](events.md#time)): time is decided once, at framing;
 ## Late data
 
 - **Derivations need nothing new.** A keyed derivation whose read ranges intersect newly admitted records is dirtied in the same transaction and recomputes ([derivations](derivations.md#when-a-key-recomputes)). Day packs and Today show their keys as provisional while any input in their range is `held`.
-- **Watches use observation age.** A rule fires on arrival, but a triggering fact older than the rule's `fresh_within` is delivered passively and labelled `late (held N h on <host>)`; this is a step of the common route function ([the shared evaluator](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#the-route-function)). Current-state rules recheck at routing, and held data can only make a current-state answer more complete.
+- **Watches use observation age.** A rule fires on arrival, but a triggering fact older than the rule's `fresh_within` is delivered passively and labelled `late (held N h on <host>)`; this is a step of the common decision function ([the shared evaluator](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#the-decision-function)). Current-state rules recheck at routing, and held data can only make a current-state answer more complete.
 
 ## What runs where
 

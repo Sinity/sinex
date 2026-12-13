@@ -71,7 +71,7 @@ fn rewrite(state: &mut Value) -> Result<(), String> {
             }
         }
     }
-    // Open deliveries had already been routed; only pending firings and
+    // Open deliveries had already been dispatched; only pending firings and
     // firings the host policy holds can still be delivered.
     for pending in entries(&mut evaluator["pending"]) {
         basis(pending, &row)?;

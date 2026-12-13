@@ -1,7 +1,7 @@
 //! The host's deliverer. Sinex's rules are read through its own query
 //! engine and evaluated by the shared evaluator; evaluator reports other
-//! products forward are taken in beside them; the one host policy routes
-//! every firing; the outlets show, send away, write or run what it routes.
+//! products forward are taken in beside them; the one host policy dispatches
+//! every firing; the outlets show, send away, write or run what it dispatches.
 use crate::{Error, Result};
 mod config;
 mod evaluate;
@@ -206,7 +206,7 @@ async fn load(
 
 /// One step of the deliverer: evaluate the rules if their inputs changed, take
 /// in forwarded reports, advance the evaluator and the host policy to now,
-/// and commit what was routed together with the new checkpoint.
+/// and commit what was dispatched together with the new checkpoint.
 async fn step(
     host: &Host<'_>,
     resumed: bool,
@@ -296,7 +296,7 @@ async fn step(
     absorb_reports(&mut tx, &mut state, seq).await?;
     tx.commit().await?;
     // After a restart, what was observed while down is taken in without
-    // routing anything for past instants.
+    // dispatching anything for past instants.
     let output = if resumed {
         state.evaluator.advance(at, calendar, &mut state.host)
     } else {
@@ -505,7 +505,7 @@ fn record_output(
                     None => records.push(outcome(
                         &id,
                         ::signals::Outcome::Attempt {
-                            result: ::signals::DeliveryOutcome::NotSent(
+                            result: ::signals::AttemptResult::NotSent(
                                 "outlet_not_configured_on_this_host".into(),
                             ),
                         },
@@ -633,7 +633,7 @@ fn cancel(
         records.push(outcome(
             id,
             ::signals::Outcome::Attempt {
-                result: ::signals::DeliveryOutcome::NotSent(BASIS_CHANGED.into()),
+                result: ::signals::AttemptResult::NotSent(BASIS_CHANGED.into()),
             },
             now,
         ));
@@ -780,12 +780,12 @@ async fn dispatch(
                 }
             }
             effect @ (Pending::Value { .. } | Pending::Action { .. }) => {
-                if !record_effect(host, &id, ::signals::DeliveryOutcome::Unknown).await? {
+                if !record_effect(host, &id, ::signals::AttemptResult::Unknown).await? {
                     continue;
                 }
                 let result = outlets::effect(host.config, &effect).await;
                 // An uncertain effect keeps its committed unknown.
-                if result != ::signals::DeliveryOutcome::Unknown {
+                if result != ::signals::AttemptResult::Unknown {
                     record_effect(host, &id, result).await?;
                 }
             }
@@ -832,7 +832,7 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
 async fn record_effect(
     host: &Host<'_>,
     id: &str,
-    result: ::signals::DeliveryOutcome,
+    result: ::signals::AttemptResult,
 ) -> Result<bool> {
     let api = host.api;
     let _serial = api
@@ -844,7 +844,7 @@ async fn record_effect(
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
     let (revision, mut state) = load(host, &mut conn, at).await?;
-    if result == ::signals::DeliveryOutcome::Unknown && state.outbox.remove(id).is_none() {
+    if result == ::signals::AttemptResult::Unknown && state.outbox.remove(id).is_none() {
         return Ok(false);
     }
     persist(
