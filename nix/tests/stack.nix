@@ -12,10 +12,6 @@ self: {
     environment.etc."sinex-test/nats-session".text = "session-secret";
     environment.systemPackages = [ pkgs.curl ];
     users.users.alice = { isNormalUser = true; linger = true; };
-    environment.etc."sinex-test/zsh_history".text = ''
-      : 1700000000:0;echo hello
-      : 1700000005:0;ls
-    '';
     environment.etc."sinex-test/library_export.csv".text = ''
       Book Id,Title,Author,ISBN,ISBN13,My Rating,Average Rating,Date Read,Date Added,Bookshelves,Exclusive Shelf
       185,T,A,,,4,4.1,2020/01/02,2019/12/01,"x, y",read
@@ -23,7 +19,12 @@ self: {
     systemd.tmpfiles.rules = [
       "d /home/alice/notes 0755 alice users -"
       # A shell history only its owner can read.
-      "C /home/alice/.zsh_history 0600 alice users - /etc/sinex-test/zsh_history"
+      # Copied from a store file, not an /etc symlink, so the copy is a
+      # regular file. tmpfiles ignores a second line for the same path.
+      "C /home/alice/.zsh_history 0600 alice users - ${pkgs.writeText "zsh_history" ''
+        : 1700000000:0;echo hello
+        : 1700000005:0;ls
+      ''}"
     ];
     services.sinex = {
       enable = true;
@@ -138,10 +139,27 @@ self: {
 
     with subtest("sinexd reads a file only the operator can read"):
         machine.succeed("test $(stat -c %a /home/alice) = 700")
+        # The history existed before Sinex first saw it, so its two commands
+        # wait for acceptance; sinexd must read the file to find where they end.
+        waiting = (
+            "select count(*) from raw.waiting_histories w join raw.bindings b using (binding)"
+            " where b.input = '/home/alice/.zsh_history' and w.existing_bytes > 0 and w.follow_from is not null"
+        )
+        machine.wait_until_succeeds(
+            f"test $(sudo -u postgres psql -d sinex -tAc \"{waiting}\") -eq 1",
+            timeout=120,
+        )
+        # A command the operator runs afterwards is new activity and is read.
+        owner_mode = machine.succeed("stat -c '%F %U %a' /home/alice/.zsh_history").strip()
+        assert owner_mode == "regular file alice 600", owner_mode
+        machine.succeed("echo ': 1700000010:0;pwd' >> /home/alice/.zsh_history")
         machine.wait_until_succeeds(
             "test $(sudo -u postgres psql -d sinex -tAc \"select count(*) from core.events where event_type = 'command.imported'\") -gt 0",
             timeout=120,
         )
+        # The two waiting commands must stay unread, not merely arrive later.
+        machine.sleep(5)
+        assert count("event_type = 'command.imported'") == 1
 
     with subtest("the operator's login shell reaches the daemon"):
         try:
