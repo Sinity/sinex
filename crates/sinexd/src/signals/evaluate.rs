@@ -197,8 +197,8 @@ pub(super) async fn evaluate(
 }
 
 /// SQLx nests this transaction as a savepoint in the step's read snapshot.
-/// A refused expression aborts the statement, so roll back before reading
-/// another rule. Connection, transaction and unexpected store failures escape.
+/// Roll back after a failed answer before reading another rule. Connection,
+/// transaction and unexpected store failures escape.
 async fn rule_query(
     conn: &mut sqlx::PgConnection,
     rule: &::signals::Rule,
@@ -227,6 +227,19 @@ async fn rule_query(
                         return Err(error.into());
                     };
                     format!("query data exception (SQLSTATE {code})")
+                }
+                StoreError::Database(sqlx::Error::ColumnDecode { index, source })
+                    if index == "0"
+                        && source
+                            .downcast_ref::<serde_json::Error>()
+                            .is_some_and(|json| {
+                                json.is_syntax()
+                                    && json.to_string().starts_with("number out of range at line ")
+                            }) =>
+                {
+                    // The JSONB result can hold numbers beyond serde_json's range.
+                    // serde_json exposes this syntax error only through its message.
+                    return Ok(None);
                 }
                 _ => return Err(error.into()),
             };

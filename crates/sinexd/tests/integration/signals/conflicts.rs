@@ -3,7 +3,11 @@ use super::*;
 
 const WITHDRAWN: &str = "SELECT count(*) FROM core.events WHERE event_type='signal.outcome' AND payload->'outcome'->'result'->>'reason'='basis_changed'";
 
-async fn watch_pair(socket: &Path, conn: &mut PgConnection, query: &str) {
+async fn watch_pair(
+    socket: &Path,
+    conn: &mut PgConnection,
+    query: &str,
+) -> Vec<::signals::RuleVersion> {
     // The affected rule sorts first, so the healthy one must still be able
     // to query the same snapshot after a refusal.
     let mut affected = rule("affected", "notice");
@@ -19,7 +23,7 @@ async fn watch_pair(socket: &Path, conn: &mut PgConnection, query: &str) {
         .await
         .unwrap()
         .unwrap();
-    assert!(saved.checkpoint.evaluator.incomplete().is_empty());
+    saved.checkpoint.evaluator.incomplete()
 }
 
 async fn assert_isolated(conn: &mut PgConnection, expected: &[&str]) {
@@ -79,16 +83,50 @@ async fn a_sql_expression_refusal_leaves_the_next_watch_running(db: devkit::pg::
         quiet_daemon(&db.url(None), root.path(), &nats, &["sinex.signals"]).await;
     // Valid on the empty baseline. The first mark supplies an object to
     // PostgreSQL's string-only text() expression.
-    watch_pair(
+    let incomplete = watch_pair(
         &socket,
         &mut conn,
         "events where event_type = operator.mark | fields text(payload) as checked",
     )
     .await;
+    assert!(incomplete.is_empty());
     moment_note(&socket, "first");
     assert_isolated(&mut conn, &["first"]).await;
     moment_note(&socket, "second");
     assert_isolated(&mut conn, &["first", "second"]).await;
+    process.stop().await;
+}
+
+#[devkit::test]
+async fn an_out_of_range_json_result_leaves_the_next_watch_running(db: devkit::pg::TestDatabase) {
+    let nats = devkit::nats::test_nats().unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (process, socket, mut conn) = quiet_daemon(
+        &db.url(None),
+        root.path(),
+        &nats,
+        &["sinex.signals", "terminal.zsh-history"],
+    )
+    .await;
+    stage_history(&socket, &root.path().join("history"), "synthetic command\n");
+    wait_scalar(
+        &mut conn,
+        "SELECT count(*) FROM core.events WHERE event_type='command.imported'",
+        1,
+    )
+    .await;
+
+    // PostgreSQL can compute the score on the existing row. Only decoding
+    // the evaluated answer into JSON fails, so registration still succeeds.
+    let incomplete = watch_pair(
+        &socket,
+        &mut conn,
+        "commands | fields len(command) + 1e1000 as score",
+    )
+    .await;
+    assert_eq!(incomplete.len(), 1);
+    moment_note(&socket, "after result overflow");
+    assert_isolated(&mut conn, &["after result overflow"]).await;
     process.stop().await;
 }
 
@@ -104,7 +142,7 @@ async fn archived_revisions_leave_only_the_archive_watch_incomplete(db: devkit::
     )
     .await;
     let archive = "archive where event_type = operator.mark | fields id";
-    watch_pair(&socket, &mut conn, archive).await;
+    assert!(watch_pair(&socket, &mut conn, archive).await.is_empty());
     moment_note(&socket, "original");
     wait_scalar(
         &mut conn,
