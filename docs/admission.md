@@ -61,7 +61,7 @@ original parent order, duplicate references and event identities are preserved.
 Fresh parameter-aware reads bound compressed-columnar planning without limiting
 the admitted population or changing class inheritance.
 
-**Outcomes** returned to the caller, per row or per batch: `admitted`, `repeated`, `superseded`, `older`, `removed`, `failed`, `superseded_in_batch`, dropped outputs (`superseded_input`, an output whose parent was archived meanwhile), the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
+**Outcomes** returned to the caller, per row or per batch: `admitted`, `repeats` (same content as the live reading), `replaced` (a newer reading archived the live one), `older`, `superseded` (by a newer reading of the same record in this batch), `superseded_input` (a derived output dropped because a parent was archived meanwhile), `failures`, `replay_archived`, `removed_at_source`, the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
 
 ### Storing parents
 

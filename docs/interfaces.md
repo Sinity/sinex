@@ -660,9 +660,11 @@ samples from that same stream instance.
   only that no gap record is visible for the selection. Admission run
   timestamps remain available through `runs`.
 - Fields: `source`, `binding`, `shapes`, `version`, `event_types`, `purpose`,
-  `exclusion`, `state`, `reason`, `last_error`, `last_run`, `expectation`, `silent_after`, `every`,
-  `expires_after` and the remaining margin, `coverage`, `behind`, `rate`,
-  `refused_rate`, `shape_changed`, `days_with_data_30d`, `gaps_30d` and `last_success`.
+  `exclusion`, `state`, `reason`, `last_error`, `expectation`, `silent_after`,
+  `every`, `expires_after`, `gaps`, `drift`, `record_failures`, `events`,
+  `first`, `last_event`, `last_seen` and `failed_24h`. The remaining provider
+  margin, coverage, lag, rates, shape-change and 30-day summaries are a decided
+  target, not current fields.
 - **One source-status path** classifies sources for fill, panels, recall, status and
   alerts: recorded poll outcomes (success, unchanged, failure), cursor positions, gap
   records with their missing count, record failures and shape observations, read under

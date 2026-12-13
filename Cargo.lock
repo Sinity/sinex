@@ -4378,7 +4378,6 @@ name = "sinex-commands"
 version = "0.1.0"
 dependencies = [
  "command-surface",
- "devkit",
  "schemars",
  "serde",
  "serde_json",
@@ -4502,7 +4501,6 @@ dependencies = [
  "jiff",
  "query-language",
  "references",
- "schemars",
  "serde",
  "serde_json",
  "sinex-model",

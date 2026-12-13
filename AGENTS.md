@@ -38,7 +38,10 @@ Unrelated target capabilities are not release prerequisites.
 - `sinex-model/query/protocol/commands` own pure types and shared semantics;
   `sinex-schema` owns schema and upgrades; `sinex-store` owns SQL, durable
   state and privacy reads; `sinex-source-core/sources` acquisition and parsing;
-  `sinex-transport` NATS; `sinex-derivations` computation; `sinexd` runtime;
+  `sinex-transport` NATS; `sinex-derivations` computation; `sinex-sealing`
+  sealed payloads and data keys; `sinex-library` the media library;
+  `sinex-analysis` pure statistics over derived events; `sinex-macros`
+  payload and enum derives; `sinexd` runtime;
   `sinexctl` clients; `sinex-process` child lifetimes; `sinex-session/capture`
   external producers. `nix/` owns service modules and generated catalog.
   `cargo xtask boundaries` enforces crate dependencies.

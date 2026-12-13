@@ -60,7 +60,7 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **directory capture**: a directory stored as one PAX tar material.
 - **record**: one datapoint inside a material (a line, a row, a file, a message).
 - **record coordinates**: `(material, record offset)`, where a record starts; the **record offset** is its byte offset in the material.
-- **source record key**: the key by which a source recognises the same record seen again in another material ([identity](events.md#identity)).
+- **source record key** (column `equivalence_key`): the key by which a source recognises the same record seen again in another material ([identity](events.md#identity)).
 - **record hash**: the hash of a record's content, independent of privacy rules.
 - **record failure**: a record the parser could not read, stored with its bytes.
 - **removed at source**: the source no longer has a record; stored as a newer reading saying so.
