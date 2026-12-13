@@ -122,13 +122,12 @@ pub async fn standing_query(
             result: row.result,
         });
     }
-    let (incomplete, next_change) = if class == Class::Sealed {
-        (Some(Incomplete::Sealed), None)
+    let incomplete = (class == Class::Sealed).then_some(Incomplete::Sealed);
+    // A source currently filtered out can enter the answer at a health boundary.
+    let next_change = if incomplete.is_none() && dependencies.coverage_version {
+        super::source_views::next_change(conn, ctx.now).await?
     } else {
-        (
-            None,
-            super::next_source_change(conn, &bound, &ctx, seq == head).await?,
-        )
+        None
     };
     Ok(SignalAnswer {
         rows,

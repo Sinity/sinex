@@ -178,20 +178,6 @@ pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<J
     Ok(rows)
 }
 
-/// The next current source-health boundary this plan may observe through the
-/// caller's snapshot and grants. A source now filtered out can enter its answer.
-async fn next_source_change(
-    conn: &mut PgConnection,
-    plan: &Plan,
-    ctx: &Context,
-    at_head: bool,
-) -> Result<Option<sinex_model::Timestamp>> {
-    if !plan.read_dependencies(at_head).coverage_version {
-        return Ok(None);
-    }
-    source_views::next_change(conn, ctx.now).await
-}
-
 async fn catalog(
     conn: &mut PgConnection,
     refs: Option<&[sinex_model::KindRef]>,
