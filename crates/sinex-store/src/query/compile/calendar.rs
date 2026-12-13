@@ -3,7 +3,7 @@
 //! initialized before its outer read-only snapshot; preparation writes only
 //! temporary rows and reads all operands through that same input snapshot.
 use super::*;
-use crate::query::sql;
+use crate::query::{signals, sql};
 use jiff::civil::Date;
 use query_language::time::DaySetting;
 use std::{collections::BTreeMap, future::Future, pin::Pin};
@@ -205,9 +205,9 @@ pub(in crate::query) async fn compile_standing(
     ctx: &Context,
     seq: i64,
     q: &Plan,
-    signal_source: crate::query::signals::SignalSource,
+    scope: signals::Scope,
 ) -> Result<Compiled> {
-    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q, Some(signal_source)).await?;
+    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q, Some(scope)).await?;
     compiler.compile(q)
 }
 
@@ -228,12 +228,23 @@ async fn prepare_compiler<'c>(
     ctx: &'c Context,
     seq: i64,
     q: &Plan,
-    signal_source: Option<crate::query::signals::SignalSource>,
+    scope: Option<signals::Scope>,
 ) -> Result<(Compiler<'c>, Stats)> {
     let mut compiler = Compiler::new(ctx, seq);
-    compiler.at_head = crate::query::current_seq(conn).await? == seq;
-    compiler.signal_source = signal_source;
+    compiler.at_head = match scope {
+        Some(scope) => scope.head == seq,
+        None => crate::query::current_seq(conn).await? == seq,
+    };
+    compiler.signal_source = scope.map(|scope| scope.source);
     if !needs_calendar(q) {
+        return Ok((compiler, Stats::default()));
+    }
+    let day = ctx.clock()?.day;
+    compiler.calendar = Some(setting(ctx));
+    if matches!(scope.map(|s| s.purpose), Some(signals::Purpose::Author)) {
+        // PostgreSQL needs the relations to check the SQL. Only execution
+        // needs their contents, which can require scanning unbounded inputs.
+        initialize(conn).await?;
         return Ok((compiler, Stats::default()));
     }
     let exists: bool =
@@ -245,10 +256,9 @@ async fn prepare_compiler<'c>(
             "initialize the trusted query calendar before its read-only snapshot",
         ));
     }
-    compiler.calendar = Some(setting(ctx));
     let mut prepare = Preparation {
         compiler,
-        day: ctx.clock()?.day,
+        day,
         cursor: 0,
         stats: Stats::default(),
     };

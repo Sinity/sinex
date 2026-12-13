@@ -81,10 +81,13 @@ impl Api {
                 }
                 rule.validate(&configuration.configuration())
                     .map_err(Error::bad_value)?;
-                sinex_store::query::initialize_calendar(&mut conn).await?;
-                let start = self.context();
-                let seq = sinex_store::query::current_seq(&mut conn).await?;
-                let answer = crate::signals::query(&mut conn, &rule.query, &start, seq).await?;
+                let live = sinex_store::query::signals::validate_standing(
+                    &mut conn,
+                    &rule.query,
+                    &self.context(),
+                    crate::signals::SOURCE,
+                )
+                .await?;
                 ::signals::ActiveRule {
                     version: ::signals::RuleVersion {
                         product: "sinex".into(),
@@ -108,7 +111,7 @@ impl Api {
                         ::signals::Author::Agent(caller.actor.into())
                     },
                     via: "api".into(),
-                    live: answer.live,
+                    live,
                     shipped: ::signals::Shipped::default(),
                 }
             }

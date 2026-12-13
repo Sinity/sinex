@@ -32,8 +32,6 @@ pub struct SignalAnswer {
     pub incomplete: Option<Incomplete>,
     /// Next source-health transition that can change this answer without a commit.
     pub next_change: Option<Timestamp>,
-    pub live: bool,
-    pub read_as: i64,
 }
 
 /// The deliverer's registered producer and the kind that can echo a delivery.
@@ -45,20 +43,44 @@ pub struct SignalSource {
     pub notification: &'static str,
 }
 
-/// The caller supplies one repeatable read snapshot and the rule's current
-/// grants. No page boundary or presentation field determines occurrence identity.
-pub async fn standing_query(
+#[derive(Clone, Copy)]
+pub(super) enum Purpose {
+    Author,
+    Evaluate(i64),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Scope {
+    pub(super) source: SignalSource,
+    pub(super) head: i64,
+    pub(super) purpose: Purpose,
+}
+
+struct Standing {
+    bound: Plan,
+    ctx: Context,
+    seq: i64,
+    scope: Scope,
+    dependencies: ReadDependencies,
+    live: bool,
+}
+
+async fn bind(
     conn: &mut PgConnection,
     text: &str,
     ctx: &Context,
-    seq: i64,
-    own_source: SignalSource,
-) -> Result<SignalAnswer> {
+    source: SignalSource,
+    purpose: Purpose,
+) -> Result<Standing> {
     let mut ctx = ctx.clone();
     ctx.catalog = Some(catalog(conn, None).await?);
     let input = sinex_query::template::parse(text, &ctx)?;
-    let mut bound = saved::resolve(conn, input).await?.bind(&ctx)?;
-    let mut seq = seq;
+    let bound = saved::resolve(conn, input).await?.bind(&ctx)?;
+    let head = current_seq(conn).await?;
+    let mut seq = match purpose {
+        Purpose::Author => head,
+        Purpose::Evaluate(position) => position,
+    };
     for stage in &bound.stages {
         match stage {
             Stage::AsOf(AsOf::Seq(position)) => seq = *position,
@@ -66,7 +88,6 @@ pub async fn standing_query(
             _ => {}
         }
     }
-    let head = current_seq(conn).await?;
     if seq < 0 || seq > head {
         return Err(Error::Invalid(
             "signal query position is outside the archive".into(),
@@ -78,6 +99,60 @@ pub async fn standing_query(
         .source
         .alias()
         .is_some_and(|alias| matches!(alias.name, "now" | "intervals"));
+    Ok(Standing {
+        bound,
+        ctx,
+        seq,
+        scope: Scope {
+            source,
+            head,
+            purpose,
+        },
+        dependencies,
+        live,
+    })
+}
+
+/// Check the authored query under the caller's grants and return whether
+/// occurrences carry live intervals. Projection progress and row values
+/// are only meaningful at evaluation time.
+pub async fn validate_standing(
+    conn: &mut PgConnection,
+    text: &str,
+    ctx: &Context,
+    own_source: SignalSource,
+) -> Result<bool> {
+    let mut query = bind(conn, text, ctx, own_source, Purpose::Author).await?;
+    if let Source::Walk { reference, .. } = &query.bound.source {
+        // Walks have no transforms, so registration always resolves at head.
+        walk::resolve(conn, reference).await?;
+    } else {
+        let sql = query.statement(conn).await?;
+        check_sql(conn, sql).await?;
+    }
+    Ok(query.live)
+}
+
+/// PostgreSQL checks the projected statement with its real parameter types
+/// and permissions, without pulling a row from the underlying relation.
+pub(super) async fn check_sql(conn: &mut PgConnection, mut query: SqlFragment) -> Result<()> {
+    let (sql, params) = query.push(" LIMIT 0").render();
+    sql::bind_scalar(sqlx::query_scalar::<_, Json>(&sql), params)
+        .fetch_optional(conn)
+        .await?;
+    Ok(())
+}
+
+/// The caller supplies one repeatable read snapshot and the rule's current
+/// grants. No page boundary or presentation field determines occurrence identity.
+pub async fn evaluate(
+    conn: &mut PgConnection,
+    text: &str,
+    ctx: &Context,
+    position: i64,
+    own_source: SignalSource,
+) -> Result<SignalAnswer> {
+    let mut query = bind(conn, text, ctx, own_source, Purpose::Evaluate(position)).await?;
     let grants = current_grants(conn).await?;
     let mut class = if grants.split(',').any(|grant| grant == "sealed") {
         Class::Sealed
@@ -86,35 +161,19 @@ pub async fn standing_query(
     } else {
         Class::Open
     };
-    if !super::projections_ready(conn, &dependencies, seq).await? {
+    if !projections_ready(conn, &query.dependencies, query.seq).await? {
         return Ok(SignalAnswer {
             rows: Vec::new(),
             class,
             incomplete: Some(Incomplete::Projection),
             next_change: None,
-            live,
-            read_as: seq,
         });
     }
-    if matches!(
-        bound.source,
-        Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
-    ) {
-        let selection = recall::select(conn, &bound.source, &ctx, seq, Some(own_source)).await?;
-        bound.source = Source::Table {
-            table: Table::Events,
-            alias: None,
-        };
-        bound.filter = Some(match bound.filter.take() {
-            Some(filter) => Expr::And(vec![selection.filter(), filter]),
-            None => selection.filter(),
-        });
-    }
-    let shape = Identity::of(&bound);
-    let selected = select_rows(conn, &bound, &ctx, seq, head, own_source).await?;
+    let selected = select_rows(conn, &mut query).await?;
+    let shape = Identity::of(&query.bound);
     let secret = crate::store_secret::key(conn).await?;
     let key = blake3::derive_key("sinex.owner_protocol.signal_occurrence.v1", &secret);
-    let readings = load_readings(conn, &selected, &key, live, &mut class).await?;
+    let readings = load_readings(conn, &selected, &key, query.live, &mut class).await?;
     let mut rows = Vec::with_capacity(selected.len());
     for row in selected {
         // A late partner can complete an old match. Only the outer event
@@ -133,8 +192,8 @@ pub async fn standing_query(
     }
     let incomplete = (class == Class::Sealed).then_some(Incomplete::Sealed);
     // A source currently filtered out can enter the answer at a health boundary.
-    let next_change = if incomplete.is_none() && dependencies.coverage_version {
-        super::source_views::next_change(conn, ctx.now).await?
+    let next_change = if incomplete.is_none() && query.dependencies.coverage_version {
+        source_views::next_change(conn, query.ctx.now).await?
     } else {
         None
     };
@@ -143,8 +202,6 @@ pub async fn standing_query(
         class,
         incomplete,
         next_change,
-        live,
-        read_as: seq,
     })
 }
 
@@ -161,24 +218,17 @@ struct Selected {
 pub(super) const DELIVERY_NOTIFICATIONS: &str = "SELECT n.id FROM core.events n
     WHERE n.payload #>> '{extra,signal_origin}' IS NOT NULL";
 
-async fn select_rows(
-    conn: &mut PgConnection,
-    bound: &Plan,
-    ctx: &Context,
-    seq: i64,
-    head: i64,
-    own_source: SignalSource,
-) -> Result<Vec<Selected>> {
-    if let Source::Walk { walk, reference } = &bound.source {
+async fn select_rows(conn: &mut PgConnection, query: &mut Standing) -> Result<Vec<Selected>> {
+    if let Source::Walk { walk, reference } = &query.bound.source {
         // Walk nodes have fixed event metadata but a grant-masked payload.
         let mut rows = Vec::new();
         let mut notifications = Vec::new();
-        for result in walk::walk_at(conn, *walk, reference, seq, head).await? {
+        for result in walk::walk_at(conn, *walk, reference, query.seq, query.scope.head).await? {
             let id: EventId = serde_json::from_value(result["id"].clone())
                 .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
             match result["event_type"].as_str() {
                 Some(kind) if kind.starts_with("signal.") => continue,
-                Some(kind) if kind == own_source.notification => notifications.push(id.0),
+                Some(kind) if kind == query.scope.source.notification => notifications.push(id.0),
                 _ => {}
             }
             rows.push(Selected {
@@ -200,13 +250,7 @@ async fn select_rows(
         }
         return Ok(rows);
     }
-    let compiled = compile::calendar::compile_standing(conn, ctx, seq, bound, own_source).await?;
-    let select = format!(
-        r#"SELECT jsonb_build_object('identity', q."_row_identity", 'event', q."_event_id",
-            'parents', q."_parents", 'result', {})"#,
-        compiled.json_object()
-    );
-    let (sql, params) = compiled.project(select).render();
+    let (sql, params) = query.statement(conn).await?.render();
     let rows = sql::bind_scalar(
         sqlx::query_scalar::<_, sqlx::types::Json<Selected>>(&sql),
         params,
@@ -214,6 +258,20 @@ async fn select_rows(
     .fetch_all(conn)
     .await?;
     Ok(rows.into_iter().map(|row| row.0).collect())
+}
+
+impl Standing {
+    async fn statement(&mut self, conn: &mut PgConnection) -> Result<SqlFragment> {
+        let (bound, ctx, seq, scope) = (&mut self.bound, &self.ctx, self.seq, self.scope);
+        recall::standing_events(conn, bound, ctx, seq, scope).await?;
+        let compiled = compile::calendar::compile_standing(conn, ctx, seq, bound, scope).await?;
+        let select = format!(
+            r#"SELECT jsonb_build_object('identity', q."_row_identity", 'event', q."_event_id",
+            'parents', q."_parents", 'result', {})"#,
+            compiled.json_object()
+        );
+        Ok(compiled.project(select))
+    }
 }
 
 struct Reading {

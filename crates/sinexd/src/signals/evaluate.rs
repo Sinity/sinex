@@ -208,7 +208,8 @@ async fn rule_query(
     use sinex_store::Error as StoreError;
 
     let mut savepoint = conn.begin().await?;
-    match query(&mut savepoint, &rule.query, ctx, seq).await {
+    match sinex_store::query::signals::evaluate(&mut savepoint, &rule.query, ctx, seq, SOURCE).await
+    {
         Ok(answer) => {
             savepoint.commit().await?;
             Ok(Some(answer))
@@ -216,20 +217,18 @@ async fn rule_query(
         Err(error) => {
             savepoint.rollback().await?;
             let reason = match &error {
-                Error::Store(
-                    StoreError::Query(_)
-                    | StoreError::Invalid(_)
-                    | StoreError::InvalidCitation(_)
-                    | StoreError::NotFound(_),
-                ) => error.to_string(),
-                Error::Store(StoreError::Database(sqlx::Error::Database(db))) => {
+                StoreError::Query(_)
+                | StoreError::Invalid(_)
+                | StoreError::InvalidCitation(_)
+                | StoreError::NotFound(_) => error.to_string(),
+                StoreError::Database(sqlx::Error::Database(db)) => {
                     // PostgreSQL data exceptions can quote private inputs.
                     let Some(code) = db.code().filter(|code| code.starts_with("22")) else {
-                        return Err(error);
+                        return Err(error.into());
                     };
                     format!("query data exception (SQLSTATE {code})")
                 }
-                _ => return Err(error),
+                _ => return Err(error.into()),
             };
             eprintln!("sinexd: signals: rule {}: {reason}", rule.name);
             Ok(None)

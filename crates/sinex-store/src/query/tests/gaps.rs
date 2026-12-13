@@ -442,15 +442,9 @@ async fn gap_replay_keeps_the_occurrence_and_cites_the_current_reading(
         assert_eq!(page.event_ids, [None]);
 
         let seq = current_seq(&mut conn).await.unwrap();
-        let answer = crate::query::signals::standing_query(
-            &mut conn,
-            query,
-            &context,
-            seq,
-            super::signals::SOURCE,
-        )
-        .await
-        .unwrap();
+        let answer = super::signals::standing_query(&mut conn, query, &context, seq)
+            .await
+            .unwrap();
         assert!(answer.incomplete.is_none());
         assert_eq!(answer.rows.len(), 1);
         let row = &answer.rows[0];
@@ -459,12 +453,11 @@ async fn gap_replay_keeps_the_occurrence_and_cites_the_current_reading(
         assert_eq!(row.reference, Some(format!("sinex:ev/{id}")));
         assert_eq!(row.parents, [id]);
         assert_eq!(row.observed, id.ts_coided());
-        let events = crate::query::signals::standing_query(
+        let events = super::signals::standing_query(
             &mut conn,
             "events where event_type = capture.gap | fields source",
             &context,
             seq,
-            super::signals::SOURCE,
         )
         .await
         .unwrap();

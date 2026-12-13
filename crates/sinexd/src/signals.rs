@@ -39,26 +39,12 @@ fn timestamp(at: i64) -> Result<Timestamp> {
     Timestamp::from_unix_ns(i128::from(at) * 1_000_000).map_err(Error::from)
 }
 
-pub(crate) async fn query(
-    conn: &mut sqlx::PgConnection,
-    text: &str,
-    ctx: &sinex_query::Context,
-    seq: i64,
-) -> Result<sinex_store::query::signals::SignalAnswer> {
-    sinex_store::query::signals::standing_query(
-        conn,
-        text,
-        ctx,
-        seq,
-        sinex_store::query::signals::SignalSource {
-            name: sinex_sources::sources::signals::SPEC.name,
-            parser: sinex_sources::sources::signals::SPEC.parser,
-            notification: sinex_model::event_types::session::NotificationShown::EVENT_TYPE,
-        },
-    )
-    .await
-    .map_err(Error::from)
-}
+pub(crate) const SOURCE: sinex_store::query::signals::SignalSource =
+    sinex_store::query::signals::SignalSource {
+        name: sinex_sources::sources::signals::SPEC.name,
+        parser: sinex_sources::sources::signals::SPEC.parser,
+        notification: sinex_model::event_types::session::NotificationShown::EVENT_TYPE,
+    };
 
 enum Step {
     /// A step committed; its outlets may run.

@@ -1,5 +1,6 @@
 //! Recall selects its shell session through the same compiler and commit view
 //! as other queries. Its bounds describe recorded extent, not a known end.
+use super::signals::{Purpose, Scope, check_sql};
 use super::*;
 use sinex_query::{Alias, Op, SortBy, SortKey, Value};
 
@@ -19,7 +20,7 @@ pub(super) async fn select(
     source: &Source,
     ctx: &Context,
     seq: i64,
-    signal_source: Option<crate::query::signals::SignalSource>,
+    scope: Option<Scope>,
 ) -> Result<Selection> {
     match source {
         Source::Recall { from, to } => Ok(Selection::Window {
@@ -29,7 +30,13 @@ pub(super) async fn select(
             session: None,
         }),
         Source::RecallLast { filter } => {
-            let Some(session) = latest(conn, filter.clone(), ctx, seq, signal_source).await? else {
+            let (sql, params) = latest(conn, filter.clone(), ctx, seq, scope)
+                .await?
+                .render();
+            let Some(session) = sql::bind_scalar(sqlx::query_scalar::<_, Json>(&sql), params)
+                .fetch_optional(conn)
+                .await?
+            else {
                 return Ok(Selection::NoKnownSession);
             };
             let time = |field: &str| -> Result<jiff::Timestamp> {
@@ -51,9 +58,7 @@ pub(super) async fn select(
             })
         }
         Source::RecallMark { number, window } => {
-            let offset = i64::try_from(number.saturating_sub(1)).map_err(|_| {
-                Error::Invalid("mark number is outside the archive's row range".into())
-            })?;
+            let offset = mark_offset(*number)?;
             let mark = sqlx::query_scalar!(
                 r#"SELECT jsonb_build_object('id',id,'source',source,'event_type',event_type,'key',equivalence_key,'material',material_id,'offset',record_offset,'output',output_index,'when',ts_orig,'payload',payload) AS "row!"
                 FROM core.visible_events WHERE event_type=$3 AND ts_orig IS NOT NULL
@@ -170,13 +175,53 @@ impl Selection {
     }
 }
 
+fn mark_offset(number: u64) -> Result<i64> {
+    i64::try_from(number.saturating_sub(1))
+        .map_err(|_| Error::Invalid("mark number is outside the archive's row range".into()))
+}
+
+/// A dynamic window belongs to the evaluation snapshot. Its selector
+/// and the authored event relation can both be checked without reading it.
+pub(super) async fn standing_events(
+    conn: &mut PgConnection,
+    plan: &mut Plan,
+    ctx: &Context,
+    seq: i64,
+    scope: Scope,
+) -> Result<()> {
+    match (&plan.source, scope.purpose) {
+        (Source::Table { .. } | Source::Walk { .. }, _) => return Ok(()),
+        (Source::RecallLast { filter }, Purpose::Author) => {
+            let sql = latest(conn, filter.clone(), ctx, seq, Some(scope)).await?;
+            check_sql(conn, sql).await?;
+        }
+        (Source::RecallMark { number, .. }, Purpose::Author) => {
+            mark_offset(*number)?;
+        }
+        _ => {
+            let window = select(conn, &plan.source, ctx, seq, Some(scope))
+                .await?
+                .filter();
+            plan.filter = Some(match plan.filter.take() {
+                Some(filter) => Expr::And(vec![window, filter]),
+                None => window,
+            });
+        }
+    }
+    plan.source = Source::Table {
+        table: Table::Events,
+        alias: None,
+    };
+    Ok(())
+}
+
 async fn latest(
     conn: &mut PgConnection,
     filter: Option<Expr>,
     ctx: &Context,
     seq: i64,
-    signal_source: Option<crate::query::signals::SignalSource>,
-) -> Result<Option<Json>> {
+    scope: Option<Scope>,
+) -> Result<SqlFragment> {
     let alias = Alias::from_name("shell-sessions").expect("shell sessions declared");
     let selector = Plan {
         source: Source::Table {
@@ -195,19 +240,14 @@ async fn latest(
         ],
         ranked: false,
     };
-    let (text, values) = {
-        let compiled = match signal_source {
-            Some(source) => {
-                compile::calendar::compile_standing(conn, ctx, seq, &selector, source).await?
-            }
-            None => super::compile_query(conn, ctx, seq, &selector).await?,
-        };
-        let select = format!("SELECT {}", compiled.json_object());
-        compiled.project(select).render()
+    let compiled = match scope {
+        Some(scope) => {
+            compile::calendar::compile_standing(conn, ctx, seq, &selector, scope).await?
+        }
+        None => super::compile_query(conn, ctx, seq, &selector).await?,
     };
-    Ok(sql::bind_scalar(sqlx::query_scalar(&text), values)
-        .fetch_optional(conn)
-        .await?)
+    let select = format!("SELECT {}", compiled.json_object());
+    Ok(compiled.project(select))
 }
 
 /// A shell session can consist of one point, or end at its last command of

@@ -1,20 +1,21 @@
 //! Signal adapters preserve record identity independently of displayed fields.
 use super::*;
-pub(super) const SOURCE: crate::query::signals::SignalSource =
-    crate::query::signals::SignalSource {
-        name: "sinex.signals",
-        parser: "signals",
-        notification: "notification.shown",
-    };
+use crate::query::signals::validate_standing;
 
-async fn standing_query(
+const SOURCE: crate::query::signals::SignalSource = crate::query::signals::SignalSource {
+    name: "sinex.signals",
+    parser: "signals",
+    notification: "notification.shown",
+};
+
+pub(super) async fn standing_query(
     conn: &mut PgConnection,
     text: &str,
     context: &Context,
     seq: i64,
 ) -> crate::Result<crate::query::signals::SignalAnswer> {
     crate::query::initialize_calendar(conn).await?;
-    crate::query::signals::standing_query(conn, text, context, seq, SOURCE).await
+    crate::query::signals::evaluate(conn, text, context, seq, SOURCE).await
 }
 
 #[devkit::test]
@@ -403,7 +404,11 @@ async fn standing_live_matches_keep_the_outer_interval(db: devkit::pg::TestDatab
         let answer = standing_query(&mut conn, &query, &ctx(), seq)
             .await
             .unwrap();
-        assert!(answer.live);
+        assert!(
+            validate_standing(&mut conn, &query, &ctx(), SOURCE)
+                .await
+                .unwrap()
+        );
         assert_eq!(answer.rows.len(), 1, "{query}");
         let row = &answer.rows[0];
         assert_eq!((row.start, row.end), (Some(start), expected_end));
@@ -906,10 +911,111 @@ async fn standing_and_paged_queries_validate_nested_vector_references(
     let standing = standing_query(&mut conn, &text, &ctx(), seq)
         .await
         .unwrap_err();
-    for error in [paged, standing] {
+    let authored = validate_standing(&mut conn, &text, &ctx(), SOURCE)
+        .await
+        .unwrap_err();
+    for error in [paged, standing, authored] {
         assert!(
             matches!(&error, Error::Invalid(message) if message=="embedding_reference_unavailable"),
             "{error}"
         );
     }
+}
+
+#[devkit::test]
+async fn standing_authoring_checks_references_and_sql_shape(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let missing = format!("trace sinex:ev/{}", Uuid::now_v7());
+    assert!(matches!(
+        validate_standing(&mut conn, &missing, &ctx(), SOURCE).await,
+        Err(Error::NotFound(_))
+    ));
+    for (query, reason) in [
+        (
+            "events | as of seq 9223372036854775807",
+            "outside the archive",
+        ),
+        ("runs | as of seq 0", "no commit history"),
+        ("query:missing", "no saved query named"),
+        ("recall mark 18446744073709551615", "mark number"),
+    ] {
+        let error = validate_standing(&mut conn, query, &ctx(), SOURCE)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(reason), "{query}: {error}");
+    }
+    // This role can bind against the registry but cannot read core.runs.
+    let mut tx = conn.begin().await.unwrap();
+    sqlx::query("SET LOCAL ROLE sinex_reader")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let error = validate_standing(&mut tx, "runs", &ctx(), SOURCE)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Database(sqlx::Error::Database(db)) if db.code().as_deref() == Some("42501")),
+        "{error}"
+    );
+}
+
+#[devkit::test]
+async fn standing_authoring_defers_row_expressions_and_calendar_inputs(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands(&mut conn, &[("synthetic", "/")]).await;
+    let seq = current_seq(&mut conn).await.unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let query = "commands | fields text(payload.members)";
+    for text in [
+        query,
+        "recall last",
+        "commands | group by day(when) | count",
+    ] {
+        assert!(
+            !validate_standing(&mut tx, text, &ctx(), SOURCE)
+                .await
+                .unwrap(),
+            "{text}"
+        );
+    }
+    let days: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_temp.sinex_query_days")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    assert_eq!(days, 0);
+    // Members is an array. The same expression must fail on the actual row.
+    let error = standing_query(&mut tx, query, &ctx(), seq)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, Error::Database(sqlx::Error::Database(db)) if db.code().as_deref() == Some("22023")),
+        "{error}"
+    );
+}
+
+#[devkit::test]
+async fn standing_authoring_leaves_source_health_to_evaluation(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands(&mut conn, &[("synthetic", "/")]).await;
+    let mut tx = conn.begin().await.unwrap();
+    let query = "sources where state = stalled | count";
+    let seq = current_seq(&mut tx).await.unwrap();
+    let reads = "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
+                 WHERE relid = 'core.source_counts'::regclass";
+    validate_standing(&mut tx, query, &ctx(), SOURCE)
+        .await
+        .unwrap();
+    let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
+    assert_eq!(before, 0, "neither matched rows nor source deadlines");
+    standing_query(&mut tx, query, &ctx(), seq).await.unwrap();
+    let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
+    assert!(after > 0);
 }
