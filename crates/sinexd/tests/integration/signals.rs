@@ -136,6 +136,10 @@ async fn quiet_daemon(
     daemon::sources(&root.join("sources.json"), allowed);
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
+    // A derived event would wake the watches independently of the read models.
+    for enabled in config["derivations"].as_object_mut().unwrap().values_mut() {
+        *enabled = false.into();
+    }
     config["signals"] = json!({"interrupt_budget_per_hour":4,"quiet_hours":null,"notifications":null,"values":{},"actions":{},"outlet_timeout_ms":1000});
     std::fs::write(
         root.join("sources.json"),
@@ -153,6 +157,15 @@ fn rule(name: &str, deliver: &str) -> Value {
     json!({"name":name,"query":"events where event_type = operator.mark","fires":"on_new","for":0,"min_change":1,"deliver":deliver,"target":if deliver=="value"{Some("recorded")}else{None},"command":if deliver=="action"{Some("controlled")}else{None},"interrupt":false,"quiet_hours":null,"rate_limit":null,"scope":null,"enabled":true})
 }
 
+fn stage_history(socket: &Path, history: &Path, contents: &str) {
+    std::fs::write(history, contents).unwrap();
+    let staged = ok(
+        socket,
+        json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+    );
+    assert_eq!(staged["result"], "ok", "{staged}");
+}
+
 #[devkit::test]
 async fn signal_start_stays_unknown_for_plain_history_after_reevaluation() {
     let db = devkit::pg::test_database().unwrap();
@@ -168,13 +181,11 @@ async fn signal_start_stays_unknown_for_plain_history_after_reevaluation() {
     );
     wait_scalar(&mut conn, ADOPTED, 1).await;
 
-    let history = root.path().join("history");
-    std::fs::write(&history, "plain command\n: 1600000000:0;timed command\n").unwrap();
-    let staged = ok(
+    stage_history(
         &socket,
-        json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+        &root.path().join("history"),
+        "plain command\n: 1600000000:0;timed command\n",
     );
-    assert_eq!(staged["result"], "ok", "{staged}");
     wait_scalar(
         &mut conn,
         "SELECT count(*) FROM core.events WHERE event_type='signal.delivery'",
@@ -361,3 +372,4 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
 mod conflicts;
 mod desktop;
 mod forwarded;
+mod standing;
