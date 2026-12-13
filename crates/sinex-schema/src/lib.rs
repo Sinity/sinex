@@ -28,6 +28,7 @@ mod query_cursors;
 pub use query_cursors::renew_query_cursor_key;
 mod read_boundary;
 mod search_text;
+mod signal_checkpoints;
 mod source_declarations;
 mod source_expectations;
 pub use library_copy_fields::EVENT_TYPE as COPY_FIELDS_EVENT_TYPE;

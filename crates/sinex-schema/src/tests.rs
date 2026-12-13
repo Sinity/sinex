@@ -595,6 +595,7 @@ mod positions;
 mod reading_orders;
 mod search_text;
 mod selection;
+mod signal_checkpoints;
 mod status_readings;
 
 #[devkit::test]

@@ -6,8 +6,6 @@ use sinex_model::{Class, EventId, Timestamp};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, BTreeSet};
 
-mod upgrade;
-
 /// A rule the evaluator runs, with the authored reading that declared it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Rule {
@@ -39,7 +37,10 @@ pub enum Pending {
 }
 
 /// Private evaluator evidence. Only `result` leaves the checkpoint at handoff.
-/// A missing legacy basis is distinct from a known empty set of readings.
+/// `inputs` is `None` only for a row whose readings the signal checkpoint
+/// schema upgrade could not establish; the daemon withdraws such a delivery
+/// rather than cite readings it cannot name. An empty `parents` is a row known
+/// to have matched no readings.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct Evidence {
     pub result: serde_json::Value,
@@ -121,7 +122,7 @@ pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Option<Saved>> 
         Ok(Saved {
             revision: u64::try_from(revision)
                 .map_err(|_| Error::Invalid("negative signal checkpoint revision".into()))?,
-            checkpoint: upgrade::decode(state)
+            checkpoint: serde_json::from_value(state)
                 .map_err(|error| Error::Invalid(format!("signal checkpoint: {error}")))?,
         })
     })

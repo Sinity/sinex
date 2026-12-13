@@ -794,11 +794,8 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   A local delivery with an empty basis or no contributing readings cites just its rule.
   Forwarded evidence stays as supplied and the delivery cites the first accepted
   firing report, even if a duplicate arrives before release.
-  Older checkpoints kept the first answer's inputs per occurrence. On load,
-  Sinex refreshes current answers and preserves frozen event citations confirmed
-  by their immutable references. If the old checkpoint cannot establish a
-  match's inputs, including a group's exact members, the handoff is withdrawn
-  as `basis_changed`. Existing attempts and handed-off deliveries remain intact.
+  A row whose contributing readings are unknown is withdrawn as `basis_changed`
+  rather than delivered with a guessed citation.
 - **A firing whose basis changed is withdrawn.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
   handing its firing off, the handoff is withdrawn: no delivery is recorded and no
