@@ -725,8 +725,9 @@ event kind. A historical derived event with neither can identify only its own
 reading. A pair join uses the ordered subjects of both sides, recursively.
 A temporal predicate keeps the outer subject. Both forms cite the contributing
 readings, so replacing a reading of the same subject can update the evidence
-without firing the rule again. The outer reading supplies the clock. When its
-start is unknown, the observation time remains separate.
+without firing the rule again. A match becomes observable when its last
+contributing reading arrives. The outer reading supplies the start and end.
+An unknown start stays unknown.
 
 ### Rules, deliveries and acts
 
@@ -880,8 +881,7 @@ before it can be sent.
   its query uses. A projection advancing can wake it even when there is no new
   writer commit. Search is also a dependency when projected text appears in a
   follow result. A captured batch keeps the same lower-exclusive and
-  upper-inclusive positions across its pages. The current follow path waits for
-  search, but standing watches can advance before indexing catches up.
+  upper-inclusive positions across its pages.
 - Each message carries its commit position as the SSE `id`. A reconnect with
   `Last-Event-ID` receives everything after it, read from PostgreSQL, including
   lifecycle changes (archive, restore, replay, tombstone) that affect matching rows. A position whose history is unavailable refuses with a named
