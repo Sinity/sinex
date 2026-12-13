@@ -16,28 +16,11 @@ impl Api {
         else {
             unreachable!("watch request");
         };
-        self.signal(
-            caller,
-            &action,
-            name,
-            rule,
-            Page {
-                size: page_size,
-                cursor,
-            },
-        )
-        .await
-        .map(data)
-    }
-
-    pub(super) async fn signal(
-        &self,
-        caller: &Caller,
-        action: &str,
-        name: Option<String>,
-        rule: Option<String>,
-        page: Page,
-    ) -> Result<Value> {
+        let action = action.as_str();
+        let page = Page {
+            size: page_size,
+            cursor,
+        };
         if action == "list" {
             let mut conn = self.acquire(caller).await?;
             let answer = sinex_store::query::run(
@@ -48,7 +31,7 @@ impl Api {
                 &page,
             )
             .await?;
-            return serde_json::to_value(answer).map_err(Error::from);
+            return Ok(data(serde_json::to_value(answer)?));
         }
         if page.cursor.is_some() || page.size.is_some() {
             return Err(Error::bad_request(
@@ -62,7 +45,24 @@ impl Api {
             .ok_or_else(|| Error::not_configured("signals are not configured"))?;
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
         let _serial = writer.lock_signals().await;
-        let mut conn = self.acquire(caller).await?;
+        // A temporary unlock cannot authorize an unattended query. Resolve
+        // its references under the same durable grants the rule records.
+        let guarded = caller.grants.split(',').any(|grant| grant == "guarded");
+        let mut grants = vec![Class::Open];
+        if guarded {
+            grants.push(Class::Guarded);
+        }
+        let mut conn = self
+            .acquire(&Caller {
+                actor: caller.actor,
+                grants: if guarded { "guarded" } else { "" }.into(),
+            })
+            .await?;
+        let author = if caller.actor == "operator" {
+            ::signals::Author::Operator
+        } else {
+            ::signals::Author::Agent(caller.actor.into())
+        };
         let submitted = rule
             .as_deref()
             .map(serde_json::from_str::<::signals::Rule>)
@@ -74,60 +74,28 @@ impl Api {
             .await?
             .map(|(_, payload)| serde_json::from_value::<RuleWritten>(payload).map_err(Error::from))
             .transpose()?;
-        let mut active = match (action, submitted) {
+        let (rule, mut version, shipped, prior_live) = match (action, submitted) {
             ("add", Some(rule)) => {
                 if name != rule.name {
                     return Err(Error::bad_request("signal name differs from rule.name"));
                 }
-                rule.validate(&configuration.configuration())
-                    .map_err(Error::bad_value)?;
-                let live = sinex_store::query::signals::validate_standing(
-                    &mut conn,
-                    &rule.query,
-                    &self.context(),
-                    crate::signals::SOURCE,
-                )
-                .await?;
-                ::signals::ActiveRule {
-                    version: ::signals::RuleVersion {
+                let version = prior.map_or_else(
+                    || ::signals::RuleVersion {
                         product: "sinex".into(),
-                        id: prior.as_ref().map_or_else(
-                            || format!("authored:{}", uuid::Uuid::now_v7()),
-                            |prior| prior.active.version.id.clone(),
-                        ),
-                        revision: prior.as_ref().map_or(Ok(1), |prior| {
-                            prior
-                                .active
-                                .version
-                                .revision
-                                .checked_add(1)
-                                .ok_or_else(|| Error::bad_request("signal revision exceeds u64"))
-                        })?,
+                        id: format!("authored:{}", uuid::Uuid::now_v7()),
+                        revision: 0,
                     },
-                    rule,
-                    author: if caller.actor == "operator" {
-                        ::signals::Author::Operator
-                    } else {
-                        ::signals::Author::Agent(caller.actor.into())
-                    },
-                    via: "api".into(),
-                    live,
-                    shipped: ::signals::Shipped::default(),
-                }
+                    |prior| prior.active.version,
+                );
+                (rule, version, ::signals::Shipped::default(), None)
             }
             ("enable" | "disable" | "remove", None) => {
                 let mut active = prior
-                    .as_ref()
                     .ok_or_else(|| Error::not_found("no visible authored signal with this name"))?
-                    .active
-                    .clone();
-                active.version.revision = active
-                    .version
-                    .revision
-                    .checked_add(1)
-                    .ok_or_else(|| Error::bad_request("signal revision exceeds u64"))?;
+                    .active;
                 active.rule.enabled = action == "enable";
-                active
+                let prior_live = (!active.rule.enabled).then_some(active.live);
+                (active.rule, active.version, active.shipped, prior_live)
             }
             ("add", None) => {
                 return Err(Error::bad_request(
@@ -145,27 +113,38 @@ impl Api {
                 ));
             }
         };
-        // Authorship is the current authenticated act, including a new disabled revision.
-        active.author = if caller.actor == "operator" {
-            ::signals::Author::Operator
+        version.revision = version
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| Error::bad_request("signal revision exceeds u64"))?;
+        // A withdrawal must remain possible if the old query no longer binds.
+        let live = if let Some(live) = prior_live {
+            live
         } else {
-            ::signals::Author::Agent(caller.actor.into())
+            rule.validate(&configuration.configuration())
+                .map_err(Error::bad_value)?;
+            sinex_store::query::signals::validate_standing(
+                &mut conn,
+                &rule.query,
+                &self.context(),
+                crate::signals::SOURCE,
+            )
+            .await?
         };
-        active.via = "api".into();
+        let active = ::signals::ActiveRule {
+            version,
+            rule,
+            author,
+            via: "api".into(),
+            live,
+            shipped,
+        };
         let now = Timestamp::now();
-        let grants = std::iter::once(Class::Open).chain(
-            caller
-                .grants
-                .split(',')
-                .filter(|grant| !grant.is_empty())
-                .map(|grant| serde_json::from_value(json!(grant)))
-                .collect::<Result<Vec<_>, _>>()?,
-        );
         let record = SignalRecord::Rule(Box::new(RuleWritten {
             name,
             active,
             withdrawn: action == "remove",
-            grants: grants.collect(),
+            grants,
             written_at: now,
         }));
         let done = crate::submit::request(
@@ -192,6 +171,8 @@ impl Api {
             .admitted_ids
             .first()
             .ok_or_else(|| Error::bad_request("signal revision has no committed reading"))?;
-        Ok(json!({"citation":format!("sinex:ev/{event}"),"event":event,"material":done.material}))
+        Ok(data(
+            json!({"citation":format!("sinex:ev/{event}"),"event":event,"material":done.material}),
+        ))
     }
 }

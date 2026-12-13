@@ -228,9 +228,24 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     )
     .await
     .unwrap();
+    // Creating an ordinary watch while temporarily unlocked must not
+    // give the background evaluator access to sealed data or depend on it.
+    use age::secrecy::ExposeSecret;
+    use sinex_protocol::{Access, Reply, Request};
+    let unlock = Request::Unlock {
+        identity: sinex_sealing::Identity::generate()
+            .to_string()
+            .expose_secret()
+            .clone(),
+        minutes: Some(5),
+    };
+    assert!(matches!(
+        api.call(unlock, Access::Operator).await,
+        Reply::Ok { .. }
+    ));
     let reply = api
         .call(
-            sinex_protocol::Request::Watch {
+            Request::Watch {
                 action: "add".into(),
                 name: None,
                 rule: Some(
@@ -252,6 +267,10 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
         "{reply:?}"
     );
 
+    assert!(matches!(
+        api.call(Request::Lock, Access::Operator).await,
+        Reply::Ok { .. }
+    ));
     let calendar = calendar();
     let host = Host {
         api: &api,

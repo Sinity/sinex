@@ -716,6 +716,9 @@ its conformance cases run in Sinex. What Sinex supplies:
 - the attention inputs: presence, focus with the window-to-session join, deep work and
   breakpoints from the [higher layer](higher-layer.md).
 
+On creation or enablement, a watch validates its query with the author's
+durable grants. A temporary unlock never transfers to a watch. Registration
+checks the query and its references without reading a result population.
 A watch waits for the projections its query needs to cover the requested
 position. A lagging projection leaves the answer incomplete. A projection
 commit can finish that evaluation even when no new event arrives.

@@ -10,6 +10,9 @@ use sqlx::{Connection, PgConnection};
 /// Install only the build's built-in catalog while the daemon holds the
 /// writer claim. Request payloads cannot register sources of their own.
 pub(crate) async fn install_built_in_sources(conn: &mut PgConnection) -> Result<()> {
+    // Build the executable's vocabulary once, before the first reader's
+    // deadline. Each snapshot still verifies its own registry declarations.
+    sinex_query::QueryCatalog::bundled();
     let mut tx = conn
         .begin()
         .await
