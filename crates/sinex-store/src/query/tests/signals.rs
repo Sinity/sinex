@@ -23,7 +23,7 @@ async fn standing_queries_keep_fractional_instants_exact(db: devkit::pg::TestDat
     ] {
         let text = format!("commands where when = {instant} | fields command");
         let answer = standing_query(&mut conn, &text, &ctx(), seq).await.unwrap();
-        assert!(answer.complete);
+        assert!(answer.incomplete.is_none());
         assert_eq!(
             answer.rows.iter().map(|row| row.event).collect::<Vec<_>>(),
             expected
@@ -50,7 +50,7 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
     .await
     .unwrap();
     assert_eq!(plain.rows.len(), 5);
-    assert!(plain.complete);
+    assert!(plain.incomplete.is_none());
     assert!(plain.rows.iter().all(|row| {
         row.reference
             .as_deref()
@@ -193,47 +193,7 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
         .await
         .unwrap();
     let ids = world(&mut conn).await;
-    let payload = sinex_model::event_types::signal::OutcomeRecorded {
-        delivery_id: "fixture".into(),
-        outcome: ::signals::Outcome::Shown,
-        recorded_at: Timestamp::from_unix_secs(BASE).unwrap(),
-    };
-    let event = Event::build(
-        &payload,
-        "sinex.signals",
-        Origin::Record {
-            location: RecordLocation {
-                material: MaterialId::new(),
-                record_offset: 0,
-            },
-            output_index: 0,
-        },
-        ReadingOrder(1),
-        [7; 32],
-        Class::Open,
-    )
-    .unwrap();
-    let signal = event.id;
-    let batch = Batch {
-        run: RunId::new(),
-        kind: BatchKind::Api {
-            actor: "test".into(),
-        },
-        records: vec![RecordOutcome::Events {
-            location: None,
-            events: vec![event],
-        }],
-        archive: vec![],
-    };
-    let mut tx = conn.begin().await.unwrap();
-    assert_eq!(
-        tx.admit_fixture(&batch, &NoDerivations)
-            .await
-            .unwrap()
-            .admitted,
-        1
-    );
-    tx.commit().await.unwrap();
+    let signal = admit_signal_outcome(&mut conn).await;
     let seq = current_seq(&mut conn).await.unwrap();
     let answer = standing_query(
         &mut conn,
@@ -274,6 +234,152 @@ async fn signal_observations_do_not_feed_standing_event_queries(db: devkit::pg::
         .await
         .unwrap();
     assert!(trace.rows.is_empty());
+}
+
+#[devkit::test]
+async fn standing_join_occurrences_follow_each_matching_record_through_replay(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_model::event_types::operator::LogEntry;
+
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let commands =
+        admit_commands(&mut conn, &[("anchor", "/fixture"), ("bridge", "/fixture")]).await;
+    let anchor = EventId(commands[0].0);
+    let bridge = EventId(commands[1].0);
+    admit_signal_outcome(&mut conn).await;
+    let material = MaterialId::new();
+    let inner =
+        "events where source = fixture.matches OR event_type = signal.outcome | fields when";
+    let nested = format!(
+        "commands where command = bridge | join near ({inner}) within 5m \
+         | sort by match.when | fields when"
+    );
+    let pairs = format!(
+        "commands where command = anchor | join near ({inner}) within 5m \
+         | sort by match.when | fields command"
+    );
+    let nested_pairs = format!(
+        "commands where command = anchor | join near ({nested}) within 5m | fields command"
+    );
+    let predicate =
+        format!("commands where command = anchor AND near ({inner}) within 5m | fields command");
+    let context = ctx();
+    let projected = json!({"command": "anchor"});
+    let sorted = |mut parents: Vec<EventId>| {
+        parents.sort_unstable();
+        parents
+    };
+    let mut original = None;
+
+    // Reversing the time order changes the positions of the two matches.
+    for (order, times) in [(1, [10, 20]), (2, [20, 10])] {
+        let mut readings = Vec::new();
+        for (record_offset, seconds) in [17, 29].into_iter().zip(times) {
+            let event = Event::build(
+                &LogEntry {
+                    written_at: Some(Timestamp::from_unix_secs(BASE + seconds).unwrap()),
+                    label: None,
+                    text: format!("reading {order}"),
+                },
+                "fixture.matches",
+                Origin::Record {
+                    location: RecordLocation {
+                        material,
+                        record_offset,
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(order),
+                [order as u8; 32],
+                Class::Open,
+            )
+            .unwrap();
+            readings.push(event.id);
+            let outcome = admit_signal_fixture(&mut conn, event).await;
+            if order == 1 {
+                assert_eq!(outcome.admitted, 1);
+            } else {
+                assert_eq!(outcome.replaced, 1);
+            }
+        }
+        if order == 1 {
+            // The ordinary join admits the signal observation as a third match.
+            assert_eq!(ask(&mut conn, &pairs).await.rows.len(), 3);
+        }
+
+        let seq = current_seq(&mut conn).await.unwrap();
+        let (left, right) = (readings[0], readings[1]);
+        let cases = [
+            (&pairs, vec![vec![anchor, left], vec![anchor, right]]),
+            (
+                &nested_pairs,
+                vec![vec![anchor, bridge, left], vec![anchor, bridge, right]],
+            ),
+            (&predicate, vec![vec![anchor, left, right]]),
+        ];
+        let mut occurrences = Vec::new();
+        for (query, expected_parents) in cases {
+            let answer = standing_query(&mut conn, query, &context, seq)
+                .await
+                .unwrap();
+            assert!(answer.incomplete.is_none(), "{query}");
+            assert_eq!(answer.rows.len(), expected_parents.len(), "{query}");
+            let mut keys = Vec::new();
+            for parents in expected_parents {
+                let expected = sorted(parents);
+                let row = answer
+                    .rows
+                    .iter()
+                    .find(|row| sorted(row.parents.clone()) == expected);
+                let row = row.unwrap_or_else(|| panic!("{query}: missing parents {expected:?}"));
+                assert_eq!(row.result, projected);
+                keys.push(row.identity.clone());
+            }
+            if let [left, right] = keys.as_slice() {
+                assert_ne!(left, right, "{query}");
+            }
+            occurrences.push(keys);
+        }
+
+        if let Some((old_readings, old_occurrences)) = original {
+            assert!(
+                readings
+                    .iter()
+                    .zip(old_readings)
+                    .all(|(new, old)| *new != old)
+            );
+            assert_eq!(occurrences, old_occurrences);
+        }
+        original = Some((readings, occurrences));
+    }
+}
+
+async fn admit_signal_outcome(conn: &mut crate::AdmissionContext) -> EventId {
+    let event = Event::build(
+        &sinex_model::event_types::signal::OutcomeRecorded {
+            delivery_id: "fixture".into(),
+            outcome: ::signals::Outcome::Shown,
+            recorded_at: Timestamp::from_unix_secs(BASE).unwrap(),
+        },
+        "sinex.signals",
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(1),
+        [7; 32],
+        Class::Open,
+    )
+    .unwrap();
+    let id = event.id;
+    assert_eq!(admit_signal_fixture(conn, event).await.admitted, 1);
+    id
 }
 
 async fn admit_signal_fixture(conn: &mut crate::AdmissionContext, event: Event) -> crate::Outcome {
@@ -458,14 +564,18 @@ async fn privacy_key_rules_and_new_readings_do_not_refire_the_fact(db: devkit::p
 }
 
 #[devkit::test]
-async fn keyless_record_coordinates_survive_rereading_and_distinguish_outputs(
+async fn keyless_record_coordinates_survive_rereading_and_distinguish_kinds_and_outputs(
     db: devkit::pg::TestDatabase,
 ) {
+    use sinex_model::event_types::desktop::WindowClosed;
     use sinex_model::event_types::operator::LogEntry;
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let material = MaterialId::new();
+    let location = RecordLocation {
+        material: MaterialId::new(),
+        record_offset: 17,
+    };
     let payload = |text: &str| LogEntry {
         written_at: None,
         label: None,
@@ -476,10 +586,7 @@ async fn keyless_record_coordinates_survive_rereading_and_distinguish_outputs(
             &payload(text),
             "fixture.notes",
             Origin::Record {
-                location: RecordLocation {
-                    material,
-                    record_offset: 17,
-                },
+                location,
                 output_index: output,
             },
             ReadingOrder(order),
@@ -488,16 +595,13 @@ async fn keyless_record_coordinates_survive_rereading_and_distinguish_outputs(
         )
         .unwrap()
     };
-    assert_eq!(
-        admit_signal_fixture(&mut conn, build("first reading", 0, 1))
-            .await
-            .admitted,
-        1
-    );
+    let first = build("first reading", 0, 1);
+    assert!(first.equivalence_key.is_none());
+    assert_eq!(admit_signal_fixture(&mut conn, first).await.admitted, 1);
     let seq = current_seq(&mut conn).await.unwrap();
     let before = standing_query(
         &mut conn,
-        "events where source = fixture.notes",
+        "events where source = fixture.notes | fields event_type",
         &ctx(),
         seq,
     )
@@ -517,19 +621,50 @@ async fn keyless_record_coordinates_survive_rereading_and_distinguish_outputs(
             .admitted,
         1
     );
+    let other_kind = Event::build(
+        &WindowClosed {
+            received_at: Timestamp::from_unix_secs(BASE).unwrap(),
+            window: "fixture-window".into(),
+        },
+        "fixture.notes",
+        Origin::Record {
+            location,
+            output_index: 0,
+        },
+        ReadingOrder(2),
+        [31; 32],
+        Class::Open,
+    )
+    .unwrap();
+    assert!(other_kind.equivalence_key.is_none());
+    let other_id = other_kind.id;
+    assert_eq!(
+        admit_signal_fixture(&mut conn, other_kind).await.admitted,
+        1
+    );
     let seq = current_seq(&mut conn).await.unwrap();
     let after = standing_query(
         &mut conn,
-        "events where source = fixture.notes | sort by output",
+        "events where source = fixture.notes | sort by output, event_type | fields event_type",
         &ctx(),
         seq,
     )
     .await
     .unwrap();
-    assert_eq!(after.rows.len(), 2);
+    assert!(after.incomplete.is_none());
+    assert_eq!(after.rows.len(), 3);
     assert_eq!(after.rows[0].identity, original);
-    assert_ne!(after.rows[1].identity, original);
     assert_ne!(after.rows[0].reference, before.rows[0].reference);
+    assert_eq!(after.rows[1].event, Some(other_id));
+    assert_eq!(
+        after
+            .rows
+            .iter()
+            .map(|row| &row.identity)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len(),
+        3
+    );
 }
 
 #[devkit::test]
@@ -608,11 +743,11 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
     let seq = current_seq(&mut conn).await.unwrap();
     let empty = "commands where when in 2026-08";
     let answer = standing_query(&mut conn, empty, &ctx(), seq).await.unwrap();
-    assert!(answer.complete && answer.rows.is_empty());
+    assert!(answer.incomplete.is_none() && answer.rows.is_empty());
     let count = standing_query(&mut conn, &format!("{empty} | count"), &ctx(), seq)
         .await
         .unwrap();
-    assert!(count.complete);
+    assert!(count.incomplete.is_none());
     assert_eq!(count.rows.len(), 1);
     assert_eq!(count.rows[0].result, json!({"count":0}));
     assert!(count.rows[0].parents.is_empty());
