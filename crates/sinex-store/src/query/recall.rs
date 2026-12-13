@@ -19,6 +19,7 @@ pub(super) async fn select(
     source: &Source,
     ctx: &Context,
     seq: i64,
+    signal_source: Option<&str>,
 ) -> Result<Selection> {
     match source {
         Source::Recall { from, to } => Ok(Selection::Window {
@@ -28,7 +29,7 @@ pub(super) async fn select(
             session: None,
         }),
         Source::RecallLast { filter } => {
-            let Some(session) = latest(conn, filter.clone(), ctx, seq).await? else {
+            let Some(session) = latest(conn, filter.clone(), ctx, seq, signal_source).await? else {
                 return Ok(Selection::NoKnownSession);
             };
             let time = |field: &str| -> Result<jiff::Timestamp> {
@@ -174,6 +175,7 @@ async fn latest(
     filter: Option<Expr>,
     ctx: &Context,
     seq: i64,
+    signal_source: Option<&str>,
 ) -> Result<Option<Json>> {
     let alias = Alias::from_name("shell-sessions").expect("shell sessions declared");
     let selector = Plan {
@@ -194,7 +196,12 @@ async fn latest(
         ranked: false,
     };
     let (text, values) = {
-        let compiled = super::compile_query(conn, ctx, seq, &selector).await?;
+        let compiled = match signal_source {
+            Some(source) => {
+                compile::calendar::compile_standing(conn, ctx, seq, &selector, source).await?
+            }
+            None => super::compile_query(conn, ctx, seq, &selector).await?,
+        };
         let select = format!("SELECT {}", compiled.json_object());
         compiled.project(select).render()
     };

@@ -93,6 +93,8 @@ async fn standing_queries_keep_record_and_group_keys_through_fields_and_replay(
         let mut expected: Vec<_> = members.into_iter().map(|i| EventId(ids[i].0)).collect();
         expected.sort_unstable();
         assert_eq!(row.parents, expected);
+        assert_eq!(row.observed, expected.last().unwrap().ts_coided());
+        assert_eq!((row.start, row.end), (None, None));
         assert_eq!(row.result, json!({"count": expected.len()}));
     }
     assert!(group.rows.iter().all(|row| row.reference.is_none()));
@@ -336,6 +338,9 @@ async fn standing_join_occurrences_follow_each_matching_record_through_replay(
                     .find(|row| sorted(row.parents.clone()) == expected);
                 let row = row.unwrap_or_else(|| panic!("{query}: missing parents {expected:?}"));
                 assert_eq!(row.result, projected);
+                assert_eq!(row.observed, expected.last().unwrap().ts_coided());
+                assert_eq!(row.start, Some(Timestamp::from_unix_secs(BASE).unwrap()));
+                assert_eq!(row.end, None);
                 keys.push(row.identity.clone());
             }
             if let [left, right] = keys.as_slice() {
@@ -354,6 +359,49 @@ async fn standing_join_occurrences_follow_each_matching_record_through_replay(
             assert_eq!(occurrences, old_occurrences);
         }
         original = Some((readings, occurrences));
+    }
+}
+
+#[devkit::test]
+async fn standing_live_matches_keep_the_outer_interval(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let start = Timestamp::from_unix_secs(BASE).unwrap();
+    let end = Timestamp::from_unix_secs(BASE + 90).unwrap();
+    let interval =
+        |name: &str, ended_at: Option<Timestamp>| sinex_model::event_types::StateInterval {
+            interval_id: name.into(),
+            state_kind: "desktop.focus".into(),
+            subject_id: Some(name.into()),
+            label: Some("partner".into()),
+            started_at: start,
+            ended_at,
+            started_at_evidence: None,
+            ended_at_evidence: None,
+            fenced_at: None,
+            start_event_type: "window.focused".into(),
+            end_event_type: ended_at.map(|_| "window.focused".into()),
+            attributes: Default::default(),
+        };
+    admit_derived(
+        &mut conn,
+        &[interval("closed", Some(end)), interval("open", None)],
+    )
+    .await;
+    let partner = EventId(admit_commands(&mut conn, &[("partner", "/")]).await[0].0);
+    let seq = current_seq(&mut conn).await.unwrap();
+    for (outer, expected_end) in [("intervals where open = false", Some(end)), ("now", None)] {
+        let query = format!("{outer} | join (commands) on subject = command | fields state");
+        let answer = standing_query(&mut conn, &query, &ctx(), seq)
+            .await
+            .unwrap();
+        assert!(answer.live);
+        assert_eq!(answer.rows.len(), 1, "{query}");
+        let row = &answer.rows[0];
+        assert_eq!((row.start, row.end), (Some(start), expected_end));
+        assert_eq!(row.observed, partner.ts_coided());
+        assert!(row.parents.contains(&partner));
     }
 }
 
@@ -673,14 +721,14 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
-    let mut kept = Vec::new();
+    let mut notifications = Vec::new();
     for (index, product) in [None, Some("sinex"), Some("polylogue")]
         .into_iter()
         .enumerate()
     {
         let payload = NotificationShown {
             captured_by: CaptureProgram::Sinex,
-            received_at: Timestamp::from_unix_secs(BASE).unwrap(),
+            received_at: Timestamp::from_unix_secs(BASE + index as i64).unwrap(),
             app: "fixture".into(), summary: "Notice".into(), body: "Details".into(),
             icon: None, notification_id: Some(index as u32), replaces_id: None,
             actions: vec![], hints: Default::default(), expire_timeout_ms: -1,
@@ -699,15 +747,72 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
             },
             ReadingOrder(1),
             [index as u8; 32],
-            Class::Open,
+            Class::Guarded,
         )
         .unwrap();
-        if product.is_none() {
-            kept.push(event.id);
-        }
+        notifications.push(event.id);
         assert_eq!(admit_signal_fixture(&mut conn, event).await.admitted, 1);
     }
+    let anchor = EventId(admit_commands(&mut conn, &[("anchor", "/")]).await[0].0);
+    let kept = [notifications[0]];
     let seq = current_seq(&mut conn).await.unwrap();
+    let notices = "events where event_type = notification.shown";
+    set_grants(&mut conn, "").await.unwrap();
+    let visible = ask(&mut conn, &format!("{notices} | fields payload")).await;
+    assert_eq!(visible.total, 3);
+    let masked = json!({"payload":{"withheld":"guarded"}});
+    assert!(visible.rows.iter().all(|row| row == &masked));
+    let ordinary = standing_query(
+        &mut conn,
+        &format!("{notices} | fields payload"),
+        &ctx(),
+        seq,
+    )
+    .await
+    .unwrap();
+    assert_eq!(ordinary.class, Class::Guarded);
+    assert_eq!(ordinary.rows.len(), 1);
+    assert_eq!(ordinary.rows[0].parents, kept);
+    assert_eq!(ordinary.rows[0].result, masked);
+
+    // Removing rows after a limit, a temporal predicate or a group would
+    // either lose the ordinary notification or retain the wrong evidence.
+    let mut expected = vec![anchor, kept[0]];
+    expected.sort_unstable();
+    for query in [
+        format!(
+            "commands | join near ({notices} | sort by when desc | limit 1) within 5s | fields command"
+        ),
+        format!("commands where near ({notices}) within 5s | fields command"),
+    ] {
+        let answer = standing_query(&mut conn, &query, &ctx(), seq)
+            .await
+            .unwrap();
+        assert_eq!(answer.rows.len(), 1, "{query}");
+        let mut parents = answer.rows[0].parents.clone();
+        parents.sort_unstable();
+        assert_eq!(parents, expected, "{query}");
+        assert_eq!(answer.rows[0].result, json!({"command":"anchor"}));
+    }
+    let grouped = standing_query(&mut conn, &format!("{notices} | count"), &ctx(), seq)
+        .await
+        .unwrap();
+    assert_eq!(grouped.rows[0].result, json!({"count":1}));
+    assert_eq!(grouped.rows[0].parents, kept);
+    for id in notifications {
+        let walk = standing_query(&mut conn, &format!("trace {id}"), &ctx(), seq)
+            .await
+            .unwrap();
+        if id == kept[0] {
+            assert_eq!(walk.rows.len(), 1);
+            assert_eq!(walk.rows[0].parents, kept);
+            assert_eq!(walk.rows[0].result["payload"], masked["payload"]);
+        } else {
+            assert!(walk.rows.is_empty());
+        }
+    }
+
+    set_grants(&mut conn, "guarded").await.unwrap();
     let answer = standing_query(
         &mut conn,
         "events where event_type = notification.shown | fields payload.app as app",
@@ -751,6 +856,7 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
     assert_eq!(count.rows.len(), 1);
     assert_eq!(count.rows[0].result, json!({"count":0}));
     assert!(count.rows[0].parents.is_empty());
+    assert_eq!(count.rows[0].observed, None);
     let filled = standing_query(
         &mut conn,
         "commands where when in 2026-09 | group by day(when) | count | fill",
@@ -769,6 +875,7 @@ async fn empty_answers_counts_and_missing_buckets_have_no_invented_readings(
             assert_eq!(row.result["coverage"], "no_data");
             assert!(row.result["count"].is_null());
             assert!(row.parents.is_empty());
+            assert_eq!(row.observed, None);
         }
     }
 }

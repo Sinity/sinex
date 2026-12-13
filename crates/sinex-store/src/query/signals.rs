@@ -12,6 +12,7 @@ pub struct SignalRow {
     pub event: Option<EventId>,
     /// Private contributors of this row, independent of the displayed fields.
     pub parents: Vec<EventId>,
+    /// When the last contributing reading was made, including for a group.
     pub observed: Option<Timestamp>,
     pub start: Option<Timestamp>,
     pub end: Option<Timestamp>,
@@ -29,6 +30,8 @@ pub struct SignalAnswer {
     pub rows: Vec<SignalRow>,
     pub class: Class,
     pub incomplete: Option<Incomplete>,
+    /// Next source-health transition that can change this answer without a commit.
+    pub next_change: Option<Timestamp>,
     pub live: bool,
     pub read_as: i64,
 }
@@ -79,16 +82,16 @@ pub async fn standing_query(
             rows: Vec::new(),
             class,
             incomplete: Some(Incomplete::Projection),
+            next_change: None,
             live,
             read_as: seq,
         });
     }
-    exclude_signals(&mut bound, own_source);
     if matches!(
         bound.source,
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
     ) {
-        let selection = recall::select(conn, &bound.source, &ctx, seq).await?;
+        let selection = recall::select(conn, &bound.source, &ctx, seq, Some(own_source)).await?;
         bound.source = Source::Table {
             table: Table::Events,
             alias: None,
@@ -99,30 +102,39 @@ pub async fn standing_query(
         });
     }
     let shape = Identity::of(&bound);
-    let selected = select_rows(conn, &bound, &ctx, seq, head).await?;
+    let selected = select_rows(conn, &bound, &ctx, seq, head, own_source).await?;
     let secret = crate::store_secret::key(conn).await?;
     let key = blake3::derive_key("sinex.owner_protocol.signal_occurrence.v1", &secret);
     let readings = load_readings(conn, &selected, &key, live, &mut class).await?;
     let mut rows = Vec::with_capacity(selected.len());
     for row in selected {
-        // Only the physical outer event supplies a citation and clock. A
-        // match can add many parents without changing this subject at all.
+        // A late partner can complete an old match. Only the outer event
+        // supplies its citation and effective interval.
         let outer = row.event.map(|id| reading(&readings, id)).transpose()?;
         rows.push(SignalRow {
             identity: occurrence(&shape, &row.identity, &readings, &key)?,
             reference: row.event.map(|id| format!("sinex:ev/{id}")),
             event: row.event,
+            observed: row.parents.iter().filter_map(EventId::ts_coided).max(),
             parents: row.parents,
-            observed: outer.and_then(|r| r.observed),
             start: outer.and_then(|r| r.start),
             end: outer.and_then(|r| r.end),
             result: row.result,
         });
     }
+    let (incomplete, next_change) = if class == Class::Sealed {
+        (Some(Incomplete::Sealed), None)
+    } else {
+        (
+            None,
+            super::next_source_change(conn, &bound, &ctx, seq == head).await?,
+        )
+    };
     Ok(SignalAnswer {
         rows,
         class,
-        incomplete: (class == Class::Sealed).then_some(Incomplete::Sealed),
+        incomplete,
+        next_change,
         live,
         read_as: seq,
     })
@@ -136,37 +148,51 @@ struct Selected {
     result: Json,
 }
 
+// Only the identity test reads the original notification. The compiler and
+// provenance walks still obtain all displayed values from core.visible_events.
+pub(super) const DELIVERY_NOTIFICATIONS: &str = "SELECT n.id FROM core.events n
+    WHERE n.event_type = 'notification.shown' AND n.payload #>> '{extra,signal_origin}' IS NOT NULL";
+
 async fn select_rows(
     conn: &mut PgConnection,
     bound: &Plan,
     ctx: &Context,
     seq: i64,
     head: i64,
+    own_source: &str,
 ) -> Result<Vec<Selected>> {
     if let Source::Walk { walk, reference } = &bound.source {
-        return walk::walk_at(conn, *walk, reference, seq, head)
-            .await?
-            .into_iter()
-            // Walks bypass the SQL compiler and its source filters.
-            .filter(|row| {
-                !row["event_type"]
-                    .as_str()
-                    .is_some_and(|kind| kind.starts_with("signal."))
-                    && row["payload"]["extra"].get("signal_origin").is_none()
-            })
-            .map(|result| {
-                let id: EventId = serde_json::from_value(result["id"].clone())
-                    .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
-                Ok(Selected {
-                    identity: id.to_string(),
-                    event: Some(id),
-                    parents: vec![id],
-                    result,
-                })
-            })
-            .collect();
+        // Walk nodes have fixed event metadata but a grant-masked payload.
+        let mut rows = Vec::new();
+        let mut notifications = Vec::new();
+        for result in walk::walk_at(conn, *walk, reference, seq, head).await? {
+            let id: EventId = serde_json::from_value(result["id"].clone())
+                .map_err(|_| Error::Invalid("signal walk lost its reading identity".into()))?;
+            match result["event_type"].as_str() {
+                Some(kind) if kind.starts_with("signal.") => continue,
+                Some("notification.shown") => notifications.push(id.0),
+                _ => {}
+            }
+            rows.push(Selected {
+                identity: id.to_string(),
+                event: Some(id),
+                parents: vec![id],
+                result,
+            });
+        }
+        if !notifications.is_empty() {
+            let sql = format!("{DELIVERY_NOTIFICATIONS} AND n.id = ANY($1)");
+            let excluded: std::collections::HashSet<_> = sqlx::query_scalar::<_, uuid::Uuid>(&sql)
+                .bind(&notifications)
+                .fetch_all(conn)
+                .await?
+                .into_iter()
+                .collect();
+            rows.retain(|row| row.event.is_none_or(|id| !excluded.contains(&id.0)));
+        }
+        return Ok(rows);
     }
-    let compiled = super::compile_query(conn, ctx, seq, bound).await?;
+    let compiled = compile::calendar::compile_standing(conn, ctx, seq, bound, own_source).await?;
     let select = format!(
         r#"SELECT jsonb_build_object('identity', q."_row_identity", 'event', q."_event_id",
             'parents', q."_parents", 'result', {})"#,
@@ -184,7 +210,6 @@ async fn select_rows(
 
 struct Reading {
     identity: String,
-    observed: Option<Timestamp>,
     start: Option<Timestamp>,
     end: Option<Timestamp>,
 }
@@ -207,7 +232,7 @@ async fn load_readings(
     let mut readings = HashMap::with_capacity(ids.len());
     for batch in ids.chunks(1024) {
         let details = sqlx::query!(
-            r#"SELECT id, class, ts_coided, ts_orig, source, event_type,
+            r#"SELECT id, class, ts_orig, source, event_type,
                  equivalence_key, material_id, record_offset, output_index,
                  CASE WHEN $2 AND core.class_visible(class) THEN
                    jsonb_build_object('started_at', payload->'started_at', 'ended_at', payload->'ended_at',
@@ -251,7 +276,6 @@ async fn load_readings(
                 EventId(detail.id),
                 Reading {
                     identity,
-                    observed: detail.ts_coided.map(Timestamp),
                     start: time("started_at").or_else(|| detail.ts_orig.map(Timestamp)),
                     end: ["ended_at", "fenced_at", "end", "observed_until"]
                         .into_iter()
@@ -304,69 +328,4 @@ fn occurrence(
             )
         }
     }
-}
-
-/// Both sides of a match can contribute readings to the result. Exclude
-/// the deliverer's own observations before filtering or grouping either side.
-fn exclude_signals(bound: &mut Plan, own_source: &str) {
-    let mut plans = vec![bound];
-    while let Some(plan) = plans.pop() {
-        exclude_source(plan, own_source);
-        let mut predicates: Vec<_> = plan.filter.iter_mut().collect();
-        if let Source::RecallLast {
-            filter: Some(filter),
-        } = &mut plan.source
-        {
-            predicates.push(filter);
-        }
-        for stage in &mut plan.stages {
-            match stage {
-                Stage::Join(join) | Stage::Match(join) => plans.push(&mut join.inner),
-                Stage::Where(filter) => predicates.push(filter),
-                _ => {}
-            }
-        }
-        while let Some(predicate) = predicates.pop() {
-            match predicate {
-                Expr::Order(join) => plans.push(&mut join.inner),
-                Expr::And(items) | Expr::Or(items) => predicates.extend(items),
-                Expr::Not(inner) => predicates.push(inner),
-                _ => {}
-            }
-        }
-    }
-}
-
-fn exclude_source(bound: &mut Plan, own_source: &str) {
-    use sinex_query::Op;
-    let table = bound.source.table();
-    let exclude = |field: &str, op, value: &str| {
-        Expr::Not(Box::new(Expr::Compare {
-            lhs: Operand::Field(FieldRef::Field(
-                table.field(field).expect("declared signal filter field"),
-            )),
-            op,
-            rhs: sinex_query::Value::Text(value.into()),
-        }))
-    };
-    let filter = match table {
-        table if table.is_events() => {
-            let product_delivery = Expr::Exists(Operand::Field(FieldRef::Payload {
-                path: vec!["extra".into(), "signal_origin".into()],
-                ty: sinex_query::tables::FieldType::Json,
-            }));
-            Expr::And(vec![
-                exclude("event_type", Op::Prefix, "signal."),
-                Expr::Not(Box::new(product_delivery)),
-            ])
-        }
-        Table::Runs => exclude("producer", Op::Eq, "signals"),
-        Table::Materials => exclude("parser", Op::Eq, "signals"),
-        Table::Sources => exclude("source", Op::Eq, own_source),
-        _ => return,
-    };
-    bound.filter = Some(match bound.filter.take() {
-        Some(prior) => Expr::And(vec![prior, filter]),
-        None => filter,
-    });
 }

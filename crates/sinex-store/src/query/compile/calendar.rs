@@ -196,8 +196,19 @@ pub(crate) async fn compile_with_stats(
     seq: i64,
     q: &Plan,
 ) -> Result<(Compiled, Stats)> {
-    let (mut compiler, stats) = prepare_compiler(conn, ctx, seq, q).await?;
+    let (mut compiler, stats) = prepare_compiler(conn, ctx, seq, q, None).await?;
     Ok((compiler.compile(q)?, stats))
+}
+
+pub(in crate::query) async fn compile_standing(
+    conn: &mut sqlx::PgConnection,
+    ctx: &Context,
+    seq: i64,
+    q: &Plan,
+    signal_source: &str,
+) -> Result<Compiled> {
+    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q, Some(signal_source)).await?;
+    compiler.compile(q)
 }
 
 /// Keep the authored selection and expose its native event columns.
@@ -207,7 +218,7 @@ pub(in crate::query) async fn compile_native(
     seq: i64,
     q: &Plan,
 ) -> Result<Compiled> {
-    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q).await?;
+    let (mut compiler, _) = prepare_compiler(conn, ctx, seq, q, None).await?;
     compiler.native_output = true;
     compiler.compile(q)
 }
@@ -217,11 +228,12 @@ async fn prepare_compiler<'c>(
     ctx: &'c Context,
     seq: i64,
     q: &Plan,
+    signal_source: Option<&'c str>,
 ) -> Result<(Compiler<'c>, Stats)> {
-    let at_head = crate::query::current_seq(conn).await? == seq;
+    let mut compiler = Compiler::new(ctx, seq);
+    compiler.at_head = crate::query::current_seq(conn).await? == seq;
+    compiler.signal_source = signal_source;
     if !needs_calendar(q) {
-        let mut compiler = Compiler::new(ctx, seq);
-        compiler.at_head = at_head;
         return Ok((compiler, Stats::default()));
     }
     let exists: bool =
@@ -233,18 +245,15 @@ async fn prepare_compiler<'c>(
             "initialize the trusted query calendar before its read-only snapshot",
         ));
     }
+    compiler.calendar = Some(setting(ctx));
     let mut prepare = Preparation {
-        ctx,
-        seq,
+        compiler,
         day: ctx.clock()?.day,
-        setting: setting(ctx),
         cursor: 0,
         stats: Stats::default(),
     };
     prepare.query(conn, q).await?;
-    let mut compiler = Compiler::with_calendar(ctx, seq);
-    compiler.at_head = at_head;
-    Ok((compiler, prepare.stats))
+    Ok((prepare.compiler, prepare.stats))
 }
 
 impl Compiler<'_> {
@@ -325,10 +334,8 @@ struct OffsetSpan {
     offset_seconds: i32,
 }
 struct Preparation<'a> {
-    ctx: &'a Context,
-    seq: i64,
+    compiler: Compiler<'a>,
     day: DaySetting,
-    setting: String,
     cursor: usize,
     stats: Stats,
 }
@@ -375,10 +382,15 @@ impl Preparation<'_> {
         for row in &rows {
             self.offset_spans(row, &mut offsets)?;
         }
+        let setting = self
+            .compiler
+            .calendar
+            .as_deref()
+            .expect("calendar prepared");
         let offsets = serde_json::to_string(&offsets).map_err(|e| invalid(e.to_string()))?;
-        sqlx::query("INSERT INTO pg_temp.sinex_query_offsets(setting,from_ns,until_ns,offset_seconds) SELECT $1,r.* FROM jsonb_to_recordset($2::jsonb) AS r(from_ns numeric,until_ns numeric,offset_seconds integer) ON CONFLICT(setting,from_ns) DO NOTHING").bind(&self.setting).bind(offsets).execute(&mut *conn).await?;
+        sqlx::query("INSERT INTO pg_temp.sinex_query_offsets(setting,from_ns,until_ns,offset_seconds) SELECT $1,r.* FROM jsonb_to_recordset($2::jsonb) AS r(from_ns numeric,until_ns numeric,offset_seconds integer) ON CONFLICT(setting,from_ns) DO NOTHING").bind(setting).bind(offsets).execute(&mut *conn).await?;
         let rows = serde_json::to_string(&rows).map_err(|e| invalid(e.to_string()))?;
-        sqlx::query("INSERT INTO pg_temp.sinex_query_days(setting,ordinal,day,week,weekday,month,year,month_day,week_from_ns,month_from_ns,from_ns,until_ns) SELECT $1,r.* FROM jsonb_to_recordset($2::jsonb) AS r(ordinal bigint,day text,week text,weekday text,month text,year bigint,month_day text,week_from_ns numeric,month_from_ns numeric,from_ns numeric,until_ns numeric) ON CONFLICT(setting,ordinal) DO NOTHING").bind(&self.setting).bind(rows).execute(conn).await?;
+        sqlx::query("INSERT INTO pg_temp.sinex_query_days(setting,ordinal,day,week,weekday,month,year,month_day,week_from_ns,month_from_ns,from_ns,until_ns) SELECT $1,r.* FROM jsonb_to_recordset($2::jsonb) AS r(ordinal bigint,day text,week text,weekday text,month text,year bigint,month_day text,week_from_ns numeric,month_from_ns numeric,from_ns numeric,until_ns numeric) ON CONFLICT(setting,ordinal) DO NOTHING").bind(setting).bind(rows).execute(conn).await?;
         Ok(())
     }
     fn offset_spans(&self, row: &Boundary, out: &mut Vec<OffsetSpan>) -> Result<()> {
@@ -389,6 +401,7 @@ impl Preparation<'_> {
         let mut from = instant(&row.from_ns)?;
         let until = instant(&row.until_ns)?;
         for end in self
+            .compiler
             .ctx
             .zone
             .following(from)
@@ -399,7 +412,7 @@ impl Preparation<'_> {
             out.push(OffsetSpan {
                 from_ns: from.as_nanosecond().to_string(),
                 until_ns: end.as_nanosecond().to_string(),
-                offset_seconds: self.ctx.zone.to_offset(from).seconds(),
+                offset_seconds: self.compiler.ctx.zone.to_offset(from).seconds(),
             });
             from = end;
         }
@@ -463,15 +476,14 @@ impl Preparation<'_> {
             .stages
             .push(Stage::Fields(vec![Operand::Field(field.clone())]));
         let (sql, params) = {
-            let compiled = Compiler::with_calendar(self.ctx, self.seq).compile(&selected)?;
+            let compiled = self.compiler.compile(&selected)?;
             let mut value = SqlFragment::text(compiled.output_column(&field.name())?);
             let mut kind = Kind::Typed(FieldType::Time);
             if let FieldRef::Output(column) = field
                 && let Some(func @ (TimeFn::Day | TimeFn::Week | TimeFn::Month)) =
                     column.time_function()
             {
-                value =
-                    Compiler::with_calendar(self.ctx, self.seq).time_bucket_label(func, value)?;
+                value = self.compiler.time_bucket_label(func, value)?;
                 kind = Kind::ExactTime;
             } else if matches!(Operand::Field(field.clone()).field_type()?, FieldType::Json) {
                 value = Compiler::typed_json(value, FieldType::Time);

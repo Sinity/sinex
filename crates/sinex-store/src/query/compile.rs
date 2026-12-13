@@ -240,6 +240,8 @@ pub(crate) struct Compiler<'c> {
     at_head: bool,
     /// An explicit historical read uses evidence even when it names the head.
     source_history: bool,
+    /// Standing queries exclude the deliverer at every input relation.
+    signal_source: Option<&'c str>,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
@@ -487,6 +489,7 @@ impl<'c> Compiler<'c> {
             seq,
             at_head: false,
             source_history: false,
+            signal_source: None,
             next: 0,
             calendar: None,
             indexed_words: false,
@@ -497,13 +500,6 @@ impl<'c> Compiler<'c> {
     pub(super) fn for_head(ctx: &'c Context, seq: i64) -> Self {
         Self {
             at_head: true,
-            ..Self::new(ctx, seq)
-        }
-    }
-
-    fn with_calendar(ctx: &'c Context, seq: i64) -> Self {
-        Self {
-            calendar: Some(calendar::setting(ctx)),
             ..Self::new(ctx, seq)
         }
     }

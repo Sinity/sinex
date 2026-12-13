@@ -98,6 +98,14 @@ async fn pairs_and_temporal_matches_keep_their_inputs_and_survive_replay(
         quiet_daemon(&db.url(None), root.path(), &nats, &["sinex.signals"]).await;
     let outer = "events where event_type = command.imported AND payload.command = anchor";
     let inner = "events where event_type = command.imported AND payload.command = partner";
+    // The anchor predates both rules. Each starts with an empty match set.
+    stage_history(
+        &socket,
+        &root.path().join("anchor"),
+        ": 1600000002:0;anchor\n",
+    );
+    let initial = rows(&socket, &format!("{outer} | fields id"));
+    assert_eq!(initial.len(), 1);
     let pair = watch(
         &socket,
         "pair",
@@ -111,8 +119,8 @@ async fn pairs_and_temporal_matches_keep_their_inputs_and_survive_replay(
     wait_scalar(&mut conn, ADOPTED, 2).await;
     stage_history(
         &socket,
-        &root.path().join("history"),
-        ": 1600000000:0;partner\n: 1600000001:0;partner\n: 1600000002:0;anchor\n",
+        &root.path().join("partners"),
+        ": 1600000000:0;partner\n: 1600000001:0;partner\n",
     );
     wait_scalar(&mut conn, DELIVERIES, 3).await;
     let inputs = rows(
@@ -122,6 +130,7 @@ async fn pairs_and_temporal_matches_keep_their_inputs_and_survive_replay(
     let [first, second, anchor] = inputs.as_slice() else {
         panic!("{inputs:?}")
     };
+    assert_eq!(*anchor, initial[0]);
     let id = |row: &Value| row["id"].as_str().unwrap().to_owned();
     // The public projection is identical for both pairs. Only the cited
     // inner reading and the occurrence distinguish them.
@@ -143,6 +152,16 @@ async fn pairs_and_temporal_matches_keep_their_inputs_and_survive_replay(
         assert_eq!(fired.basis.len(), 1);
         assert_eq!(fired.basis[0].evidence, *anchor);
         let cited = parents(&socket, &delivery);
+        let observed = [first, second]
+            .into_iter()
+            .map(id)
+            .filter(|partner| cited.contains(partner))
+            .map(|partner| sinex_model::uuid7_millisecond(&partner).unwrap())
+            .max()
+            .unwrap();
+        assert_eq!(fired.basis[0].observed, observed);
+        assert_eq!(fired.basis[0].start, Some(1_600_000_002_000));
+        assert_eq!(fired.basis[0].end, None);
         assert_eq!(
             expected.remove(&cited),
             Some(fired.rule_name.as_str()),
