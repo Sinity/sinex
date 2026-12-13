@@ -197,7 +197,10 @@ async fn lineage_upgrade_rolls_back_conflicts_and_round_trips_compressed_history
 
     assert_eq!(
         apply(&mut conn).await.unwrap(),
-        Applied::Upgraded { from: 68, to: 69 }
+        Applied::Upgraded {
+            from: 68,
+            to: VERSION
+        }
     );
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
     assert_eq!(visible_rows(&mut conn).await, before);
