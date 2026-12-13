@@ -285,7 +285,12 @@ async fn status_derivation_backlog_counts_only_unprocessed_inputs(db: devkit::pg
     admit_events(&world, sample_series(paused, &[0])).await;
     let paused = consumer(&status(&world).await);
     assert_eq!(paused["behind"], Value::Null);
-    assert_eq!(paused["state"], "unknown");
+    assert_eq!(paused["state"], "idle");
+    let reasons = status(&world).await["reasons"].to_string();
+    assert!(
+        !reasons.contains(&format!("derivation {NAME}")),
+        "{reasons}"
+    );
     for measure in ["dirty_keys", "waiting_keys", "refused_work"] {
         assert_eq!(paused[measure], 0);
     }

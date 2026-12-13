@@ -72,6 +72,15 @@ pub(crate) fn status_fields(
             for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK] {
                 consumer[measure] = json!(latest.measures.get(measure).map(|value| *value as i64));
             }
+            // A paused or keyed derivation has no commit cursor in its
+            // sample. With no dirty key it owes nothing it could be measured
+            // on: idle, not an unknown that would hold the verdict.
+            if consumer["state"] == "unknown"
+                && !latest.measures.contains_key("position")
+                && latest.measures.get(DIRTY_KEYS) == Some(&0.0)
+            {
+                consumer["state"] = json!("idle");
+            }
         }
         consumers.push(consumer);
     }
@@ -172,10 +181,11 @@ fn progress(
             samples.len() - *index >= 3 && sample.sampled_at.unix_ns() <= cutoff
         })
         .map(|(_, sample)| sample.sampled_at);
-    let state = if samples.len() < 2 {
-        "unknown"
-    } else if behind == 0 {
+    // An idle consumer is measured by one sample: nothing remains.
+    let state = if behind == 0 {
         "current"
+    } else if samples.len() < 2 {
+        "unknown"
     } else if stalled_since.is_some() {
         "stalled"
     } else if gain > 0.0 {

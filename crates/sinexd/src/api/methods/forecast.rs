@@ -100,7 +100,7 @@ impl Api {
                     return Err(Error::bad_request("target and criteria must be nonempty"));
                 }
                 let context = self.context();
-                let horizon = timestamp(&context, "horizon", &horizon)?;
+                let horizon = future_timestamp(&context, "horizon", &horizon)?;
                 let cutoff = timestamp(&context, "cutoff", &cutoff)?;
                 if horizon <= now || cutoff > now {
                     return Err(Error::bad_request(

@@ -571,10 +571,10 @@ state `excluded` and its reason. `sinexctl status` prints a readable summary;
 `consumers` lists the publisher, search index and derivations with `name`,
 `position`, `behind`, `rate` (positions per second), `estimate_seconds`,
 `last_advanced` and `state`. Rates use the last 15 minutes of self-observation.
-The states are `current` when nothing remains, `catching_up` when the remaining
+The states are `current` when nothing remains (one sample suffices), `idle` for a paused or keyed derivation whose sample has no commit cursor and no dirty key (it does not affect the verdict), `catching_up` when the remaining
 positions decrease, `falling_behind` when progress advances without reducing the
 remaining work, `stalled` when at least three samples spanning five minutes
-show an unchanged position with work remaining, and `unknown` with fewer
+show an unchanged position with work remaining, and `unknown` when work remains but there are fewer
 than two usable position samples or an observation span too short to classify.
 For each derivation, `dirty_keys`, `waiting_keys` and `refused_work` give the
 counts in the latest sample at `sampled_at`, even when the derivation is paused.

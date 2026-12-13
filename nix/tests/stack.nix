@@ -145,5 +145,17 @@ self: {
     with subtest("sinexd comes back after a crash"):
         machine.succeed("systemctl kill -s KILL sinexd.service")
         machine.wait_until_succeeds("systemctl is-active sinexd.service", timeout=120)
+
+    with subtest("an older schema stops sinexd without restarting it"):
+        machine.succeed("systemctl stop sinexd.service")
+        lower = "UPDATE sinex_schema.applied SET version = version - 1 WHERE version = (SELECT max(version) FROM sinex_schema.applied)"
+        machine.succeed(f"sudo -u postgres psql -d sinex -v ON_ERROR_STOP=1 -c \"{lower}\"")
+        machine.execute("systemctl start sinexd.service")
+        machine.wait_until_succeeds("systemctl show -P ActiveState sinexd.service | grep -qx failed", timeout=120)
+        assert machine.succeed("systemctl show -P ExecMainStatus sinexd.service").strip() == "78"
+        # Longer than the 30 s restart delay: no restart was scheduled.
+        machine.sleep(40)
+        assert machine.succeed("systemctl show -P NRestarts sinexd.service").strip() == "0"
+        assert machine.succeed("systemctl show -P ActiveState sinexd.service").strip() == "failed"
   '';
 }

@@ -109,7 +109,26 @@ fn time_argument(
 /// [`time_argument`] measured back from the request's clock, as the stored
 /// instant type.
 fn timestamp(ctx: &Context, name: &str, text: &str) -> Result<sinex_model::Timestamp> {
-    let at = time_argument(ctx, name, text, ctx.now)?;
+    stored(name, text, time_argument(ctx, name, text, ctx.now)?)
+}
+
+/// A time argument that names a future instant: a duration counts forward
+/// from the request's clock (`2h` is two hours from now); other forms are
+/// read as in [`time_argument`].
+fn future_timestamp(ctx: &Context, name: &str, text: &str) -> Result<sinex_model::Timestamp> {
+    let at = match query::time::duration(text) {
+        Some(seconds) => jiff::SignedDuration::try_from_secs_f64(seconds)
+            .ok()
+            .and_then(|duration| ctx.now.checked_add(duration).ok())
+            .ok_or_else(|| {
+                Error::bad_value(format!("{name} {text}: outside the supported range"))
+            })?,
+        None => time_argument(ctx, name, text, ctx.now)?,
+    };
+    stored(name, text, at)
+}
+
+fn stored(name: &str, text: &str, at: jiff::Timestamp) -> Result<sinex_model::Timestamp> {
     Ok(sinex_model::Timestamp(
         time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond())
             .map_err(|_| Error::bad_value(format!("{name} {text}: outside the supported range")))?,

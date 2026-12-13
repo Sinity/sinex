@@ -683,9 +683,11 @@ in
         # Tesseract reads text from screen segments (screen.text).
         path = [ pkgs.tesseract pkgs.poppler-utils pkgs.coreutils postgres ];
         serviceConfig = restartPolicy // {
-          # 78: the database schema is older than this build. Restarting
-          # cannot help until the operator runs the schema upgrade.
-          RestartPreventExitStatus = [ 78 ];
+          # 78: the database schema is older than this build; 65: the blob
+          # segment holds bytes this database cannot claim. Restarting cannot
+          # help until the operator acts. systemd applies this only to the
+          # main process, so preStart lets 78 through for `sinexd run`.
+          RestartPreventExitStatus = [ 65 78 ];
           User = cfg.user;
           Group = cfg.group;
           RuntimeDirectory = "sinex";
@@ -705,7 +707,10 @@ in
               (umask 0037; head -c 32 /dev/urandom | base64 | tr -d '=+/\n' > "$f")
             fi
           done
-          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl}
+          # An older schema (78) is left for `sinexd run` to report, since
+          # RestartPreventExitStatus does not apply to ExecStartPre.
+          ${cfg.package}/bin/sinexd admin schema --database ${escapeShellArg dbUrl} \
+            || { status=$?; [ "$status" -eq 78 ] || exit "$status"; }
         '';
         script = ''
           exec ${cfg.package}/bin/sinexd run \

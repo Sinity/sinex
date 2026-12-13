@@ -37,6 +37,7 @@ const SEGMENT: &str = "segments/current.hb";
 /// committed. Written after each acknowledged commit, so it never names more
 /// than a committed database row does.
 const BINDING: &str = "segments/current.binding";
+const WRITER_LOCK: &str = "segments/current.lock";
 struct Binding {
     database: String,
     committed: u64,
@@ -48,6 +49,8 @@ struct PendingChunk {
 #[derive(Default)]
 struct State {
     writer: Option<SegmentWriter>,
+    /// Held while `writer` exists; see [`Blobs::lock_writer`].
+    writer_lock: Option<std::fs::File>,
     prepared: BTreeMap<Hash, Prepared>,
     /// Only chunk lists not yet recorded by an admission.
     unrecorded_chunk_lists: BTreeMap<Hash, Vec<PendingChunk>>,
@@ -375,17 +378,39 @@ impl Blobs {
             ));
         }
         if state.writer.is_none() {
+            // Every Sinex writer of this segment holds this lock from before
+            // the length check until it drops the writer, so no append lands
+            // between the check and the truncation in `SegmentWriter::open`.
+            let lock = self.lock_writer()?;
             self.refuse_foreign_tail(state)?;
-            state.writer = Some(SegmentWriter::open(
-                self.root(),
-                SEGMENT,
-                state.committed_end,
-                &[],
-                self.0.mode,
-            )?);
+            let writer =
+                SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], self.0.mode)?;
+            // A writer is installed only once its binding is durable.
             self.write_binding(state)?;
+            state.writer = Some(writer);
+            state.writer_lock = Some(lock);
         }
         Ok(())
+    }
+
+    fn lock_writer(&self) -> Result<std::fs::File> {
+        let path = self.root().join(WRITER_LOCK);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(crate::Error::Invalid(format!(
+                "another writer holds {}",
+                path.display()
+            ))),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
     }
 
     /// Opening the writer cuts the segment back to the committed end. Allow
@@ -409,7 +434,10 @@ impl Blobs {
                 reason,
             })
         };
-        let Some(binding) = self.read_binding()? else {
+        let Ok(binding) = self.read_binding() else {
+            return refuse("its binding cannot be read");
+        };
+        let Some(binding) = binding else {
             return refuse(if state.recorded {
                 "no binding records which database wrote the segment"
             } else {
@@ -461,11 +489,14 @@ impl Blobs {
         };
         let path = self.root().join(BINDING);
         let partial = path.with_extension("binding.partial");
-        std::fs::write(
-            &partial,
-            format!("database {database}\ncommitted {}\n", state.committed_end),
+        let mut file = std::fs::File::create(&partial)?;
+        std::io::Write::write_all(
+            &mut file,
+            format!("database {database}\ncommitted {}\n", state.committed_end).as_bytes(),
         )?;
+        file.sync_all()?;
         std::fs::rename(&partial, &path)?;
+        std::fs::File::open(path.parent().expect("binding parent"))?.sync_all()?;
         Ok(())
     }
 

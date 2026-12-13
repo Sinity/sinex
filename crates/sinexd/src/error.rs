@@ -53,6 +53,10 @@ pub(crate) enum Error {
 /// sysexits `EX_CONFIG`; no shared failure kind uses it. The NixOS module
 /// lists it in `RestartPreventExitStatus`.
 pub(crate) const SCHEMA_UPGRADE_NEEDED_EXIT: u8 = 78;
+/// sysexits `EX_DATAERR`: the blob segment holds bytes this database cannot
+/// claim. Restarting cannot help until the operator restores or decides, so
+/// the module also lists it in `RestartPreventExitStatus`.
+pub(crate) const SEGMENT_AHEAD_EXIT: u8 = 65;
 
 pub(crate) type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -141,7 +145,8 @@ impl Error {
 
     /// The process exit status. A schema older than this build exits with
     /// [`SCHEMA_UPGRADE_NEEDED_EXIT`] so a supervisor stops restarting a daemon
-    /// that cannot start until the operator runs `sinexd admin upgrade`.
+    /// that cannot start until the operator runs `sinexd admin upgrade`; a
+    /// refused segment tail exits with [`SEGMENT_AHEAD_EXIT`] for the same reason.
     pub(crate) fn exit_code(self) -> u8 {
         use sinex_schema::Error::UpgradeNeeded;
         match self {
@@ -149,6 +154,7 @@ impl Error {
             | Self::Store(sinex_store::Error::Schema(UpgradeNeeded { .. })) => {
                 SCHEMA_UPGRADE_NEEDED_EXIT
             }
+            Self::Store(sinex_store::Error::SegmentAhead { .. }) => SEGMENT_AHEAD_EXIT,
             other => other.failure().kind.exit_code(),
         }
     }

@@ -135,8 +135,8 @@ pub enum Error {
         "{segment} holds {length} bytes but this database has committed only {committed} of them; {reason}. \
          Sinex refuses to start rather than cut bytes that may exist nowhere else. \
          Start Sinex with the database this store belongs to, or restore the segment prefix that matches this database. \
-         Only if this database is certainly the newest one that wrote the store are the extra bytes an interrupted append, \
-         and `truncate -s {committed} {segment}` removes them"
+         Only if this database is certainly the newest one that wrote the store are the extra bytes an interrupted append; \
+         truncation is irreversible, so first copy the segment elsewhere, then `truncate -s {committed} {segment}` removes them"
     )]
     SegmentAhead {
         segment: std::path::PathBuf,

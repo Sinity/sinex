@@ -210,3 +210,12 @@ async fn forecast_report_refuses_conflicting_visible_resolution_records(
             .contains("multiple visible known resolutions")
     );
 }
+
+#[devkit::test]
+async fn a_relative_horizon_counts_forward_and_a_relative_cutoff_back(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let (_, body) = call_unbounded(&w, Some(OPERATOR), json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"evidence","horizon":"30d","cutoff":"2h"})).await;
+    assert_ne!(body["outcome"], "failed", "{body}");
+}

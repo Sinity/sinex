@@ -336,9 +336,13 @@ pub const COMMANDS: &[Command] = &[
             pos(
                 "horizon",
                 ArgKind::Text,
-                "future resolution horizon, RFC3339",
+                "when it resolves: a duration from now (30d), a day (2026-12-31) or an RFC 3339 instant; must be in the future",
             ),
-            pos("cutoff", ArgKind::Text, "information cutoff, RFC3339"),
+            pos(
+                "cutoff",
+                ArgKind::Text,
+                "information cutoff: a duration back from now (2h), a day or an RFC 3339 instant; must not be in the future",
+            ),
             opt(
                 "information",
                 ArgKind::List,
