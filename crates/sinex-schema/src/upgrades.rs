@@ -174,7 +174,47 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::parent_blocks::upgrade,
     },
     Step::SignalCheckpoints,
+    Step::Sql {
+        name: "derivation_reads",
+        statements: derivation_reads,
+    },
 ];
+
+/// Keys record the spans they read, which replace output coverage and
+/// waking keys. A boots key of unit runs no longer exists: a boot marks the
+/// runs that read it. No key has recorded reads yet, so every keyed
+/// derivation's keys with outputs or pending are marked once; a whole-history
+/// recompute of each keyed derivation records reads for keys that had none.
+fn derivation_reads() -> Vec<String> {
+    [
+        "DROP INDEX derivation.outputs_coverage_ended",
+        "DROP INDEX derivation.outputs_coverage_open",
+        "ALTER TABLE derivation.outputs DROP CONSTRAINT outputs_coverage_check,
+           DROP COLUMN coverage_type, DROP COLUMN coverage_start, DROP COLUMN coverage_end",
+        "DROP INDEX derivation.waiting_any_input",
+        "DROP INDEX derivation.waiting_woken_by",
+        "DROP INDEX derivation.waiting_refresh",
+        "ALTER TABLE derivation.waiting DROP COLUMN woken_by",
+        crate::tables::WAITING_DUE,
+        crate::tables::DERIVATION_READS,
+        crate::tables::DERIVATION_READS_KEY,
+        crate::tables::DERIVATION_READS_SPAN,
+        crate::tables::DERIVATION_READS_UNKNOWN_TIME,
+        "DELETE FROM derivation.dirty WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+        "DELETE FROM derivation.waiting WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+        "DELETE FROM derivation.refusals
+         WHERE derivation = 'unit.intervals' AND input->'key' ? 'boots_of'",
+        "INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
+         SELECT k.derivation, k.key, c.value, c.value
+         FROM (SELECT derivation, key FROM derivation.outputs WHERE selected IS NOT FALSE
+               UNION SELECT derivation, key FROM derivation.waiting) k
+         JOIN registry.derivations r ON r.name = k.derivation AND r.kind = 'keyed'
+         CROSS JOIN (SELECT value FROM core.counters WHERE name = 'commit_seq') c
+         ON CONFLICT (derivation, key) DO NOTHING",
+    ]
+    .map(String::from)
+    .to_vec()
+}
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
 /// and the mark of which operation holds a dirty key goes: the writer keeps

@@ -565,6 +565,7 @@ async fn a_key_dirtied_again_stays_dirty(db: devkit::pg::TestDatabase) {
                     key: key.clone(),
                     dirty_seq: 0,
                     wait: None,
+                    reads: Vec::new(),
                 }],
                 read: Default::default(),
                 replaces_at_most: None,

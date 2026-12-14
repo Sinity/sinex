@@ -1,5 +1,4 @@
 use super::*;
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::activity::{ActivityMember, ActivitySession, ActivityWindow};
 
 /// The break threshold groups presence envelopes, without adding focus time.
@@ -26,16 +25,6 @@ impl Default for ActivityProfile {
         Self { break_seconds: 900 }
     }
 }
-fn selection_time(ns: i128) -> Timestamp {
-    Timestamp::from_unix_ns(ns).unwrap_or_else(|_| {
-        Timestamp(if ns < 0 {
-            time::PrimitiveDateTime::MIN.assume_utc()
-        } else {
-            time::PrimitiveDateTime::MAX.assume_utc()
-        })
-    })
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ActivitySessionKey {
@@ -58,13 +47,6 @@ impl Keyed for ActivitySessions {
         "journal.entry",
     ];
     const OUTPUTS: &'static [&'static str] = &["activity.session"];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: "activity.session",
-        start_field: "started_at",
-        end_field: "ended_at",
-        open_field: None,
-        fence_field: None,
-    }];
     fn version(&self) -> u32 {
         let mut hash = blake3::Hasher::new();
         hash.update(&Self::VERSION.to_le_bytes());
@@ -89,51 +71,6 @@ impl Keyed for ActivitySessions {
             at,
             scope: scope.to_owned(),
         }]
-    }
-    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        if input.event_type != "activity.window" {
-            return None;
-        }
-        let start = input.ts_orig?;
-        let end = input
-            .payload
-            .get("ended_at")
-            .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok())
-            .unwrap_or(start);
-        let gap = i128::from(self.0.break_seconds) * SECOND;
-        Some(
-            InputQuery::window(
-                &["activity.window"],
-                selection_time(start.unix_ns() - gap),
-                selection_time(end.unix_ns() + gap + 1),
-            )
-            .only("scope", input.payload.get("scope")?.clone()),
-        )
-    }
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        // Sessions read absence, not focus.
-        if !relevant(input.event_type, input.payload)
-            || FOCUS.admits(input.event_type, input.payload)
-        {
-            return vec![];
-        }
-        input
-            .ts_orig
-            .map(|start| {
-                let gap = i128::from(self.0.break_seconds) * SECOND;
-                let end = input
-                    .payload
-                    .get("ended_at")
-                    .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok())
-                    .unwrap_or(start);
-                vec![AffectedRange {
-                    key_field: None,
-                    output_type: "activity.session",
-                    start: selection_time(start.unix_ns() - gap),
-                    end: selection_time(end.unix_ns() + gap),
-                }]
-            })
-            .unwrap_or_default()
     }
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
         let at = key.at;

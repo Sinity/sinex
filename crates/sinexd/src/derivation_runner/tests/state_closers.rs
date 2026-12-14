@@ -398,6 +398,7 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
                     key: day.clone(),
                     dirty_seq: 0,
                     wait: Some(Default::default()),
+                    reads: Vec::new(),
                 }],
                 read: Default::default(),
                 replaces_at_most: None,

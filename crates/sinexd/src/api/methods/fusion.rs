@@ -140,7 +140,10 @@ async fn current_of(
     .only("pair", json!(pair));
     let mut history = authored::History::new();
     let mut records = std::collections::BTreeMap::new();
-    for committed in sinex_store::derivations::read_window(conn, &window).await? {
+    for committed in sinex_store::derivations::read_window(conn, &window)
+        .await?
+        .inputs
+    {
         let record: Duplicate = serde_json::from_value(committed.event.payload)?;
         let header = record.header().map_err(Error::internal)?;
         records.insert(header.revision(), record.clone());

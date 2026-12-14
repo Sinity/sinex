@@ -6,9 +6,8 @@
 //! answer "which outputs of this derivation overlap this range" and "which
 //! keys have an output with no end" at the cost of what they return.
 
-/// Membership records outlive a key's selection and a reading's visibility.
-/// A selected, visible membership can hold coverage. A covered output with no
-/// end is open.
+/// Key membership with output coverage, before keys recorded their reads;
+/// for historical upgrades. A covered output with no end is open.
 pub(crate) const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
   derivation text NOT NULL,
   key jsonb NOT NULL,

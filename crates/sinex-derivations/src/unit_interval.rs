@@ -10,14 +10,15 @@
 //! inputs.
 //!
 //! The one relation across keys is the boot fence: a later boot of the host
-//! bounds a run left open, leaving its end unknown. An open run waits and
-//! names its host's boots key, which a `boot.started` dirties.
+//! bounds a run left open, leaving its end unknown. The key reads its host's
+//! boots among its runs and the first one after them, so a later boot marks
+//! a key whose last run is still open, and leaves fenced and closed runs alone.
 //!
 //! A unit record that names no host has no key and opens no interval: no
 //! stop could be matched to it and no boot could fence it.
 use crate::derived_event::derived;
 use crate::state_interval::{scalar, time_evidence};
-use crate::{Computed, Env, InputQuery, KeyState, KeyView, Keyed, Kind};
+use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind, Neighbour};
 use serde_json::{Value, json};
 use sinex_model::event_types::{IntervalTimeBoundary, StateInterval};
 use sinex_model::record::stable;
@@ -37,20 +38,6 @@ pub struct ScopeKey {
     pub manager: Value,
     pub uid: Value,
     pub unit: Value,
-}
-
-/// The boots of one host: dirtied by each, it wakes the host's open runs.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BootsKey {
-    pub boots_of: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-#[serde(untagged)]
-pub enum UnitKey {
-    Scope(ScopeKey),
-    Boots(BootsKey),
 }
 
 fn scope_of(payload: &Value) -> Option<ScopeKey> {
@@ -189,7 +176,7 @@ fn runs(scope: &ScopeKey, inputs: &[Event]) -> (Vec<Result<Event, sinex_model::B
 }
 
 impl Keyed for UnitIntervals {
-    type Key = UnitKey;
+    type Key = ScopeKey;
     const NAME: &'static str = "unit.intervals";
     const VERSION: u32 = 2;
     const INPUTS: &'static [&'static str] = &["unit.started", "unit.stopped", "boot.started"];
@@ -200,54 +187,35 @@ impl Keyed for UnitIntervals {
             return vec![];
         }
         match input.event_type {
-            "unit.started" | "unit.stopped" => scope_of(input.payload)
-                .map(UnitKey::Scope)
-                .into_iter()
-                .collect(),
-            "boot.started" => input
-                .payload
-                .get("host")
-                .and_then(Value::as_str)
-                .map(|host| {
-                    UnitKey::Boots(BootsKey {
-                        boots_of: host.to_owned(),
-                    })
-                })
-                .into_iter()
-                .collect(),
+            "unit.started" | "unit.stopped" => scope_of(input.payload).into_iter().collect(),
             _ => vec![],
         }
     }
 
-    fn stores_inputs(&self, key: &Self::Key) -> bool {
-        matches!(key, UnitKey::Scope(_))
+    fn stores_inputs(&self, _: &Self::Key) -> bool {
+        true
     }
 
-    /// What no unit event names a scope for: the boots of its host, which
-    /// fence a run left open. A host has few boots.
+    /// What no unit event names a scope for: the boots of its host among
+    /// its runs and the first after them, which fences a run left open.
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
-        let UnitKey::Scope(scope) = key else {
-            return None;
-        };
-        Some(InputQuery::all(vec![Kind {
+        let boots = Kind {
             event_type: "boot.started".into(),
-            equal: vec![("host".into(), json!(scope.host))],
-        }]))
+            equal: vec![("host".into(), json!(key.host))],
+        };
+        let mut query = InputQuery::new(vec![boots.clone()], InputRange::Stored);
+        query.after.push(Neighbour {
+            kinds: vec![boots],
+            per: None,
+            count: 1,
+            lifetime: None,
+        });
+        Some(query)
     }
 
     fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {
-        match key {
-            UnitKey::Scope(scope) => {
-                let (outputs, waiting) = runs(scope, inputs);
-                let wait = waiting.then(|| {
-                    crate::Wait::on(UnitKey::Boots(BootsKey {
-                        boots_of: scope.host.clone(),
-                    }))
-                });
-                Computed::from_outputs(outputs, wait)
-            }
-            UnitKey::Boots(_) => Computed::default(),
-        }
+        let (outputs, waiting) = runs(key, inputs);
+        Computed::from_outputs(outputs, waiting.then(crate::Wait::default))
     }
 
     fn key_state(&self, _: &Self::Key, _: &Env) -> KeyState {

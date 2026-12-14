@@ -3,7 +3,6 @@
 use serde_json::Value;
 use sinex_derivations::{AnyKeyed, Env, KeyView};
 use sinex_model::Timestamp;
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::time_settings::TimeSettings;
 use sinex_store::{DirtyKeys, KeyInput};
 use std::collections::HashMap;
@@ -83,24 +82,6 @@ impl DirtyKeys for Registered {
             .get(derivation)
             .map(|d| d.inputs_types())
             .unwrap_or_default()
-    }
-    fn output_ranges(&self, derivation: &str) -> &'static [OutputRange] {
-        self.by_name
-            .get(derivation)
-            .map(|d| d.output_ranges())
-            .unwrap_or_default()
-    }
-    fn affected_ranges(&self, event: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
-        self.collect(event, |d, view, env| {
-            let name = d.name();
-            d.affected_ranges(view, env)
-                .into_iter()
-                .map(move |range| (name, range))
-        })
-    }
-
-    fn nearby_inputs(&self, event: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
-        self.collect(event, |d, view, env| d.nearby_inputs(view, env))
     }
 }
 

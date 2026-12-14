@@ -183,16 +183,9 @@ pub(super) fn compute(key: &MachineKey, inputs: &[Event], env: &Env) -> Computed
     let in_day = |at: Timestamp| at >= from && at < until;
     let wait = open
         .filter(|event| in_day(event.ts_orig.at.unwrap()))
-        .map(|_| {
-            // The boot neighbour is read beyond the clock. Sleep ends are
-            // clock-capped, so an already stored resume may become visible
-            // on the next pass without a new mark for this day.
-            if state == "machine.suspend" {
-                crate::Wait::default()
-            } else {
-                crate::Wait::on(key)
-            }
-        });
+        // Sleep ends are clock-capped: the read reports when an already
+        // stored resume becomes visible, and the runner schedules it.
+        .map(|_| crate::Wait::default());
     outputs.extend(open.map(|start| interval(start, None, None, state)));
     // Neighbour intervals outside this key do not participate in its result.
     Computed::from_outputs(

@@ -84,6 +84,7 @@ fn computed(derivation: &str, keys: Vec<(Value, Vec<Event>)>) -> Batch {
                     key,
                     dirty_seq: 0,
                     wait: None,
+                    reads: Vec::new(),
                 },
                 RecordOutcome::Events {
                     location: None,

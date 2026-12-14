@@ -13,7 +13,7 @@ use sinex_analysis::panel::{self, DayFigure};
 use sinex_derivations::derived_event::derived;
 use sinex_derivations::figures::{METRICS, Metric};
 use sinex_derivations::{Computed, Env, KeyView, Keyed};
-use sinex_model::derivation::{AffectedRange, InputQuery, Kind, OutputRange};
+use sinex_model::derivation::{InputQuery, Kind};
 use sinex_model::event_types::analysis::*;
 use sinex_model::event_types::coverage::SourceCoverage;
 use sinex_model::event_types::work::ContextPack;
@@ -33,13 +33,6 @@ impl Keyed for StoredProducts {
         "analysis.finding",
         "context.pack",
     ];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: "analysis.panel",
-        start_field: "started_at",
-        end_field: "ended_at",
-        open_field: None,
-        fence_field: None,
-    }];
     fn version(&self) -> u32 {
         let mut hash = blake3::Hasher::new();
         hash.update(&Self::VERSION.to_le_bytes());
@@ -106,20 +99,6 @@ impl Keyed for StoredProducts {
         // they describe. Their acquisition time cannot clip a record window.
         Some(InputQuery::all(kinds))
     }
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let range = match input.event_type {
-            "source.coverage" => serde_json::from_value(input.payload.clone())
-                .ok()
-                .and_then(|row| coverage_dependency(&row)),
-            "metric.figure" if input.payload["grain"] == "day" => input.ts_orig.map(|start| {
-                let end =
-                    serde_json::from_value(input.payload["period_end"].clone()).unwrap_or(start);
-                panel_dependency(start, end)
-            }),
-            _ => None,
-        };
-        range.into_iter().collect()
-    }
     fn compute(&self, key: &Self::Key, inputs: &[Event], env: &Env) -> Computed {
         match compute(key, inputs, env) {
             Ok(computed) => computed,
@@ -138,31 +117,21 @@ impl Keyed for StoredProducts {
     }
 }
 
-fn panel_dependency(start: Timestamp, end: Timestamp) -> AffectedRange {
-    AffectedRange {
-        key_field: None,
-        output_type: "analysis.panel",
-        start,
-        end,
-    }
-}
-
-fn coverage_dependency(row: &SourceCoverage) -> Option<AffectedRange> {
-    let start = row.started_at.unix_ns();
-    let end = row.ended_at.unix_ns();
-    if start >= end {
-        return None;
-    }
-    // The index compares inclusive bounds at PostgreSQL's microsecond
-    // precision. Move to the first instant after start and the last before
-    // end so a panel that merely touches the observation stays clean.
-    let start = Timestamp::from_unix_ns((start.div_euclid(1_000) + 1) * 1_000).ok()?;
-    let end = Timestamp::from_unix_ns((end - 1).div_euclid(1_000) * 1_000).ok()?;
-    Some(panel_dependency(start, end))
-}
-
+/// Whether an observation covers more than an instant shared with the
+/// panel's inclusive bounds at PostgreSQL's microsecond precision: a panel
+/// that merely touches the observation does not cite it.
 fn coverage_overlaps(row: &SourceCoverage, start: Timestamp, end: Timestamp) -> bool {
-    coverage_dependency(row).is_some_and(|range| start <= range.end && end >= range.start)
+    let (from, until) = (row.started_at.unix_ns(), row.ended_at.unix_ns());
+    if from >= until {
+        return false;
+    }
+    let (Ok(from), Ok(until)) = (
+        Timestamp::from_unix_ns((from.div_euclid(1_000) + 1) * 1_000),
+        Timestamp::from_unix_ns((until - 1).div_euclid(1_000) * 1_000),
+    ) else {
+        return false;
+    };
+    start <= until && end >= from
 }
 
 fn metrics(request: &AnalysisRequest) -> Vec<&'static Metric> {
@@ -420,7 +389,7 @@ fn compute(request: &AnalysisRequest, inputs: &[Event], env: &Env) -> Result<Com
         observations.retain(|(_, row)| coverage_overlaps(row, day_start, day_end));
         let today = panel(request, &settings, &parents, &observations, to, to)?;
         if env.now < day_end {
-            let mut pending = sinex_derivations::Wait::on(request);
+            let mut pending = sinex_derivations::Wait::default();
             pending.schedule(day_end);
             wait = Some(pending);
         }

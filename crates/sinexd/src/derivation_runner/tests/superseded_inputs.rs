@@ -88,6 +88,7 @@ async fn a_key_computed_from_an_input_archived_meanwhile_is_computed_again(
                             key: json!("all"),
                             dirty_seq: i64::MAX,
                             wait: None,
+                            reads: Vec::new(),
                         }],
                         read: Default::default(),
                         replaces_at_most: None,

@@ -7,7 +7,8 @@
 //!   figures).
 //!
 //! Admission marks keys dirty when an input of a keyed derivation is admitted
-//! or archived; the driver in `sinexd` recomputes only dirty keys and submits
+//! or archived: the keys its key function names, and the keys whose recorded
+//! reads covered it; the driver in `sinexd` recomputes only dirty keys and submits
 //! the outputs as a `Derived` batch that replaces the key's previous outputs.
 //! Order independence holds by construction: `compute` always sees the key's
 //! full current input set, sorted by `ts_orig`.
@@ -15,9 +16,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use sinex_model::clock::IntervalKind;
 pub use sinex_model::derivation::Wait;
-use sinex_model::derivation::{
-    AffectedRange, InputQuery, InputRange, Kind, Neighbour, OutputRange,
-};
+use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
 
@@ -128,10 +127,6 @@ pub trait Keyed: Send + Sync {
     const USES_TIME_SETTINGS: bool = false;
     const INPUTS: &'static [&'static str];
     const OUTPUTS: &'static [&'static str];
-    /// The output types whose stored outputs an input can change by
-    /// overlapping them ([`Keyed::affected_ranges`]), with the fields that
-    /// record what each covers.
-    const OUTPUT_RANGES: &'static [OutputRange] = &[];
 
     fn version(&self) -> u32 {
         Self::VERSION
@@ -159,12 +154,6 @@ pub trait Keyed: Send + Sync {
     }
     fn reads_type(&self, event_type: &str) -> bool {
         Self::INPUTS.contains(&event_type)
-    }
-    fn affected_ranges(&self, _: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        Vec::new()
-    }
-    fn nearby_inputs(&self, _: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        None
     }
 
     /// The key's outputs, as events derived from `inputs` (each names its
@@ -287,9 +276,6 @@ pub trait AnyKeyed: Send + Sync {
     fn output_types(&self) -> &'static [&'static str] {
         self.spec().outputs
     }
-    fn output_ranges(&self) -> &'static [OutputRange] {
-        &[]
-    }
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Value>;
     fn inputs(&self, key: &Value, env: &Env) -> Option<InputQuery>;
     fn exact_inputs(&self, _: &Value, _: &Env) -> Option<Vec<EventId>> {
@@ -300,12 +286,6 @@ pub trait AnyKeyed: Send + Sync {
     }
     fn reads_type(&self, event_type: &str) -> bool {
         self.inputs_types().contains(&event_type)
-    }
-    fn affected_ranges(&self, _: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        Vec::new()
-    }
-    fn nearby_inputs(&self, _: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        None
     }
     fn compute(&self, key: &Value, inputs: &[Event], env: &Env) -> Computed;
     fn key_state(&self, key: &Value, env: &Env) -> KeyState;
@@ -319,9 +299,6 @@ impl<K: Keyed> AnyKeyed for K {
             inputs: K::INPUTS,
             outputs: K::OUTPUTS,
         }
-    }
-    fn output_ranges(&self) -> &'static [OutputRange] {
-        K::OUTPUT_RANGES
     }
     fn version(&self) -> u32 {
         Keyed::version(self)
@@ -361,12 +338,6 @@ impl<K: Keyed> AnyKeyed for K {
     }
     fn reads_type(&self, event_type: &str) -> bool {
         Keyed::reads_type(self, event_type)
-    }
-    fn affected_ranges(&self, input: &KeyView<'_>, env: &Env) -> Vec<AffectedRange> {
-        Keyed::affected_ranges(self, input, env)
-    }
-    fn nearby_inputs(&self, input: &KeyView<'_>, env: &Env) -> Option<InputQuery> {
-        Keyed::nearby_inputs(self, input, env)
     }
     fn compute(&self, key: &Value, inputs: &[Event], env: &Env) -> Computed {
         match serde_json::from_value::<K::Key>(key.clone()) {

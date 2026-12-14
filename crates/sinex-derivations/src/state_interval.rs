@@ -23,7 +23,6 @@
 use crate::derived_event::derived;
 use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind, Neighbour};
 use serde_json::Value;
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{IntervalTimeBoundary, IntervalTimeEvidence, StateInterval};
 use sinex_model::state_transition::{
     self, Fold, Interruption, Order, Run, SubjectField, Transitions,
@@ -333,14 +332,6 @@ impl Keyed for StateIntervals {
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUT_TYPES;
     const OUTPUTS: &'static [&'static str] = &[StateInterval::EVENT_TYPE];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: StateInterval::EVENT_TYPE,
-        start_field: "started_at",
-        end_field: "ended_at",
-        open_field: None,
-        fence_field: Some("fenced_at"),
-    }];
-
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Self::Key> {
         let mut machine: Vec<_> = machine::keys(input, env)
             .into_iter()
@@ -408,68 +399,17 @@ impl Keyed for StateIntervals {
                     && let Some(end) = interval.ended_at
                     && end > env.now
                 {
-                    wait.get_or_insert_with(|| crate::Wait::on(key))
-                        .schedule(end);
+                    wait.get_or_insert_with(crate::Wait::default).schedule(end);
                     interval.ended_at_evidence = None;
                     interval.ended_at = Some(env.now.max(interval.started_at));
                 }
                 if interval.ended_at.is_none() {
-                    wait.get_or_insert_with(|| crate::Wait::on(key));
+                    wait.get_or_insert_with(crate::Wait::default);
                 }
                 derived(&interval, StateIntervals::NAME, parents)
             })
             .collect();
         Computed::from_outputs(outputs, wait)
-    }
-
-    fn nearby_inputs(&self, input: &KeyView<'_>, env: &Env) -> Option<InputQuery> {
-        // Output coverage finds earlier openings. A later day that only
-        // refreshed one has no output to find. Its first transition depends
-        // on this day, but subsequent transitions have their own predecessor.
-        let stop = Interruption::of(input.event_type, input.payload);
-        let types: Vec<_> = affected_rules(input)
-            .filter(|rule| matches!(rule.shape, Shape::AdjacentTransitions))
-            .flat_map(|rule| rule.event_types.iter().copied())
-            .collect();
-        if types.is_empty() {
-            return None;
-        }
-        let scope = match stop {
-            // A suspend can interrupt every captured scope of the host.
-            Some(Interruption::Suspend) => {
-                input.payload.get("host")?.as_str()?;
-                None
-            }
-            _ => Some(state_transition::scope(input.payload)?),
-        };
-        let day = env.time_settings.day(input.ts_orig?).ok()?;
-        let from = env.time_settings.day_end(day).ok()?;
-        Some(InputQuery::new(
-            types.into_iter().map(Kind::all).collect(),
-            InputRange::FollowingTransitions { from, scope },
-        ))
-    }
-
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let Some(at) = input.ts_orig else {
-            return vec![];
-        };
-        // A span carries both its ends. Only a transition or interruption
-        // can change a state that began earlier, possibly on another day.
-        let desktop = affected_rules(input)
-            .filter(|rule| matches!(rule.shape, Shape::AdjacentTransitions))
-            .map(|rule| rule.state_kind);
-        machine::states(input.event_type)
-            .iter()
-            .copied()
-            .chain(desktop)
-            .map(|state| AffectedRange {
-                output_type: StateInterval::EVENT_TYPE,
-                key_field: Some(("state", state)),
-                start: at,
-                end: at,
-            })
-            .collect()
     }
 
     fn key_state(&self, _key: &Self::Key, _env: &Env) -> KeyState {
