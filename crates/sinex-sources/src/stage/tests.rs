@@ -164,10 +164,7 @@ fn stage_inventory_total() {
 fn a_failed_binding_marks_exactly_its_members_failed() {
     let dir = tempfile::tempdir().unwrap();
     let parts = multipart_takeout(dir.path());
-    let mut plan = plan(sources::formats(), &[item(&parts[0])], &settings(), &|_| {
-        Ok(())
-    })
-    .unwrap();
+    let mut plan = plan(sources::formats(), &[item(&parts[0])], &settings(), None).unwrap();
     let file = &mut plan.files[0];
     file.mark_failed(google_takeout::keep::SPEC.name, "synthetic read error");
     assert_eq!(
@@ -358,6 +355,7 @@ fn a_named_parser_reads_without_detection() {
             parser: Some("bash".into()),
         }],
         &settings(),
+        None,
     )
     .unwrap();
     assert_eq!(
@@ -377,6 +375,7 @@ fn a_named_parser_reads_without_detection() {
             parser: Some("no-such-format".into()),
         }],
         &settings(),
+        None,
     )
     .unwrap_err();
     assert!(
@@ -392,6 +391,7 @@ fn a_missing_path_is_refused_before_anything_is_planned() {
         sources::formats(),
         &[item(&dir.path().join("absent"))],
         &settings(),
+        None,
     )
     .unwrap_err();
     assert!(
