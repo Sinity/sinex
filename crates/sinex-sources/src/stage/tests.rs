@@ -90,13 +90,7 @@ fn multipart_takeout(dir: &Path) -> [PathBuf; 3] {
 fn stage_inventory_total() {
     let dir = tempfile::tempdir().unwrap();
     let parts = multipart_takeout(dir.path());
-    let plan = plan(
-        sources::formats(),
-        &[item(dir.path())],
-        &settings(),
-        &|_| Ok(()),
-    )
-    .unwrap();
+    let plan = plan(sources::formats(), &[item(dir.path())], &settings(), None).unwrap();
 
     assert_eq!(
         plan.files
@@ -243,7 +237,7 @@ fn stage_strict_detection() {
             item(&other_database),
         ],
         &settings(),
-        &|_| Ok(()),
+        None,
     )
     .unwrap();
     // Exactly one match assigns the parser.
@@ -281,7 +275,7 @@ fn stage_strict_detection() {
         declared(&zsh::FORMAT, "first-synthetic", &LINE),
         declared(&bash::FORMAT, "second-synthetic", &LINE),
     ];
-    let staged = plan(&both, &[item(&extended)], &settings(), &|_| Ok(())).unwrap();
+    let staged = plan(&both, &[item(&extended)], &settings(), None).unwrap();
     assert_eq!(
         staged.files[0].reading,
         FileReading::Unparsed {
@@ -318,7 +312,7 @@ fn a_member_two_sources_would_read_is_read_by_neither() {
         &takeout_chrome::FORMAT,
         declared(&messenger::FORMAT, "messenger", &ANY),
     ];
-    let staged = plan(&formats, &[item(&archive)], &settings(), &|_| Ok(())).unwrap();
+    let staged = plan(&formats, &[item(&archive)], &settings(), None).unwrap();
     let file = &staged.files[0];
     // Keep's note and Chrome's history both look like messages to the
     // messenger reader, so neither Keep, Chrome nor messenger reads them; the
@@ -462,7 +456,7 @@ fn a_tgz_is_inventoried_without_writing_its_members_out() {
     assert!(compressed < large / 64, "{compressed} bytes compressed");
 
     let before = bytes_written();
-    let plan = plan(sources::formats(), &[item(&path)], &settings(), &|_| Ok(())).unwrap();
+    let plan = plan(sources::formats(), &[item(&path)], &settings(), None).unwrap();
     let written = bytes_written() - before;
     assert!(
         written < 1 << 20,

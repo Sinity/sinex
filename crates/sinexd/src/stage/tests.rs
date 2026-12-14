@@ -795,18 +795,20 @@ fn an_agent_stage_checks_each_file_found_in_a_directory_before_reading_it() {
         !error.contains("secret-name"),
         "the refusal names the staged item, not what was found: {error}"
     );
-    // The operator's plan still walks the directory, but not through the
-    // directory link.
+    // The operator's plan follows the directory link, as discovery does.
     let plan = staged.plan().unwrap();
     let paths: Vec<_> = plan.files.iter().map(|f| f.path.clone()).collect();
     assert!(
-        !paths
+        paths
             .iter()
             .any(|p| p.starts_with(root.path().join("staged/linked-dir"))),
         "{paths:?}"
     );
-    // Without the link the agent may stage it.
+    // A link the agent's walk finds is refused whatever it points at.
     std::fs::remove_file(root.path().join("staged/secret-name.txt")).unwrap();
+    staged.plan_within(&roots).unwrap_err();
+    // Without links the agent may stage it.
+    std::fs::remove_file(root.path().join("staged/linked-dir")).unwrap();
     staged.plan_within(&roots).unwrap();
 }
 

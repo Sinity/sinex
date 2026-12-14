@@ -295,10 +295,8 @@ impl Request {
                 )));
             }
         }
-        sinex_sources::stage::plan(sources::formats(), &self.items, &self.settings(), &|_| {
-            Ok(())
-        })
-        .map_err(Error::bad_request)
+        sinex_sources::stage::plan(sources::formats(), &self.items, &self.settings(), None)
+            .map_err(Error::bad_request)
     }
 
     /// The plan an agent may run: every named path, and every path the plan
@@ -327,7 +325,7 @@ impl Request {
             sources::formats(),
             &self.items,
             &self.settings(),
-            &|path| within_roots([path], roots).map_err(|_| String::new()),
+            Some(&|path| within_roots([path], roots).map_err(|_| String::new())),
         )
         .map_err(|_| refused())?;
         within_roots(planned_paths(&plan), roots).map_err(|_| refused())?;

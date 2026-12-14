@@ -329,19 +329,42 @@ pub fn any(_: &Path) -> bool {
 }
 
 /// `path` itself, or a directory's files in name order (recursively when
-/// `recursive`), keeping those `keep` accepts. The walk descends only into
-/// real directories: a link to a directory is not followed, so a link cannot
-/// lead the walk elsewhere or round in a loop.
+/// `recursive`), keeping those `keep` accepts. Links to directories are
+/// followed, since an operator may link a directory into a declared
+/// location; each directory is entered once, by device and inode, so a link
+/// back up the tree does not loop.
 pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
+    walk(path, recursive, keep, true)
+}
+
+/// [`files`] without following any link to a directory: what a walk for an
+/// agent's stage reads, so a link cannot take it outside the place named.
+pub fn files_without_links(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
+    walk(path, recursive, keep, false)
+}
+
+fn walk(path: &Path, recursive: bool, keep: fn(&Path) -> bool, follow: bool) -> Vec<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
     if path.is_file() {
         return vec![path.to_path_buf()];
     }
     let mut out = Vec::new();
+    let mut visited = std::collections::HashSet::new();
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
+        match std::fs::metadata(&dir) {
+            Ok(meta) if visited.insert((meta.dev(), meta.ino())) => {}
+            Ok(_) => continue,
+            Err(_) => {}
+        }
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let p = entry.path();
-            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            let is_dir = if follow {
+                p.is_dir()
+            } else {
+                entry.file_type().is_ok_and(|kind| kind.is_dir())
+            };
+            if is_dir {
                 if recursive {
                     dirs.push(p);
                 }
