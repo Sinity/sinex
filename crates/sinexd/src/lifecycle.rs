@@ -4,6 +4,7 @@
 //! size follows how long the previous batch held the writer.
 use crate::Result;
 use crate::writer::{WriteError, WriterHandle};
+use futures::TryStreamExt;
 use serde_json::{Value, json};
 use sinex_model::lifecycle::{Act, Scope};
 use sinex_model::{DbCheck, OperationId};

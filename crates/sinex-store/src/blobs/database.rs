@@ -3,7 +3,9 @@ use super::*;
 use sqlx::Connection;
 
 /// Admit catalog names in the owning transaction. Readmission can reclaim
-/// an extent whose marker committed before its bytes were punched.
+/// an extent whose marker committed before its bytes were punched. A
+/// transaction that adds or revives a name is marked as changing the blob
+/// catalog, so its commit takes a position ([`changed_in_transaction`]).
 pub(crate) async fn register(
     conn: &mut sqlx::PgConnection,
     names: &[String],
@@ -15,14 +17,26 @@ pub(crate) async fn register(
              SELECT DISTINCT ON (b) b, s, 'present' FROM unnest($1::text[], $2::bigint[]) AS c(b, s)
              ON CONFLICT (hash) DO UPDATE SET status = 'present'
                WHERE core.blobs.status IN ('deleting', 'removed') RETURNING hash
-           ) UPDATE core.blob_extents SET deleting=false
-             WHERE hash IN (SELECT hash FROM registered) AND deleting"#,
+           ), revived AS (
+             UPDATE core.blob_extents SET deleting=false
+             WHERE hash IN (SELECT hash FROM registered) AND deleting
+           )
+           SELECT set_config('sinex.blobs_changed', 'on', true) FROM registered LIMIT 1"#,
         names,
         sizes,
     )
-    .execute(conn)
+    .fetch_optional(conn)
     .await?;
     Ok(())
+}
+
+/// Whether this transaction added or revived a blob catalog name.
+pub(crate) async fn changed_in_transaction(conn: &mut sqlx::PgConnection) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT coalesce(current_setting('sinex.blobs_changed', true) = 'on', false) AS "changed!""#
+    )
+    .fetch_one(conn)
+    .await?)
 }
 
 /// Groups covered by one database transaction. Acknowledgment follows its commit.

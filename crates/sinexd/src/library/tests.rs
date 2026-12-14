@@ -17,7 +17,7 @@ pub(super) struct World {
     pub(super) writer: writer::WriterHandle,
     pub(super) blobs: Blobs,
     pub(super) root: PathBuf,
-    writer_task: tokio::task::JoinHandle<()>,
+    writer_task: tokio::task::JoinHandle<crate::Result<()>>,
 }
 
 /// Archive or restore one reading through the writer, as the operator does.
@@ -658,7 +658,7 @@ async fn released_library_copy_keeps_its_reading_across_reopen_and_replay(
     } = w;
     let store = blobs.root().to_path_buf();
     drop((conn, writer, blobs));
-    writer_task.await.unwrap();
+    writer_task.await.unwrap().unwrap();
     let time = sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap();
     let mut reopened =
         crate::reader_context::ReaderContext::open(&db.url(None), &store, time.clone())

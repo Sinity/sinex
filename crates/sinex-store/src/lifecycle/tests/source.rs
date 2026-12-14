@@ -425,10 +425,11 @@ async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
     assert!(matches!(archived, Ended::Ok { .. }));
     let op = begin(&mut conn, Act::Restore, "test", scope).await.unwrap();
     let keys = Overlap::default();
-    let Ended::Ok { operation, counts } =
-        drive_on(&mut conn, &op, Progress::default(), 1024, &keys)
-            .await
-            .unwrap()
+    let Ended::Ok {
+        operation, counts, ..
+    } = drive_on(&mut conn, &op, Progress::default(), 1024, &keys)
+        .await
+        .unwrap()
     else {
         panic!("restore refused")
     };

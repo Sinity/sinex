@@ -72,7 +72,7 @@ struct World {
     handle: writer::WriterHandle,
     blobs: sinex_store::Blobs,
     _store: tempfile::TempDir,
-    _writer: tokio::task::JoinHandle<()>,
+    _writer: tokio::task::JoinHandle<crate::Result<()>>,
 }
 
 impl World {

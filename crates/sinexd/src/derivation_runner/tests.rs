@@ -115,7 +115,7 @@ struct World {
     _db: devkit::pg::TestDatabase,
     url: String,
     handle: writer::WriterHandle,
-    _writer: tokio::task::JoinHandle<()>,
+    _writer: tokio::task::JoinHandle<crate::Result<()>>,
 }
 
 impl World {

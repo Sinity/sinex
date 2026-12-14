@@ -543,10 +543,11 @@ async fn archive_moves_whole_chains(db: devkit::pg::TestDatabase) {
         ),
         "a comparison writes nothing"
     );
-    let Ended::Ok { counts, operation } =
-        drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
-            .await
-            .unwrap()
+    let Ended::Ok {
+        counts, operation, ..
+    } = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
+        .await
+        .unwrap()
     else {
         panic!("archive refused");
     };
@@ -721,6 +722,7 @@ async fn refusal_per_batch(db: devkit::pg::TestDatabase) {
         operation: restore,
         counts,
         refusals,
+        ..
     } = stopped
     else {
         panic!("expected a stop after one batch: {stopped:?}");
@@ -1000,7 +1002,10 @@ async fn archive_material_archives_readings(db: devkit::pg::TestDatabase) {
 
     let scope = Scope::Materials { materials: vec![m] };
     let ended = operate(&mut conn, Act::Archive, scope.clone(), 1).await;
-    let Ended::Ok { counts, operation } = ended else {
+    let Ended::Ok {
+        counts, operation, ..
+    } = ended
+    else {
         panic!("{ended:?}");
     };
     assert_eq!(counts.materials, 1);
@@ -1484,6 +1489,7 @@ async fn restore_rederives_aggregates(db: devkit::pg::TestDatabase) {
     let Ended::Ok {
         counts,
         operation: restore,
+        ..
     } = operate(&mut conn, Act::Restore, events(&[&a]), 16).await
     else {
         panic!("restore refused");

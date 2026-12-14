@@ -7,6 +7,7 @@ use sinex_model::{
     Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
     RecordOutcome, RunId, Timestamp, event_types::CommandExecuted,
 };
+use sinex_store::lifecycle::Step;
 use sqlx::Connection;
 use std::sync::Arc;
 

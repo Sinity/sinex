@@ -150,7 +150,7 @@ async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::
     .execute(&mut conn)
     .await
     .unwrap();
-    let switch = uuid::Uuid::new_v4();
+    let switch = uuid::Uuid::now_v7();
     sqlx::query(
         "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
          VALUES ($1, 'producer_switch', 'operator', '{\"derivation\":\"switching\"}', 1)",

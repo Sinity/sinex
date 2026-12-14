@@ -255,13 +255,13 @@ impl AdmissionTransaction<'_> {
     }
 
     pub async fn commit(mut self) -> Result<()> {
-        // Registering stored bytes takes a commit position, so a backup
+        // Adding or reviving stored bytes takes a commit position, so a backup
         // snapshot that matches its hold's position holds the same blobs.
         if !self.required_blobs.is_empty() && !self.positioned {
-            crate::commit_log::allocate_position(
-                self.transaction.as_mut().expect("open transaction"),
-            )
-            .await?;
+            let tx = self.transaction.as_mut().expect("open transaction");
+            if crate::blobs::changed_in_transaction(tx).await? {
+                crate::commit_log::allocate_position(tx).await?;
+            }
         }
         let extent_commit = if let Some(blobs) = &self.blobs {
             let required: Vec<_> = self.required_blobs.iter().cloned().collect();
