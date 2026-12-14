@@ -348,32 +348,21 @@ fn stored_key_inputs() -> Vec<String> {
 /// spelled `source:input#part@host`. The resolved input needs the binding's
 /// own host, so it is recorded when that host next records the binding.
 fn binding_keys() -> Vec<String> {
-    let mut after = crate::description::Description::current();
-    after.tables = vec![crate::tables::BINDINGS.into()];
-    let mut before = crate::description::Description::current();
-    before.tables = vec![
-        "CREATE TABLE raw.bindings (
-  binding text PRIMARY KEY,
-  source text NOT NULL,
-  input text NOT NULL,
-  settings jsonb NOT NULL,
-  updated_at timestamptz NOT NULL DEFAULT now(),
-  found_at timestamptz NOT NULL DEFAULT now()
-)"
-        .into(),
-    ];
-    let mut out = after.changes_from(&before);
-    out.push(
+    vec![
+        "ALTER TABLE raw.bindings ADD COLUMN IF NOT EXISTS key_input text,
+           ADD COLUMN IF NOT EXISTS part text"
+            .into(),
         "UPDATE raw.bindings SET part = substr(binding,
            length(source) + length(input) + 3,
            length(binding) - length(source) - length(input) - 3 - length(settings->>'host'))
-         WHERE starts_with(binding, source || ':' || input || '#')
+         WHERE part IS NULL
+           AND starts_with(binding, source || ':' || input || '#')
            AND right(binding, length(settings->>'host') + 1) = '@' || (settings->>'host')
            AND length(binding) > length(source) + length(input) + 3 + length(settings->>'host')"
             .into(),
-    );
-    out.push(crate::tables::BINDINGS_KEY.into());
-    out
+        crate::tables::BINDINGS_KEY
+            .replace("CREATE UNIQUE INDEX", "CREATE UNIQUE INDEX IF NOT EXISTS"),
+    ]
 }
 
 /// Library reads compute shown values from the curation records, so the

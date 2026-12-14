@@ -692,3 +692,47 @@ async fn shown_value_table_drop_runs_twice(db: devkit::pg::TestDatabase) {
         assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
     }
 }
+
+/// A binding stored before keys gets the part its name spells; a name that
+/// does not follow the planned spelling gets none, and the key input waits
+/// for the binding's own host.
+#[devkit::test]
+async fn binding_keys_upgrade_takes_parts_from_planned_names(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    conn.execute(
+        "DROP INDEX raw.bindings_key;
+         ALTER TABLE raw.bindings DROP COLUMN key_input, DROP COLUMN part;
+         INSERT INTO raw.bindings (binding, source, input, settings) VALUES
+           ('example.rows:/data/a#b.db#table@host@x', 'example.rows', '/data/a#b.db', '{\"host\":\"host@x\"}'),
+           ('example.rows:/data/a#b.db@host@x', 'example.rows', '/data/a#b.db', '{\"host\":\"host@x\"}'),
+           ('request:named', 'example.request', 'named', '{\"host\":\"h\"}');
+         DELETE FROM sinex_schema.applied;",
+    )
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO sinex_schema.applied(version) VALUES ($1)")
+        .bind(VERSION - 1)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    apply(&mut conn).await.unwrap();
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    let keys: Vec<(String, Option<String>, Option<String>)> =
+        sqlx::query_as("SELECT binding, part, key_input FROM raw.bindings ORDER BY binding")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(
+        keys,
+        [
+            (
+                "example.rows:/data/a#b.db#table@host@x".into(),
+                Some("table".into()),
+                None
+            ),
+            ("example.rows:/data/a#b.db@host@x".into(), None, None),
+            ("request:named".into(), None, None),
+        ]
+    );
+}
