@@ -43,7 +43,13 @@ pub enum DerivedScope {
     },
     /// Recompute these keys (a version change, `sinexctl recompute`). Carries
     /// no events; the keys are marked dirty like admission marks them.
-    Recompute { keys: Vec<Value> },
+    Recompute {
+        keys: Vec<Value>,
+        /// The pending whole-history recompute this batch completes: the
+        /// batch carrying the last of its keys ends the operation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settles: Option<Uuid>,
+    },
     /// Atomically select a compared producer and schedule its outputs. A
     /// selection that recomputes history leaves the previous outputs live and
     /// its switch operation unfinished, with every key of the derivation
@@ -237,6 +243,17 @@ pub(super) async fn apply_derived(
             let recomputes = selection.history == sinex_model::DerivationHistory::Recompute;
             if recomputes {
                 refusals::clear_all(conn, derivation).await?;
+                // The switch marks every key, which is what a pending
+                // whole-history recompute owes.
+                sqlx::query!(
+                    "UPDATE core.operations SET result = 'ok',
+                       end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
+                     WHERE kind = 'derivation_recompute' AND result IS NULL
+                       AND scope->>'derivation' = $1",
+                    derivation,
+                )
+                .execute(&mut *conn)
+                .await?;
             }
             let seq = super::archive::position(conn).await?;
             sqlx::query("INSERT INTO registry.derivations (name,version,kind,inputs,outputs) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (name) DO UPDATE SET version=EXCLUDED.version,kind=EXCLUDED.kind,inputs=EXCLUDED.inputs,outputs=EXCLUDED.outputs")
@@ -387,8 +404,14 @@ pub(super) async fn apply_derived(
             .await?;
             Ok(0)
         }
-        DerivedScope::Recompute { keys: marked } => {
+        DerivedScope::Recompute {
+            keys: marked,
+            settles,
+        } => {
             refusals::clear_keys(conn, derivation, &marked).await?;
+            if let Some(operation) = settles {
+                crate::derivations::settle_recompute(conn, derivation, operation).await?;
+            }
             let seq =
                 sqlx::query_scalar!("SELECT value FROM core.counters WHERE name = 'commit_seq'")
                     .fetch_one(&mut *conn)

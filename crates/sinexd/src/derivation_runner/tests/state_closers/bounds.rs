@@ -689,6 +689,7 @@ async fn explicit_key_recompute_preserves_history_and_other_keys(db: devkit::pg:
                     derivation: "state.intervals".into(),
                     scope: DerivedScope::Recompute {
                         keys: vec![target.clone()],
+                        settles: None,
                     }
                     .to_value(),
                 },

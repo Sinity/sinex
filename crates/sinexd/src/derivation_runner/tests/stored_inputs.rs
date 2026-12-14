@@ -148,6 +148,42 @@ async fn a_recompute_fills_the_lists_of_events_admitted_before_the_declaration(
     assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 3);
 }
 
+/// A whole-history recompute an upgrade left owing is settled by the runner
+/// at its start, with no command: every key is marked and computed, and the
+/// operation ends with the batch that marks the last keys.
+#[devkit::test]
+async fn a_pending_recompute_is_settled_when_the_runner_starts(db: devkit::pg::TestDatabase) {
+    let w = World::with_keys(db, vec![]).await;
+    w.admit(vec![
+        entry("x", "a", 1),
+        entry("x", "b", 2),
+        entry("y", "c", 3),
+    ])
+    .await;
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    sqlx::query(
+        "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+         VALUES (gen_random_uuid(), 'derivation_recompute', 'sinex',
+                 jsonb_build_object('derivation', $1::text), 0)",
+    )
+    .bind(ByLabel::NAME)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let mut d = w.driver_with(vec![Box::new(ByLabel)], vec![]).await;
+    assert_eq!(
+        w.count(
+            "SELECT count(*) FROM core.operations
+             WHERE kind = 'derivation_recompute' AND result = 'ok' AND end_seq IS NOT NULL"
+        )
+        .await,
+        1
+    );
+    assert_eq!(w.count("SELECT count(*) FROM derivation.dirty").await, 2);
+    d.catch_up().await.unwrap();
+    assert_eq!(by_label(&w).await, ["x=a/b", "y=c"]);
+}
+
 #[devkit::test]
 async fn ranged_recompute_marks_one_key_and_uses_its_older_inputs(db: devkit::pg::TestDatabase) {
     // Simulate inputs admitted before their stored-input declaration. One

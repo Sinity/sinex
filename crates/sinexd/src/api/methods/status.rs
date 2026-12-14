@@ -2,7 +2,9 @@
 use super::*;
 use command_surface::Verdict;
 use sinex_model::event_types::telemetry::SinexTelemetry;
-use sinex_store::telemetry::{DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS};
+use sinex_store::telemetry::{
+    DIRTY_KEYS, PENDING_RECOMPUTES, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS,
+};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -69,7 +71,7 @@ pub(crate) fn status_fields(
         if component == "derivation" {
             // Never fill in a missing reading from a previous run.
             consumer["sampled_at"] = json!(latest.sampled_at);
-            for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK] {
+            for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK, PENDING_RECOMPUTES] {
                 consumer[measure] = json!(latest.measures.get(measure).map(|value| *value as i64));
             }
             // A paused or keyed derivation has no commit cursor in its
@@ -78,6 +80,10 @@ pub(crate) fn status_fields(
             if consumer["state"] == "unknown"
                 && !latest.measures.contains_key("position")
                 && latest.measures.get(DIRTY_KEYS) == Some(&0.0)
+                && latest
+                    .measures
+                    .get(PENDING_RECOMPUTES)
+                    .is_none_or(|n| *n == 0.0)
             {
                 consumer["state"] = json!("idle");
             }

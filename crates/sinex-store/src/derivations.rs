@@ -1213,6 +1213,50 @@ pub async fn dirty(
     Ok(rows)
 }
 
+/// A whole-history recompute a derivation owes: recorded by the upgrade that
+/// introduced recorded reads, so every key records what it reads. It stays
+/// unsettled, and status says so, until its keys are marked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingRecompute {
+    pub derivation: String,
+    pub operation: Uuid,
+}
+
+pub async fn pending_recomputes(conn: &mut PgConnection) -> Result<Vec<PendingRecompute>> {
+    Ok(sqlx::query_as!(
+        PendingRecompute,
+        r#"SELECT scope->>'derivation' AS "derivation!", id AS operation FROM core.operations
+           WHERE kind = 'derivation_recompute' AND result IS NULL ORDER BY start_seq, id"#,
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// End a pending recompute in the transaction that marks its last keys.
+pub(crate) async fn settle_recompute(
+    conn: &mut PgConnection,
+    derivation: &str,
+    operation: Uuid,
+) -> Result<()> {
+    let ended = sqlx::query!(
+        "UPDATE core.operations SET result = 'ok',
+           end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
+         WHERE id = $1 AND kind = 'derivation_recompute' AND result IS NULL
+           AND scope->>'derivation' = $2",
+        operation,
+        derivation,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if ended == 0 {
+        return Err(crate::Error::Invalid(format!(
+            "{derivation}: no pending recompute {operation}"
+        )));
+    }
+    Ok(())
+}
+
 /// A pending key whose deadline has passed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waiting {

@@ -13,6 +13,8 @@ pub const WAITING_INPUTS: &str = "waiting_inputs";
 /// Queue observations exist independently of a commit cursor.
 pub const DIRTY_KEYS: &str = "dirty_keys";
 pub const WAITING_KEYS: &str = "waiting_keys";
+/// Whole-history recomputes a derivation owes and has not yet marked.
+pub const PENDING_RECOMPUTES: &str = "pending_recomputes";
 pub const REFUSED_WORK: &str = "refused_work";
 
 /// One part's numbers, as a sample records them.
@@ -94,6 +96,8 @@ pub async fn read(
              (SELECT count(*) FROM derivation.dirty k WHERE k.derivation = d.name) AS "dirty!",
              (SELECT count(*) FROM derivation.waiting w WHERE w.derivation = d.name) AS "waiting!",
              (SELECT count(*) FROM derivation.refusals f WHERE f.derivation = d.name) AS "refused!",
+             (SELECT count(*) FROM core.operations o WHERE o.kind = 'derivation_recompute'
+                AND o.result IS NULL AND o.scope->>'derivation' = d.name) AS "recomputes!",
              coalesce(p.commit_seq, 0) AS "position!"
            FROM registry.derivations d
              LEFT JOIN core.consumer_positions p ON p.consumer = 'derivation/' || d.name
@@ -106,6 +110,7 @@ pub async fn read(
             (DIRTY_KEYS, d.dirty),
             (WAITING_KEYS, d.waiting),
             (REFUSED_WORK, d.refused),
+            (PENDING_RECOMPUTES, d.recomputes),
         ];
         if let Some((_, kinds)) = per_event.iter().find(|(name, _)| *name == d.name.as_str()) {
             let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_owned()).collect();

@@ -270,6 +270,7 @@ impl DerivationRunner {
             .archive_removed_derivation_outputs(built_names)
             .await?;
         runner.finish_switches(None).await?;
+        runner.settle_recomputes().await?;
         Ok(runner)
     }
 
@@ -480,6 +481,18 @@ impl DerivationRunner {
         name: &str,
         range: Option<(Timestamp, Timestamp)>,
     ) -> Result<RecomputedKeys> {
+        self.recompute(name, range, None).await
+    }
+
+    /// Mark every key of a derivation, over a range or its whole history;
+    /// a whole-history recompute can settle a pending operation with its
+    /// last batch.
+    async fn recompute(
+        &mut self,
+        name: &str,
+        range: Option<(Timestamp, Timestamp)>,
+        settles: Option<uuid::Uuid>,
+    ) -> Result<RecomputedKeys> {
         let _lock = self.writer.lock_derivations().await;
         let d = self
             .keyed
@@ -496,13 +509,20 @@ impl DerivationRunner {
         }
         let (keys, inputs_read) = self.find_keys(name, range).await?;
         let run = self.run_of(name)?;
-        for chunk in keys.chunks(KEYS_PER_REQUEST) {
+        let chunks: Vec<&[Value]> = if keys.is_empty() {
+            vec![&[]]
+        } else {
+            keys.chunks(KEYS_PER_REQUEST).collect()
+        };
+        let last = chunks.len() - 1;
+        for (index, chunk) in chunks.into_iter().enumerate() {
             let batch = Batch {
                 run,
                 kind: BatchKind::Derived {
                     derivation: name.to_owned(),
                     scope: DerivedScope::Recompute {
                         keys: chunk.to_vec(),
+                        settles: settles.filter(|_| index == last),
                     }
                     .to_value(),
                 },
@@ -1174,6 +1194,29 @@ impl DerivationRunner {
     /// outputs go in transactions of their own, so live batches are admitted
     /// between them; until the switch ends the derivation's keys wait and a
     /// per-event derivation keeps its position.
+    /// Mark every key of each derivation that owes a whole-history
+    /// recompute, before the first pass. A derivation this runner does not
+    /// run, or whose selected version this build does not run, keeps its
+    /// recompute pending: the runner that runs it, or the switch that
+    /// recomputes its history, settles it.
+    async fn settle_recomputes(&mut self) -> Result<()> {
+        for pending in derivations::pending_recomputes(&mut self.read).await? {
+            let name = pending.derivation.as_str();
+            let Some(d) = self.keyed.iter().find(|d| d.name() == name) else {
+                continue;
+            };
+            let version = i64::from(d.version_for(&self.time_settings));
+            if registry::selected(&mut self.read, name)
+                .await?
+                .is_some_and(|selected| selected != version)
+            {
+                continue;
+            }
+            self.recompute(name, None, Some(pending.operation)).await?;
+        }
+        Ok(())
+    }
+
     async fn finish_switches(&mut self, only: Option<&str>) -> Result<()> {
         for switch in derivations::selection::unfinished_switches(&mut self.read).await? {
             let name = switch.derivation.as_str();

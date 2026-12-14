@@ -199,6 +199,12 @@ restates them in reverse.
   payload is gone, the submitted keys stay dirty. A cited parent that left
   the live set disqualifies the whole key before admission, including its
   proposed changes to membership.
+- **A derivation can owe a whole-history recompute**, as a pending
+  operation an upgrade records when keys must record reads they lack. The
+  runner settles it before its first pass, marking every key the
+  derivation's live inputs name; the batch that marks the last keys ends the
+  operation, and a recompute switch settles it too. Until then status
+  reports the derivation's `pending_recomputes` and does not call it idle.
 - **A read describes what the computation could see, so it is precise by
   construction:** a change outside every recorded span cannot change the
   key's result. Narrowing by payload containment may mark a key more often

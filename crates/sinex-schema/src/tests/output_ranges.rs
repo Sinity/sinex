@@ -128,11 +128,14 @@ async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::
 }
 
 /// Keys recording their reads replace output coverage and waking keys. The
-/// upgrade drops both, removes the boots keys of unit runs, and marks every
-/// key a keyed derivation has outputs or a pending result under, once, so
-/// each records its reads. An outside producer's replaced key is not marked.
+/// upgrade drops both and removes the boots keys of unit runs. Each keyed
+/// derivation owes a whole-history recompute, recorded as a pending
+/// operation; existing dirty marks stay, and nothing is marked for a
+/// per-event derivation or an outside producer.
 #[devkit::test]
-async fn recorded_reads_replace_coverage_and_mark_every_keyed_key(db: devkit::pg::TestDatabase) {
+async fn recorded_reads_replace_coverage_and_owe_each_keyed_derivation_a_recompute(
+    db: devkit::pg::TestDatabase,
+) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
     let before = VERSION - 1;
@@ -192,9 +195,22 @@ async fn recorded_reads_replace_coverage_and_mark_every_keyed_key(db: devkit::pg
     .collect();
     assert_eq!(
         dirty,
+        BTreeSet::from([("state.intervals".into(), r#"{"day": 1}"#.into(), 7, 9)])
+    );
+    let owed: BTreeSet<(String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT scope->>'derivation', start_seq, result FROM core.operations
+         WHERE kind = 'derivation_recompute'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        owed,
         BTreeSet::from([
-            ("state.intervals".into(), r#"{"day": 1}"#.into(), 7, 9),
-            ("state.intervals".into(), r#"{"day": 3}"#.into(), 40, 40),
+            ("state.intervals".into(), Some(40), None),
+            ("unit.intervals".into(), Some(40), None),
         ])
     );
     let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM derivation.waiting")

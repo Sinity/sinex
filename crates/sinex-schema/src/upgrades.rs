@@ -182,9 +182,9 @@ pub(crate) const STEPS: &[Step] = &[
 
 /// Keys record the spans they read, which replace output coverage and
 /// waking keys. A boots key of unit runs no longer exists: a boot marks the
-/// runs that read it. No key has recorded reads yet, so every keyed
-/// derivation's keys with outputs or pending are marked once; a whole-history
-/// recompute of each keyed derivation records reads for keys that had none.
+/// runs that read it. No key has recorded reads yet, so each keyed
+/// derivation owes a whole-history recompute, recorded as a pending
+/// operation that the runner settles by marking every key.
 fn derivation_reads() -> Vec<String> {
     [
         "DROP INDEX derivation.outputs_coverage_ended",
@@ -204,13 +204,12 @@ fn derivation_reads() -> Vec<String> {
         "DELETE FROM derivation.waiting WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
         "DELETE FROM derivation.refusals
          WHERE derivation = 'unit.intervals' AND input->'key' ? 'boots_of'",
-        "INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
-         SELECT k.derivation, k.key, c.value, c.value
-         FROM (SELECT derivation, key FROM derivation.outputs WHERE selected IS NOT FALSE
-               UNION SELECT derivation, key FROM derivation.waiting) k
-         JOIN registry.derivations r ON r.name = k.derivation AND r.kind = 'keyed'
+        "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+         SELECT gen_random_uuid(), 'derivation_recompute', 'sinex',
+                jsonb_build_object('derivation', r.name), c.value
+         FROM registry.derivations r
          CROSS JOIN (SELECT value FROM core.counters WHERE name = 'commit_seq') c
-         ON CONFLICT (derivation, key) DO NOTHING",
+         WHERE r.kind = 'keyed'",
     ]
     .map(String::from)
     .to_vec()
