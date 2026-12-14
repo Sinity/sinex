@@ -355,6 +355,7 @@ async fn assert_reads_agree(conn: &mut PgConnection, state: &str) {
         let read: Vec<Uuid> = read_window(conn, &w)
             .await
             .unwrap()
+            .inputs
             .iter()
             .map(|c| c.event.id.0)
             .collect();
@@ -466,6 +467,7 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
     let read: Vec<EventId> = read_window(&mut conn, first)
         .await
         .unwrap()
+        .inputs
         .iter()
         .map(|c| c.event.id)
         .collect();
@@ -513,6 +515,7 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
     let read: Vec<EventId> = read_window(&mut conn, first)
         .await
         .unwrap()
+        .inputs
         .iter()
         .map(|c| c.event.id)
         .collect();
@@ -529,6 +532,7 @@ async fn runs_read(conn: &mut PgConnection, kind: Kind, start: i64) -> Vec<Event
     read_window(conn, &w)
         .await
         .unwrap()
+        .inputs
         .iter()
         .map(|c| c.event.id)
         .collect()

@@ -297,3 +297,6 @@ pub struct Neighbour {
     pub count: u32,
     pub lifetime: Option<TokenLifetime>,
 }
+
+#[cfg(test)]
+mod tests;

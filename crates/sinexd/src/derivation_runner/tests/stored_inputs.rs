@@ -191,8 +191,8 @@ async fn ranged_recompute_marks_one_key_and_uses_its_older_inputs(db: devkit::pg
     assert_eq!(w.count("SELECT count(*) FROM derivation.inputs").await, 2);
 }
 
-/// Item keys wait and name the `wake` key; `other` is an unrelated key of the
-/// same derivation.
+/// Item keys are pending and read every `wake` entry beside their stored
+/// inputs; `other` is an unrelated key of the same derivation.
 struct Woken {
     item_computations: Arc<AtomicUsize>,
 }
@@ -214,8 +214,13 @@ impl Keyed for Woken {
     fn stores_inputs(&self, key: &Self::Key) -> bool {
         key.get("item").is_some()
     }
-    fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
-        None
+    fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
+        key.get("item").map(|_| {
+            InputQuery::all(vec![sinex_model::derivation::Kind::only(
+                "operator_log.entry",
+                &[("label", "wake")],
+            )])
+        })
     }
     fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {
         self.item_computations.fetch_add(1, Ordering::SeqCst);
@@ -226,7 +231,7 @@ impl Keyed for Woken {
                 "open".into(),
                 inputs,
             )],
-            wait: Some(sinex_derivations::Wait::on(json!({"wake": true}))),
+            wait: Some(sinex_derivations::Wait::default()),
             error: None,
         }
     }
@@ -236,7 +241,7 @@ impl Keyed for Woken {
 }
 
 #[devkit::test]
-async fn a_waiting_key_recomputes_when_the_key_it_names_is_dirty(db: devkit::pg::TestDatabase) {
+async fn a_pending_key_recomputes_when_an_input_touches_what_it_read(db: devkit::pg::TestDatabase) {
     let computations = Arc::new(AtomicUsize::new(0));
     let woken = || -> Vec<Box<dyn AnyKeyed>> {
         vec![Box::new(Woken {
@@ -250,19 +255,22 @@ async fn a_waiting_key_recomputes_when_the_key_it_names_is_dirty(db: devkit::pg:
         .await;
     d.catch_up().await.unwrap();
     assert_eq!(computations.load(Ordering::SeqCst), 2);
+    assert_eq!(w.count("SELECT count(*) FROM derivation.waiting").await, 2);
     assert_eq!(
-        w.count("SELECT count(*) FROM derivation.waiting WHERE woken_by = '{\"wake\": true}'")
-            .await,
+        w.count(
+            "SELECT count(*) FROM derivation.reads
+             WHERE narrowing = '{\"label\": \"wake\"}' AND span = '(,)'::tstzrange"
+        )
+        .await,
         2
     );
 
-    // Another key of the derivation is dirty: the waiting keys stay asleep.
+    // An entry no item read: the pending keys stay as they are.
     w.admit(vec![entry("other", "c", 3)]).await;
     d.catch_up().await.unwrap();
     assert_eq!(computations.load(Ordering::SeqCst), 2);
 
-    // The named key is dirty: each waiting key recomputes once, and the
-    // named key's mark clears after them.
+    // An entry both items read: each recomputes once.
     w.admit(vec![entry("wake", "d", 4)]).await;
     d.catch_up().await.unwrap();
     assert_eq!(computations.load(Ordering::SeqCst), 4);

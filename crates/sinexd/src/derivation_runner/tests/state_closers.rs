@@ -117,33 +117,6 @@ async fn only_afk_presence_revisits_an_earlier_focus_day(db: devkit::pg::TestDat
 
     let present = presence_span(86400, 86430, "not-afk");
     let afk = presence_span(86450, 86480, "afk");
-    let keys = Keys::new(
-        &state_keys().into_iter().map(Arc::from).collect::<Vec<_>>(),
-        TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
-    );
-    let ranges = |span: &Event| {
-        sinex_store::DirtyKeys::affected_ranges(
-            &keys,
-            &sinex_store::KeyInput {
-                id: uuid::Uuid::nil(),
-                event_type: &span.event_type,
-                ts_orig: span.ts_orig.at.map(|t| t.0),
-                payload: &span.payload,
-            },
-        )
-    };
-    assert!(ranges(&present).is_empty(), "no historical output lookup");
-    assert_eq!(
-        ranges(&afk)
-            .into_iter()
-            .map(|(_, r)| r.key_field)
-            .collect::<Vec<_>>(),
-        [
-            Some(("state", "desktop.focus")),
-            Some(("state", "desktop.workspace"))
-        ]
-    );
-
     w.admit(vec![present]).await;
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let dirty: Vec<Value> =

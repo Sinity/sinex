@@ -92,7 +92,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
     ] {
         let mut w = window();
         w.kinds[0] = kind;
-        let expected = read_window(&mut conn, &w).await.unwrap();
+        let expected = read_window(&mut conn, &w).await.unwrap().inputs;
         let mut actual = Vec::new();
         let mut after = None;
         loop {
@@ -118,7 +118,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
     let mut w = window();
     // Overlapping predicates are membership tests, not duplicate-producing joins.
     w.kinds.push(w.kinds[0].clone());
-    let expected = read_window(&mut conn, &w).await.unwrap();
+    let expected = read_window(&mut conn, &w).await.unwrap().inputs;
     assert_eq!(
         expected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[0], ids[4]]
@@ -141,7 +141,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
     let mut grouped = Windows::new(vec![w], 2, 1);
     let result = grouped.next(&mut conn).await.unwrap().unwrap();
     assert_eq!(result.len(), 1);
-    assert_eq!(identities(&result[0].1), identities(&expected));
+    assert_eq!(identities(&result[0].1.inputs), identities(&expected));
     assert!(grouped.next(&mut conn).await.unwrap().is_none());
     let mut listed =
         ListedInputs::new(vec![ids[4], ids[0], ids[0], ids[2], EventId::new()], 2, 1).unwrap();
@@ -168,7 +168,12 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         let mut reader = Windows::new(vec![request], 2, 1);
         let read = reader.next(&mut conn).await.unwrap().unwrap();
         assert_eq!(
-            read[0].1.iter().map(|row| row.event.id).collect::<Vec<_>>(),
+            read[0]
+                .1
+                .inputs
+                .iter()
+                .map(|row| row.event.id)
+                .collect::<Vec<_>>(),
             expected
         );
     }
@@ -304,14 +309,14 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
     tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
         .await
         .unwrap();
-    let rows = read_window(&mut tx, &query).await.unwrap();
+    let rows = read_window(&mut tx, &query).await.unwrap().inputs;
     assert_eq!(
         rows.iter().map(|row| row.event.id).collect::<Vec<_>>(),
         [ids[0]]
     );
     let mut pages = Windows::new(vec![query], 4, i64::MAX);
     let page = pages.next(&mut tx).await.unwrap().unwrap();
-    assert_eq!(identities(&page[0].1), identities(&rows));
+    assert_eq!(identities(&page[0].1.inputs), identities(&rows));
     let visits: i64 = sqlx::query_scalar(
         "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
     ).bind(chunk).fetch_one(&mut *tx).await.unwrap();

@@ -50,7 +50,8 @@ async fn compare_day(conn: &mut PgConnection, state: &str, day: i64) -> Computed
     let query = AnyKeyed::inputs(&StateIntervals, &key, &env).unwrap();
     let bounded = sinex_store::derivations::read_window(conn, &query)
         .await
-        .unwrap();
+        .unwrap()
+        .inputs;
     let full = InputQuery::new(
         query.kinds,
         InputRange::All {
@@ -59,7 +60,8 @@ async fn compare_day(conn: &mut PgConnection, state: &str, day: i64) -> Computed
     );
     let full = sinex_store::derivations::read_window(conn, &full)
         .await
-        .unwrap();
+        .unwrap()
+        .inputs;
     let expected = AnyKeyed::compute(
         &StateIntervals,
         &key,
@@ -233,7 +235,10 @@ async fn older_focus_tie_keeps_the_distant_closer_in_both_insert_orders(
         let target =
             json!({"state":"desktop.focus","day":env.time_settings.day(at(start)).unwrap()});
         let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
-        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let selected = derivations::read_window(&mut conn, &query)
+            .await
+            .unwrap()
+            .inputs;
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
             [winner.id, refresh.id, close.id],
@@ -289,7 +294,10 @@ async fn older_focus_tie_routes_the_prior_suspend_in_both_insert_orders(
         let env = runner.env();
         let target = json!({"state":"desktop.focus","day":env.time_settings.day(at(start + 2 * DAY)).unwrap()});
         let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
-        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let selected = derivations::read_window(&mut conn, &query)
+            .await
+            .unwrap()
+            .inputs;
         assert_eq!(
             selected.iter().map(|r| r.event.id).collect::<Vec<_>>(),
             [renew.id, close.id],
@@ -976,7 +984,10 @@ async fn a_later_host_beyond_the_closer_cannot_change_focus(db: devkit::pg::Test
         if wide {
             w.admit(vec![x.clone(), y.clone()]).await;
         }
-        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let selected = derivations::read_window(&mut conn, &query)
+            .await
+            .unwrap()
+            .inputs;
         let expected = if wide {
             vec![a.id, x.id, b.id, y.id]
         } else {
@@ -1044,7 +1055,10 @@ async fn host_refresh_changes_only_subsequent_suspends_and_the_next_opening(
         runner.catch_up().await.unwrap();
         for day in [0, 2, 4] {
             let query = AnyKeyed::inputs(&StateIntervals, &day_key(day), &env).unwrap();
-            let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+            let selected = derivations::read_window(&mut conn, &query)
+                .await
+                .unwrap()
+                .inputs;
             let expected = match (day, split) {
                 (0, true) => vec![a.id, refresh.id, after.id],
                 (0, false) => vec![a.id, renewed.id, b.id],
@@ -1115,7 +1129,10 @@ async fn tied_host_changes_use_recorded_order_on_both_sides_of_the_day(
     for day in 0..=2 {
         let target = json!({"state":"desktop.focus","day":env.time_settings.day(at(day * DAY)).unwrap().to_string()});
         let query = AnyKeyed::inputs(&StateIntervals, &target, &env).unwrap();
-        let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+        let selected = derivations::read_window(&mut conn, &query)
+            .await
+            .unwrap()
+            .inputs;
         let expected = if day == 0 {
             vec![start.id, refresh.id, later.id, stop.id]
         } else {
@@ -1187,7 +1204,10 @@ async fn tied_host_change_at_page_edge_keeps_exact_evidence_for_both_scopes(
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let env = environment();
     let query = AnyKeyed::inputs(&StateIntervals, &key("desktop.focus", &env), &env).unwrap();
-    let read = derivations::read_window(&mut conn, &query).await.unwrap();
+    let read = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .inputs;
     assert_eq!(
         read.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         expected

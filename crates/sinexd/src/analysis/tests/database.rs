@@ -548,6 +548,7 @@ async fn analysis_refresh_in_period(db: devkit::pg::TestDatabase) {
     let events: Vec<_> = derivations::read_window(&mut snapshot, &input)
         .await
         .unwrap()
+        .inputs
         .into_iter()
         .map(|row| row.event)
         .collect();

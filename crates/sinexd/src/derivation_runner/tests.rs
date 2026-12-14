@@ -1002,11 +1002,14 @@ async fn windows_read_in_pages_equal_windows_read_alone(db: devkit::pg::TestData
         let ids = |v: &[derivations::Committed]| v.iter().map(|c| c.event.id).collect::<Vec<_>>();
         for (w, got) in windows.iter().zip(&read) {
             let alone = derivations::read_window(&mut conn, w).await.unwrap();
+            let got = got.as_ref().unwrap();
             assert_eq!(
-                ids(got.as_ref().unwrap()),
-                ids(&alone),
+                ids(&got.inputs),
+                ids(&alone.inputs),
                 "{w:?} in pages of {page} rows and {bytes} bytes"
             );
+            // A window read in pages records the spans it reads alone.
+            assert_eq!(got.reads, alone.reads, "{w:?}");
         }
         assert_eq!(
             read[1].as_ref().unwrap().len(),
