@@ -42,3 +42,35 @@ async fn synchronous_poll_does_not_stop_other_runtime_tasks() {
             .contains("synthetic poll finished")
     );
 }
+
+struct PanickingReader;
+
+impl Reader for PanickingReader {
+    fn poll(&mut self, _: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
+        panic!("synthetic reader panic");
+    }
+}
+
+#[tokio::test]
+async fn a_panic_in_poll_fails_this_binding_on_later_rounds_without_panicking() {
+    let mut reader = PolledReader::new(Box::new(PanickingReader));
+    for round in 0..2 {
+        let error = reader
+            .acquire(Value::Null, crate::writer::Priority::Bulk)
+            .await
+            .err()
+            .unwrap_or_else(|| panic!("round {round} succeeded"));
+        if round == 1 {
+            assert!(error.to_string().contains(STOPPED), "{error}");
+        }
+        // What the binding runner asks between rounds.
+        assert!(reader.append_file_facts().is_none());
+        assert!(reader.spool().is_none());
+        assert!(!reader.looked());
+        assert!(!reader.has_more());
+        let Err(error) = reader.as_mut().poll(&Value::Null) else {
+            panic!("a poisoned reader polled");
+        };
+        assert!(error.to_string().contains(STOPPED), "{error}");
+    }
+}

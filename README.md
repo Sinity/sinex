@@ -27,7 +27,7 @@ createdb sinex
 sinex-schema apply 'postgresql:///sinex'        # create the schema
 sinexd run                                      # the daemon: capture, admission, derivations, API
 sinexctl stage ~/.local/share/atuin/history.db  # read an input into Sinex
-sinexctl stage list                             # what has been staged and how far it has been read
+sinexctl stage-list                             # what has been staged and how far it has been read
 ```
 
 Deployment configuration covers database and NATS endpoints, the content

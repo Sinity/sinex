@@ -74,3 +74,19 @@ fn an_absent_sidecar_is_none_and_an_unreadable_one_is_an_error() {
     std::fs::remove_dir_all(&dir).unwrap();
     assert!(result.is_err());
 }
+
+#[devkit::test]
+fn a_linked_sidecar_is_not_followed() {
+    let dir = std::env::temp_dir().join(format!("sinex-import-link-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let outside = dir.join("elsewhere.txt");
+    std::fs::write(&outside, "kept_tag\n").unwrap();
+    let sidecar = dir.join("image.png.txt");
+    std::os::unix::fs::symlink(&outside, &sidecar).unwrap();
+    assert!(read(&sidecar, Format::TagLines).unwrap().is_none());
+    std::fs::remove_file(&sidecar).unwrap();
+    std::fs::copy(&outside, &sidecar).unwrap();
+    let copied = read(&sidecar, Format::TagLines);
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(copied.unwrap().is_some());
+}

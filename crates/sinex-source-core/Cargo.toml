@@ -16,7 +16,6 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["raw_value"] }
 blake3.workspace = true
 thiserror.workspace = true
-time.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 async-nats.workspace = true

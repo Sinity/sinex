@@ -108,7 +108,7 @@ fn agent_focus_and_commits_while_the_operator_is_away_do_not_extend_windows() {
             started_at: at(100),
             ended_at: at(3600),
             app: "kitty".into(),
-            title: "agent build".into(),
+            title: Some("agent build".into()),
             merged: 1,
         },
         3,
@@ -234,7 +234,7 @@ fn spans_keep_afk_reports_and_physical_contradictions() {
             row: 1,
             started_at: at(0),
             ended_at: at(40),
-            status: "afk".into(),
+            status: Some("afk".into()),
         },
         10,
     );

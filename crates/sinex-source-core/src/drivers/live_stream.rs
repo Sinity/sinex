@@ -105,6 +105,9 @@ pub struct SpoolWriter {
     opened: Instant,
     unsynced: usize,
     syncs: u64,
+    /// A write failed part way: the segment may end in a partial frame, so
+    /// the next frame starts a new segment instead of joining it.
+    torn: bool,
 }
 
 const SEGMENT_SUFFIX: &str = ".ndjson";
@@ -187,6 +190,7 @@ impl SpoolWriter {
             opened: Instant::now(),
             unsynced: 0,
             syncs: 0,
+            torn: false,
         })
     }
 
@@ -202,8 +206,14 @@ impl SpoolWriter {
     }
 
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if self.torn {
+            self.rotate()?;
+        }
         let mut health = self.health.as_ref().map(|counter| counter.lock().unwrap());
-        self.file.write_all(bytes)?;
+        if let Err(error) = self.file.write_all(bytes) {
+            self.torn = true;
+            return Err(error);
+        }
         if let Some(health) = &mut health {
             health.captured_line(self.index, bytes.len() as u64);
         }
@@ -245,6 +255,20 @@ impl SpoolWriter {
         Ok(())
     }
 
+    /// A handle that syncs everything appended so far, for a caller that
+    /// must not block its thread on the sync; `None` when nothing is unsynced.
+    /// The appends count as synced once the handle is taken: the caller
+    /// reports a failed `sync_data` on it.
+    pub fn sync_later(&mut self) -> std::io::Result<Option<std::fs::File>> {
+        if self.unsynced == 0 {
+            return Ok(None);
+        }
+        let file = self.file.try_clone()?;
+        self.unsynced = 0;
+        self.syncs += 1;
+        Ok(Some(file))
+    }
+
     /// How many data syncs this writer has made.
     pub fn syncs(&self) -> u64 {
         self.syncs
@@ -257,6 +281,7 @@ impl SpoolWriter {
             .create_new(true)
             .append(true)
             .open(segment_path(&self.dir, self.index))?;
+        self.torn = false;
         self.written = 0;
         self.opened = Instant::now();
         Ok(())

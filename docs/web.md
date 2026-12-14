@@ -10,6 +10,12 @@ answers they render in [query](query.md) and [recall](recall.md). The
 [library](library.md#surfaces) and [analysis](evidence.md#surfaces) applications
 own their own views. They may reuse the shell and link to core evidence.
 
+**Status.** This page is the decided target. No reader web is built: `sinexd` renders no
+HTML, has no `maud` dependency and serves only the JSON `/v1` routes (the typed
+request and its `status`, `rows` and `sql` routes, `/v1/commands`, the SSE `/v1/follow`
+stream and backup preparation). The views
+below are design.
+
 ## Technology
 
 `sinexd` renders HTML with `maud` from the same typed answers that feed the CLI and MCP,
@@ -29,10 +35,11 @@ The web interface is built as a designed product, not a placeholder.
 
 ## Access
 
-The reader listens on the configured address with the configured authentication
-(default loopback with a peer-uid check), set through the NixOS module, the config file
-or environment variables ([configuration](operations.md#configuration)). Reaching it
-from a phone or another device is that configuration, not a separate feature.
+The reader listens on the configured loopback address and needs a token like every
+other API request; the address is set through the NixOS module, the config file or
+environment variables ([configuration](operations.md#configuration)). Reaching it
+from a phone or another device is a proxy the deployment configures, not a separate
+feature.
 
 ## Visual baselines
 
