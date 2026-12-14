@@ -53,6 +53,38 @@ impl Blobs {
         state.initialized = true;
         Ok(())
     }
+    /// Wait until the owner record is synced through the segment end that
+    /// `conn`'s snapshot holds committed. A commit is in the database before
+    /// its record is synced, so whatever that snapshot shows as recorded is
+    /// acknowledged only after this returns. Refuses when the sync failed or
+    /// does not finish within `limit`.
+    pub async fn await_owner_synced(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        limit: std::time::Duration,
+    ) -> Result<()> {
+        let end: Option<i64> = sqlx::query_scalar!(
+            "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
+            SEGMENT,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        let end = u64::try_from(end.unwrap_or(0))
+            .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        let mut synced = self.0.synced.subscribe();
+        let waited = tokio::time::timeout(
+            limit,
+            synced.wait_for(|synced| *synced >= end || self.owner_unsynced()),
+        )
+        .await;
+        self.refuse_if_owner_unsynced()?;
+        match waited {
+            Ok(_) => Ok(()),
+            Err(_) => Err(crate::Error::Invalid(format!(
+                "the segment owner record is not yet synced through committed end {end}"
+            ))),
+        }
+    }
     /// The caller holds the database writer claim. Startup truncates tails and replays punches.
     pub async fn recover(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
         self.load(conn).await?;

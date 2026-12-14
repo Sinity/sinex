@@ -2377,6 +2377,7 @@ mod snapshot;
 mod recorded_continuations;
 
 mod acl_diagnostics;
+mod owner_sync;
 
 /// A file rewritten whole and captured again after a change in one place:
 /// the producer offers its bytes as content-defined chunks, sending only the
