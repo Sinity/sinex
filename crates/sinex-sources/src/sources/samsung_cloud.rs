@@ -120,14 +120,17 @@ impl Parser for SamsungCloudParser {
             let native_id =
                 text("datauuid").record_with(|| format!("{table} row without a datauuid"))?;
             let time = |name: &str| values.str(name).map(minute_utc).transpose();
-            let start = match time("start_time")? {
-                Some(t) => Some(t),
-                None => time("day_time")?.or(time("create_time")?),
-            };
-            let end = time("end_time")?;
             let offset_minutes = values
                 .i64("time_offset")
                 .and_then(|ms| i32::try_from(ms / 60_000).ok());
+            let start = match time("start_time")? {
+                Some(t) => Some(t),
+                None => match values.get("day_time") {
+                    Some(day) => crate::sources::samsung_health::day_start(day, offset_minutes)?,
+                    None => time("create_time")?,
+                },
+            };
+            let end = time("end_time")?;
             return Ok((
                 vec![SamsungEvent::Health(
                     HealthRecord::new(

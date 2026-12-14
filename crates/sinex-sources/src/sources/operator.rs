@@ -11,10 +11,7 @@
 //! binding; every row can change (a commitment's status), so each poll
 //! compares them all.
 use serde_json::{Map, Value};
-use sinex_model::{
-    Timestamp,
-    event_types::operator::{LogEntry, SteeringRow},
-};
+use sinex_model::event_types::operator::{LogEntry, SteeringRow};
 use sinex_source_core::{
     Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
     Shape, Source, SourceSpec, Stateless, StatelessParser, binding,
@@ -104,16 +101,12 @@ impl StatelessParser for RawLogParser {
                 text: body.trim().to_owned(),
             }]);
         };
-        let zoned = self
-            .zone
-            .to_ambiguous_zoned(civil)
-            .compatible()
-            .record_with(|| format!("{stamp:?}"))?;
-        let written_at = Timestamp::from_unix_ns(zoned.timestamp().as_nanosecond())
-            .record("time out of range")?;
+        // A time in the hour the clock repeats stays unknown; the heading
+        // keeps the written time as its label.
+        let written_at = crate::sources::fields::local_instant(&self.zone, civil)?;
         Ok(vec![LogEntry {
-            written_at: Some(written_at),
-            label: None,
+            written_at,
+            label: written_at.is_none().then(|| stamp.to_owned()),
             text: body.trim().to_owned(),
         }])
     }

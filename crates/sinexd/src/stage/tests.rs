@@ -721,3 +721,66 @@ async fn netflow_keeps_local_records_in_material(db: devkit::pg::TestDatabase) {
         bytes
     );
 }
+
+#[test]
+fn an_agent_path_reached_through_a_symbolic_link_is_outside_its_roots() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("secret"), "outside").unwrap();
+    std::fs::create_dir(root.path().join("inner")).unwrap();
+    std::fs::write(root.path().join("inner/export.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
+    std::os::unix::fs::symlink(
+        outside.path().join("secret"),
+        root.path().join("inner/secret"),
+    )
+    .unwrap();
+    let roots = [root.path().to_owned()];
+    let check = |relative: &str| within_roots([root.path().join(relative).as_path()], &roots);
+
+    check("inner/export.json").unwrap();
+    check("inner").unwrap();
+    within_roots([root.path()], &roots).unwrap();
+    for refused in [
+        "linked/secret",
+        "linked",
+        "inner/secret",
+        "inner/../linked/secret",
+    ] {
+        let error = check(refused).unwrap_err();
+        assert!(
+            error.to_string().contains("symbolic link"),
+            "{refused}: {error}"
+        );
+    }
+    within_roots([outside.path().join("secret").as_path()], &roots).unwrap_err();
+
+    // A directory replaced by a link after it was planned no longer counts.
+    let planned = root.path().join("inner/export.json");
+    std::fs::rename(root.path().join("inner"), root.path().join("moved")).unwrap();
+    std::fs::write(outside.path().join("export.json"), "{}").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("inner")).unwrap();
+    within_roots([planned.as_path()], &roots).unwrap_err();
+}
+
+#[test]
+fn an_agent_stage_checks_each_file_found_in_a_directory() {
+    let root = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    std::fs::write(outside.path().join("notes.txt"), "outside").unwrap();
+    std::fs::create_dir(root.path().join("staged")).unwrap();
+    std::fs::write(root.path().join("staged/kept.txt"), "inside").unwrap();
+    std::os::unix::fs::symlink(outside.path(), root.path().join("staged/linked")).unwrap();
+    let roots = [root.path().to_owned()];
+    let items = [detected(&root.path().join("staged"))];
+    within_roots(items.iter().map(|i| i.path.as_path()), &roots).unwrap();
+    let plan = request(items.to_vec()).plan().unwrap();
+    assert!(
+        plan.files
+            .iter()
+            .any(|f| f.path.ends_with("linked/notes.txt")),
+        "the walk reaches the linked file: {:?}",
+        plan.files.iter().map(|f| &f.path).collect::<Vec<_>>()
+    );
+    within_roots(planned_paths(&plan), &roots).unwrap_err();
+}

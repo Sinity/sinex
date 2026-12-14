@@ -244,7 +244,8 @@ pub struct BookStatus {
     pub book_id: String,
     /// `shelved` (added) or `read` (finished).
     pub action: String,
-    /// The day, at midnight UTC; the export gives no time of day.
+    /// The start of the day in the binding's zone; the export gives no time
+    /// of day.
     pub at: Option<Timestamp>,
     pub title: String,
     pub author: Option<String>,

@@ -27,25 +27,65 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+/// The failure underneath a Gmail error, kept as its source. It never holds
+/// a secret: transport errors name the endpoint, and file errors the path.
+/// Errors compare by kind, whatever caused them.
+#[derive(Clone, Debug)]
+pub struct Cause(std::sync::Arc<dyn std::error::Error + Send + Sync>);
+
+impl Cause {
+    pub fn of(error: impl std::error::Error + Send + Sync + 'static) -> Option<Self> {
+        Some(Self(std::sync::Arc::new(error)))
+    }
+
+    /// An I/O failure on `path`, with the path in its message.
+    pub fn file(path: &std::path::Path, error: std::io::Error) -> Option<Self> {
+        Self::of(std::io::Error::new(
+            error.kind(),
+            format!("{}: {error}", path.display()),
+        ))
+    }
+}
+
+impl PartialEq for Cause {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for Cause {}
+
+impl std::fmt::Display for Cause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Cause {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        self.0.source()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("Gmail OAuth credential missing or empty: {0}")]
-    Missing(&'static str),
+    Missing(&'static str, #[source] Option<Cause>),
     #[error("Gmail OAuth authorization rejected")]
     Rejected,
     #[error("Gmail OAuth service unavailable")]
-    Unavailable,
+    Unavailable(#[source] Option<Cause>),
     #[error("Gmail OAuth token response invalid or missing full Gmail scope")]
-    InvalidResponse,
+    InvalidResponse(#[source] Option<Cause>),
 }
 
 impl CredentialFiles {
     pub fn load(&self) -> Result<Credentials, Error> {
         fn read(path: &std::path::Path, name: &'static str) -> Result<String, Error> {
-            let text = std::fs::read_to_string(path).map_err(|_| Error::Missing(name))?;
+            let text = std::fs::read_to_string(path)
+                .map_err(|error| Error::Missing(name, Cause::file(path, error)))?;
             let text = text.trim();
             if text.is_empty() {
-                return Err(Error::Missing(name));
+                return Err(Error::Missing(name, None));
             }
             Ok(text.to_owned())
         }
@@ -115,19 +155,19 @@ impl Exchange for GoogleExchange {
                 ("refresh_token", credentials.refresh_token.as_str()),
                 ("scope", FULL_SCOPE),
             ])
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|error| Error::Unavailable(Cause::of(error)))?;
         match response.status().as_u16() {
             200 => {}
             400 | 401 | 403 => return Err(Error::Rejected),
-            _ => return Err(Error::Unavailable),
+            _ => return Err(Error::Unavailable(None)),
         }
         let bytes = response
             .body_mut()
             .with_config()
             .limit(u64::MAX)
             .read_to_vec()
-            .map_err(|_| Error::Unavailable)?;
-        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+            .map_err(|error| Error::Unavailable(Cause::of(error)))?;
+        serde_json::from_slice(&bytes).map_err(|error| Error::InvalidResponse(Cause::of(error)))
     }
 }
 
@@ -154,7 +194,7 @@ impl<E: Exchange, C: Clock> TokenProvider<E, C> {
     }
 
     pub fn bearer(&self) -> Result<String, Error> {
-        let mut cache = self.cached.lock().map_err(|_| Error::Unavailable)?;
+        let mut cache = self.cached.lock().map_err(|_| Error::Unavailable(None))?;
         let now = self.clock.now();
         if let Some(token) = cache.as_ref()
             && token.until > now
@@ -170,11 +210,11 @@ impl<E: Exchange, C: Clock> TokenProvider<E, C> {
                 .as_ref()
                 .is_some_and(|s| !s.split_whitespace().any(|s| s == FULL_SCOPE))
         {
-            return Err(Error::InvalidResponse);
+            return Err(Error::InvalidResponse(None));
         }
         let until = now
             .checked_add(Duration::from_secs(token.expires_in.saturating_sub(30)))
-            .ok_or(Error::InvalidResponse)?;
+            .ok_or(Error::InvalidResponse(None))?;
         let access = token.access_token;
         *cache = Some(CachedToken {
             access: access.clone(),

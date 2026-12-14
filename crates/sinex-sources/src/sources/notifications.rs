@@ -233,10 +233,12 @@ impl Parser for NotificationsParser {
                         })
                         .unwrap_or_default(),
                     hints,
+                    // -1 is the server-default timeout the caller asked for;
+                    // anything that is not a 32-bit integer is not that.
                     expire_timeout_ms: a[7]
                         .as_i64()
                         .and_then(|n| i32::try_from(n).ok())
-                        .unwrap_or(-1),
+                        .record_with(|| format!("expire timeout {} is not an int32", a[7]))?,
                     sender: m.sender.clone(),
                     extra,
                 };

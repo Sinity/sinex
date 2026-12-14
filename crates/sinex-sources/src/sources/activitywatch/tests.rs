@@ -183,3 +183,34 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
     assert_eq!(grown_row["_rowid"], r["_rowid"]);
     assert_eq!(grown_row["endtime"], json!(now + 5_000_000_000));
 }
+
+#[devkit::test]
+fn a_missing_watcher_field_is_a_record_failure_and_an_empty_one_is_kept() {
+    let manifest = sinex_model::Manifest::from_json(json!({"database_generation": "g"}));
+    let context = sinex_source_core::RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let missing = row(
+        1,
+        "aw-watcher-window_h",
+        "currentwindow",
+        1,
+        2,
+        json!({"app": "editor"}),
+    );
+    let Err(error) = ActivityWatchParser.parse(&missing, &NoCarry, &context) else {
+        panic!("a window row without a title was read");
+    };
+    assert!(error.to_string().contains("title"), "{error}");
+    let away = row(2, "aw-watcher-afk_h", "afkstatus", 1, 2, json!({}));
+    assert!(
+        ActivityWatchParser
+            .parse(&away, &NoCarry, &context)
+            .is_err()
+    );
+    match parse(&win(3, 1, 2, "editor", ""), "g") {
+        Activity::Window(window) => assert_eq!(window.title, ""),
+        other => panic!("{other:?}"),
+    }
+}

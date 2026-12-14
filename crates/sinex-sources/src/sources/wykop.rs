@@ -107,6 +107,7 @@ impl StatelessParser for WykopParser {
             fields::optional_text(row, name)
                 .map(|t| warsaw(&t))
                 .transpose()
+                .map(Option::flatten)
         };
         let tags = |name: &str| -> Vec<String> {
             row.array(name)
@@ -260,6 +261,7 @@ fn optional_time(row: &Map<String, Value>, name: &str) -> Result<Option<Timestam
     fields::optional_text(row, name)
         .map(|t| warsaw(&t))
         .transpose()
+        .map(Option::flatten)
 }
 
 /// One activity-feed item: the operator's own post, a vote, a favourite, or an
@@ -429,16 +431,12 @@ fn setting(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
     }))
 }
 
-/// `YYYY-MM-DD HH:MM:SS`, Warsaw local time.
-fn warsaw(raw: &str) -> Result<Timestamp, RecordError> {
+/// `YYYY-MM-DD HH:MM:SS`, Warsaw local time; unknown in the repeated hour.
+fn warsaw(raw: &str) -> Result<Option<Timestamp>, RecordError> {
     let civil = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", raw.trim())
         .record_with(|| format!("invalid time {raw:?}"))?;
     let tz = jiff::tz::TimeZone::get("Europe/Warsaw").record("Europe/Warsaw")?;
-    let zoned = tz
-        .to_ambiguous_zoned(civil)
-        .compatible()
-        .record_with(|| format!("{raw:?} in Warsaw"))?;
-    Timestamp::from_unix_ns(zoned.timestamp().as_nanosecond()).record("time out of range")
+    fields::local_instant(&tz, civil)
 }
 
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {

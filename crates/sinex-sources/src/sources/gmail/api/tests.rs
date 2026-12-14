@@ -246,8 +246,8 @@ fn unavailable_pages_do_not_return_progress_or_turn_into_gaps() {
         Error::Status(403),
         Error::Status(429),
         Error::Status(500),
-        Error::Unavailable,
-        Error::InvalidResponse,
+        Error::Unavailable(None),
+        Error::InvalidResponse(None),
     ] {
         let fake = Fake::new();
         fake.add(

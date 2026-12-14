@@ -138,7 +138,13 @@ impl Parser for ActivityWatchParser {
             Some(Value::Object(o)) => o.clone(),
             _ => return Err(RecordError::new("row has no data")),
         };
-        let field = |name: &str| data.str(name).unwrap_or("").to_owned();
+        // The watchers always write these; an empty string is a real empty
+        // value, and a missing one is not made to look like it.
+        let field = |name: &str| -> Result<String, RecordError> {
+            data.str(name)
+                .map(str::to_owned)
+                .record_with(|| format!("row {id} has no text {name}"))
+        };
 
         let is = |type_name: &str, prefix: &str| {
             bucket_type == type_name || (bucket_type.is_empty() && bucket.starts_with(prefix))
@@ -146,8 +152,8 @@ impl Parser for ActivityWatchParser {
         let host = context.manifest.detail("host").as_str();
         let scope = || host.map(|host| serde_json::json!([host, null]).to_string());
         let event = if is("currentwindow", "aw-watcher-window") {
-            let app = field("app");
-            let title = corrected_title(&app, &field("title")).to_owned();
+            let app = field("app")?;
+            let title = corrected_title(&app, &field("title")?).to_owned();
             let database_generation = context
                 .manifest
                 .detail("database_generation")
@@ -176,7 +182,7 @@ impl Parser for ActivityWatchParser {
                 row: id,
                 started_at: ts(started_ns)?,
                 ended_at: ts(ended_ns)?,
-                status: field("status"),
+                status: field("status")?,
             })
         } else if is("web.tab.current", "aw-watcher-web") {
             let browser = bucket
@@ -190,8 +196,8 @@ impl Parser for ActivityWatchParser {
                 started_at: ts(started_ns)?,
                 ended_at: ts(ended_ns)?,
                 browser,
-                url: field("url"),
-                title: field("title"),
+                url: field("url")?,
+                title: field("title")?,
                 incognito: data.bool("incognito"),
                 audible: data.bool("audible"),
                 tab_count: data.i64("tabCount"),

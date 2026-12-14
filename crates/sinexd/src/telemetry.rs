@@ -55,6 +55,9 @@ pub(crate) async fn sample(
         .expect("samples serialize");
         writer.append(at, &line)?;
     }
+    // A sample is rare and small; sync it now rather than leaving up to a
+    // segment's age of samples in the page cache.
+    writer.sync()?;
     Ok(readings.len())
 }
 

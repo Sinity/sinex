@@ -591,10 +591,17 @@ impl Api {
         // agent's only under the declared and configured roots.
         let operator = caller.actor == "operator";
         let plan = tokio::task::spawn_blocking(move || {
-            if !operator {
-                crate::stage::within_roots(&planned.items, &config.agent_stage_roots(&host)?)?;
-            }
+            let roots = if operator {
+                None
+            } else {
+                let roots = config.agent_stage_roots(&host)?;
+                crate::stage::within_roots(planned.items.iter().map(|i| i.path.as_path()), &roots)?;
+                Some(roots)
+            };
             let plan = planned.plan()?;
+            if let Some(roots) = roots {
+                crate::stage::within_roots(crate::stage::planned_paths(&plan), &roots)?;
+            }
             crate::stage::not_continuous(&plan, &crate::binding_runner::plan(&config, &host)?)?;
             Ok::<_, Error>(plan)
         })

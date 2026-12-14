@@ -38,6 +38,7 @@ pub const SPEC: SourceSpec = SourceSpec {
 /// Fields mapped to the payload's own; the rest are kept in `extra`.
 const KNOWN: &[&str] = &[
     "_type",
+    MISSING_FROM_EXPORT,
     "id",
     "title",
     "description",
@@ -102,7 +103,9 @@ impl StatelessParser for BeadsParser {
             updated_at: time("updated_at")?,
             due: fields::optional_text(issue, "due_at"),
             completed_at: time("closed_at")?,
-            deleted: removed_at.is_some(),
+            // An issue gone from a later export was removed at some unknown
+            // time since the export Sinex read before it.
+            deleted: removed_at.is_some() || issue.bool(MISSING_FROM_EXPORT) == Some(true),
             deleted_at: removed_at,
             priority: issue.get("priority").and_then(|p| match p {
                 Value::Number(n) => Some(n.to_string()),
@@ -121,6 +124,11 @@ impl StatelessParser for BeadsParser {
         Ok(vec![task])
     }
 }
+
+/// Marks the record Sinex writes for an issue that a complete export no
+/// longer holds. Beads gives no removal time for it, so none is invented:
+/// `removed_at` is only ever the time Beads itself wrote.
+const MISSING_FROM_EXPORT: &str = "missing_from_export";
 
 /// The admitted export's file facts and issue hashes, without issue text.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -240,15 +248,13 @@ impl Api for Export {
             }
         }
         if let Some(previous) = previous {
-            let removed_at = serde_json::to_value(Timestamp::now())
-                .map_err(|error| invalid_export(&self.path, error))?;
             for id in previous.issues.keys() {
                 if !issues.contains_key(id) && !complete {
                     issues.insert(id.clone(), previous.issues[id].clone());
                 } else if !issues.contains_key(id) {
                     records.push(
                         serde_json::from_value(json!({
-                            "_type": "issue", "id": id, "removed_at": removed_at,
+                            "_type": "issue", "id": id, (MISSING_FROM_EXPORT): true,
                         }))
                         .expect("JSON object"),
                     );

@@ -147,17 +147,24 @@ impl Drop for Claim {
 /// An agent stages only paths under `roots` (the declared source locations
 /// and the operator's staging roots); any other path needs the operator.
 /// The refusal names the roots.
-pub(crate) fn within_roots(items: &[Item], roots: &[PathBuf]) -> Result<()> {
-    let resolve =
-        |path: &std::path::Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-    let resolved: Vec<PathBuf> = roots.iter().map(|root| resolve(root)).collect();
-    for item in items {
-        let path = resolve(&item.path);
-        if !resolved.iter().any(|root| path.starts_with(root)) {
+///
+/// The daemon can read files the agent cannot, so a path counts as under a
+/// root only when it is reached from that root without a symbolic link. Each
+/// path is opened from the root's directory with `RESOLVE_BENEATH` and
+/// `RESOLVE_NO_SYMLINKS`, so every component is checked by the kernel in the
+/// same lookup, the last one included: a component replaced by a link while the walk runs makes the
+/// open fail instead of leaving the root. A root itself is configured by the
+/// operator and is resolved as written.
+pub(crate) fn within_roots<'a>(
+    paths: impl IntoIterator<Item = &'a Path>,
+    roots: &[PathBuf],
+) -> Result<()> {
+    for path in paths {
+        if !roots.iter().any(|root| beneath(root, path)) {
             let listed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
             return Err(Error::bad_request(format!(
-                "{} is outside the places an agent may stage from; staging it needs the operator. An agent may stage under: {}",
-                item.path.display(),
+                "{} is outside the places an agent may stage from, or reaches them through a symbolic link; staging it needs the operator. An agent may stage under: {}",
+                path.display(),
                 if listed.is_empty() {
                     "nothing on this host".to_owned()
                 } else {
@@ -167,6 +174,51 @@ pub(crate) fn within_roots(items: &[Item], roots: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether `path` names `root` or something reached from it through real
+/// directories only. `path` may be spelled from the root as configured or
+/// from its resolved location.
+fn beneath(root: &Path, path: &Path) -> bool {
+    use rustix::fs::{Mode, OFlags, ResolveFlags};
+    let Ok(directory) = rustix::fs::open(root, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
+    else {
+        return false;
+    };
+    let resolved = std::fs::canonicalize(root).ok();
+    let relative = std::iter::once(root)
+        .chain(resolved.as_deref())
+        .find_map(|base| path.strip_prefix(base).ok());
+    let Some(relative) = relative else {
+        return false;
+    };
+    if relative
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return false;
+    }
+    if relative.as_os_str().is_empty() {
+        return true;
+    }
+    rustix::fs::openat2(
+        &directory,
+        relative,
+        OFlags::PATH | OFlags::CLOEXEC,
+        Mode::empty(),
+        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+    )
+    .is_ok()
+}
+
+/// Every path an agent's planned stage reads: each staged file and each
+/// binding's input, so files found by walking a directory are checked as
+/// well as the directory named.
+pub(crate) fn planned_paths(plan: &StagePlan) -> impl Iterator<Item = &Path> {
+    plan.files
+        .iter()
+        .map(|file| file.path.as_path())
+        .chain(plan.bindings().map(|(_, binding)| binding.input.as_path()))
 }
 
 /// Refuse a plan any of whose bindings the daemon reads continuously, by
