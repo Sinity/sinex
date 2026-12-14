@@ -93,6 +93,36 @@ fn built_in_kinds_and_sources_match_their_registered_versions() {
         differing.is_empty(),
         "declared differently from the registered version: {differing:?}"
     );
+    // A version this build declares that is not registered must be new: above
+    // every registered version of its name. A lower or equal number may
+    // already be deployed under another definition.
+    let mut newest: std::collections::BTreeMap<(&str, String), u64> =
+        std::collections::BTreeMap::new();
+    let mut listed = std::collections::BTreeSet::new();
+    for line in include_str!("registered.txt").lines() {
+        let [what, name, version, _] = line.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let version = version.parse::<u64>().unwrap();
+        let top = newest.entry((what, name.to_owned())).or_default();
+        *top = (*top).max(version);
+        listed.insert((what, name.to_owned(), version));
+    }
+    let mut reused = Vec::new();
+    for (what, declared) in [("kind", &kinds), ("source", &sources)] {
+        for (name, version) in declared.keys() {
+            let top = newest.get(&(what, name.clone())).copied().unwrap_or(0);
+            if !listed.contains(&(what, name.clone(), *version)) && *version <= top {
+                reused.push(format!(
+                    "{what} {name} version {version} (registered up to {top})"
+                ));
+            }
+        }
+    }
+    assert!(
+        reused.is_empty(),
+        "unregistered versions at or below a registered one: {reused:?}"
+    );
 }
 
 /// Readers that declare the same source name and version are merged into one
