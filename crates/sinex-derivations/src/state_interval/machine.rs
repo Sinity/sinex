@@ -72,7 +72,6 @@ pub(super) fn inputs(key: &MachineKey, env: &Env) -> Option<InputQuery> {
             after: Some(end),
             now: env.now,
             kinds: vec![boot.clone()],
-            field: "started_at",
         },
     );
     query.after.push(Neighbour {

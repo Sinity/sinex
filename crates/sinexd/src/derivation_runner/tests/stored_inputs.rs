@@ -228,7 +228,8 @@ async fn ranged_recompute_marks_one_key_and_uses_its_older_inputs(db: devkit::pg
 }
 
 /// Item keys are pending and read every `wake` entry beside their stored
-/// inputs; `other` is an unrelated key of the same derivation.
+/// inputs, all of unknown time; `other` is an unrelated key of the same
+/// derivation.
 struct Woken {
     item_computations: Arc<AtomicUsize>,
 }
@@ -251,11 +252,17 @@ impl Keyed for Woken {
         key.get("item").is_some()
     }
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
+        // These entries have no known time.
         key.get("item").map(|_| {
-            InputQuery::all(vec![sinex_model::derivation::Kind::only(
-                "operator_log.entry",
-                &[("label", "wake")],
-            )])
+            InputQuery::new(
+                vec![sinex_model::derivation::Kind::only(
+                    "operator_log.entry",
+                    &[("label", "wake")],
+                )],
+                sinex_model::derivation::InputRange::All {
+                    unknown_times: true,
+                },
+            )
         })
     }
     fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {
@@ -295,7 +302,7 @@ async fn a_pending_key_recomputes_when_an_input_touches_what_it_read(db: devkit:
     assert_eq!(
         w.count(
             "SELECT count(*) FROM derivation.reads
-             WHERE narrowing = '{\"label\": \"wake\"}' AND span = '(,)'::tstzrange"
+             WHERE narrowing = '{\"label\": \"wake\"}' AND span IS NULL"
         )
         .await,
         2

@@ -389,23 +389,23 @@ async fn resolve_range(
             start,
             after,
             kinds,
-            field,
             now,
         } => {
-            // The boundary is found by a payload time, which no event time
-            // bounds: any event of these kinds can move it.
-            reads.extend(kinds.iter().map(|kind| between(kind, None, None, false)));
+            let from = first_after(after.unwrap_or(*start));
             let (types, contains) = kind_arrays(kinds);
             let end = sqlx::query_scalar!(
-                r#"SELECT min((e.payload->>$3)::timestamptz) AS finish FROM core.events e
-                   WHERE e.event_type = ANY($1) AND (e.payload->>$3)::timestamptz >= $4
+                r#"SELECT min(e.ts_orig) AS finish FROM core.events e
+                   WHERE e.event_type = ANY($1) AND e.ts_orig >= $3
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
                                  WHERE k.event_type = e.event_type AND e.payload @> k.contains
                                    AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
                                                    WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-                &types, &contains, *field, first_after(after.unwrap_or(*start)),
+                &types, &contains, from,
             ).fetch_one(&mut *conn).await?;
+            // Anything earlier than the boundary found, or any later one
+            // when none was, would be the boundary instead.
+            reads.extend(kinds.iter().map(|kind| between(kind, from, end, false)));
             let boundary = end.map(Timestamp);
             let clock_cut = boundary.is_none_or(|end| end > *now).then_some(*now);
             Range {

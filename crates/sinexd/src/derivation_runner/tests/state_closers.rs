@@ -361,6 +361,18 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
             .unwrap()
         })
         .collect();
+    // The earlier fold read the day as its query reads it now.
+    let query = AnyKeyed::inputs(
+        &sinex_derivations::state_interval::StateIntervals,
+        &day,
+        &runner.env(),
+    )
+    .unwrap();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let reads = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .reads;
     let batch = Batch {
         run: runner.run_of("state.intervals").unwrap(),
         kind: BatchKind::Derived {
@@ -371,7 +383,7 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
                     key: day.clone(),
                     dirty_seq: 0,
                     wait: Some(Default::default()),
-                    reads: Vec::new(),
+                    reads,
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
@@ -389,8 +401,8 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
     assert_eq!(w.count(open).await, 40);
     assert_eq!(w.count(waiting).await, 1);
 
-    // Any dirty key of the derivation recomputes a key that waits on nothing
-    // named: here the next day's first focus, in the named scope.
+    // The next day's first focus in the named scope closes the open
+    // interval the day read its closers for.
     w.admit(vec![focus("window-c", 86400 + 10)]).await;
     runner.catch_up().await.unwrap();
     let intervals = w.live::<StateInterval>().await;

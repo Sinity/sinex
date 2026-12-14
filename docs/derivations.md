@@ -178,8 +178,9 @@ restates them in reverse.
   value's side, narrowed by it, to its lifetime's bound. A chain covers the
   run through the nearest events outside it. A group of intervals covers
   the bounds it reached. A state day covers each observed scope back to its
-  predecessor, and its closers forward to the last one read. An extent, or
-  a boundary found by a payload time, covers every event of its kinds.
+  predecessor, and its closers forward to the last one read. A read up to
+  the next boundary event covers the time before that boundary. An extent
+  covers every event of its kinds.
 - **A read by overlap matches the time an event reaches.** An interval kind
   touches a span when its start is at or before the span's end and the time
   it reaches, its declared end or bound, is at or after the span's start.

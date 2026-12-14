@@ -236,7 +236,7 @@ pub enum InputRange {
         end: Timestamp,
         rule: Transitions,
     },
-    /// From `start` until the next selected payload time, or `now` while open.
+    /// From `start` until the next selected event's time, or `now` while open.
     UntilNext {
         start: Timestamp,
         /// Search for the boundary after this time, while reading from start.
@@ -244,7 +244,6 @@ pub enum InputRange {
         /// The evaluation clock also caps a boundary in the future.
         now: Timestamp,
         kinds: Vec<Kind>,
-        field: &'static str,
     },
 }
 

@@ -173,7 +173,6 @@ async fn next_boundary_is_strict_and_resolved_again_after_liveness_changes(
                 after: Some(Timestamp::from_unix_ns(after).unwrap()),
                 now: at(-T + 2),
                 kinds: vec![Kind::only("command.executed", &[("command", "cut")])],
-                field: "started_at",
             },
         )
     };

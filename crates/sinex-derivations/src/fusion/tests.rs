@@ -768,7 +768,9 @@ fn a_command_end_dirties_the_hour_its_command_started_in() {
     }
     let started = H + 10.0;
     let execution = token(started, 5);
-    let report = reported(&execution, None, "make", "box", started);
+    // The report records how long the command ran: its token lives that long.
+    let mut report = reported(&execution, None, "make", "box", started);
+    report.payload["duration_ns"] = json!(3 * 3_600_000_000_000_i64);
     let other = reported(&token(started, 6), None, "make", "box", started);
     let end = kitty_end(Some(&execution), "make", "box", started + 3.0 * 3_600.0);
     let report_keys = fusion.keys_for(&view(&report), &env);
