@@ -70,3 +70,31 @@ async fn stopped_task_reports_internal() {
     assert_eq!(failure.kind, FailureKind::Internal);
     assert!(!failure.retryable);
 }
+
+#[test]
+fn wrapped_startup_refusals_keep_their_no_restart_exit_codes() {
+    let upgrade = || {
+        Error::from(sinex_store::Error::Schema(
+            sinex_schema::Error::UpgradeNeeded { found: 1 },
+        ))
+    };
+    assert_eq!(upgrade().exit_code(), SCHEMA_UPGRADE_NEEDED_EXIT);
+    assert_eq!(
+        upgrade()
+            .within("writer")
+            .with_note("task stopped")
+            .exit_code(),
+        SCHEMA_UPGRADE_NEEDED_EXIT
+    );
+    let ahead = Error::from(sinex_store::Error::SegmentAhead {
+        segment: "segment-0".into(),
+        length: 2,
+        committed: 1,
+        reason: "synthetic tail",
+    });
+    assert_eq!(ahead.within("blob store").exit_code(), SEGMENT_AHEAD_EXIT);
+    assert_eq!(
+        Error::refused("other refusal").within("writer").exit_code(),
+        FailureKind::Refused.exit_code()
+    );
+}
