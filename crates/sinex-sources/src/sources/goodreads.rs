@@ -17,6 +17,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "books shelved and read, for long-horizon interest",
     parser: "goodreads-library",
+    parser_version: 2,
     event_types: &["book.status"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT

@@ -44,7 +44,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // with other kinds. One version number is one immutable declaration, so
     // the two readers never share a number, and neither reuses one the
     // other has had: 1 to 4 and 6 are taken.
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "notification.shown",
         "notification.closed",

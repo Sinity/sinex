@@ -29,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     purpose: "attention, presence and recall",
     class: Class::Guarded,
     parser: "activitywatch-events",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &[
         "window.row",
         "presence.span",
@@ -138,13 +138,9 @@ impl Parser for ActivityWatchParser {
             Some(Value::Object(o)) => o.clone(),
             _ => return Err(RecordError::new("row has no data")),
         };
-        // The watchers always write these; an empty string is a real empty
-        // value, and a missing one is not made to look like it.
-        let field = |name: &str| -> Result<String, RecordError> {
-            data.str(name)
-                .map(str::to_owned)
-                .record_with(|| format!("row {id} has no text {name}"))
-        };
+        // A missing field is unknown, not an empty string; an empty string
+        // the watcher wrote is kept.
+        let field = |name: &str| data.str(name).map(str::to_owned);
 
         let is = |type_name: &str, prefix: &str| {
             bucket_type == type_name || (bucket_type.is_empty() && bucket.starts_with(prefix))
@@ -152,8 +148,8 @@ impl Parser for ActivityWatchParser {
         let host = context.manifest.detail("host").as_str();
         let scope = || host.map(|host| serde_json::json!([host, null]).to_string());
         let event = if is("currentwindow", "aw-watcher-window") {
-            let app = field("app")?;
-            let title = corrected_title(&app, &field("title")?).to_owned();
+            let app = field("app").record_with(|| format!("window row {id} has no app"))?;
+            let title = field("title").map(|title| corrected_title(&app, &title).to_owned());
             let database_generation = context
                 .manifest
                 .detail("database_generation")
@@ -182,7 +178,7 @@ impl Parser for ActivityWatchParser {
                 row: id,
                 started_at: ts(started_ns)?,
                 ended_at: ts(ended_ns)?,
-                status: field("status")?,
+                status: field("status"),
             })
         } else if is("web.tab.current", "aw-watcher-web") {
             let browser = bucket
@@ -196,8 +192,8 @@ impl Parser for ActivityWatchParser {
                 started_at: ts(started_ns)?,
                 ended_at: ts(ended_ns)?,
                 browser,
-                url: field("url")?,
-                title: field("title")?,
+                url: field("url"),
+                title: field("title"),
                 incognito: data.bool("incognito"),
                 audible: data.bool("audible"),
                 tab_count: data.i64("tabCount"),

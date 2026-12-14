@@ -381,7 +381,7 @@ async fn scalar_bounds_keep_older_keys_unknown_times_and_afk(db: devkit::pg::Tes
             row: 1,
             started_at: at(0),
             ended_at: at(1),
-            status: "afk".into(),
+            status: Some("afk".into()),
         },
         "fixture.afk",
         location(0),

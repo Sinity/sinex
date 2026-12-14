@@ -329,7 +329,9 @@ pub fn any(_: &Path) -> bool {
 }
 
 /// `path` itself, or a directory's files in name order (recursively when
-/// `recursive`), keeping those `keep` accepts.
+/// `recursive`), keeping those `keep` accepts. The walk descends only into
+/// real directories: a link to a directory is not followed, so a link cannot
+/// lead the walk elsewhere or round in a loop.
 pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
     if path.is_file() {
         return vec![path.to_path_buf()];
@@ -339,7 +341,7 @@ pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathB
     while let Some(dir) = dirs.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let p = entry.path();
-            if p.is_dir() {
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
                 if recursive {
                     dirs.push(p);
                 }

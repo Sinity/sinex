@@ -44,7 +44,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator's Samsung account kept: health sync, settings, backups",
     parser: "samsung-account-export",
-    parser_version: 7,
+    parser_version: 8,
     event_types: &[
         "health.record",
         "call.logged",
@@ -126,7 +126,9 @@ impl Parser for SamsungCloudParser {
             let start = match time("start_time")? {
                 Some(t) => Some(t),
                 None => match values.get("day_time") {
-                    Some(day) => crate::sources::samsung_health::day_start(day, offset_minutes)?,
+                    Some(day) => {
+                        crate::sources::samsung_health::day_start(day, offset_minutes, minute_utc)?
+                    }
                     None => time("create_time")?,
                 },
             };

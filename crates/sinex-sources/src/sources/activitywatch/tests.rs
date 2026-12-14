@@ -76,7 +76,11 @@ fn corrected_window_readings_keep_their_native_rows() {
             (2, 2_000_000_000, 4_000_000_000),
         ],
     );
-    assert!(windows.iter().all(|row| row.title == "claude"));
+    assert!(
+        windows
+            .iter()
+            .all(|row| row.title.as_deref() == Some("claude"))
+    );
     use sinex_model::EventPayload;
     let keys: Vec<_> = windows
         .iter()
@@ -122,7 +126,9 @@ fn presence_tabs_and_unknown_watchers_are_kept() {
         ),
     ]
     .map(|row| parse(&row, "synthetic"));
-    assert!(matches!(&out[0], Activity::Presence(p) if p.status == "not-afk" && p.row == 7));
+    assert!(
+        matches!(&out[0], Activity::Presence(p) if p.status.as_deref() == Some("not-afk") && p.row == 7)
+    );
     assert!(matches!(&out[1], Activity::Tab(t) if t.browser == "chrome" && t.tab_count == Some(3)));
     assert!(matches!(&out[2], Activity::Other(o) if o.data["label"] == "x"));
 }
@@ -185,32 +191,48 @@ fn the_driver_reads_the_join_and_sees_heartbeat_growth() {
 }
 
 #[devkit::test]
-fn a_missing_watcher_field_is_a_record_failure_and_an_empty_one_is_kept() {
+fn a_missing_watcher_field_is_unknown_and_an_empty_one_is_kept() {
     let manifest = sinex_model::Manifest::from_json(json!({"database_generation": "g"}));
     let context = sinex_source_core::RecordContext {
         manifest: &manifest,
         member: None,
     };
-    let missing = row(
+    let no_app = row(
         1,
         "aw-watcher-window_h",
         "currentwindow",
         1,
         2,
-        json!({"app": "editor"}),
+        json!({"title": "t"}),
     );
-    let Err(error) = ActivityWatchParser.parse(&missing, &NoCarry, &context) else {
-        panic!("a window row without a title was read");
-    };
-    assert!(error.to_string().contains("title"), "{error}");
-    let away = row(2, "aw-watcher-afk_h", "afkstatus", 1, 2, json!({}));
     assert!(
         ActivityWatchParser
-            .parse(&away, &NoCarry, &context)
+            .parse(&no_app, &NoCarry, &context)
             .is_err()
     );
-    match parse(&win(3, 1, 2, "editor", ""), "g") {
-        Activity::Window(window) => assert_eq!(window.title, ""),
+    match parse(
+        &row(
+            2,
+            "aw-watcher-window_h",
+            "currentwindow",
+            1,
+            2,
+            json!({"app": "editor"}),
+        ),
+        "g",
+    ) {
+        Activity::Window(window) => assert_eq!(window.title, None),
+        other => panic!("{other:?}"),
+    }
+    match parse(
+        &row(3, "aw-watcher-afk_h", "afkstatus", 1, 2, json!({})),
+        "g",
+    ) {
+        Activity::Presence(span) => assert_eq!(span.status, None),
+        other => panic!("{other:?}"),
+    }
+    match parse(&win(4, 1, 2, "editor", ""), "g") {
+        Activity::Window(window) => assert_eq!(window.title.as_deref(), Some("")),
         other => panic!("{other:?}"),
     }
 }

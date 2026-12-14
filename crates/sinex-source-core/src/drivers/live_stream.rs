@@ -255,6 +255,20 @@ impl SpoolWriter {
         Ok(())
     }
 
+    /// A handle that syncs everything appended so far, for a caller that
+    /// must not block its thread on the sync; `None` when nothing is unsynced.
+    /// The appends count as synced once the handle is taken: the caller
+    /// reports a failed `sync_data` on it.
+    pub fn sync_later(&mut self) -> std::io::Result<Option<std::fs::File>> {
+        if self.unsynced == 0 {
+            return Ok(None);
+        }
+        let file = self.file.try_clone()?;
+        self.unsynced = 0;
+        self.syncs += 1;
+        Ok(Some(file))
+    }
+
     /// How many data syncs this writer has made.
     pub fn syncs(&self) -> u64 {
         self.syncs

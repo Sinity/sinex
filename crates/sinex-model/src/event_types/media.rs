@@ -233,7 +233,7 @@ pub enum NoteFrontMatterError {
 /// A book shelved or read in a reading tracker (Goodreads). Dates are days,
 /// so these serve long-horizon interest, not daily behaviour.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "book.status",
+#[event(version = 3, type = "book.status",
     key = ["service", "book_id", "action"],
     replace = newer,
     time = at,

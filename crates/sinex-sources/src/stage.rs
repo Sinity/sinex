@@ -75,14 +75,17 @@ impl StagedFile {
 }
 
 /// Plan `items` against `formats` (the registry's in production). `settings`
-/// are recorded with every planned binding.
+/// are recorded with every planned binding. `confine` is asked about each
+/// path before any of its bytes are read; an error from it ends the plan.
 pub fn plan(
     formats: &[&'static InputFormat],
     items: &[Item],
     settings: &Settings,
+    confine: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<StagePlan, String> {
     let mut files = Vec::new();
     for item in items {
+        confine(&item.path)?;
         if std::fs::metadata(&item.path).is_err() {
             return Err(format!(
                 "{}: no such file or directory",
@@ -97,6 +100,7 @@ pub fn plan(
                     true,
                     sinex_source_core::binding::any,
                 ) {
+                    confine(&path)?;
                     files.extend(detect(formats, &path, settings)?);
                 }
             }

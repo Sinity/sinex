@@ -28,7 +28,7 @@ pub const RAW_LOG: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(7),
     purpose: "the operator's quick notes, as primary data",
     parser: "operator-raw-log",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["operator_log.entry"],
     framer: Framer::incremental_with_growing_tail(frame_log),
     ..SourceSpec::DEFAULT

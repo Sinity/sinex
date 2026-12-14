@@ -149,66 +149,83 @@ impl Drop for Claim {
 /// The refusal names the roots.
 ///
 /// The daemon can read files the agent cannot, so a path counts as under a
-/// root only when it is reached from that root without a symbolic link. Each
-/// path is opened from the root's directory with `RESOLVE_BENEATH` and
-/// `RESOLVE_NO_SYMLINKS`, so every component is checked by the kernel in the
-/// same lookup, the last one included: a component replaced by a link while the walk runs makes the
-/// open fail instead of leaving the root. A root itself is configured by the
-/// operator and is resolved as written.
+/// root only when nothing on the way is a symbolic link: not the root's own
+/// path, and not any component after it. The root is opened with
+/// `RESOLVE_NO_SYMLINKS` and must be a directory for anything to be under it;
+/// the rest is opened from it with `RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS`,
+/// so the kernel checks every component, the last one included, in one
+/// lookup. A root the operator declared through a link is therefore not
+/// usable by an agent.
 pub(crate) fn within_roots<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
     roots: &[PathBuf],
 ) -> Result<()> {
     for path in paths {
-        if !roots.iter().any(|root| beneath(root, path)) {
-            let listed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
-            return Err(Error::bad_request(format!(
-                "{} is outside the places an agent may stage from, or reaches them through a symbolic link; staging it needs the operator. An agent may stage under: {}",
-                path.display(),
-                if listed.is_empty() {
-                    "nothing on this host".to_owned()
-                } else {
-                    listed.join(", ")
-                }
-            )));
+        if !roots
+            .iter()
+            .any(|root| beneath(root, path, rustix::fs::OFlags::PATH).is_some())
+        {
+            return Err(outside(path, roots));
         }
     }
     Ok(())
 }
 
-/// Whether `path` names `root` or something reached from it through real
-/// directories only. `path` may be spelled from the root as configured or
-/// from its resolved location.
-fn beneath(root: &Path, path: &Path) -> bool {
-    use rustix::fs::{Mode, OFlags, ResolveFlags};
-    let Ok(directory) = rustix::fs::open(root, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
-    else {
-        return false;
-    };
-    let resolved = std::fs::canonicalize(root).ok();
-    let relative = std::iter::once(root)
-        .chain(resolved.as_deref())
-        .find_map(|base| path.strip_prefix(base).ok());
-    let Some(relative) = relative else {
-        return false;
-    };
+fn outside(path: &Path, roots: &[PathBuf]) -> Error {
+    let listed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+    Error::bad_request(format!(
+        "{} is outside the places an agent may stage from, or reaches them through a symbolic link; staging it needs the operator. An agent may stage under: {}",
+        path.display(),
+        if listed.is_empty() {
+            "nothing on this host".to_owned()
+        } else {
+            listed.join(", ")
+        }
+    ))
+}
+
+/// `path` opened for reading under one of `roots`, with the same rules as
+/// [`within_roots`], so the bytes read are those of the file that was checked.
+pub(crate) fn open_within(path: &Path, roots: &[PathBuf]) -> Result<InputFile> {
+    roots
+        .iter()
+        .find_map(|root| beneath(root, path, rustix::fs::OFlags::RDONLY))
+        .map(InputFile::from)
+        .ok_or_else(|| outside(path, roots))
+}
+
+/// `path` opened with `flags`, when it is `root` or reached from the
+/// directory `root` without passing a symbolic link anywhere.
+fn beneath(root: &Path, path: &Path, flags: rustix::fs::OFlags) -> Option<std::os::fd::OwnedFd> {
+    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags};
+    let relative = path.strip_prefix(root).ok()?;
     if relative
         .components()
         .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
-        return false;
+        return None;
     }
+    let no_links = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
     if relative.as_os_str().is_empty() {
-        return true;
+        return rustix::fs::openat2(CWD, root, flags | OFlags::CLOEXEC, Mode::empty(), no_links)
+            .ok();
     }
+    let directory = rustix::fs::openat2(
+        CWD,
+        root,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
+        Mode::empty(),
+        no_links,
+    )
+    .ok()?;
     rustix::fs::openat2(
         &directory,
         relative,
-        OFlags::PATH | OFlags::CLOEXEC,
+        flags | OFlags::CLOEXEC,
         Mode::empty(),
-        ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS,
+        no_links | ResolveFlags::BENEATH,
     )
-    .is_ok()
+    .ok()
 }
 
 /// Every path an agent's planned stage reads: each staged file and each
@@ -278,8 +295,43 @@ impl Request {
                 )));
             }
         }
-        sinex_sources::stage::plan(sources::formats(), &self.items, &self.settings())
-            .map_err(Error::bad_request)
+        sinex_sources::stage::plan(sources::formats(), &self.items, &self.settings(), &|_| {
+            Ok(())
+        })
+        .map_err(Error::bad_request)
+    }
+
+    /// The plan an agent may run: every named path, and every path the plan
+    /// walks to, is checked under `roots` before any of its bytes are read,
+    /// and every planned file and binding input after. A refusal or a plan
+    /// failure names only the staged items, never what was found under them.
+    pub(crate) fn plan_within(&self, roots: &[PathBuf]) -> Result<StagePlan> {
+        let items: Vec<String> = self
+            .items
+            .iter()
+            .map(|item| item.path.display().to_string())
+            .collect();
+        let refused = || {
+            Error::bad_request(format!(
+                "{} cannot be staged by an agent: it is not under the places an agent may stage from, or what it reads is not (a symbolic link, a file the format includes from elsewhere, or a file that cannot be planned); staging it needs the operator",
+                items.join(", ")
+            ))
+        };
+        within_roots(self.items.iter().map(|i| i.path.as_path()), roots)?;
+        for item in &self.items {
+            if !item.path.is_absolute() {
+                return Err(refused());
+            }
+        }
+        let plan = sinex_sources::stage::plan(
+            sources::formats(),
+            &self.items,
+            &self.settings(),
+            &|path| within_roots([path], roots).map_err(|_| String::new()),
+        )
+        .map_err(|_| refused())?;
+        within_roots(planned_paths(&plan), roots).map_err(|_| refused())?;
+        Ok(plan)
     }
 }
 
@@ -398,6 +450,9 @@ impl Progress {
 
 /// What a stage reads and writes through.
 pub(crate) struct Staging<'a> {
+    /// For an agent's stage, the roots every file must still be under when
+    /// it is read; `None` for the operator.
+    pub confine: Option<Vec<PathBuf>>,
     pub read_conn: &'a mut PgConnection,
     pub blobs: &'a Blobs,
     pub writer: &'a WriterHandle,
@@ -492,6 +547,18 @@ impl Staging<'_> {
                 }
             } else {
                 if progress.file_read(index) {
+                    continue;
+                }
+                // Checked again just before reading: a path changed into a
+                // link since the plan is refused here.
+                if let Some(roots) = &self.confine
+                    && let Err(error) = within_roots(
+                        std::iter::once(path.as_path())
+                            .chain(planned.iter().map(|(_, b)| b.input.as_path())),
+                        roots,
+                    )
+                {
+                    failures.push(format!("{}: {error}", path.display()));
                     continue;
                 }
                 let mut readers = Vec::new();
@@ -673,8 +740,12 @@ impl Staging<'_> {
         }
         let path = file.path.clone();
         let blobs = self.blobs.clone();
+        let confine = self.confine.clone();
         let (blob, length, observation) = tokio::task::spawn_blocking(move || {
-            let input = InputFile::open(&path).map_err(|error| Error::file(&path, error))?;
+            let input = match &confine {
+                Some(roots) => open_within(&path, roots)?,
+                None => InputFile::open(&path).map_err(|error| Error::file(&path, error))?,
+            };
             prepare_unparsed_file(&blobs, &path, &input)
         })
         .await??;
@@ -774,6 +845,7 @@ pub(crate) async fn local(
     let (begun, _) = tokio::sync::oneshot::channel();
     let (_running, stop) = watch::channel(false);
     let outcome = Staging {
+        confine: None,
         read_conn: &mut ctx.read_conn,
         blobs: &ctx.blobs,
         writer: &ctx.writer,

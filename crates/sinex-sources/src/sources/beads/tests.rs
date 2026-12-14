@@ -230,3 +230,12 @@ fn a_damaged_export_does_not_claim_missing_issues_were_deleted() {
         RecordState::Removed
     );
 }
+
+#[devkit::test]
+fn an_earlier_sinex_removal_record_replays_with_an_unknown_time() {
+    let record = json!({"_type": "issue", "id": "demo-a", "removed_at": "2030-01-02T03:04:05Z"});
+    let task = parse(record.as_object().unwrap()).unwrap().remove(0);
+    assert!(task.deleted);
+    assert_eq!(task.deleted_at, None);
+    assert!(!task.extra.contains_key("removed_at"));
+}

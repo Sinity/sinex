@@ -26,7 +26,7 @@ pub const VISITS: SourceSpec = SourceSpec {
     expires_after: Some(sinex_source_core::registry::days(90)),
     purpose: "browsing recall and the attention stream",
     parser: "chromium-visits",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["browser.visit"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT

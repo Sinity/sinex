@@ -37,7 +37,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-export",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -123,7 +123,7 @@ impl Parser for SamsungParser {
         let start = match time("start_time")? {
             Some(t) => Some(t),
             None => match values.get("day_time") {
-                Some(day) => day_start(day, offset_minutes)?,
+                Some(day) => day_start(day, offset_minutes, utc)?,
                 None => time("create_time")?,
             },
         };
@@ -179,9 +179,12 @@ pub(crate) fn typed(cell: &str) -> Value {
 /// same as text), so the instant itself is not when the day began: the day
 /// starts at local midnight, `offset_minutes` east of UTC. Without the row's
 /// offset only the UTC reading is known.
+///
+/// `text` reads the export's own time text.
 pub(crate) fn day_start(
     day_time: &Value,
     offset_minutes: Option<i32>,
+    text: fn(&str) -> Result<Timestamp, RecordError>,
 ) -> Result<Option<Timestamp>, RecordError> {
     let midnight_utc = match day_time {
         Value::Number(n) => {
@@ -191,7 +194,7 @@ pub(crate) fn day_start(
             Timestamp::from_unix_ns(i128::from(ms) * 1_000_000)
                 .record_with(|| format!("day_time {ms} out of range"))?
         }
-        Value::String(text) => utc(text)?,
+        Value::String(raw) => text(raw)?,
         other => return Err(RecordError::new(format!("day_time is not a time: {other}"))),
     };
     let ns = midnight_utc.unix_ns();

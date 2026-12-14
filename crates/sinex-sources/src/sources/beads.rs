@@ -29,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::cadence_hours(1),
     purpose: "the issues work was planned and tracked in, beside the commits and jobs that did it",
     parser: "beads-issues",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["task.revised"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -88,7 +88,16 @@ impl StatelessParser for BeadsParser {
             .find(|d| d.str("type") == Some("parent-child"))
             .and_then(|d| d.str("depends_on_id"))
             .map(str::to_owned);
-        let removed_at = time("removed_at")?;
+        // Sinex once wrote its own poll time as `removed_at` in a record of
+        // only `_type`, `id` and that time; Beads' own issues always carry
+        // more. Such a record is read as missing from the export, with its
+        // time unknown, so a replay does not restore the invented time.
+        let written_by_sinex = issue.len() == 3 && issue.contains_key("removed_at");
+        let removed_at = if written_by_sinex {
+            None
+        } else {
+            time("removed_at")?
+        };
         let task = TaskRevised {
             service: "beads".into(),
             task_id: id,
@@ -105,7 +114,9 @@ impl StatelessParser for BeadsParser {
             completed_at: time("closed_at")?,
             // An issue gone from a later export was removed at some unknown
             // time since the export Sinex read before it.
-            deleted: removed_at.is_some() || issue.bool(MISSING_FROM_EXPORT) == Some(true),
+            deleted: removed_at.is_some()
+                || written_by_sinex
+                || issue.bool(MISSING_FROM_EXPORT) == Some(true),
             deleted_at: removed_at,
             priority: issue.get("priority").and_then(|p| match p {
                 Value::Number(n) => Some(n.to_string()),
