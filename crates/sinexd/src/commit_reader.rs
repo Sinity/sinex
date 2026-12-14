@@ -256,14 +256,6 @@ impl ReadModel for SearchText {
                 .map_err(Error::from)
         })
     }
-
-    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            sinex_store::read_models::start_empty_search_from_the_beginning(conn)
-                .await
-                .map_err(Error::from)
-        })
-    }
 }
 
 /// Vector read model and per-space pgvector indexes over stored embeddings.

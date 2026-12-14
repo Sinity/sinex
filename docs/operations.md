@@ -372,7 +372,7 @@ copy and releases it. It never expires on restart.
 - A fresh query cursor signing key, including when restoring older archives
   that carry the original key. Start a fresh query after restore. Future
   backups omit that key's row.
-- Search starts empty and the search reader rebuilds it from restored events.
+- Search starts empty at a rewound position, and the search reader rebuilds it from restored events.
   Status shows its progress and follows wait for it.
 - Exact bytes traced from any event.
 - Replay works after the original source files are gone.

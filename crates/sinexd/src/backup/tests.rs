@@ -1050,9 +1050,6 @@ fn libpq_uri_options_preserve_spaces_and_literal_plus_signs() {
 /// reader does.
 /// What the search reader does from its start until it has caught up.
 async fn index_search(conn: &mut PgConnection) {
-    sinex_store::read_models::start_empty_search_from_the_beginning(conn)
-        .await
-        .unwrap();
     let mut position =
         sinex_store::commit_log::consumer_position(conn, sinex_store::read_models::SEARCH_TEXT)
             .await
@@ -1232,17 +1229,17 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
         .await
         .unwrap();
     assert_eq!(events, at_cut);
-    // The restored copy has the position the backup saved and none of the
-    // index rows it covered; the search reader starts from the beginning.
+    // The restored copy has none of the index rows the backup's position
+    // covered; the restore rewound that position to the beginning.
     assert!(search_rows(&mut restored).await.is_empty());
-    assert!(
+    assert_eq!(
         sinex_store::commit_log::consumer_position(
             &mut restored,
             sinex_store::read_models::SEARCH_TEXT
         )
         .await
-        .unwrap()
-            > 0
+        .unwrap(),
+        0
     );
     index_search(&mut restored).await;
     assert_eq!(search_rows(&mut restored).await, indexed);

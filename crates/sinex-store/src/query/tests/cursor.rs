@@ -688,15 +688,13 @@ async fn continuation_distinguishes_later_text_from_a_rebuilt_index(db: devkit::
     assert_eq!(next.total, 2);
     assert_eq!(next.rows, [json!({"id":ids[1].0})]);
 
-    // A restored dump retains the position but omits all text; the daemon
-    // rebuilds the index from the beginning before it serves queries.
+    // A restore omits all text and rewinds the position; the index is
+    // rebuilt from the beginning under a new generation.
     sqlx::query("DELETE FROM core.search_text")
         .execute(&mut *conn)
         .await
         .unwrap();
-    crate::read_models::start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
+    crate::read_models::rewind_search(&mut conn).await.unwrap();
     assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), head);
     assert!(matches!(
         ask_at(&mut conn, text, &ctx(), page).await,

@@ -48,13 +48,11 @@ async fn indexes_committed_payload_text_once_and_resumes(db: devkit::pg::TestDat
     assert_eq!(n, 4);
 }
 
-/// A reader that starts with an indexed store keeps its position. One that
-/// starts with a position and no index rows, as after a restore from a
-/// backup, indexes everything again.
+/// A reader that starts with an indexed store keeps its position, even when
+/// nothing it indexed has searchable text. After a restore rewinds it, the
+/// reader indexes everything again.
 #[devkit::test]
-async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
-    db: devkit::pg::TestDatabase,
-) {
+async fn a_rewound_search_reader_indexes_from_the_beginning(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -68,23 +66,19 @@ async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
             .unwrap();
     assert!(!indexed.is_empty());
 
-    start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
-    assert_eq!(
-        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
-            .await
-            .unwrap(),
-        up_to
-    );
-
     sqlx::query("DELETE FROM core.search_text")
         .execute(&mut *conn)
         .await
         .unwrap();
-    start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        up_to,
+        "an empty index alone is not a restore"
+    );
+    rewind_search(&mut conn).await.unwrap();
     assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
     let rebuilt: Vec<(uuid::Uuid, String)> =
         sqlx::query_as("SELECT event_id, text FROM core.search_text ORDER BY event_id, part")

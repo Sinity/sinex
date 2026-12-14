@@ -84,14 +84,6 @@ pub(crate) async fn begin_rebuild(conn: &mut PgConnection, consumer: &str) -> Re
     Ok(())
 }
 
-async fn search_empty(conn: &mut PgConnection) -> Result<bool> {
-    Ok(
-        !sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.search_text) AS "indexed!""#)
-            .fetch_one(conn)
-            .await?,
-    )
-}
-
 pub(crate) async fn read_model_position(
     conn: &mut PgConnection,
     consumer: &str,
@@ -101,9 +93,8 @@ pub(crate) async fn read_model_position(
         .fetch_optional(&mut *conn)
         .await?
         .unwrap_or(0);
-    // The daemon empties a restored copy's position before it serves queries
-    // (`start_empty_search_from_the_beginning`), so a position is never ahead
-    // of the rows it covers here.
+    // A restore rewinds the search position with the rows it leaves out
+    // (`rewind_search`), so a position is never ahead of the rows it covers.
     let through = crate::commit_log::consumer_position(conn, consumer)
         .await?
         .min(cut);
@@ -113,19 +104,14 @@ pub(crate) async fn read_model_position(
     })
 }
 
-/// An index with no rows has indexed nothing. Backups leave the index rows
-/// out and keep the position, so a restored copy starts here with a position
-/// and an empty index; the search reader calls this once at its start and
-/// then reads from the beginning.
-pub async fn start_empty_search_from_the_beginning(conn: &mut PgConnection) -> Result<()> {
-    if search_empty(conn).await?
-        && crate::commit_log::consumer_position(conn, SEARCH_TEXT).await? > 0
-    {
-        let mut tx = conn.begin().await?;
-        begin_rebuild(&mut tx, SEARCH_TEXT).await?;
-        crate::commit_log::rewind_consumer_position(&mut tx, SEARCH_TEXT, 0).await?;
-        tx.commit().await?;
-    }
+/// Backups leave the search rows out and keep the position. A restore calls
+/// this once, so the search reader indexes the restored events from the
+/// beginning under a new generation that invalidates earlier search cursors.
+pub async fn rewind_search(conn: &mut PgConnection) -> Result<()> {
+    let mut tx = conn.begin().await?;
+    begin_rebuild(&mut tx, SEARCH_TEXT).await?;
+    crate::commit_log::rewind_consumer_position(&mut tx, SEARCH_TEXT, 0).await?;
+    tx.commit().await?;
     Ok(())
 }
 
