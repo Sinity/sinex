@@ -725,7 +725,11 @@ impl DerivationRunner {
         }
         for index in 0..self.per_event.len() {
             if self.rank_of(self.per_event[index].name()) == level {
-                work += self.per_event_pass(index, env).await?;
+                let done = self.per_event_pass(index, env).await;
+                // Held bytes belong to one pass; a removed material's
+                // location must not outlive it while the runner idles.
+                self.member_material = None;
+                work += done?;
             }
         }
         Ok(work)
@@ -733,7 +737,6 @@ impl DerivationRunner {
 
     async fn per_event_pass(&mut self, index: usize, env: &Env) -> Result<usize> {
         let _lock = self.writer.lock_derivations().await;
-        self.member_material = None;
         let d = &self.per_event[index];
         let name = d.name();
         let version = d.version();
@@ -1113,7 +1116,9 @@ impl DerivationRunner {
                     .iter()
                     .position(|d| d.name() == name)
                     .ok_or_else(|| Error::internal(format!("no derivation {name}")))?;
-                self.compare_per_event(index, &env, &mut cmp).await?;
+                let compared = self.compare_per_event(index, &env, &mut cmp).await;
+                self.member_material = None;
+                compared?;
                 let d = &self.per_event[index];
                 (d.spec(), "per_event", d.version())
             };

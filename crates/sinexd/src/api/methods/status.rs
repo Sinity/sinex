@@ -157,14 +157,15 @@ fn progress(
     let rate =
         (elapsed > 0.0).then(|| (last.measures["position"] - first.measures["position"]) / elapsed);
     // A capped count is a lower bound: the newest says only that at least
-    // that much remains, and a change between bounds is no measured gain.
-    let lower_bound = |sample: &&Sample| sample.measures.contains_key(WAITING_INPUTS_AT_LEAST);
-    let behind_at_least = lower_bound(&last);
-    let bounded = samples.iter().any(lower_bound);
+    // that much remains, and the difference between two bounds is no
+    // measured gain.
+    let lower_bound = |sample: &Sample| sample.measures.contains_key(WAITING_INPUTS_AT_LEAST);
+    let behind_at_least = lower_bound(last);
+    let first_bounded = lower_bound(first);
     let gain = first.measures[backlog_measure] - last.measures[backlog_measure];
     let estimate_seconds = if behind == 0 {
         Some(0.0)
-    } else if bounded {
+    } else if first_bounded || behind_at_least {
         None
     } else if elapsed > 0.0 && gain > 0.0 {
         Some(behind as f64 * elapsed / gain)
@@ -197,14 +198,19 @@ fn progress(
         "unknown"
     } else if stalled_since.is_some() {
         "stalled"
-    } else if bounded {
-        "unknown"
-    } else if gain > 0.0 {
-        "catching_up"
-    } else if position > first.measures["position"] as i64 {
-        "falling_behind"
     } else {
-        "unknown"
+        let advanced = position > first.measures["position"] as i64;
+        match (first_bounded, behind_at_least) {
+            // At least the cap remained, now provably fewer.
+            (true, false) => "catching_up",
+            // Fewer than the cap remained, now at least the cap.
+            (false, true) if advanced => "falling_behind",
+            // Both bounds: advancing is all that can be shown.
+            (true, true) if advanced => "progressing",
+            (false, false) if gain > 0.0 => "catching_up",
+            (false, false) if advanced => "falling_behind",
+            _ => "unknown",
+        }
     };
     let behind_text = if behind_at_least {
         format!("at least {}", grouped_number(behind))

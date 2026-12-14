@@ -591,9 +591,11 @@ running declaration. A paused or unavailable derivation has no measured
 backlog. Status reads this as `waiting_inputs` in
 telemetry. A sample stops counting at 100,000 entries and then records
 `waiting_inputs_at_least`; status reports such a `behind` with
-`behind_at_least` true ("at least N"), and a window containing one has no
-measured catch-up, so its estimate is unknown and its state is `stalled` or
-`unknown`. Earlier samples measured whole-store positions and do not
+`behind_at_least` true ("at least N") and no estimate. Bounds classify only
+what they prove: from a capped count to an exact one is `catching_up`, from
+an exact count to a capped one while advancing is `falling_behind`, and two
+capped counts with an advancing position are `progressing`, which does not
+affect the verdict; an unchanged position is still `stalled`. Earlier samples measured whole-store positions and do not
 describe a derivation's backlog. Estimates are unknown when the samples cannot establish a
 positive catch-up rate. `last_advanced` is unknown until a sample shows an increase;
 a stalled reason can instead name the start of the observed unchanged span. The

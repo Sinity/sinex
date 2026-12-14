@@ -1,7 +1,8 @@
 -- Count the same entries as the per-event reader, without loading their
 -- payloads or ordering them. A restored input can arrive at a new position.
--- Each part stops at $3 entries, so a long backlog costs at most $3 probes
--- of each kind; the caller reports a count reaching $3 as a lower bound.
+-- Each part stops after $3 matching entries. Its cost is bounded by $3 plus
+-- the archived or other-kind rows it scans past on the way; the caller
+-- reports a count reaching $3 as a lower bound.
 SELECT
   (SELECT count(*) FROM (
      SELECT 1 FROM core.events e

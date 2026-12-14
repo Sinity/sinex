@@ -428,7 +428,7 @@ async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDat
 }
 
 /// A capped backlog count is reported as a lower bound and never read as
-/// measured catch-up or falling behind.
+/// measured catch-up or falling behind beyond what the bounds prove.
 #[test]
 fn capped_derivation_backlog_is_a_lower_bound() {
     let context = sinex_query::Context::utc(jiff::Timestamp::now());
@@ -451,40 +451,59 @@ fn capped_derivation_backlog_is_a_lower_bound() {
     };
     let report = |samples: &[SinexTelemetry]| {
         let status = crate::api::status_fields(samples, &[], &context).unwrap();
-        (status["consumers"][0].clone(), status["reasons"].clone())
+        (status["consumers"][0].clone(), status.clone())
     };
-    // Advancing while both counts sit at the cap is neither catching up nor
-    // falling behind.
-    let (capped, reasons) = report(&[
+    // Advancing while both counts sit at the cap shows progress, not a
+    // measured catch-up, and does not hold the verdict.
+    let (capped, status) = report(&[
         derivation(120, 10, 100_000, true),
         derivation(60, 20, 100_000, true),
     ]);
     assert_eq!(capped["behind"], 100_000);
     assert_eq!(capped["behind_at_least"], true);
-    assert_eq!(capped["state"], "unknown");
+    assert_eq!(capped["state"], "progressing");
     assert_eq!(capped["estimate_seconds"], Value::Null);
-    assert!(!reasons.to_string().contains("falling behind"), "{reasons}");
-    // Dropping below the cap is no measured gain either.
+    assert_eq!(status["verdict"]["state"], "healthy", "{status}");
+    // From at least the cap to fewer is provably catching up.
     let (below, _) = report(&[
         derivation(120, 10, 100_000, true),
         derivation(60, 20, 400, false),
     ]);
     assert_eq!(below["behind"], 400);
     assert_eq!(below["behind_at_least"], false);
-    assert_eq!(below["state"], "unknown");
+    assert_eq!(below["state"], "catching_up");
+    // From fewer to at least the cap while advancing is falling behind.
+    let (rising, status) = report(&[
+        derivation(120, 10, 400, false),
+        derivation(60, 20, 100_000, true),
+    ]);
+    assert_eq!(rising["state"], "falling_behind");
+    assert!(
+        status["reasons"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("derivation synthetic.per-event: at least 100,000 behind"),
+        "{status}"
+    );
+    // Both capped without advancing is no progress.
+    let (idle, _) = report(&[
+        derivation(120, 10, 100_000, true),
+        derivation(60, 10, 100_000, true),
+    ]);
+    assert_eq!(idle["state"], "unknown");
     // An unchanged position is still a stall, reported as a lower bound.
-    let (stalled, reasons) = report(&[
+    let (stalled, status) = report(&[
         derivation(600, 10, 100_000, true),
         derivation(400, 10, 100_000, true),
         derivation(1, 10, 100_000, true),
     ]);
     assert_eq!(stalled["state"], "stalled");
     assert!(
-        reasons[0]
+        status["reasons"][0]
             .as_str()
             .unwrap()
             .starts_with("derivation synthetic.per-event: at least 100,000 behind"),
-        "{reasons}"
+        "{status}"
     );
 }
 

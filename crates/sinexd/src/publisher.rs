@@ -154,7 +154,8 @@ fn report_page_timing(page: PageTiming) {
 ///
 /// The stream instance, its start and the saved position are checked when
 /// publishing starts and again after an error; between wakes the session
-/// continues from where its last page ended.
+/// continues from where its last page ended. A stream that loses its newest
+/// messages meanwhile is an error at the next acknowledgment ([`Appended`]).
 pub(crate) async fn run(
     mut conn: PgConnection,
     js: jetstream::Context,
@@ -162,11 +163,9 @@ pub(crate) async fn run(
     mut commits: watch::Receiver<u64>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<bool> {
-    let mut session = tokio::select! {
-        biased;
-        _ = stop.wait_for(|stopped| *stopped) => return Ok(true),
-        result = Session::open(&mut conn, &js, &subjects) => Some(result?),
-    };
+    // Opening the session is part of the retried pass: a broker or database
+    // that is briefly unavailable at startup delays publishing, not the daemon.
+    let mut session: Option<Session> = None;
     let timing_enabled = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
     loop {
         if *stop.borrow() {
@@ -251,6 +250,7 @@ pub(crate) struct Session {
     acknowledged: i64,
     /// Whether this instance's consumer position is known to be recorded.
     recorded: bool,
+    appended: Appended,
 }
 
 impl Session {
@@ -262,6 +262,10 @@ impl Session {
         let stream = confirmed_stream(conn, js, subjects).await?;
         let stream_start = read_stream_start(&stream)?;
         let consumer = consumer_for(&stream_instance(&stream));
+        let appended = Appended {
+            stream: stream.cached_info().config.name.clone(),
+            sequence: stream.cached_info().state.last_sequence,
+        };
         let saved = commit_log::consumer_position(conn, &consumer).await?;
         let position =
             position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
@@ -271,6 +275,7 @@ impl Session {
             cursor: commit_log::ChangeCursor::after(position),
             acknowledged: position,
             recorded: false,
+            appended,
         })
     }
 
@@ -322,6 +327,7 @@ impl Session {
                         &[],
                         Some(self.stream_start.position),
                         &mut total,
+                        &mut self.appended,
                     )
                     .await?;
                 }
@@ -348,6 +354,7 @@ impl Session {
                     &page.entries[..split],
                     complete,
                     &mut total,
+                    &mut self.appended,
                 )
                 .await?;
                 acknowledge += timing.0;
@@ -365,6 +372,7 @@ impl Session {
                     &page.entries[split..],
                     None,
                     &mut total,
+                    &mut self.appended,
                 )
                 .await?;
                 acknowledge += timing.0;
@@ -448,6 +456,39 @@ async fn position_on_stream(
     Ok(held)
 }
 
+/// Where this session's last new message landed on the stream. JetStream can
+/// lose its newest messages while the publisher keeps running (a broker
+/// restart from a store that had not synced them). A later new message then
+/// lands at or below a sequence this session already saw; its completion
+/// marker would hide the loss from the walk in [`position_on_stream`], so the
+/// session fails before that marker and a new session walks back.
+struct Appended {
+    stream: String,
+    sequence: u64,
+}
+
+impl Appended {
+    fn check(&mut self, ack: &jetstream::publish::PublishAck) -> Result<()> {
+        if ack.stream != self.stream {
+            return Err(Error::internal(format!(
+                "confirmed message landed on stream {} instead of {}",
+                ack.stream, self.stream
+            )));
+        }
+        if ack.duplicate {
+            return Ok(());
+        }
+        if ack.sequence <= self.sequence {
+            return Err(Error::internal(format!(
+                "confirmed stream sequence went back from {} to {}: it lost its newest messages",
+                self.sequence, ack.sequence
+            )));
+        }
+        self.sequence = ack.sequence;
+        Ok(())
+    }
+}
+
 /// Data acknowledgments come before a cumulative completion marker; a partly
 /// published position leaves the position checkpoint where it was.
 async fn publish_chunk(
@@ -458,6 +499,7 @@ async fn publish_chunk(
     entries: &[commit_log::CommittedChange<commit_log::EventHeader>],
     complete: Option<i64>,
     total: &mut Published,
+    appended: &mut Appended,
 ) -> Result<(Duration, Duration, Duration)> {
     let acknowledge_started = Instant::now();
     let mut acks = Vec::new();
@@ -514,9 +556,10 @@ async fn publish_chunk(
         acks.push((event, publish(js, subject, id, &message).await?));
     }
     for (event, ack) in acks {
-        ack.await.map_err(|error| {
+        let ack = ack.await.map_err(|error| {
             Error::internal(format!("confirmed stream did not acknowledge: {error}"))
         })?;
+        appended.check(&ack)?;
         if event {
             total.events += 1;
         } else {
@@ -539,7 +582,8 @@ async fn publish_chunk(
     )
     .await?
     .await
-    .map_err(|error| Error::internal(format!("confirmed position did not acknowledge: {error}")))?;
+    .map_err(|error| Error::internal(format!("confirmed position did not acknowledge: {error}")))
+    .and_then(|ack| appended.check(&ack))?;
     acknowledge += marker_started.elapsed();
     let record_started = Instant::now();
     let mut tx = conn.begin().await?;
