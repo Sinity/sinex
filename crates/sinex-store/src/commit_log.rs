@@ -76,7 +76,16 @@ pub struct Page {
 /// events within its byte budget ends at the head it read in the same snapshot,
 /// covering the positions that hold no event; a full page ends at its last
 /// event's position.
-pub async fn after(conn: &mut PgConnection, after: i64, limit: i64, bytes: i64) -> Result<Page> {
+/// Test-only: outside one repeatable-read snapshot, a statement planned before
+/// a commit can miss that commit's new chunk while its head covers it, so
+/// production readers use [`after_in_one_snapshot`].
+#[cfg(test)]
+pub(crate) async fn after(
+    conn: &mut PgConnection,
+    after: i64,
+    limit: i64,
+    bytes: i64,
+) -> Result<Page> {
     after_wanted(conn, after, limit, bytes, |_, _| true).await
 }
 
@@ -121,7 +130,7 @@ async fn after_wanted(
     Ok(Page { events, up_to })
 }
 
-/// [`after`], read in one repeatable-read snapshot of its own. Its statements
+/// Up to `limit` positions after `from`, read in one repeatable-read snapshot of its own. Its statements
 /// are planned after that snapshot is taken, so the chunks they scan include
 /// every chunk holding rows the snapshot sees; a read-committed statement
 /// planned before a commit and run after it could miss that commit's new chunk.

@@ -190,8 +190,11 @@ pub(crate) const STEPS: &[Step] = &[
 
 /// Requests accepted before a request owned its lifecycle selection carry
 /// exact scopes on their plans. Their population is the earliest plan's
-/// scope and cut, so readers need no fallback. The writer stages batches in
-/// its own temporary table; rows an older writer left in the declared table go.
+/// scope and cut, so readers need no fallback. A finished request whose plan
+/// lacks a scope or cut keeps no population: nothing selects for it again.
+/// An unfinished one would select from it, so the upgrade refuses it. The
+/// writer stages batches in its own temporary table; rows an older writer
+/// left in the declared table go.
 fn accepted_lifecycle_populations() -> Vec<String> {
     [
         r#"UPDATE core.operations o SET progress=jsonb_set(o.progress,'{lifecycle_population}',
@@ -205,13 +208,17 @@ fn accepted_lifecycle_populations() -> Vec<String> {
                  FROM core.operations r CROSS JOIN LATERAL jsonb_each(r.progress->'lifecycle') l
                  WHERE r.kind='request' AND jsonb_typeof(r.progress->'lifecycle')='object'
                  ORDER BY r.id,l.key::int) p
-           WHERE o.id=p.id AND NOT o.progress ? 'lifecycle_population'"#,
+           WHERE o.id=p.id AND NOT o.progress ? 'lifecycle_population'
+             AND jsonb_typeof(p.plan->'scope')='object'
+             AND jsonb_typeof(p.plan->'scope'->'by')='string'
+             AND jsonb_typeof(p.plan->'start_seq')='number'"#,
         r#"DO $$ BEGIN
              IF EXISTS (SELECT 1 FROM core.operations
-                        WHERE kind='request' AND progress ? 'lifecycle_population'
-                          AND (jsonb_typeof(progress->'lifecycle_population'->'scope') IS DISTINCT FROM 'object'
-                            OR jsonb_typeof(progress->'lifecycle_population'->'position') IS DISTINCT FROM 'number')) THEN
-               RAISE EXCEPTION 'a lifecycle request has a plan without a scope or start position';
+                        WHERE kind='request' AND result IS NULL
+                          AND NOT progress ? 'lifecycle_population'
+                          AND jsonb_typeof(progress->'lifecycle')='object'
+                          AND progress->'lifecycle' <> '{}'::jsonb) THEN
+               RAISE EXCEPTION 'an unfinished lifecycle request has a plan without a scope or start position';
              END IF;
            END $$"#,
         "DELETE FROM core.admission_stage",

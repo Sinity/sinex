@@ -200,8 +200,7 @@ async fn dump(
             .arg("--exclude-table-data=privacy.data_keys")
             .arg(format!("--exclude-table-data={QUERY_CURSOR_KEY}"));
         // The search index is rebuilt from the events: a restored copy has
-        // none of its rows, and the search reader starts an empty index from
-        // the beginning.
+        // none of its rows, and the restore rewinds its position.
         command.arg(format!("--exclude-table-data={SEARCH_INDEX}"));
     }
     let mut child = command

@@ -310,7 +310,9 @@ async fn giant_event_metadata_travels_as_a_reference_and_completes(db: devkit::p
         parents: parents.clone(),
     };
     admit(&mut conn, batch(vec![event])).await;
-    let page = commit_log::after(&mut conn, 1, 1, i64::MAX).await.unwrap();
+    let page = commit_log::after_in_one_snapshot(&mut conn, 1, 1, i64::MAX, |_, _| true)
+        .await
+        .unwrap();
     assert!(
         serde_json::to_vec(&page.events[0].row.parents)
             .unwrap()

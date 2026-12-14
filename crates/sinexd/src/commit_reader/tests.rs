@@ -207,7 +207,9 @@ async fn tombstoned_events_never_reach_consumers(db: devkit::pg::TestDatabase) {
         assert!(matches!(ended, lifecycle::Ended::Ok { .. }), "{ended:?}");
     }
     let mut conn = PgConnection::connect(&url).await.unwrap();
-    let page = commit_log::after(&mut conn, 0, 10, i64::MAX).await.unwrap();
+    let page = commit_log::after_in_one_snapshot(&mut conn, 0, 10, i64::MAX, |_, _| true)
+        .await
+        .unwrap();
     let removed_at: i64 =
         sqlx::query_scalar("SELECT commit_seq FROM core.event_tombstones WHERE event_id=$1")
             .bind(tombstoned.0)
@@ -345,9 +347,10 @@ async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::
     commit_log::set_consumer_position(&mut conn, EmbeddingVectors.name(), 0)
         .await
         .unwrap();
-    let first = commit_log::after(&mut conn, 0, 2, sinex_store::PAGE_BYTES)
-        .await
-        .unwrap();
+    let first =
+        commit_log::after_in_one_snapshot(&mut conn, 0, 2, sinex_store::PAGE_BYTES, |_, _| true)
+            .await
+            .unwrap();
     assert_eq!(first.up_to, Some(2));
     assert!(first.events.iter().all(|e| e.row.id != embedding_id));
 
@@ -586,19 +589,21 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
     let batch = api_batch(&mut tx, vec![imported(&command, 0), imported("tail", 1)]).await;
     tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
-    let first = commit_log::after(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES)
-        .await
-        .unwrap();
+    let first =
+        commit_log::after_in_one_snapshot(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES, |_, _| true)
+            .await
+            .unwrap();
     assert_eq!(first.events.len(), 1);
     assert_eq!(
         first.events[0].row.payload["command"].as_str(),
         Some(command.as_str())
     );
-    let tail = commit_log::after(
+    let tail = commit_log::after_in_one_snapshot(
         &mut conn,
         first.up_to.unwrap(),
         PAGE,
         sinex_store::PAGE_BYTES,
+        |_, _| true,
     )
     .await
     .unwrap();
@@ -614,9 +619,10 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
     .execute(&mut *conn)
     .await
     .unwrap();
-    let gap = commit_log::after(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES)
-        .await
-        .unwrap();
+    let gap =
+        commit_log::after_in_one_snapshot(&mut conn, 0, PAGE, sinex_store::PAGE_BYTES, |_, _| true)
+            .await
+            .unwrap();
     assert!(gap.events.is_empty());
     assert_eq!(gap.up_to, Some(3));
     apply_page(&mut conn, &SearchText, &gap.events, 3)

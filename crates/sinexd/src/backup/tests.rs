@@ -1055,9 +1055,15 @@ async fn index_search(conn: &mut PgConnection) {
             .await
             .unwrap();
     loop {
-        let page = sinex_store::commit_log::after(conn, position, 100, sinex_store::PAGE_BYTES)
-            .await
-            .unwrap();
+        let page = sinex_store::commit_log::after_in_one_snapshot(
+            conn,
+            position,
+            100,
+            sinex_store::PAGE_BYTES,
+            |_, _| true,
+        )
+        .await
+        .unwrap();
         let Some(up_to) = page.up_to else { return };
         let mut tx = conn.begin().await.unwrap();
         sinex_store::read_models::apply_search_text(&mut tx, &page.events)

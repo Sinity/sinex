@@ -244,6 +244,18 @@ impl ReadModel for SearchText {
         sinex_model::event_types::find(event_type).is_none_or(|kind| kind.search_fields.is_some())
     }
 
+    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if sinex_store::read_models::recover_unsupported_restore(conn).await? {
+                eprintln!(
+                    "sinexd: this database has no query cursor key, so it was restored without \
+                     `admin restore-database`; the search index is rebuilt from the beginning"
+                );
+            }
+            Ok(())
+        })
+    }
+
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],

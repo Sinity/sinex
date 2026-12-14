@@ -88,6 +88,66 @@ async fn a_rewound_search_reader_indexes_from_the_beginning(db: devkit::pg::Test
     assert_eq!(rebuilt, indexed);
 }
 
+/// A dump from before the shared position table keeps the search position
+/// in its own table, which a later upgrade copies forward; the rewind
+/// reaches it too.
+#[devkit::test]
+async fn a_rewind_also_rewinds_an_older_dump_s_search_position(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE core.search_position (commit_seq bigint NOT NULL);
+         INSERT INTO core.search_position VALUES (47)",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    rewind_search(&mut conn).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT commit_seq FROM core.search_position")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// Backups omit the cursor key's row, so a database restored without
+/// `admin restore-database` starts without one. That alone triggers the
+/// rewind and a new key, once; an index with no rows does not.
+#[devkit::test]
+async fn a_restore_outside_the_daemon_is_found_by_its_missing_cursor_key(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    crate::query::tests::admit_commands(&mut conn, &[("cargo doc", "/src/tide")]).await;
+    let up_to = crate::query::current_seq(&mut conn).await.unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(!recover_unsupported_restore(&mut conn).await.unwrap());
+    sqlx::query("DELETE FROM core.query_cursor_key")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(recover_unsupported_restore(&mut conn).await.unwrap());
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        crate::query::continuation::seal_key(&mut conn)
+            .await
+            .is_ok()
+    );
+    assert!(!recover_unsupported_restore(&mut conn).await.unwrap());
+}
+
 #[devkit::test]
 async fn search_updates_can_run_during_vacuum(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))

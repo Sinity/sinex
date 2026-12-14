@@ -107,12 +107,48 @@ pub(crate) async fn read_model_position(
 /// Backups leave the search rows out and keep the position. A restore calls
 /// this once, so the search reader indexes the restored events from the
 /// beginning under a new generation that invalidates earlier search cursors.
+/// A dump from before the shared position table keeps the position in
+/// `core.search_position`, which a later upgrade copies forward; it is
+/// rewound too.
 pub async fn rewind_search(conn: &mut PgConnection) -> Result<()> {
     let mut tx = conn.begin().await?;
-    begin_rebuild(&mut tx, SEARCH_TEXT).await?;
-    crate::commit_log::rewind_consumer_position(&mut tx, SEARCH_TEXT, 0).await?;
+    rewind_search_in(&mut tx).await?;
     tx.commit().await?;
     Ok(())
+}
+
+async fn rewind_search_in(conn: &mut PgConnection) -> Result<()> {
+    begin_rebuild(conn, SEARCH_TEXT).await?;
+    crate::commit_log::rewind_consumer_position(conn, SEARCH_TEXT, 0).await?;
+    sqlx::query(
+        "DO $$ BEGIN
+           IF to_regclass('core.search_position') IS NOT NULL THEN
+             UPDATE core.search_position SET commit_seq = 0;
+           END IF;
+         END $$",
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Backups leave out the query cursor key's row as well as the search rows,
+/// and `admin restore-database` writes a new key. A database restored any
+/// other way therefore starts without a key: rewind the search index and
+/// write the key, together. Returns whether it did.
+pub async fn recover_unsupported_restore(conn: &mut PgConnection) -> Result<bool> {
+    let mut tx = conn.begin().await?;
+    let keyed =
+        sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.query_cursor_key) AS "keyed!""#)
+            .fetch_one(&mut *tx)
+            .await?;
+    if keyed {
+        return Ok(false);
+    }
+    rewind_search_in(&mut tx).await?;
+    sinex_schema::renew_query_cursor_key(&mut tx).await?;
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// Give the search worker's open transaction the session maintenance budget,
