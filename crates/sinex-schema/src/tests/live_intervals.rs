@@ -18,6 +18,7 @@ fn instant(micros: i64) -> sinex_model::Timestamp {
 fn lasting(end: IntervalEnd, micros: i64) -> Value {
     match end {
         IntervalEnd::AfterNs(field) => json!({ field: micros * 1000 }),
+        IntervalEnd::AfterUs(field) => json!({ field: micros }),
         IntervalEnd::At(field) | IntervalEnd::EndOrInstant(field) => {
             json!({ field: instant(micros) })
         }

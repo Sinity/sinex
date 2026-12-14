@@ -387,3 +387,114 @@ async fn missing_span_is_unknown_and_known_matches_win(db: devkit::pg::TestDatab
         "without a known match an unknown candidate remains unknown"
     );
 }
+
+/// Admit synthetic player reports `(title, status, seconds after BASE, length in µs)`.
+async fn player_reports(
+    conn: &mut crate::AdmissionContext,
+    reports: &[(&str, &str, i64, Option<i64>)],
+) {
+    use sinex_model::event_types::session::{CaptureProgram, PlayerChanged};
+    let events = reports
+        .iter()
+        .map(|(title, status, offset, length_us)| {
+            Event::build(
+                &PlayerChanged {
+                    captured_by: CaptureProgram::Sinex,
+                    received_at: Timestamp::from_unix_secs(BASE + offset).unwrap(),
+                    player: "org.mpris.MediaPlayer2.synthetic".into(),
+                    status: Some((*status).into()),
+                    title: Some((*title).into()),
+                    artists: vec!["synthetic".into()],
+                    album: None,
+                    url: None,
+                    length_us: *length_us,
+                    position_us: None,
+                    snapshot: false,
+                    heartbeat: false,
+                    properties: Default::default(),
+                },
+                "synthetic.player",
+                Origin::Record {
+                    location: RecordLocation {
+                        material: MaterialId::new(),
+                        record_offset: 0,
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(1),
+                *blake3::hash(title.as_bytes()).as_bytes(),
+                Class::Open,
+            )
+            .unwrap()
+        })
+        .collect();
+    let batch = Batch {
+        run: RunId::new(),
+        kind: BatchKind::Api {
+            actor: "synthetic".into(),
+        },
+        records: vec![RecordOutcome::Events {
+            location: None,
+            events,
+        }],
+        archive: vec![],
+    };
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
+    tx.commit().await.unwrap();
+}
+
+/// A player report of unknown length is an instant, not an open span, and a
+/// report the plays alias excludes (paused) is no span in an unaliased read.
+/// Only reports of a known length reach later windows, through the index.
+#[devkit::test]
+async fn player_reports_of_unknown_length_do_not_reach_later_windows(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    const MINUTE_US: i64 = 60_000_000;
+    player_reports(
+        &mut conn,
+        &[
+            ("stream", "Playing", -3600, None),
+            ("endless", "Playing", -3600, Some(i64::MAX)),
+            ("paused", "Paused", -1800, Some(120 * MINUTE_US)),
+            ("track", "Playing", -120, Some(10 * MINUTE_US)),
+            ("inside", "Playing", 300, None),
+        ],
+    )
+    .await;
+    let indexed: Vec<String> = sqlx::query_scalar(
+        "SELECT e.payload->>'title' FROM core.live_intervals l JOIN core.events e ON e.id = l.event_id
+         WHERE l.event_type = 'player.changed' ORDER BY 1",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(indexed, ["paused", "track"]);
+    let window = "overlaps 2026-09-14T08:04:00Z .. 2026-09-14T08:06:00Z";
+    for text in [
+        format!("plays where {window} | sort by title | fields title"),
+        format!(
+            "events where event_type = player.changed AND {window} | sort by payload.title | fields payload.title as title"
+        ),
+        format!("events where {window} | sort by payload.title | fields payload.title as title"),
+    ] {
+        // An instant is selected by the window's own time test, as recall
+        // does below, not by overlap.
+        let answer = ask(&mut conn, &text).await;
+        assert_eq!(column(&answer, "title"), [json!("track")], "{text}");
+    }
+    let recalled = read_recall(
+        &mut conn,
+        "recall 2026-09-14T08:05:00Z ±60s | where event_type = player.changed | sort by payload.title | fields payload.title as title",
+        &ctx(),
+        &Page::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        column(&recalled.answer, "title"),
+        [json!("inside"), json!("track")]
+    );
+}

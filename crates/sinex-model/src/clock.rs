@@ -13,6 +13,9 @@ pub enum IntervalEnd {
     /// A missing end leaves only the recorded instant, with unknown duration.
     EndOrInstant(&'static str),
     AfterNs(&'static str),
+    /// A duration in microseconds. One that is absent, negative or longer
+    /// than any track (a stream's report) leaves only the recorded instant.
+    AfterUs(&'static str),
 }
 
 impl IntervalEnd {
@@ -34,13 +37,24 @@ impl IntervalEnd {
                     ),
             )
             .ok(),
+            Self::AfterUs(field) => {
+                let micros = payload
+                    .get(field)
+                    .and_then(serde_json::Value::as_i64)
+                    .filter(|us| (0..=MAX_AFTER_US).contains(us))
+                    .unwrap_or(0);
+                Timestamp::from_unix_ns(start.unix_ns() + i128::from(micros) * 1000).ok()
+            }
         }
     }
 
     /// The payload field the end is read from.
     pub fn field(self) -> &'static str {
         match self {
-            Self::At(field) | Self::EndOrInstant(field) | Self::AfterNs(field) => field,
+            Self::At(field)
+            | Self::EndOrInstant(field)
+            | Self::AfterNs(field)
+            | Self::AfterUs(field) => field,
         }
     }
 
@@ -51,9 +65,14 @@ impl IntervalEnd {
             Self::At(_) => "at",
             Self::EndOrInstant(_) => "end_or_instant",
             Self::AfterNs(_) => "after_ns",
+            Self::AfterUs(_) => "after_us",
         }
     }
 }
+
+/// The longest microsecond duration an `AfterUs` end accepts, the store's
+/// bound as well: a longer one is no length a track reaches.
+pub const MAX_AFTER_US: i64 = 9_223_372_036_854_775;
 
 /// An event type whose events last from `ts_orig` to an end their payload
 /// records. A window names the interval kinds it reads by overlap; the store
@@ -87,6 +106,10 @@ pub static INTERVAL_KINDS: &[IntervalKind] = &[
     },
     IntervalKind::until("input.coverage", "ended_at"),
     IntervalKind::until("music.played", "ended_at"),
+    IntervalKind {
+        end: IntervalEnd::AfterUs("length_us"),
+        ..IntervalKind::until("player.changed", "length_us")
+    },
     IntervalKind::until("presence.interval", "ended_at"),
     IntervalKind::until("presence.span", "ended_at"),
     IntervalKind::until("shell.session", "ended_at"),

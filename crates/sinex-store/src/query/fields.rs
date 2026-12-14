@@ -287,13 +287,17 @@ pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
         ("plays", "album") => format!("coalesce({}, {})", payload_text("album_name"), payload_text("album")),
         ("plays", "player") => payload_text("player"),
         ("plays", "start") => "{t}.ts_orig".to_string(),
-        // A player's report ends its track's length later; a stream of
-        // unknown length reports a length no track reaches.
+        // A player's report ends its track's length later. A report of
+        // unknown length (a stream reports a length no track reaches) is an
+        // instant: the next report supersedes it, so it is never open. The
+        // store's `after_us` interval rule computes the same end.
         ("plays", "end") => format!(
-            "coalesce({}, CASE WHEN {length} BETWEEN 0 AND 9223372036854775 \
-              THEN {{t}}.ts_orig + make_interval(secs => {length} / 1e6) END)",
+            "coalesce({}, CASE WHEN {{t}}.event_type IN ({reports}) THEN {{t}}.ts_orig + \
+              CASE WHEN {length} BETWEEN 0 AND 9223372036854775 \
+              THEN make_interval(secs => {length} / 1e6) ELSE interval '0' END END)",
             payload_time("ended_at"),
             length = payload_number("length_us"),
+            reports = lasting_reports(),
         ),
         ("focus", "start") => payload_time("started_at"),
         ("focus", "end") => payload_time("ended_at"),
@@ -335,6 +339,18 @@ pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
 
 /// The span of a row, for `during` and `containing`: `(start, end)`. An end
 /// that is unknown is an open span. The boolean marks an included upper bound.
+/// The interval kinds whose reports last the microseconds they record under
+/// `length_us`, as quoted SQL text.
+fn lasting_reports() -> String {
+    let kinds: Vec<String> = sinex_model::clock::INTERVAL_KINDS
+        .iter()
+        .filter(|kind| kind.end == sinex_model::clock::IntervalEnd::AfterUs("length_us"))
+        .map(|kind| format!("'{}'", kind.event_type))
+        .collect();
+    assert!(!kinds.is_empty(), "a kind lasts its recorded length");
+    kinds.join(", ")
+}
+
 pub(crate) fn span(table: Table, alias: Option<&str>) -> Option<(String, String, bool)> {
     match (table, alias) {
         (Table::Events, Some(a @ ("intervals" | "now"))) => Some((

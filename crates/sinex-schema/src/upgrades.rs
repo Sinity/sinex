@@ -174,6 +174,10 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::parent_blocks::upgrade,
     },
     Step::SignalCheckpoints,
+    Step::Sql {
+        name: "player_report_intervals",
+        statements: crate::live_intervals::player_report_intervals,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,

@@ -594,7 +594,6 @@ fn point_inputs_never_become_open_intervals_in_later_hour_queries() {
         "browser.history_entry",
         "link.followed",
         "clipboard.copied",
-        "player.changed",
         "command.imported",
         "journal.entry",
         "polylogue.message",

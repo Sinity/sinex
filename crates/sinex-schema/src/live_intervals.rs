@@ -10,13 +10,22 @@
 /// The end of an interval that started at `started_at`, from the value its
 /// payload records under its kind's end field. A missing or unreadable time
 /// leaves an `at` interval open (null) and an `end_or_instant` one an
-/// instant; a duration is whole microseconds, rounded up, and absent, wrong
-/// or negative durations are zero. It never raises, because admission runs
-/// it on every interval it stores.
+/// instant; an `after_ns` duration is whole microseconds, rounded up, and
+/// absent, wrong or negative durations are zero. An `after_us` duration
+/// outside zero to `MAX_AFTER_US` is zero, computed as the query's `plays`
+/// end computes it. It never raises, because admission runs it on every
+/// interval it stores.
 pub(crate) const INTERVAL_END: &str =
-    "CREATE FUNCTION core.interval_end(rule text, started_at timestamptz, recorded jsonb)
+    "CREATE OR REPLACE FUNCTION core.interval_end(rule text, started_at timestamptz, recorded jsonb)
 RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
 BEGIN
+  IF rule = 'after_us' THEN
+    RETURN started_at + CASE
+      WHEN jsonb_typeof(recorded) = 'number'
+       AND (recorded #>> '{}')::numeric BETWEEN 0 AND 9223372036854775
+      THEN make_interval(secs => (recorded #>> '{}')::numeric / 1e6)
+      ELSE interval '0' END;
+  END IF;
   IF rule = 'after_ns' THEN
     RETURN started_at + interval '1 microsecond' * ceil(
       CASE WHEN jsonb_typeof(recorded) = 'number'
@@ -145,6 +154,28 @@ pub(crate) fn bound_fenced_intervals() -> Vec<String> {
          UPDATE core.live_intervals l SET ended_at = f.fenced_at
          FROM fenced f
          WHERE l.event_id = f.id AND l.ended_at IS NULL AND f.fenced_at > l.started_at"
+            .into(),
+    ]
+}
+
+/// Player reports became an interval kind: a report lasts its track's
+/// length. Replace the end function with one that knows the `after_us` rule
+/// and record the stored reports that last longer than an instant, as
+/// admission now writes them. Only `player.changed` rows are read, by their
+/// segments in compressed chunks; no event row is written.
+pub(crate) fn player_report_intervals() -> Vec<String> {
+    vec![
+        INTERVAL_END.into(),
+        "INSERT INTO core.live_intervals (event_id, event_type, narrowing, started_at, ended_at)
+         SELECT s.id, s.event_type, NULL, s.ts_orig, s.ended_at
+         FROM (
+           SELECT e.id, e.event_type, e.ts_orig,
+                  core.interval_end('after_us', e.ts_orig, e.payload->'length_us') AS ended_at
+           FROM core.events e
+           WHERE e.event_type = 'player.changed' AND e.ts_orig IS NOT NULL
+           OFFSET 0) s
+         WHERE s.ended_at > s.ts_orig
+           AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = s.id)"
             .into(),
     ]
 }
