@@ -871,8 +871,10 @@ pub(crate) async fn run(
     queues: Queues,
     keys: Arc<dyn DirtyKeys>,
     store: Option<Blobs>,
-) -> Option<String> {
-    run_notifying(url, connection, queues, keys, store, watch::channel(0).0).await
+) {
+    // A writer without a daemon around it reports a refused segment through
+    // the failed write itself.
+    let _ = run_notifying(url, connection, queues, keys, store, watch::channel(0).0).await;
 }
 
 /// [`run`], also counting committed batches on `commits`, which wakes the
