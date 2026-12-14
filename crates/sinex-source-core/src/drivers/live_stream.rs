@@ -35,10 +35,30 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// A stream that cannot run: since when, and why.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Why a stream could not run, as its gap names it ([sources](../../../docs/sources.md#gaps)).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outage {
+    /// The stream's source or connection dropped or is not there.
+    Disconnected,
+    /// The capture program did not start or exited with a failure.
+    CaptureFailed,
+}
+
+impl Outage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Disconnected => "disconnected",
+            Self::CaptureFailed => "capture_failed",
+        }
+    }
+}
+
+/// A stream that cannot run: since when, why, and the latest detail.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unable {
     pub since: Timestamp,
+    pub outage: Outage,
     pub reason: String,
 }
 
@@ -51,52 +71,43 @@ fn unable_streams() -> &'static std::sync::Mutex<std::collections::BTreeMap<Path
 
 const UNABLE_FILE: &str = "unable.json";
 
-#[derive(Serialize, Deserialize)]
-struct StoredUnable {
-    since: Timestamp,
-    reason: String,
-}
-
 fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
     std::fs::create_dir_all(spool)?;
     let tmp = spool.join(format!(".{UNABLE_FILE}.tmp"));
-    std::fs::write(
-        &tmp,
-        serde_json::to_vec(&StoredUnable {
-            since: unable.since,
-            reason: unable.reason.clone(),
-        })
-        .expect("JSON serializes"),
-    )?;
-    std::fs::rename(&tmp, spool.join(UNABLE_FILE))
+    let mut file = File::create(&tmp)?;
+    file.write_all(&serde_json::to_vec(unable).expect("JSON serializes"))?;
+    file.sync_all()?;
+    std::fs::rename(&tmp, spool.join(UNABLE_FILE))?;
+    File::open(spool)?.sync_all()
 }
 
-/// The mark a previous capture process left in `spool`.
+/// The mark a previous capture process left in `spool`. A mark cut short by
+/// a crash says nothing usable and counts as none.
 fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
     match std::fs::read(spool.join(UNABLE_FILE)) {
-        Ok(bytes) => {
-            let stored: StoredUnable = serde_json::from_slice(&bytes)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            Ok(Some(Unable {
-                since: stored.since,
-                reason: stored.reason,
-            }))
-        }
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
     }
 }
 
 /// Remember that the stream spooled at `spool` cannot run now. The first
-/// time stays, across restarts too; the reason follows the latest attempt.
-pub fn mark_unable(spool: &Path, at: Timestamp, reason: &str) -> std::io::Result<()> {
+/// time and its outage stay, across restarts too; the detail follows the
+/// latest attempt.
+pub fn mark_unable(
+    spool: &Path,
+    at: Timestamp,
+    outage: Outage,
+    reason: &str,
+) -> std::io::Result<()> {
     let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
-    let since = match streams.get(spool) {
-        Some(unable) => unable.since,
-        None => stored_unable(spool)?.map_or(at, |stored| stored.since),
+    let first = match streams.get(spool) {
+        Some(unable) => Some(unable.clone()),
+        None => stored_unable(spool)?,
     };
     let unable = Unable {
-        since,
+        since: first.as_ref().map_or(at, |first| first.since),
+        outage: first.as_ref().map_or(outage, |first| first.outage),
         reason: reason.to_owned(),
     };
     if streams.get(spool) != Some(&unable) {
@@ -106,20 +117,28 @@ pub fn mark_unable(spool: &Path, at: Timestamp, reason: &str) -> std::io::Result
     Ok(())
 }
 
-/// The stream spooled at `spool` runs: forget that it could not, returning
-/// what was remembered.
+/// The stream spooled at `spool` runs, or is no longer captured: forget
+/// that it could not, in memory and on disk, returning what was remembered.
 pub fn clear_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
     let mut streams = unable_streams().lock().unwrap_or_else(|e| e.into_inner());
-    let Some(unable) = streams.remove(spool) else {
-        return Ok(None);
+    let held = match streams.get(spool) {
+        Some(unable) => Some(unable.clone()),
+        None => stored_unable(spool)?,
     };
     match std::fs::remove_file(spool.join(UNABLE_FILE)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-            streams.insert(spool.to_owned(), unable);
-            Err(e)
-        }
-        _ => Ok(Some(unable)),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
+    streams.remove(spool);
+    Ok(held)
+}
+
+fn held_unable(spool: &Path) -> Option<Unable> {
+    unable_streams()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(spool)
+        .cloned()
 }
 
 /// Every stream that cannot run now, by spool.
@@ -162,6 +181,8 @@ pub struct SpoolWriter {
     /// A write failed part way: the segment may end in a partial frame, so
     /// the next frame starts a new segment instead of joining it.
     torn: bool,
+    /// When this capture began: where the gap of an outage before it ends.
+    began: Timestamp,
 }
 
 const SEGMENT_SUFFIX: &str = ".ndjson";
@@ -293,6 +314,7 @@ impl SpoolWriter {
             unsynced: 0,
             syncs: 0,
             torn: false,
+            began: Timestamp::now(),
         })
     }
 
@@ -302,17 +324,20 @@ impl SpoolWriter {
         {
             self.rotate()?;
         }
-        // A stream that delivers a line runs, whatever was thought before;
-        // the time it could not is a gap, recorded before the line.
-        if let Some(unable) = clear_unable(&self.dir)? {
+        // A stream that delivers a line runs, whatever was thought before.
+        // The time it could not, until this capture began, is a gap, synced
+        // before the mark goes so a crash cannot lose both.
+        if let Some(unable) = held_unable(&self.dir) {
             self.write(&gap_frame(
                 received,
                 &SpooledGap {
                     start: Some(unable.since),
-                    end: Some(received.max(unable.since)),
-                    reason: unable.reason,
+                    end: Some(self.began.max(unable.since)),
+                    reason: unable.outage.as_str().into(),
                 },
             ))?;
+            self.sync()?;
+            clear_unable(&self.dir)?;
         }
         self.write(&frame(received, line))
     }

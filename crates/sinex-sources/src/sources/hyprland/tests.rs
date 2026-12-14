@@ -401,10 +401,10 @@ fn the_running_instance_is_chosen_among_those_under_the_runtime_directory() {
     );
 }
 
-/// While no instance answers, the stream is marked unable to run with the
-/// reason. When one answers, the interval is the first record of the spool,
-/// a gap, ahead of the events the parser reads. When
-/// the instance goes away the stream is unable to run again.
+/// A stream marked unable to run (as the capture loop marks a failed
+/// connection) records the interval as the first record of the spool when
+/// an instance answers: a gap ending when that capture began, ahead of the
+/// events the parser reads. The delivered line clears the mark.
 #[devkit::test]
 fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() {
     use std::io::Write;
@@ -412,21 +412,13 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
     let spool = dir.path().join("spool");
     let stop = sinex_source_core::capture::CaptureStop::new(None);
     let context = session(dir.path(), &[]);
-    let before = Timestamp::now();
     let refused = capture(&event_sockets(&context), &spool, &stop).unwrap_err();
     assert_eq!(
         refused,
         "no Hyprland instance has an event socket under the runtime directory"
     );
-    let unable = live_stream::unable();
-    assert_eq!(unable.len(), 1);
-    assert_eq!(unable[0].0, spool);
-    assert_eq!(unable[0].1.reason, refused);
-    let since = unable[0].1.since;
-    assert!(since >= before);
-    // A second failed attempt keeps the first time.
-    capture(&event_sockets(&context), &spool, &stop).unwrap_err();
-    assert_eq!(live_stream::unable()[0].1.since, since);
+    let since = Timestamp::now();
+    live_stream::mark_unable(&spool, since, live_stream::Outage::Disconnected, &refused).unwrap();
 
     let (_socket, listener) = instance(dir.path(), "instance-started-later");
     let lines = std::thread::scope(|scope| {
@@ -446,9 +438,10 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
     let raw = serde_json::to_vec(&records[0]).unwrap();
     let gap = live_stream::spooled_gap(&raw, SPEC.name).unwrap().unwrap();
     assert_eq!(gap.stream, "desktop.hyprland");
-    assert_eq!(gap.reason, refused);
+    assert_eq!(gap.reason, "disconnected");
     assert_eq!(gap.start, Some(since));
-    assert!(gap.end >= gap.start);
+    let (first_line, _) = live_stream::received(&records[1]).unwrap();
+    assert!(gap.end >= gap.start && gap.end <= Some(first_line));
     let mut carry = Carry::default();
     let mut kinds = Vec::new();
     for record in &records[1..] {
@@ -463,12 +456,5 @@ fn the_interval_without_an_instance_is_recorded_as_a_gap_when_capture_resumes() 
         carry = next;
     }
     assert_eq!(kinds, ["workspace", "opened"]);
-    // The instance closed its socket: the stream cannot run again, from now.
-    let unable = live_stream::unable();
-    assert_eq!(unable.len(), 1);
-    assert_eq!(
-        unable[0].1.reason,
-        "the Hyprland instance closed its event socket"
-    );
-    assert!(unable[0].1.since >= gap.end.unwrap());
+    assert!(live_stream::unable().iter().all(|(path, _)| path != &spool));
 }

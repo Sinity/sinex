@@ -195,15 +195,22 @@ impl crate::StatelessParser for LinesOnly {
 }
 
 /// A mark left by an earlier capture process survives the restart: the next
-/// line appended is preceded by a gap from the first mark, and the drain
+/// line appended is preceded by a gap from the first mark to when capture
+/// began, and the drain
 /// reads that record as the source's `capture.gap` before the parser sees
 /// any record.
 #[devkit::test]
 fn an_outage_is_a_gap_of_the_spool_source_across_a_restart() {
     let spool = dir();
     let since = Timestamp::from_unix_secs(100).unwrap();
-    mark_unable(&spool, since, "no socket").unwrap();
-    mark_unable(&spool, Timestamp::from_unix_secs(150).unwrap(), "refused").unwrap();
+    mark_unable(&spool, since, Outage::Disconnected, "no socket").unwrap();
+    mark_unable(
+        &spool,
+        Timestamp::from_unix_secs(150).unwrap(),
+        Outage::CaptureFailed,
+        "refused",
+    )
+    .unwrap();
     // A new process: only the file in the spool remembers the mark.
     unable_streams().lock().unwrap().remove(&spool);
     let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
@@ -238,16 +245,13 @@ fn an_outage_is_a_gap_of_the_spool_source_across_a_restart() {
     let sinex_model::RecordOutcome::Events { events, .. } = outcomes[0] else {
         panic!("{:?}", outcomes[0]);
     };
-    assert_eq!(
-        events[0].payload_as::<Gap>(),
-        Some(Gap {
-            stream: "example.stream".into(),
-            start: Some(since),
-            end: Some(received_at),
-            reason: "refused".into(),
-            sequence: None,
-        })
-    );
+    let gap = events[0].payload_as::<Gap>().unwrap();
+    assert_eq!(gap.stream, "example.stream");
+    assert_eq!(gap.start, Some(since));
+    // The gap ends when this capture began, not at its first line.
+    assert!(gap.end.unwrap() >= since && gap.end.unwrap() <= Timestamp::now());
+    // The first outage names the gap; the latest detail is for health.
+    assert_eq!(gap.reason, "disconnected");
     for outcome in &outcomes[1..] {
         assert!(
             matches!(outcome, sinex_model::RecordOutcome::Events { events, .. } if events.is_empty()),
@@ -264,4 +268,35 @@ fn a_line_quoting_a_gap_record_is_not_a_gap() {
         br#"{"gap":{"start":null,"end":null,"reason":"x"}}"#,
     );
     assert!(spooled_gap(&raw, "example.stream").is_none());
+}
+
+/// A mark cut short by a crash is no mark: the spool still opens, and a
+/// stream no longer captured loses its mark on disk as well.
+#[devkit::test]
+fn an_unreadable_mark_is_absent_and_clearing_removes_it_from_disk() {
+    let spool = dir();
+    std::fs::create_dir_all(&spool).unwrap();
+    std::fs::write(spool.join(UNABLE_FILE), b"").unwrap();
+    let mut writer = SpoolWriter::open(&spool, Rotation::default()).unwrap();
+    writer
+        .append(Timestamp::from_unix_secs(1).unwrap(), b"one")
+        .unwrap();
+    writer.sync().unwrap();
+    let acquired = stream(&spool).poll(&Value::Null).unwrap();
+    assert_eq!(lines_of(&acquired), ["one"]);
+
+    let other = dir();
+    mark_unable(
+        &other,
+        Timestamp::from_unix_secs(5).unwrap(),
+        Outage::CaptureFailed,
+        "x",
+    )
+    .unwrap();
+    unable_streams().lock().unwrap().remove(&other);
+    assert_eq!(
+        clear_unable(&other).unwrap().map(|unable| unable.since),
+        Some(Timestamp::from_unix_secs(5).unwrap())
+    );
+    assert!(!other.join(UNABLE_FILE).exists());
 }

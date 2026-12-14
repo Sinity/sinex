@@ -27,7 +27,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Titles and URLs of what is playing.
     class: Class::Guarded,
     parser: "dbus-mpris",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["player.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT

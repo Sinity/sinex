@@ -370,36 +370,20 @@ pub fn driver(spool: PathBuf, host: String) -> LiveStream {
 /// `spool` until the socket closes (Hyprland exited) or `stop`. Returns the
 /// number of lines captured.
 ///
-/// While no instance answers, the stream is marked unable to run with the
-/// reason, so the spool records the interval as a gap before the next line.
-/// The end of a connection marks the stream unable again.
+/// A failed connection and the end of one return to the live capture loop,
+/// which marks the stream unable to run; the spool records the interval as
+/// a gap before the next line.
 fn capture(
     sockets: &[PathBuf],
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> Result<u64, String> {
     let io = |error: std::io::Error| error.to_string();
-    let stream = match connect(sockets) {
-        Ok(stream) => stream,
-        Err(reason) => {
-            live_stream::mark_unable(spool, Timestamp::now(), &reason).map_err(io)?;
-            return Err(reason);
-        }
-    };
+    let stream = connect(sockets)?;
     let _woken_by_stop = stop.shutdown_on_stop(&stream).map_err(io)?;
     let mut writer = SpoolWriter::open(spool, Rotation::default()).map_err(io)?;
-    let lines =
-        live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
-            .map_err(io);
-    if !stop.stopped() {
-        live_stream::mark_unable(
-            spool,
-            Timestamp::now(),
-            "the Hyprland instance closed its event socket",
-        )
-        .map_err(io)?;
-    }
-    lines
+    live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
+        .map_err(io)
 }
 
 super::input_format! {

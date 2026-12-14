@@ -33,7 +33,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Anything the operator copies, passwords included unless marked secret.
     class: Class::Guarded,
     parser: "wl-clipboard",
-    parser_version: 3,
+    // 4 and 5 belong to the lake lane (`sinnix_lake`).
+    parser_version: 6,
     event_types: &["clipboard.copied", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT

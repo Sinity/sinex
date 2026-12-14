@@ -634,3 +634,65 @@ fn a_tar_arriving_in_short_reads_is_read_as_a_tar() {
         assert_eq!(seen.events[&0].len(), 20, "gzip {gzip}");
     }
 }
+
+fn whole_document(
+    bytes: &[u8],
+) -> Result<sinex_source_core::drivers::export_archive::DocumentIndex, sinex_source_core::RecordError>
+{
+    Ok(sinex_source_core::drivers::export_archive::DocumentIndex {
+        records: vec![(0, bytes.len())],
+        metadata: Default::default(),
+    })
+}
+
+/// A member read whole as an indexed document is held in memory only up to
+/// the decoded size its archive declares: one that decodes to more (a
+/// compression bomb's shape) fails its route with that reason instead of
+/// being read on.
+#[devkit::test]
+fn an_indexed_document_beyond_its_declared_size_fails_without_being_read_whole() {
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file(
+        "Takeout/document.json",
+        zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated),
+    )
+    .unwrap();
+    zip.write_all(&vec![b'a'; 1 << 20]).unwrap();
+    let mut raw = zip.finish().unwrap().into_inner();
+    // Declare 16 decoded bytes in both the local and the central header.
+    let declared = 16u32.to_le_bytes();
+    raw[22..26].copy_from_slice(&declared);
+    let central = raw
+        .windows(4)
+        .position(|w| w == b"PK\x01\x02")
+        .expect("central directory");
+    raw[central + 24..central + 28].copy_from_slice(&declared);
+    let sink = Sink::default();
+    let blob = sink.put(&raw).unwrap();
+    let mut document_driver = driver(1 << 20);
+    document_driver.framing = Framing::IndexedDocument {
+        name: "synthetic-whole",
+        index: whole_document,
+    };
+    let mut seen = Seen::default();
+    read(
+        Box::new(std::io::Cursor::new(raw.clone())),
+        blob,
+        raw.len() as u64,
+        facts(raw.len()),
+        Arc::new(AtomicBool::new(false)),
+        vec![document_driver.route(Value::Null, Class::Open)],
+        &sink,
+        &mut |index, acquired| Ok(seen.accept(index, acquired, &sink)),
+    )
+    .unwrap();
+    assert_eq!(seen.errors.len(), 1, "{:?}", seen.errors);
+    assert!(
+        seen.errors[0].contains("more than the 16 bytes its archive declares"),
+        "{}",
+        seen.errors[0]
+    );
+    assert!(seen.events.get(&0).is_none_or(Vec::is_empty));
+}

@@ -206,18 +206,15 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
         .any(|(_, reason)| reason.contains("several saved"))
     );
     // The saved binding keeps the key it was planned with after its own
-    // spelling stops resolving: its cursor stays with the file it read.
+    // spelling stops resolving: its name and cursor stay with the file it
+    // read, which is now read through the planned spelling.
     std::fs::remove_file(alias).unwrap();
-    assert_eq!(
-        reconcile(
-            vec![(format, proposed.clone())],
-            std::slice::from_ref(&saved)
-        )
-        .bindings[0]
-            .1
-            .name,
-        saved.name
+    let kept = reconcile(
+        vec![(format, proposed.clone())],
+        std::slice::from_ref(&saved),
     );
+    assert_eq!(kept.bindings[0].1.name, saved.name);
+    assert_eq!(kept.bindings[0].1.input, input);
 }
 
 #[devkit::test]

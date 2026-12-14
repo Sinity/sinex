@@ -682,7 +682,11 @@ pub fn reconcile(
         }
         if let Some(old) = candidates.first() {
             binding.name.clone_from(&old.name);
-            binding.input.clone_from(&old.input);
+            // The saved spelling is kept while it still names the keyed
+            // input; once it does not (a dead symlink), the planned one is read.
+            if sinex_source_core::binding::resolved(&old.input) == old.key_input {
+                binding.input.clone_from(&old.input);
+            }
         }
         out.bindings.push((format, binding));
     }

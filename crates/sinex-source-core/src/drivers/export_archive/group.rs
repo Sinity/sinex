@@ -185,7 +185,14 @@ pub struct ArchivePassStats {
 type Emit<'a> = dyn FnMut(usize, Result<Acquired, DriverError>) -> Result<bool, DriverError> + 'a;
 
 /// Archive input keeps ZIP's real random-access requirement explicit.
-type MemberVisitor<'a> = dyn FnMut(usize, String, &mut dyn Read) -> Result<(), DriverError> + 'a;
+/// A member's index, name, the decoded size its archive declares, and its bytes.
+type MemberVisitor<'a> =
+    dyn FnMut(usize, String, Option<u64>, &mut dyn Read) -> Result<(), DriverError> + 'a;
+
+/// The most bytes of one member an indexed-document framing holds in memory.
+/// A member that decodes to more (a compression bomb, an oversized export
+/// file) fails rather than exhausting memory.
+pub const MAX_INDEXED_DOCUMENT_BYTES: u64 = 512 << 20;
 
 pub trait ReadSeek: Read + Seek + Send {}
 impl<T: Read + Seek + Send> ReadSeek for T {}
@@ -311,11 +318,11 @@ pub fn read_input(
         .visit(
             &path,
             Arc::clone(&decoded),
-            &mut |member, name, input| {
+            &mut |member, name, declared, input| {
                 if stop.load(Ordering::Relaxed) {
                     return Err(DriverError::Cancelled);
                 }
-                context.member(member, name, input)
+                context.member(member, name, declared, input)
             },
             &mut zip_staging,
         )
@@ -413,6 +420,7 @@ impl Context<'_, '_> {
         &mut self,
         member: usize,
         name: String,
+        declared: Option<u64>,
         reader: &mut dyn Read,
     ) -> Result<(), DriverError> {
         let duplicate = self.member_names.entry(name.clone()).or_default();
@@ -447,7 +455,7 @@ impl Context<'_, '_> {
             }
         }
         if framings.len() == 1 {
-            return self.framed(member, &name, reader, &indices, framings[0]);
+            return self.framed(member, &name, declared, reader, &indices, framings[0]);
         }
         // Only overlapping selectors with different framers need independent readers.
         // Keep one private, unlinked member file; its decoded bytes are never re-extracted.
@@ -461,7 +469,7 @@ impl Context<'_, '_> {
                 .copied()
                 .filter(|&i| self.routes[i].driver.framing == framing)
                 .collect();
-            self.framed(member, &name, &mut staged, &selected, framing)?;
+            self.framed(member, &name, declared, &mut staged, &selected, framing)?;
         }
         Ok(())
     }
@@ -470,14 +478,29 @@ impl Context<'_, '_> {
         &mut self,
         member: usize,
         name: &str,
+        declared: Option<u64>,
         reader: &mut dyn Read,
         indices: &[usize],
         framing: Framing,
     ) -> Result<(), DriverError> {
         if let Framing::IndexedDocument { index, .. } = framing {
+            let limit = declared.map_or(MAX_INDEXED_DOCUMENT_BYTES, |declared| {
+                declared.min(MAX_INDEXED_DOCUMENT_BYTES)
+            });
             let mut bytes = Vec::new();
-            if let Err(error) = reader.read_to_end(&mut bytes) {
+            if let Err(error) = reader.take(limit + 1).read_to_end(&mut bytes) {
                 return self.refuse_member(name, indices, error.into());
+            }
+            if bytes.len() as u64 > limit {
+                let reason = match declared {
+                    Some(declared) if declared < MAX_INDEXED_DOCUMENT_BYTES => format!(
+                        "member decodes to more than the {declared} bytes its archive declares"
+                    ),
+                    _ => format!(
+                        "member exceeds the {MAX_INDEXED_DOCUMENT_BYTES}-byte limit of a document read whole"
+                    ),
+                };
+                return self.refuse_member(name, indices, DriverError::InvalidMaterial(reason));
             }
             if self.stop.load(Ordering::Relaxed) {
                 return Err(DriverError::Cancelled);
@@ -801,7 +824,8 @@ impl Opened {
                         .map_err(DriverError::from)?
                         .to_string_lossy()
                         .into_owned();
-                    visit(member, name, &mut entry)?;
+                    let declared = entry.size();
+                    visit(member, name, Some(declared), &mut entry)?;
                     member += 1;
                 }
             }
@@ -823,15 +847,16 @@ impl Opened {
                         continue;
                     }
                     let name = entry.name().to_owned();
+                    let declared = entry.size();
                     let mut entry = Counted {
                         reader: entry,
                         count: Arc::clone(&count),
                     };
-                    visit(member, name, &mut entry)?;
+                    visit(member, name, Some(declared), &mut entry)?;
                 }
             }
             Container::Gzip | Container::Stateless => {
-                visit(0, file_name(path), &mut input)?;
+                visit(0, file_name(path), None, &mut input)?;
             }
         }
         Ok(())

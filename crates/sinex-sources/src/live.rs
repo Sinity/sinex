@@ -179,11 +179,25 @@ fn start(
             let mut delay = Duration::from_secs(1);
             while !thread_stop.stopped() {
                 let started = Instant::now();
-                let error = match capture(&b, &context, &thread_stop) {
+                use sinex_source_core::drivers::live_stream;
+                let (outage, error) = match capture(&b, &context, &thread_stop) {
                     _ if thread_stop.stopped() => return,
-                    Ok(_) => "source ended".to_owned(),
-                    Err(error) => error,
+                    Ok(_) => (live_stream::Outage::Disconnected, "source ended".to_owned()),
+                    Err(error) => (live_stream::Outage::CaptureFailed, error),
                 };
+                // Until a capture delivers again, the stream records nothing:
+                // its spool's next line follows a gap from now.
+                if let Err(mark) = live_stream::mark_unable(
+                    &b.input,
+                    sinex_model::Timestamp::now(),
+                    outage,
+                    &error,
+                ) {
+                    eprintln!(
+                        "{} capture: cannot record that it is unable to run: {mark}",
+                        b.name
+                    );
+                }
                 // An unwritable spool is unrecoverable here. Source socket
                 // and child failures can instead be retried within capture.
                 if let Err(error) = check_spool(&b.input) {
@@ -304,7 +318,12 @@ fn note_unavailable(
     }
     let now = sinex_model::Timestamp::now();
     for stream in plan.unavailable.values() {
-        if let Err(e) = live_stream::mark_unable(&stream.spool, now, &stream.reason) {
+        if let Err(e) = live_stream::mark_unable(
+            &stream.spool,
+            now,
+            live_stream::Outage::CaptureFailed,
+            &stream.reason,
+        ) {
             eprintln!(
                 "{}: cannot record that it is unable to run: {e}",
                 stream.spool.display()
@@ -324,7 +343,12 @@ fn note_unavailable(
                 "{}; its capture has started and delivered no record yet",
                 before.reason
             );
-            if let Err(e) = live_stream::mark_unable(&before.spool, now, &reason) {
+            if let Err(e) = live_stream::mark_unable(
+                &before.spool,
+                now,
+                live_stream::Outage::CaptureFailed,
+                &reason,
+            ) {
                 eprintln!(
                     "{}: cannot record that it is unable to run: {e}",
                     before.spool.display()

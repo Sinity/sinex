@@ -43,8 +43,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     // The capture lake's notifications lane declares the same source name
     // with other kinds. One version number is one immutable declaration, so
     // the two readers never share a number, and neither reuses one the
-    // other has had: 1 to 6 are taken.
-    parser_version: 7,
+    // other has had: 1 to 7 are taken.
+    parser_version: 8,
     event_types: &[
         "notification.shown",
         "capture.gap",
