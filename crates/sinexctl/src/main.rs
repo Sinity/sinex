@@ -434,7 +434,14 @@ async fn typed_status(client: &Client) -> Result<Value, Failure> {
 /// Status when the daemon cannot answer it: why, with the local capture
 /// report, which stays readable without the daemon.
 fn status_error(failure: &Failure, state: Option<&std::path::Path>, json: bool) -> ExitCode {
-    let mut status = json!({"daemon": {"unavailable": failure.message, "error": failure}});
+    // A daemon that answered too late is running; only one that could not
+    // be reached is unavailable.
+    let daemon = if failure.kind == FailureKind::Timeout {
+        "timed_out"
+    } else {
+        "unavailable"
+    };
+    let mut status = json!({"daemon": {daemon: failure.message, "error": failure}});
     capture_health::attach(&mut status, state);
     print_status(&status, json);
     ExitCode::from(failure.kind.exit_code())

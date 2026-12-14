@@ -5,6 +5,8 @@
 use crate::{Error, Result};
 mod methods;
 
+#[cfg(test)]
+pub(crate) use methods::Problem;
 pub(crate) use methods::surface::table as operation_table;
 pub(crate) use methods::{Api, HISTORY_WINDOW, status_fields, waiting_histories};
 

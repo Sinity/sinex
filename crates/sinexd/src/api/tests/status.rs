@@ -1,4 +1,5 @@
 use super::*;
+use crate::api::Problem;
 use sinex_model::event_types::telemetry::SinexTelemetry;
 
 fn sample_event(sample: SinexTelemetry) -> Event {
@@ -376,7 +377,7 @@ async fn status_reports_advancing_consumer_falling_behind(db: devkit::pg::TestDa
     let now = Timestamp::now();
     admit_events(
         &world,
-        [(301, 100, 100), (1, 200, 200)]
+        [(301, 1000, 1000), (1, 2000, 2000)]
             .into_iter()
             .map(|(seconds, position, behind)| {
                 sample(
@@ -422,7 +423,8 @@ async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDat
         json!([{
             "name":"derivation synthetic.keyed", "position":null, "behind":null,
             "sampled_at":sampled_at, "dirty_keys":7, "waiting_keys":2, "refused_work":null,
-            "rate":null, "estimate_seconds":null, "last_advanced":null, "state":"unknown",
+            "rate":null, "advance_rate":null, "estimate_seconds":null, "last_advanced":null,
+            "state":"unknown",
         }])
     );
 }
@@ -446,7 +448,9 @@ fn publisher_status_uses_consecutive_samples_from_the_current_stream() {
             .unwrap_or_default(),
     };
     let report = |samples: &[SinexTelemetry]| {
-        let status = crate::api::status_fields(samples, &[], &context).unwrap();
+        let status =
+            crate::api::status_fields(samples, &[], &context, &Default::default(), Vec::new())
+                .unwrap();
         let rows = status["consumers"].as_array().unwrap();
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0]["name"], "publisher");
@@ -531,5 +535,198 @@ async fn status_lists_waiting_histories_largest_first(db: devkit::pg::TestDataba
     assert_eq!(
         waiting[0]["reason"],
         "its export-archive input has no reliable boundary"
+    );
+}
+
+fn keyed(at: Timestamp, seconds_ago: i64, dirty: f64) -> SinexTelemetry {
+    SinexTelemetry {
+        component: "derivation".into(),
+        name: "synthetic.keyed".into(),
+        sampled_at: Timestamp(at.0 - time::Duration::seconds(seconds_ago)),
+        measures: [("dirty_keys".into(), dirty), ("waiting_keys".into(), 3.0)].into(),
+    }
+}
+
+fn fields(samples: &[SinexTelemetry], off: &[&str], problems: Vec<Problem>) -> Value {
+    let context = sinex_query::Context::utc(jiff::Timestamp::now());
+    let off = off.iter().map(|name| (*name).to_owned()).collect();
+    crate::api::status_fields(samples, &[], &context, &off, problems).unwrap()
+}
+
+#[test]
+fn keyed_derivation_with_falling_dirty_keys_is_catching_up() {
+    let now = Timestamp::now();
+    let status = fields(&[keyed(now, 600, 9.0), keyed(now, 1, 3.0)], &[], Vec::new());
+    let consumer = &status["consumers"][0];
+    assert_eq!(consumer["state"], "catching_up", "{status}");
+    // Six keys in 599 s leave three keys for about half that long.
+    assert_eq!(consumer["estimate_seconds"], 299.5);
+    assert_eq!(status["verdict"]["state"], "healthy");
+}
+
+#[test]
+fn keyed_derivation_with_unchanged_dirty_keys_is_stalled() {
+    let now = Timestamp::now();
+    let samples = [
+        keyed(now, 900, 9.0),
+        keyed(now, 400, 5.0),
+        keyed(now, 200, 5.0),
+        keyed(now, 1, 5.0),
+    ];
+    let status = fields(&samples, &[], Vec::new());
+    assert_eq!(status["consumers"][0]["state"], "stalled", "{status}");
+    assert_eq!(status["verdict"]["state"], "degraded");
+    let reason = status["verdict"]["reason"].as_str().unwrap();
+    assert!(
+        reason.starts_with("derivation synthetic.keyed: 5 dirty keys, unchanged since "),
+        "{reason}"
+    );
+    // Two equal samples, or an unchanged span shorter than the stall
+    // window, do not establish a stall.
+    let short = fields(&samples[2..], &[], Vec::new());
+    assert_eq!(short["consumers"][0]["state"], "unknown", "{short}");
+}
+
+#[test]
+fn turned_off_derivation_holds_its_keys_outside_the_verdict() {
+    let now = Timestamp::now();
+    let search = SinexTelemetry {
+        component: "search index".into(),
+        name: String::new(),
+        sampled_at: now,
+        measures: [("position".into(), 5.0), ("behind".into(), 0.0)].into(),
+    };
+    let samples = [keyed(now, 400, 3.0), keyed(now, 1, 3.0), search];
+    let status = fields(&samples, &["synthetic.keyed"], Vec::new());
+    let off = &status["consumers"][0];
+    assert_eq!(off["state"], "off", "{status}");
+    assert_eq!(off["held_keys"], 6);
+    assert_eq!(status["verdict"]["state"], "healthy", "{status}");
+    assert_eq!(status["reasons"], json!([]));
+}
+
+#[test]
+fn backlog_growth_within_tolerance_keeps_up() {
+    let now = Timestamp::now();
+    let search = |seconds: i64, position: f64, behind: f64| SinexTelemetry {
+        component: "search index".into(),
+        name: String::new(),
+        sampled_at: Timestamp(now.0 - time::Duration::seconds(seconds)),
+        measures: [("position".into(), position), ("behind".into(), behind)].into(),
+    };
+    let status = fields(
+        &[search(300, 1000.0, 1000.0), search(1, 2000.0, 1050.0)],
+        &[],
+        Vec::new(),
+    );
+    let consumer = &status["consumers"][0];
+    assert_eq!(consumer["state"], "keeping_up", "{status}");
+    assert_eq!(status["verdict"]["state"], "healthy");
+    // Rate is in the unit of `behind`; the cursor's speed is separate.
+    assert_eq!(consumer["rate"], -50.0 / 299.0);
+    assert_eq!(consumer["advance_rate"], 1000.0 / 299.0);
+}
+
+#[test]
+fn every_problem_is_a_reason_and_only_degrading_ones_set_the_verdict() {
+    let now = Timestamp::now();
+    let search = SinexTelemetry {
+        component: "search index".into(),
+        name: String::new(),
+        sampled_at: now,
+        measures: [("position".into(), 5.0), ("behind".into(), 0.0)].into(),
+    };
+    let noted = Problem {
+        reason: "ingress: 2 frames refused in 24h from synthetic".into(),
+        degrades: false,
+    };
+    let status = fields(std::slice::from_ref(&search), &[], vec![noted]);
+    assert_eq!(status["verdict"]["state"], "healthy", "{status}");
+    assert_eq!(
+        status["reasons"],
+        json!(["ingress: 2 frames refused in 24h from synthetic"])
+    );
+    let problems = vec![
+        Problem {
+            reason: "producer synthetic: latest malformed frame f: bad".into(),
+            degrades: false,
+        },
+        Problem {
+            reason: "derivation synthetic.keyed: 2 refused inputs, latest: bad".into(),
+            degrades: true,
+        },
+    ];
+    let status = fields(&[search], &[], problems);
+    assert_eq!(
+        status["verdict"],
+        json!({"state": "degraded", "reason": "derivation synthetic.keyed: 2 refused inputs, latest: bad"})
+    );
+    assert_eq!(status["reasons"].as_array().unwrap().len(), 2);
+}
+
+#[devkit::test]
+async fn status_reasons_name_failing_reads(db: devkit::pg::TestDatabase) {
+    let world = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| {
+            api.source_status.lock().unwrap().failures.insert(
+                "synthetic/input".into(),
+                crate::binding_runner::ReadFailure {
+                    error: "permission denied".into(),
+                    since: "2026-01-01T00:00:00Z".into(),
+                },
+            );
+        },
+    )
+    .await;
+    let status = status(&world).await;
+    assert_eq!(
+        status["verdict"],
+        json!({"state": "degraded", "reason": "synthetic/input: cannot be read: permission denied"}),
+        "{status}"
+    );
+}
+
+#[devkit::test]
+async fn status_reads_the_present_without_the_telemetry_pipeline(db: devkit::pg::TestDatabase) {
+    let world = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| api.sampler.update(|state| state.running = true),
+    )
+    .await;
+    admit(&world, &["a reading"], 0).await;
+    let status = status(&world).await;
+    // No sample was committed, yet the live reading measures the search
+    // index now, and the missing samples are themselves a problem.
+    assert!(search(&status)["position"].is_i64(), "{status}");
+    assert_eq!(
+        status["verdict"]["reason"],
+        "telemetry: no committed sample in the last 15 minutes"
+    );
+    assert_eq!(status["telemetry"]["sampler_running"], true);
+    assert_eq!(status["telemetry"]["newest_sample_at"], Value::Null);
+}
+
+#[devkit::test]
+async fn status_timeout_names_the_parts_still_being_read(db: devkit::pg::TestDatabase) {
+    let world = world_with_reads(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(1),
+    )
+    .await;
+    // Every part waits for the one pooled connection this test holds.
+    let held = world.reads.acquire().await.unwrap();
+    let (_, body) = surface::status_call_within(&world, Some(READ), json!({}), json!(200)).await;
+    drop(held);
+    let message = body.to_string();
+    assert!(
+        message.contains("deadline passed during status reads (")
+            && message.contains("waiting for positions, telemetry, problems"),
+        "{message}"
     );
 }

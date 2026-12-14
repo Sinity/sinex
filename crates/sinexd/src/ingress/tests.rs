@@ -2261,6 +2261,7 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
         source_config: Default::default(),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop,

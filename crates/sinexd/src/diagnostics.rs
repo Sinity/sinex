@@ -101,7 +101,15 @@ async fn status(database: &str) -> Result<Value> {
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
-    let mut status = crate::api::status_fields(&samples, &sources, &context)?;
+    // Offline status has no daemon configuration: no derivation is known
+    // to be turned off, and no daemon-only problem is read.
+    let mut status = crate::api::status_fields(
+        &samples,
+        &sources,
+        &context,
+        &Default::default(),
+        Vec::new(),
+    )?;
     status.as_object_mut().expect("status object").extend(
         json!({
             "commit_seq": s.commit_seq, "schema_version": s.schema_version,

@@ -378,6 +378,7 @@ async fn admin_table(
         backup_producers: None,
         source_config: Default::default(),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop,

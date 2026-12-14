@@ -555,32 +555,53 @@ the read tool, under its existing reader role and output rules.
 ### The status view
 
 `status` returns a shared `verdict` object: `{state: healthy}`, or
-`{state: degraded|unknown, reason: TEXT}`. `reasons` lists every current problem.
-A stalled or falling-behind consumer, or a stalled source, makes the verdict
-`degraded`; its first reason names the affected source or consumer. Consumer reasons
-state how far behind it is and when its progress was last observed.
+`{state: degraded|unknown, reason: TEXT}`. `reasons` lists every current problem,
+those that degrade the verdict first. A stalled or falling-behind consumer, a
+stalled source, an input that cannot be read now (`read_failures`), recorded
+derivation refusals (`derivation_refusals`), stale or failing telemetry, or a
+backup hold open for more than a day makes the verdict `degraded`; its first
+reason names the affected part. Consumer reasons state how far behind it is and
+when its progress was last observed. Refused ingress frames in the last day
+(`ingress_refusals_24h`), each producer's latest malformed frame
+(`producer_errors`) and recent open backup holds are listed in `reasons` without
+degrading the verdict.
 Without a degraded condition, any consumer whose state is `unknown` makes the
 verdict `unknown`, and a reason names the unmeasured consumers; progress that
 was not measured is never reported as healthy. Otherwise it is `healthy`.
 Times in the report (`sampled_at`, `last_advanced`) are RFC 3339 in UTC.
 Each derivation's producer version reports `selected_version` and
-`available_version`. An excluded source appears once, as a `sources` row with
+`available_version`, with state `turned_off` when the configuration turns the
+derivation off. An excluded source appears once, as a `sources` row with
 state `excluded` and its reason. `sinexctl status` prints a readable summary;
-`--json` prints the report itself.
+`--json` prints the report itself. A status answer that misses its deadline is
+reported as a timeout naming the parts still being read, not as an
+unavailable daemon. The parts are read concurrently on separate connections.
 
 `consumers` lists the publisher, search index and derivations with `name`,
-`position`, `behind`, `rate` (positions per second), `estimate_seconds`,
-`last_advanced` and `state`. Rates use the last 15 minutes of self-observation.
-The states are `current` when nothing remains (one sample suffices), `idle` for a paused or keyed derivation whose sample has no commit cursor and no dirty key (it does not affect the verdict), `catching_up` when the remaining
-positions decrease, `falling_behind` when progress advances without reducing the
-remaining work, `stalled` when at least three samples spanning five minutes
-show an unchanged position with work remaining, and `unknown` when work remains but there are fewer
-than two usable position samples or an observation span too short to classify.
+`position`, `behind`, `rate`, `advance_rate`, `estimate_seconds`,
+`last_advanced` and `state`. `rate` is in the unit of `behind` (commit positions
+for the publisher and search index, input events for a per-event derivation):
+how much of the backlog is worked off per second, net of new work, negative
+while it grows. `advance_rate` is the cursor's own speed in commit positions per
+second. Rates use the last 15 minutes of self-observation.
+The states are `current` when nothing remains (one sample suffices), `off` for a
+derivation the configuration turns off (with `held_keys`, its dirty and waiting
+keys; it does not affect the verdict), `idle` for a paused or keyed derivation
+whose sample has no commit cursor and no dirty key, `catching_up` when the
+remaining work decreases, `keeping_up` when the cursor advances and the backlog
+grows by no more than a tenth of where it started or 100, `falling_behind` when
+the cursor advances while the backlog grows by more than that, `stalled` when at
+least three samples spanning five minutes show an unchanged position with work
+remaining, and `unknown` when work remains but there are fewer than two usable
+position samples or an observation span too short to classify.
 For each derivation, `dirty_keys`, `waiting_keys` and `refused_work` give the
 counts in the latest sample at `sampled_at`, even when the derivation is paused.
 A missing measure is null. Keyed derivations have no commit cursor, so their
-position, `behind` and progress estimates remain unknown. Queue sizes alone
-cannot establish a stall. Per-event derivations start
+position and `behind` remain unknown; their state follows their dirty keys over
+the 15 minutes: fewer than at the start is `catching_up` (with an estimate),
+and the same nonzero count in at least three samples spanning five minutes is
+`stalled`. Waiting keys wait for inputs that have not arrived, which is not
+computing lag, and do not decide the state. Per-event derivations start
 at position zero until they save their first cursor. For them, `behind` counts
 live input entries of their own kinds beyond that cursor, including restored
 inputs at their restore position. Samples count the input kinds from the
@@ -592,6 +613,14 @@ positive catch-up rate. `last_advanced` is unknown until a sample shows an incre
 a stalled reason can instead name the start of the observed unchanged span. The
 rate window smooths short bursts; the shorter stall window exposes a stopped
 reader sooner.
+
+Committed telemetry passes through the pipeline status is checking, so status
+also takes one live reading of the publisher, search index and keyed derivation
+queues as the current point, and reports `telemetry`: whether the sampler runs,
+its last sample and last error, the newest committed sample and its age in
+seconds, and any live reading error. When the daemon samples itself, no
+committed sample within three sampling intervals, or a sampler error newer than
+its last sample, degrades the verdict.
 
 `sources` contains all rows of `sources | sort by binding`, following every
 50-row page. `source_states` counts rows in each [input state](sources.md#input-states).
@@ -909,7 +938,7 @@ belongs to one class of the shared `command-surface` classes; Sinex's budgets pe
 | Class | Sinex operations | Budget |
 |---|---|---|
 | local | help, version, grammar completion, refusals of malformed input | ≤ 15 ms |
-| status | `status`, the first screen of bare `sinex`, `status --line` | ≤ 100 ms |
+| status | `status`, the first screen of bare `sinex`, `status --line` | ≤ 500 ms |
 | completion | each keystroke, daemon up or down | ≤ 50 ms |
 | read | `REF read`, indexed lists | ≤ 100 ms to the first screen |
 | search | bare-word queries, `recall` | ≤ 250 ms to the first page |
@@ -919,7 +948,7 @@ Requests carry the shared `deadline` beside their command arguments. Omitting it
 uses the operation's class default; a nonnegative integer is milliseconds and JSON
 null lifts the budget. The CLI and standalone `sinexd admin` spelling is
 `--deadline MS|none`, before the query text. MCP advertises the same typed argument.
-Status/read defaults are 100 ms, completion 50 ms, rows selections and recall 250 ms,
+Status defaults to 500 ms, read to 100 ms, completion 50 ms, rows selections and recall 250 ms,
 and SQL and grouped/analysis reads 400 ms. Local commands have a 15 ms budget.
 The shared picker, write and brief classes hold no Sinex operation; their defaults are
 those of the nearest class, 100 ms for picker and write and 400 ms for brief.

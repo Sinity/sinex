@@ -85,6 +85,7 @@ impl Command {
         match self.name {
             "query-complete" => Completion,
             "recall" => Search,
+            "status" => Status,
             "context" | "brief" | "forecast-report" | "analysis-run" | "analysis-panel"
             | "analysis-why" | "gaps" | "library-rank" => Aggregate,
             _ => Read,
@@ -103,7 +104,10 @@ pub fn default_deadline(class: command_surface::LatencyClass) -> std::time::Dura
         Local => 15,
         // No Sinex operation is a picker, a write or a brief of the
         // shared kind; each gets the default of the class nearest to it.
-        Status | Read | Picker | Write => 100,
+        // Status reads every part of the system in parallel, the slowest
+        // of which (source rows and the live reading) dominates.
+        Status => 500,
+        Read | Picker | Write => 100,
         Completion => 50,
         Search => 250,
         Aggregate | Brief => 400,

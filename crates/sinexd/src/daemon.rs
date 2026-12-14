@@ -389,6 +389,7 @@ async fn serve(
         .await
         .map_err(|e| Error::from(e).within("read pool"))?;
     let source_status = crate::binding_runner::SourceStatus::default();
+    let sampler = telemetry::SamplerStatus::default();
     let reader_api = Api {
         backup_copy: Default::default(),
         backup_producers: Some((
@@ -402,6 +403,7 @@ async fn serve(
         )),
         source_config: Arc::new(sources.clone()),
         source_status: source_status.clone(),
+        sampler: sampler.clone(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stop.clone(),
@@ -483,6 +485,7 @@ async fn serve(
                 telemetry_js,
                 confirmed,
                 sampled_derivations,
+                sampler,
                 stop.clone(),
             ),
         );
