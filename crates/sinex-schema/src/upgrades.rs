@@ -360,6 +360,6 @@ fn blob_positions_and_switch_holds() -> Vec<String> {
         "DROP FUNCTION IF EXISTS core.note_blob_change()".into(),
         "DELETE FROM core.counters WHERE name = 'blob_changes'".into(),
         "ALTER TABLE core.backup_holds DROP COLUMN IF EXISTS blob_changes".into(),
-        crate::tables::UNFINISHED_SWITCHES.into(),
+        crate::tables::UNFINISHED_SWITCHES.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS"),
     ]
 }

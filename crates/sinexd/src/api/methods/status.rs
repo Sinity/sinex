@@ -263,6 +263,17 @@ impl Api {
         let refusals = sinex_store::diagnostics::ingress_refusals(&mut conn).await?;
         let producer_errors = sinex_store::diagnostics::producer_errors(&mut conn).await?;
         let derivation_refusals = sinex_store::diagnostics::derivation_refusals(&mut conn).await?;
+        // A switch holds every key of its derivation until it ends;
+        // `sinexd admin abandon-switch` closes one that cannot.
+        let unfinished_switches: Vec<Value> =
+            sinex_store::derivations::selection::unfinished_switches(&mut conn)
+                .await?
+                .into_iter()
+                .map(|switch| {
+                    json!({"derivation": switch.derivation, "operation": switch.operation,
+                        "selected_at": switch.selected_at})
+                })
+                .collect();
         let selected = sinex_store::registry::selected_derivations(&mut conn).await?;
         let time_settings =
             sinex_model::time_settings::TimeSettings::from_parts(self.zone.clone(), self.day_start);
@@ -334,17 +345,6 @@ impl Api {
                 json!({"binding": binding, "error": failure.error, "since": failure.since})
             })
             .collect();
-        // A switch holds every key of its derivation until it ends;
-        // `sinexd admin abandon-switch` closes one that cannot.
-        let unfinished_switches: Vec<Value> =
-            sinex_store::derivations::selection::unfinished_switches(&mut conn)
-                .await?
-                .into_iter()
-                .map(|switch| {
-                    json!({"derivation": switch.derivation, "operation": switch.operation,
-                        "selected_at": switch.selected_at})
-                })
-                .collect();
         let details = json!({
            "commit_seq": row.commit_seq,
            "unfinished_switches": unfinished_switches,
