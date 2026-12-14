@@ -40,7 +40,12 @@ pub(crate) fn render(status: &Value) -> String {
                 consumer["state"].as_str().unwrap_or("unknown")
             );
             if let Some(behind) = consumer["behind"].as_i64() {
-                let _ = write!(line, ", {behind} behind");
+                let bound = if consumer["behind_at_least"] == true {
+                    "at least "
+                } else {
+                    ""
+                };
+                let _ = write!(line, ", {bound}{behind} behind");
             }
             if let Some(rate) = consumer["rate"].as_f64() {
                 let _ = write!(line, ", {rate:.1}/s");

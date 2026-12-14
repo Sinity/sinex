@@ -5,8 +5,8 @@
 //! their grants, so a tombstone never has to erase anything from the stream.
 //! Publisher checkpoints belong to one stream instance, so a lost broker store
 //! starts a new instance. A store that lost only its newest messages keeps its
-//! instance; each pass first moves the saved position back to what the stream
-//! still holds ([`position_on_stream`]).
+//! instance; each publishing session first moves the saved position back to
+//! what the stream still holds ([`position_on_stream`]).
 use crate::{Error, Result};
 use async_nats::HeaderMap;
 use async_nats::jetstream::{self, stream};
@@ -151,6 +151,10 @@ fn report_page_timing(page: PageTiming) {
 }
 
 /// Publish until stopped. Return whether a publishing pass was interrupted.
+///
+/// The stream instance, its start and the saved position are checked when
+/// publishing starts and again after an error; between wakes the session
+/// continues from where its last page ended.
 pub(crate) async fn run(
     mut conn: PgConnection,
     js: jetstream::Context,
@@ -158,11 +162,12 @@ pub(crate) async fn run(
     mut commits: watch::Receiver<u64>,
     mut stop: watch::Receiver<bool>,
 ) -> Result<bool> {
-    tokio::select! {
+    let mut session = tokio::select! {
         biased;
         _ = stop.wait_for(|stopped| *stopped) => return Ok(true),
-        result = ensure_stream(&mut conn, &js, &subjects) => result?,
-    }
+        result = Session::open(&mut conn, &js, &subjects) => Some(result?),
+    };
+    let timing_enabled = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
     loop {
         if *stop.borrow() {
             return Ok(false);
@@ -173,7 +178,19 @@ pub(crate) async fn run(
         let published = tokio::select! {
             biased;
             _ = stop.wait_for(|stopped| *stopped) => return Ok(true),
-            result = publish_pending(&mut conn, &js, &subjects) => result,
+            result = async {
+                let current = match &mut session {
+                    Some(current) => current,
+                    None => session.insert(Session::open(&mut conn, &js, &subjects).await?),
+                };
+                current
+                    .publish(&mut conn, &js, &subjects, |page| {
+                        if timing_enabled {
+                            report_page_timing(page);
+                        }
+                    })
+                    .await
+            } => result,
         };
         match published {
             Ok(done) if done == Published::default() => {
@@ -185,6 +202,7 @@ pub(crate) async fn run(
             Ok(_) => {}
             Err(error) => {
                 eprintln!("sinexd: publisher: {error}");
+                session = None;
                 tokio::select! {
                     _ = tokio::time::sleep(RETRY) => {}
                     _ = stop.wait_for(|stopped| *stopped) => return Ok(true),
@@ -215,131 +233,172 @@ pub(crate) async fn publish_pending_measured(
     conn: &mut PgConnection,
     js: &jetstream::Context,
     subjects: &Subjects,
-    mut page_done: impl FnMut(PageTiming),
+    page_done: impl FnMut(PageTiming),
 ) -> Result<Published> {
-    let stream = confirmed_stream(conn, js, subjects).await?;
-    let stream_start = read_stream_start(&stream)?;
-    let instance = stream_instance(&stream);
-    let consumer = consumer_for(&instance);
-    let saved = commit_log::consumer_position(conn, &consumer).await?;
-    let position =
-        position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
-    let mut cursor = commit_log::ChangeCursor::after(position);
-    let mut acknowledged = position;
-    let mut total = Published::default();
-    loop {
-        let started = Instant::now();
-        let page = commit_log::stream_changes_after_start(
-            conn,
-            cursor,
-            &stream_start,
-            PAGE,
-            sinex_store::PAGE_BYTES,
-        )
-        .await?;
-        let read = started.elapsed();
-        if let Some(gap) = page.gap {
-            publish(
-                js,
-                subjects.confirmed_control(),
-                format!("gap-{}", blake3::hash(gap.reason.as_bytes()).to_hex()),
-                &Confirmed::Gap {
-                    reason: gap
-                        .reason
-                        .split(':')
-                        .next()
-                        .unwrap_or("commit_history_gap")
-                        .to_owned(),
-                },
+    Session::open(conn, js, subjects)
+        .await?
+        .publish(conn, js, subjects, page_done)
+        .await
+}
+
+/// A checked stream instance and where publishing to it continues. Only this
+/// publisher writes its consumer position, so the position stays in memory
+/// once established; an error discards the session.
+pub(crate) struct Session {
+    stream_start: commit_log::StreamStart,
+    consumer: String,
+    cursor: commit_log::ChangeCursor,
+    acknowledged: i64,
+    /// Whether this instance's consumer position is known to be recorded.
+    recorded: bool,
+}
+
+impl Session {
+    pub(crate) async fn open(
+        conn: &mut PgConnection,
+        js: &jetstream::Context,
+        subjects: &Subjects,
+    ) -> Result<Self> {
+        let stream = confirmed_stream(conn, js, subjects).await?;
+        let stream_start = read_stream_start(&stream)?;
+        let consumer = consumer_for(&stream_instance(&stream));
+        let saved = commit_log::consumer_position(conn, &consumer).await?;
+        let position =
+            position_on_stream(conn, &stream, &consumer, saved, stream_start.position).await?;
+        Ok(Self {
+            stream_start,
+            consumer,
+            cursor: commit_log::ChangeCursor::after(position),
+            acknowledged: position,
+            recorded: false,
+        })
+    }
+
+    /// Publish what was committed after this session's cursor.
+    pub(crate) async fn publish(
+        &mut self,
+        conn: &mut PgConnection,
+        js: &jetstream::Context,
+        subjects: &Subjects,
+        mut page_done: impl FnMut(PageTiming),
+    ) -> Result<Published> {
+        let mut total = Published::default();
+        loop {
+            let started = Instant::now();
+            let page = commit_log::stream_changes_after_start(
+                conn,
+                self.cursor,
+                &self.stream_start,
+                PAGE,
+                sinex_store::PAGE_BYTES,
             )
-            .await?
             .await?;
-            return Err(Error::internal(gap.reason));
-        }
-        if page.entries.is_empty() {
-            if !commit_log::consumer_exists(conn, &consumer).await? {
-                publish_chunk(
+            let read = started.elapsed();
+            if let Some(gap) = page.gap {
+                publish(
+                    js,
+                    subjects.confirmed_control(),
+                    format!("gap-{}", blake3::hash(gap.reason.as_bytes()).to_hex()),
+                    &Confirmed::Gap {
+                        reason: gap
+                            .reason
+                            .split(':')
+                            .next()
+                            .unwrap_or("commit_history_gap")
+                            .to_owned(),
+                    },
+                )
+                .await?
+                .await?;
+                return Err(Error::internal(gap.reason));
+            }
+            if page.entries.is_empty() {
+                if !self.recorded && !commit_log::consumer_exists(conn, &self.consumer).await? {
+                    publish_chunk(
+                        conn,
+                        js,
+                        subjects,
+                        &self.consumer,
+                        &[],
+                        Some(self.stream_start.position),
+                        &mut total,
+                    )
+                    .await?;
+                }
+                self.recorded = true;
+                return Ok(total);
+            }
+            let mut complete = None;
+            let mut split = 0;
+            for (index, entry) in page.entries.iter().enumerate() {
+                if matches!(entry.change, commit_log::Change::PositionComplete) {
+                    complete = Some(entry.position);
+                    split = index + 1;
+                }
+            }
+            let mut acknowledge = Duration::ZERO;
+            let mut record = Duration::ZERO;
+            let mut commit = Duration::ZERO;
+            if split > 0 {
+                let timing = publish_chunk(
                     conn,
                     js,
                     subjects,
-                    &consumer,
-                    &[],
-                    Some(stream_start.position),
+                    &self.consumer,
+                    &page.entries[..split],
+                    complete,
                     &mut total,
                 )
                 .await?;
+                acknowledge += timing.0;
+                record += timing.1;
+                commit += timing.2;
+                self.acknowledged = complete.unwrap();
+                self.recorded = true;
             }
-            return Ok(total);
-        }
-        let mut complete = None;
-        let mut split = 0;
-        for (index, entry) in page.entries.iter().enumerate() {
-            if matches!(entry.change, commit_log::Change::PositionComplete) {
-                complete = Some(entry.position);
-                split = index + 1;
-            }
-        }
-        let mut acknowledge = Duration::ZERO;
-        let mut record = Duration::ZERO;
-        let mut commit = Duration::ZERO;
-        if split > 0 {
-            let timing = publish_chunk(
-                conn,
-                js,
-                subjects,
-                &consumer,
-                &page.entries[..split],
-                complete,
-                &mut total,
-            )
-            .await?;
-            acknowledge += timing.0;
-            record += timing.1;
-            commit += timing.2;
-            acknowledged = complete.unwrap();
-        }
-        if split < page.entries.len() {
-            let timing = publish_chunk(
-                conn,
-                js,
-                subjects,
-                &consumer,
-                &page.entries[split..],
-                None,
-                &mut total,
-            )
-            .await?;
-            acknowledge += timing.0;
-            record += timing.1;
-            commit += timing.2;
-        }
-        let events = page
-            .entries
-            .iter()
-            .filter(|entry| matches!(entry.change, commit_log::Change::Event(_)))
-            .count();
-        let changes = page
-            .entries
-            .iter()
-            .filter(|entry| {
-                matches!(
-                    entry.change,
-                    commit_log::Change::Archive(_) | commit_log::Change::Tombstoned(_)
+            if split < page.entries.len() {
+                let timing = publish_chunk(
+                    conn,
+                    js,
+                    subjects,
+                    &self.consumer,
+                    &page.entries[split..],
+                    None,
+                    &mut total,
                 )
-            })
-            .count();
-        page_done(PageTiming {
-            events,
-            changes,
-            commit_seq: acknowledged,
-            read,
-            acknowledge,
-            record,
-            commit,
-        });
-        cursor = page
-            .next
-            .expect("a nonempty page has a private continuation");
+                .await?;
+                acknowledge += timing.0;
+                record += timing.1;
+                commit += timing.2;
+            }
+            let events = page
+                .entries
+                .iter()
+                .filter(|entry| matches!(entry.change, commit_log::Change::Event(_)))
+                .count();
+            let changes = page
+                .entries
+                .iter()
+                .filter(|entry| {
+                    matches!(
+                        entry.change,
+                        commit_log::Change::Archive(_) | commit_log::Change::Tombstoned(_)
+                    )
+                })
+                .count();
+            page_done(PageTiming {
+                events,
+                changes,
+                commit_seq: self.acknowledged,
+                read,
+                acknowledge,
+                record,
+                commit,
+            });
+            self.cursor = page
+                .next
+                .expect("a nonempty page has a private continuation");
+        }
     }
 }
 

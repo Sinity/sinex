@@ -2,7 +2,9 @@
 use super::*;
 use command_surface::Verdict;
 use sinex_model::event_types::telemetry::SinexTelemetry;
-use sinex_store::telemetry::{DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS};
+use sinex_store::telemetry::{
+    DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_INPUTS_AT_LEAST, WAITING_KEYS,
+};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -143,8 +145,8 @@ fn progress(
 ) -> Result<Value> {
     if samples.is_empty() {
         return Ok(
-            json!({ "name": name, "position": null, "behind": null, "rate": null,
-            "estimate_seconds": null, "last_advanced": null, "state": "unknown" }),
+            json!({ "name": name, "position": null, "behind": null, "behind_at_least": false,
+            "rate": null, "estimate_seconds": null, "last_advanced": null, "state": "unknown" }),
         );
     }
     let first = samples[0];
@@ -154,9 +156,16 @@ fn progress(
     let elapsed = (last.sampled_at.unix_ns() - first.sampled_at.unix_ns()) as f64 / 1e9;
     let rate =
         (elapsed > 0.0).then(|| (last.measures["position"] - first.measures["position"]) / elapsed);
+    // A capped count is a lower bound: the newest says only that at least
+    // that much remains, and a change between bounds is no measured gain.
+    let lower_bound = |sample: &&Sample| sample.measures.contains_key(WAITING_INPUTS_AT_LEAST);
+    let behind_at_least = lower_bound(&last);
+    let bounded = samples.iter().any(lower_bound);
     let gain = first.measures[backlog_measure] - last.measures[backlog_measure];
     let estimate_seconds = if behind == 0 {
         Some(0.0)
+    } else if bounded {
+        None
     } else if elapsed > 0.0 && gain > 0.0 {
         Some(behind as f64 * elapsed / gain)
     } else {
@@ -188,6 +197,8 @@ fn progress(
         "unknown"
     } else if stalled_since.is_some() {
         "stalled"
+    } else if bounded {
+        "unknown"
     } else if gain > 0.0 {
         "catching_up"
     } else if position > first.measures["position"] as i64 {
@@ -195,21 +206,24 @@ fn progress(
     } else {
         "unknown"
     };
+    let behind_text = if behind_at_least {
+        format!("at least {}", grouped_number(behind))
+    } else {
+        grouped_number(behind)
+    };
     if let Some(since) = stalled_since.filter(|_| state == "stalled") {
         reasons.push(format!(
-            "{name}: {} behind, not advanced since {}",
-            grouped_number(behind),
+            "{name}: {behind_text} behind, not advanced since {}",
             json!(since).as_str().unwrap_or_default()
         ));
     } else if state == "falling_behind" {
         reasons.push(format!(
-            "{name}: {} behind, falling behind while advancing",
-            grouped_number(behind)
+            "{name}: {behind_text} behind, falling behind while advancing"
         ));
     }
     Ok(
-        json!({ "name": name, "position": position, "behind": behind, "rate": rate,
-        "estimate_seconds": estimate_seconds, "last_advanced": last_advanced, "state": state }),
+        json!({ "name": name, "position": position, "behind": behind,
+        "behind_at_least": behind_at_least, "rate": rate, "estimate_seconds": estimate_seconds, "last_advanced": last_advanced, "state": state }),
     )
 }
 

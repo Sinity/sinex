@@ -569,7 +569,7 @@ state `excluded` and its reason. `sinexctl status` prints a readable summary;
 `--json` prints the report itself.
 
 `consumers` lists the publisher, search index and derivations with `name`,
-`position`, `behind`, `rate` (positions per second), `estimate_seconds`,
+`position`, `behind`, `behind_at_least`, `rate` (positions per second), `estimate_seconds`,
 `last_advanced` and `state`. Rates use the last 15 minutes of self-observation.
 The states are `current` when nothing remains (one sample suffices), `idle` for a paused or keyed derivation whose sample has no commit cursor and no dirty key (it does not affect the verdict), `catching_up` when the remaining
 positions decrease, `falling_behind` when progress advances without reducing the
@@ -586,7 +586,11 @@ live input entries of their own kinds beyond that cursor, including restored
 inputs at their restore position. Samples count the input kinds from the
 running declaration. A paused or unavailable derivation has no measured
 backlog. Status reads this as `waiting_inputs` in
-telemetry. Earlier samples measured whole-store positions and do not
+telemetry. A sample stops counting at 100,000 entries and then records
+`waiting_inputs_at_least`; status reports such a `behind` with
+`behind_at_least` true ("at least N"), and a window containing one has no
+measured catch-up, so its estimate is unknown and its state is `stalled` or
+`unknown`. Earlier samples measured whole-store positions and do not
 describe a derivation's backlog. Estimates are unknown when the samples cannot establish a
 positive catch-up rate. `last_advanced` is unknown until a sample shows an increase;
 a stalled reason can instead name the start of the observed unchanged span. The

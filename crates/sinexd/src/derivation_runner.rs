@@ -187,7 +187,19 @@ pub(crate) struct DerivationRunner {
     previous_orders: Option<BTreeMap<String, i64>>,
     /// Where each per-event derivation's last pass that found no input ended.
     empty_passes: BTreeMap<String, EmptyPass>,
+    /// The material whose members the current pass is reading. Consecutive
+    /// inputs usually cite members of one material; reloading its manifest
+    /// and chunk list per member made a material's pass quadratic.
+    member_material: Option<MemberMaterial>,
+    /// How many material manifests member reads have loaded.
+    pub(crate) material_loads: usize,
     pub counts: BTreeMap<String, Counts>,
+}
+
+/// One material's manifest and resolved bytes, held for one pass.
+struct MemberMaterial {
+    reference: sinex_model::MaterialRef,
+    located: sinex_store::blobs::Located,
 }
 
 /// A per-event pass that found no event of its kinds after `stored` up to the
@@ -261,6 +273,8 @@ impl DerivationRunner {
             build,
             previous_orders: None,
             empty_passes: BTreeMap::new(),
+            member_material: None,
+            material_loads: 0,
             counts: BTreeMap::new(),
         };
         for d in &catalog {
@@ -460,6 +474,8 @@ impl DerivationRunner {
             build,
             previous_orders: Some(BTreeMap::new()),
             empty_passes: BTreeMap::new(),
+            member_material: None,
+            material_loads: 0,
             counts: BTreeMap::new(),
         })
     }
@@ -717,6 +733,7 @@ impl DerivationRunner {
 
     async fn per_event_pass(&mut self, index: usize, env: &Env) -> Result<usize> {
         let _lock = self.writer.lock_derivations().await;
+        self.member_material = None;
         let d = &self.per_event[index];
         let name = d.name();
         let version = d.version();
@@ -993,16 +1010,27 @@ impl DerivationRunner {
             .blobs
             .as_ref()
             .ok_or_else(|| Error::not_configured("no content store was given to the runner"))?;
-        let material = material_bytes::reference(&mut self.read, location.material)
-            .await?
-            .ok_or_else(|| Error::not_found("its material is not stored"))?;
-        let member = material
+        if self
+            .member_material
+            .as_ref()
+            .is_none_or(|held| held.reference.id != location.material)
+        {
+            self.member_material = None;
+            let reference = material_bytes::reference(&mut self.read, location.material)
+                .await?
+                .ok_or_else(|| Error::not_found("its material is not stored"))?;
+            let located = blobs.locate(&mut self.read, &reference.blob).await?;
+            self.material_loads += 1;
+            self.member_material = Some(MemberMaterial { reference, located });
+        }
+        let held = self.member_material.as_ref().expect("loaded above");
+        let member = held
+            .reference
             .manifest
             .member_at(usize::try_from(location.record_offset).unwrap_or(usize::MAX))
             .filter(|member| member.stream_offset == location.record_offset)
             .ok_or_else(|| Error::not_found("its record starts no member of its material"))?;
-        let located = blobs.locate(&mut self.read, &material.blob).await?;
-        off_worker(|| blobs.read_range(&located, member.stream_offset, member.length))
+        off_worker(|| blobs.read_range(&held.located, member.stream_offset, member.length))
             .map_err(Error::from)
     }
 
@@ -1279,6 +1307,7 @@ impl DerivationRunner {
                 return Ok(());
             };
             after = last.commit_seq;
+            self.member_material = None;
             for row in page {
                 let result = self.compute_event(index, &row.event, env).await?;
                 if let Some(outputs) = cmp.account(row.commit_seq > derived_to, result) {
