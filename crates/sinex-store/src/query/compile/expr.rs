@@ -1024,16 +1024,19 @@ impl Compiler<'_> {
             let Some((start, end, inclusive)) = fields::span(*table, Some(a.name)) else {
                 continue;
             };
-            let start = Self::template(cols, &start);
-            let end = Self::template(cols, &end);
+            let start = self.positioned(cols, &start);
+            let end = self.positioned(cols, &end);
             let mut f = SqlFragment::text("(");
             f.append(SqlFragment::join(Self::alias_rows(cols, a), " AND "))
-                .push(format!(" AND {start} {} ", op_sql(start_op)))
+                .push(" AND ")
+                .append(start)
+                .push(format!(" {} ", op_sql(start_op)))
                 .param(latest_start)
-                .push(format!(
-                    " AND ({end} IS NULL OR {end} {} ",
-                    if inclusive { ">=" } else { ">" }
-                ))
+                .push(" AND (")
+                .append(end.clone())
+                .push(" IS NULL OR ")
+                .append(end)
+                .push(format!(" {} ", if inclusive { ">=" } else { ">" }))
                 .param(if inclusive {
                     inclusive_end
                 } else {
@@ -1270,12 +1273,12 @@ impl Compiler<'_> {
                 .push("WHEN ")
                 .append(selected.clone())
                 .push(" THEN ")
-                .push(Self::template(cols, &s))
+                .append(self.positioned(cols, &s))
                 .push(" ");
             end.push("WHEN ")
                 .append(selected.clone())
                 .push(" THEN ")
-                .push(Self::template(cols, &e))
+                .append(self.positioned(cols, &e))
                 .push(" ");
             inclusive
                 .push("WHEN ")
@@ -1318,8 +1321,8 @@ impl Compiler<'_> {
         };
         let (s, e, inclusive) = fields::span(*table, alias.map(|a| a.name))?;
         Some((
-            SqlFragment::text(Self::template(cols, &s)),
-            SqlFragment::text(Self::template(cols, &e)),
+            self.positioned(cols, &s),
+            self.positioned(cols, &e),
             inclusive,
         ))
     }

@@ -17,6 +17,9 @@ impl Keyed for ActivitySpans {
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         inputs(key, env)
     }
+    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
+        previous_report(input)
+    }
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
         key_state(key, env)
     }
@@ -24,7 +27,7 @@ impl Keyed for ActivitySpans {
         let Some((from, until)) = partition(key, env) else {
             return Computed::default();
         };
-        let pieces = pieces(inputs);
+        let pieces = pieces(inputs, until + GAP_NS);
         let mut scopes = BTreeMap::<&str, Vec<_>>::new();
         for piece in &pieces {
             scopes.entry(&piece.scope).or_default().push(piece);

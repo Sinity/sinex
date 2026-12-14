@@ -42,14 +42,8 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
         "host": {"pending": {"h": {"fired": firing("polylogue", vec![row("native", &exact)])}}},
     });
     // The version this step upgrades from; later steps run after it.
-    let before = upgrades::LANDED_VERSION
-        + i32::try_from(
-            upgrades::STEPS
-                .iter()
-                .position(|step| matches!(step, upgrades::Step::SignalCheckpoints))
-                .unwrap(),
-        )
-        .unwrap();
+    let before = version_before(|step| matches!(step, upgrades::Step::SignalCheckpoints));
+    before_player_report_intervals(&mut conn).await;
     sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
         .bind(before)
         .execute(&mut conn)

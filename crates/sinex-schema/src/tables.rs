@@ -619,6 +619,7 @@ pub(crate) fn after_tables() -> Vec<String> {
         crate::library_copy_fields::INDEXES
             .iter()
             .chain(crate::live_intervals::INDEXES)
+            .chain([&crate::live_intervals::STARTED_INDEX])
             .chain(crate::output_ranges::COVERAGE_INDEXES)
             .chain(crate::status_readings::COVERAGE_INDEXES)
             .map(|sql| (*sql).into()),

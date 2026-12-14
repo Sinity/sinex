@@ -18,7 +18,7 @@ fn instant(micros: i64) -> sinex_model::Timestamp {
 fn lasting(end: IntervalEnd, micros: i64) -> Value {
     match end {
         IntervalEnd::AfterNs(field) => json!({ field: micros * 1000 }),
-        IntervalEnd::AfterUs(field) => json!({ field: micros }),
+        IntervalEnd::UntilNext(field) => json!({ field: micros }),
         IntervalEnd::At(field) | IntervalEnd::EndOrInstant(field) => {
             json!({ field: instant(micros) })
         }
@@ -27,6 +27,17 @@ fn lasting(end: IntervalEnd, micros: i64) -> Value {
 
 /// Store an event starting at `START`, or at no known time.
 async fn store(conn: &mut PgConnection, event_type: &str, payload: Value, known: bool) -> Uuid {
+    store_at(conn, event_type, payload, known, 0).await
+}
+
+/// Store an event starting `micros` after `START`, or at no known time.
+async fn store_at(
+    conn: &mut PgConnection,
+    event_type: &str,
+    payload: Value,
+    known: bool,
+    micros: i64,
+) -> Uuid {
     let id = sinex_model::EventId::new().0;
     sqlx::query(
         "INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
@@ -37,7 +48,7 @@ async fn store(conn: &mut PgConnection, event_type: &str, payload: Value, known:
     .bind(id)
     .bind(event_type)
     .bind(known)
-    .bind(START)
+    .bind(START + micros)
     .bind(payload)
     .execute(conn)
     .await
@@ -70,7 +81,7 @@ async fn upgrade_fills_live_intervals_of_every_interval_kind(db: devkit::pg::Tes
         .iter()
         .filter(|kind| kind.event_type != "window.row")
     {
-        let open_when_absent = matches!(kind.end, IntervalEnd::At(_));
+        let open_when_absent = matches!(kind.end, IntervalEnd::At(_) | IntervalEnd::UntilNext(_));
         let event_type = kind.event_type;
         let narrowing = kind.narrowed_by.map(|_| "chosen".to_owned());
         let narrowed = |mut payload: Value| {
@@ -106,7 +117,11 @@ async fn upgrade_fills_live_intervals_of_every_interval_kind(db: devkit::pg::Tes
                 expected.insert((id, event_type.into(), None, START, None));
             }
         }
-        store(&mut conn, event_type, lasting(kind.end, -MINUTE), true).await;
+        // A negative length is an unknown one: the report is ongoing.
+        let id = store(&mut conn, event_type, lasting(kind.end, -MINUTE), true).await;
+        if matches!(kind.end, IntervalEnd::UntilNext(_)) {
+            expected.insert((id, event_type.into(), None, START, None));
+        }
         archived.push(store(&mut conn, event_type, lasting(kind.end, MINUTE), true).await);
         store(&mut conn, event_type, lasting(kind.end, MINUTE), false).await;
         // An unknown end reaches to its bound; a recorded end wins over it,
@@ -180,4 +195,104 @@ async fn upgrade_fills_live_intervals_of_every_interval_kind(db: devkit::pg::Tes
         .await
         .unwrap()
     );
+}
+
+/// The upgrade that made player reports interval kinds ends each stored
+/// report at the same player's next one, capped by its length; the latest
+/// of unknown length stays open, reports at one instant end together, and
+/// an archived report ends nothing.
+#[devkit::test]
+async fn upgrade_ends_each_player_report_at_the_next(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let fresh = catalog(&mut conn).await.unwrap();
+    let before = super::version_before(|step| {
+        matches!(
+            step,
+            crate::upgrades::Step::Sql {
+                name: "player_report_intervals",
+                ..
+            }
+        )
+    });
+    super::before_player_report_intervals(&mut conn).await;
+    conn.execute(
+        format!("UPDATE sinex_schema.applied SET version = {before}, declaration_hash = NULL")
+            .as_str(),
+    )
+    .await
+    .unwrap();
+    let report = |player: &str, length: Option<i64>| match length {
+        Some(length) => json!({"player": player, "length_us": length}),
+        None => json!({"player": player}),
+    };
+    let mut expected = BTreeSet::new();
+    let mut reach = |id, player: &str, at: i64, end: Option<i64>| {
+        expected.insert((
+            id,
+            "player.changed".to_owned(),
+            Some(player.to_owned()),
+            START + at,
+            end.map(|end| START + end),
+        ));
+    };
+    let stream = store_at(&mut conn, "player.changed", report("a", None), true, 0).await;
+    let twin = store_at(&mut conn, "player.changed", report("a", None), true, 0).await;
+    let track = store_at(
+        &mut conn,
+        "player.changed",
+        report("a", Some(10 * MINUTE)),
+        true,
+        MINUTE,
+    )
+    .await;
+    let short = store_at(
+        &mut conn,
+        "player.changed",
+        report("a", Some(MINUTE)),
+        true,
+        3 * MINUTE,
+    )
+    .await;
+    let archived = store_at(
+        &mut conn,
+        "player.changed",
+        report("a", None),
+        true,
+        4 * MINUTE,
+    )
+    .await;
+    let last = store_at(
+        &mut conn,
+        "player.changed",
+        report("a", None),
+        true,
+        6 * MINUTE,
+    )
+    .await;
+    let other = store_at(&mut conn, "player.changed", report("b", None), true, 0).await;
+    reach(stream, "a", 0, Some(MINUTE));
+    reach(twin, "a", 0, Some(MINUTE));
+    reach(track, "a", MINUTE, Some(3 * MINUTE));
+    reach(short, "a", 3 * MINUTE, Some(4 * MINUTE));
+    reach(last, "a", 6 * MINUTE, None);
+    reach(other, "b", 0, None);
+    sqlx::query(
+        "INSERT INTO audit.archive_changes (event_id, commit_seq, archived, reason) VALUES ($1, 1, true, 'archive')",
+    )
+    .bind(archived)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    apply(&mut conn).await.unwrap();
+    assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
+    let stored: Vec<Row> = sqlx::query_as(
+        "SELECT event_id, event_type, narrowing,
+                (extract(epoch FROM started_at) * 1000000)::bigint,
+                (extract(epoch FROM ended_at) * 1000000)::bigint
+         FROM core.live_intervals",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
+    assert_eq!(stored.into_iter().collect::<BTreeSet<_>>(), expected);
 }

@@ -13,13 +13,18 @@ pub enum IntervalEnd {
     /// A missing end leaves only the recorded instant, with unknown duration.
     EndOrInstant(&'static str),
     AfterNs(&'static str),
-    /// A duration in microseconds. One that is absent, negative or longer
-    /// than any track (a stream's report) leaves only the recorded instant.
-    AfterUs(&'static str),
+    /// A report that lasts until the next report with the same value of its
+    /// kind's narrowing field, and at most the length in microseconds it
+    /// records under this field. A length that is absent, not a whole
+    /// positive number or longer than [`MAX_LENGTH_US`] is unknown; the last
+    /// report of unknown length is ongoing, its end unknown.
+    UntilNext(&'static str),
 }
 
 impl IntervalEnd {
-    /// A missing timestamp is an open interval; a missing duration is a moment.
+    /// A missing timestamp is an open interval; a missing duration is a
+    /// moment. For a report that lasts until the next one, this is the
+    /// bound its recorded length sets, none when the length is unknown.
     pub fn at(self, start: Timestamp, payload: &serde_json::Value) -> Option<Timestamp> {
         match self {
             Self::At(field) => payload
@@ -37,12 +42,20 @@ impl IntervalEnd {
                     ),
             )
             .ok(),
-            Self::AfterUs(field) => {
-                let micros = payload
-                    .get(field)
-                    .and_then(serde_json::Value::as_i64)
-                    .filter(|us| (0..=MAX_AFTER_US).contains(us))
-                    .unwrap_or(0);
+            // The payload alone gives only the length's bound; the next
+            // report, which may come earlier, is read by `report_ends`.
+            Self::UntilNext(field) => {
+                // Any notation of a whole number, as the store reads it.
+                let recorded = payload.get(field)?;
+                let micros = recorded
+                    .as_i64()
+                    .or_else(|| {
+                        recorded
+                            .as_f64()
+                            .filter(|us| us.fract() == 0.0 && us.abs() <= MAX_LENGTH_US as f64)
+                            .map(|us| us as i64)
+                    })
+                    .filter(|us| (1..=MAX_LENGTH_US).contains(us))?;
                 Timestamp::from_unix_ns(start.unix_ns() + i128::from(micros) * 1000).ok()
             }
         }
@@ -54,7 +67,7 @@ impl IntervalEnd {
             Self::At(field)
             | Self::EndOrInstant(field)
             | Self::AfterNs(field)
-            | Self::AfterUs(field) => field,
+            | Self::UntilNext(field) => field,
         }
     }
 
@@ -65,14 +78,15 @@ impl IntervalEnd {
             Self::At(_) => "at",
             Self::EndOrInstant(_) => "end_or_instant",
             Self::AfterNs(_) => "after_ns",
-            Self::AfterUs(_) => "after_us",
+            Self::UntilNext(_) => "until_next_us",
         }
     }
 }
 
-/// The longest microsecond duration an `AfterUs` end accepts, the store's
-/// bound as well: a longer one is no length a track reaches.
-pub const MAX_AFTER_US: i64 = 9_223_372_036_854_775;
+/// The longest length in microseconds an `UntilNext` report records as
+/// known (366 days), the store's bound as well. Players report a stream of
+/// unknown length as a length no media reaches.
+pub const MAX_LENGTH_US: i64 = 31_622_400_000_000;
 
 /// An event type whose events last from `ts_orig` to an end their payload
 /// records. A window names the interval kinds it reads by overlap; the store
@@ -107,7 +121,8 @@ pub static INTERVAL_KINDS: &[IntervalKind] = &[
     IntervalKind::until("input.coverage", "ended_at"),
     IntervalKind::until("music.played", "ended_at"),
     IntervalKind {
-        end: IntervalEnd::AfterUs("length_us"),
+        end: IntervalEnd::UntilNext("length_us"),
+        narrowed_by: Some("player"),
         ..IntervalKind::until("player.changed", "length_us")
     },
     IntervalKind::until("presence.interval", "ended_at"),
@@ -155,7 +170,8 @@ impl IntervalKind {
 
     /// The last instant an interval starting at `start` can reach: its
     /// recorded end, else the bound of an end left unknown. None while the
-    /// interval is open, when it reaches every later window.
+    /// interval is open, when it reaches every later window. A report that
+    /// lasts until the next one can end earlier ([`report_ends`]).
     pub fn reaches_until(
         &self,
         start: Timestamp,
@@ -165,6 +181,60 @@ impl IntervalKind {
             .at(start, payload)
             .or_else(|| serde_json::from_value(payload.get(self.bounded_by?)?.clone()).ok())
     }
+}
+
+/// The ends of the reports among `events` that last until the next report
+/// with the same narrowing value: the first later report's time (strictly
+/// later, so reports at one instant end together), capped by the recorded
+/// length. `None` is an ongoing report: no later report among `events` and
+/// no known length. A reader that holds every report reaching its window
+/// and the first report after it of each value gets every end exactly. A
+/// report with an unknown time or no narrowing value has no entry.
+pub fn report_ends<'a>(
+    events: impl IntoIterator<Item = &'a crate::Event>,
+) -> std::collections::HashMap<crate::EventId, Option<Timestamp>> {
+    let mut by_value: std::collections::HashMap<
+        (&str, &serde_json::Value),
+        Vec<(Timestamp, &crate::Event)>,
+    > = std::collections::HashMap::new();
+    let mut lengths = Vec::new();
+    for event in events {
+        let Some(kind) = IntervalKind::of(&event.event_type)
+            .filter(|kind| matches!(kind.end, IntervalEnd::UntilNext(_)))
+        else {
+            continue;
+        };
+        let (Some(at), Some(value)) = (
+            event.ts_orig.at,
+            kind.narrowed_by
+                .and_then(|field| event.payload.get(field))
+                .filter(|value| !value.is_null()),
+        ) else {
+            continue;
+        };
+        by_value
+            .entry((kind.event_type, value))
+            .or_default()
+            .push((at, event));
+        lengths.push((event.id, kind.end.at(at, &event.payload)));
+    }
+    let lengths: std::collections::HashMap<_, _> = lengths.into_iter().collect();
+    let mut ends = std::collections::HashMap::new();
+    for reports in by_value.values_mut() {
+        reports.sort_by_key(|(at, _)| *at);
+        for (index, (at, event)) in reports.iter().enumerate() {
+            let next = reports[index..]
+                .iter()
+                .map(|(later, _)| *later)
+                .find(|later| later > at);
+            let end = match (next, lengths[&event.id]) {
+                (Some(next), Some(bound)) => Some(next.min(bound)),
+                (next, bound) => next.or(bound),
+            };
+            ends.insert(event.id, end);
+        }
+    }
+    ends
 }
 
 /// An instant with nanosecond precision, serialized as RFC 3339 in UTC.

@@ -25,7 +25,7 @@ impl Keyed for ActivityWindows {
         let Some((from, until)) = partition(key, env) else {
             return Computed::default();
         };
-        let pieces = pieces(inputs);
+        let pieces = pieces(inputs, until + GAP_NS);
         let absent: Vec<_> = pieces
             .iter()
             .filter(|piece| piece.cue == Cue::Absent)

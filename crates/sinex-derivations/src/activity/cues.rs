@@ -40,8 +40,12 @@ fn physical(event: &Event) -> bool {
             == Some(false)
 }
 
-pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
+/// A player's report lasts until the same player's next report, at most
+/// its length, as the store keeps it; one that is still ongoing reaches
+/// `horizon`, the end of the read window.
+pub(super) fn pieces(inputs: &[Event], horizon: i128) -> Vec<Piece<'_>> {
     let mut pieces = Vec::new();
+    let report_ends = sinex_model::clock::report_ends(inputs);
     for event in inputs {
         let Some(at) = event.ts_orig.at else {
             continue;
@@ -59,12 +63,17 @@ pub(super) fn pieces(inputs: &[Event]) -> Vec<Piece<'_>> {
             let Some(common) = family.read(event) else {
                 continue;
             };
-            // An end not recorded yet leaves the record's instant.
-            let end = serde_json::from_value::<Timestamp>(common["ended_at"].clone())
-                .map_or(at, |end| end.max(at));
+            let end = match report_ends.get(&event.id) {
+                Some(Some(end)) => end.max(&at).unix_ns(),
+                Some(None) => horizon.max(at.unix_ns()),
+                // An end not recorded yet leaves the record's instant.
+                None => serde_json::from_value::<Timestamp>(common["ended_at"].clone())
+                    .map_or(at, |end| end.max(at))
+                    .unix_ns(),
+            };
             pieces.push(Piece {
                 start: at.unix_ns(),
-                end: end.unix_ns(),
+                end,
                 scope: scope(payload, kind),
                 cue,
                 event,
