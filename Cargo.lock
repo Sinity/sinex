@@ -4374,6 +4374,7 @@ dependencies = [
  "blake3",
  "devkit",
  "ranking",
+ "rustix",
  "serde",
  "serde_json",
  "sinex-model",
