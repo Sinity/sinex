@@ -304,7 +304,12 @@ fn note_unavailable(
     }
     let now = sinex_model::Timestamp::now();
     for stream in plan.unavailable.values() {
-        live_stream::mark_unable(&stream.spool, now, &stream.reason);
+        if let Err(e) = live_stream::mark_unable(&stream.spool, now, &stream.reason) {
+            eprintln!(
+                "{}: cannot record that it is unable to run: {e}",
+                stream.spool.display()
+            );
+        }
     }
     for (name, before) in previous.iter() {
         if plan.unavailable.contains_key(name) {
@@ -315,16 +320,21 @@ fn note_unavailable(
             .iter()
             .any(|(_, binding)| binding.input == before.spool)
         {
-            live_stream::mark_unable(
-                &before.spool,
-                now,
-                &format!(
-                    "{}; its capture has started and delivered no record yet",
-                    before.reason
-                ),
+            let reason = format!(
+                "{}; its capture has started and delivered no record yet",
+                before.reason
             );
-        } else {
-            live_stream::clear_unable(&before.spool);
+            if let Err(e) = live_stream::mark_unable(&before.spool, now, &reason) {
+                eprintln!(
+                    "{}: cannot record that it is unable to run: {e}",
+                    before.spool.display()
+                );
+            }
+        } else if let Err(e) = live_stream::clear_unable(&before.spool) {
+            eprintln!(
+                "{}: cannot clear its unable-to-run mark: {e}",
+                before.spool.display()
+            );
         }
     }
     previous.clone_from(&plan.unavailable);

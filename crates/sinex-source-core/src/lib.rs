@@ -14,7 +14,6 @@ pub mod capture;
 pub mod discovery;
 pub mod drain;
 pub mod drivers;
-pub mod gaps;
 pub mod markup;
 pub mod nats;
 pub mod registry;

@@ -47,6 +47,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 7,
     event_types: &[
         "notification.shown",
+        "capture.gap",
         "notification.closed",
         "notification.action",
     ],

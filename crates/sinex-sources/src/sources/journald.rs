@@ -66,6 +66,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 4,
     event_types: &[
         "journal.entry",
+        "capture.gap",
         "unit.started",
         "unit.stopped",
         "unit.reloaded",

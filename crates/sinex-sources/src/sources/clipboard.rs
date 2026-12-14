@@ -34,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     class: Class::Guarded,
     parser: "wl-clipboard",
     parser_version: 3,
-    event_types: &["clipboard.copied"],
+    event_types: &["clipboard.copied", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
 };

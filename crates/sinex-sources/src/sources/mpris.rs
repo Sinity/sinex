@@ -28,7 +28,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     class: Class::Guarded,
     parser: "dbus-mpris",
     parser_version: 2,
-    event_types: &["player.changed"],
+    event_types: &["player.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
 };
