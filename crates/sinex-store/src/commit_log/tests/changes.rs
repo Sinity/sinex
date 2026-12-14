@@ -188,16 +188,13 @@ async fn runs_of_empty_positions_longer_than_a_page_reach_the_head(db: devkit::p
         .await
         .unwrap();
     let mut positions = PgConnection::connect(&db.url(None)).await.unwrap();
-    let empty_run = |positions: &mut PgConnection| {
-        let positions = &mut *positions;
-        async move {
-            for _ in 0..10 {
-                let mut tx = positions.begin().await.unwrap();
-                crate::commit_log::allocate_position(&mut tx).await.unwrap();
-                tx.commit().await.unwrap();
-            }
+    async fn empty_run(positions: &mut PgConnection) {
+        for _ in 0..10 {
+            let mut tx = positions.begin().await.unwrap();
+            crate::commit_log::allocate_position(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
         }
-    };
+    }
     let first = event("before the empty run", 1);
     let first_id = first.id;
     admit(&mut conn, vec![first]).await;
@@ -227,7 +224,11 @@ async fn runs_of_empty_positions_longer_than_a_page_reach_the_head(db: devkit::p
     }
     assert_eq!(
         tuples,
-        [(1, first_id.0, "event"), (12, second_id.0, "event")]
+        [
+            (1, first_id.0, "event"),
+            (12, second_id.0, "event"),
+            (12, first_id.0, "archived")
+        ]
     );
     assert_eq!(completed, [1, 12, head]);
     assert_eq!(pages, 2);

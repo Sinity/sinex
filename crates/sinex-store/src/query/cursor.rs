@@ -47,6 +47,8 @@ pub(super) struct MetadataVersion {
     pub epoch: i64,
     pub head: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub binding_sources: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub coverage_version: Option<i64>,
 }
 

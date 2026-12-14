@@ -8,6 +8,7 @@ use std::collections::BTreeSet;
 pub struct ReadDependencies {
     pub metadata: bool,
     pub coverage_version: bool,
+    pub binding_sources: bool,
     pub search_text: bool,
     pub embeddings: BTreeSet<uuid::Uuid>,
 }
@@ -174,14 +175,14 @@ impl ReadDependencies {
     fn field(&mut self, id: FieldId, current: bool) {
         match id {
             FieldId::Event(EventField::Text) => self.search_text = true,
-            FieldId::Failure(FailureField::Source) => self.metadata = true,
+            FieldId::Failure(FailureField::Source) => self.binding_sources = true,
             FieldId::Source(SourceField::State | SourceField::Reason | SourceField::LastError)
                 if current =>
             {
                 self.coverage_version = true
             }
             FieldId::Source(SourceField::RecordFailures | SourceField::Failed24h) if current => {
-                self.metadata = true
+                self.binding_sources = true
             }
             _ => {}
         }

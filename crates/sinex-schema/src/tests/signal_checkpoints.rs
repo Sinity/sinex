@@ -41,8 +41,13 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
         },
         "host": {"pending": {"h": {"fired": firing("polylogue", vec![row("native", &exact)])}}},
     });
+    let before = crate::upgrades::LANDED_VERSION
+        + crate::upgrades::STEPS
+            .iter()
+            .position(|step| matches!(step, crate::upgrades::Step::SignalCheckpoints))
+            .expect("the checkpoint step") as i32;
     sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
-        .bind(VERSION - 1)
+        .bind(before)
         .execute(&mut conn)
         .await
         .unwrap();
@@ -56,7 +61,7 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
     assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
-            from: VERSION - 1,
+            from: before,
             to: VERSION
         }
     );

@@ -336,12 +336,11 @@ keep their original position.
   later events leaves a complete cut usable. Catch-up within it or a rebuild
   of a used index requires a fresh query. Ordinary event fields still see
   the full event cut during indexing, including under `OR` and `NOT`.
-- Mutable relations, binding ownership included, share a write epoch, so a
-  write to another relation in that epoch can require a restart. Only rows
-  that change advance it. A run's host, producer and producer version are
+- Mutable relations share a write epoch, so a write to another relation
+  in that epoch can require a restart. Only rows that change advance it. A run's host, producer and producer version are
   fixed before its events, so event fields read through the run depend on
   the event cut alone, and a run's event count moves only with a commit
-  position. Current source health uses the coverage declaration
+  position. Failure attribution also depends on binding ownership. Current source health uses the coverage declaration
   and the original query clock, including for `failed_24h`. Explicit historical
   source reads use recorded evidence independently of current policy.
   Retained subjects fix membership and order. For a grouped result, Sinex

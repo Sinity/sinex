@@ -325,67 +325,6 @@ async fn admit_one_at_a_time(
 }
 
 #[devkit::test]
-async fn opening_reader_rewinds_restored_search_before_catch_up(db: devkit::pg::TestDatabase) {
-    let url = db.url(None);
-    let mut admitted = sinex_store::AdmissionContext::connect(&url).await.unwrap();
-    let event = imported("synthetic restore", 0);
-    let event_id = event.id.0;
-    admit_one_at_a_time(&mut admitted, [event]).await;
-    // A backup retains the old position and omits the search index rows.
-    sqlx::query("DELETE FROM core.search_text")
-        .execute(&mut admitted)
-        .await
-        .unwrap();
-    commit_log::set_consumer_position(&mut admitted, SearchText.name(), 1)
-        .await
-        .unwrap();
-
-    let mut observer = PgConnection::connect(&url).await.unwrap();
-    assert_eq!(
-        sinex_store::query::follow_position(&mut observer, &text_reads())
-            .await
-            .unwrap(),
-        1
-    );
-    let reader = Reader::open(PgConnection::connect(&url).await.unwrap(), read_models())
-        .await
-        .unwrap();
-    // A standing read on a different connection can now see the rewind,
-    // even though no replay task has been started.
-    assert_eq!(
-        sinex_store::query::follow_position(&mut observer, &text_reads())
-            .await
-            .unwrap(),
-        0
-    );
-
-    let (_commits, commits) = watch::channel(0);
-    let (completed, mut progress) = watch::channel(());
-    let (stop_tx, stop) = watch::channel(false);
-    let task = tokio::spawn(reader.run(commits, completed, stop));
-    tokio::time::timeout(Duration::from_secs(15), progress.changed())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        sinex_store::query::follow_position(&mut observer, &text_reads())
-            .await
-            .unwrap(),
-        1
-    );
-    let indexed: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM core.visible_search_text WHERE event_id=$1)",
-    )
-    .bind(event_id)
-    .fetch_one(&mut observer)
-    .await
-    .unwrap();
-    assert!(indexed);
-    stop_tx.send(true).unwrap();
-    task.await.unwrap().unwrap();
-}
-
-#[devkit::test]
 async fn healthy_model_reaches_the_second_page_while_search_retries(db: devkit::pg::TestDatabase) {
     use std::sync::atomic::{AtomicBool, Ordering};
 

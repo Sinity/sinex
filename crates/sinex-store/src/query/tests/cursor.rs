@@ -435,8 +435,8 @@ async fn a_metadata_change_invalidates_the_cursor_and_a_fresh_question_observes_
 }
 
 /// Only rows that change advance the metadata epoch: a run's event count
-/// moves with a commit position, and rewriting unchanged bindings or the
-/// source registry changes nothing a query reads.
+/// moves with a commit position, and rewriting the unchanged source registry
+/// changes nothing a query reads.
 #[devkit::test]
 async fn the_metadata_epoch_advances_only_for_changed_rows(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
@@ -449,20 +449,12 @@ async fn the_metadata_epoch_advances_only_for_changed_rows(db: devkit::pg::TestD
             .unwrap()
     }
     let ids = runs(&mut conn).await;
-    let binding = crate::bindings::Stored {
-        binding: "synthetic:binding".into(),
-        source: "synthetic".into(),
-        input: "/synthetic/input".into(),
-        settings: json!({}),
-    };
-    crate::bindings::save(&mut conn, &binding).await.unwrap();
     let before = epoch(&mut conn).await;
     sqlx::query("UPDATE core.runs SET events = events + 1 WHERE id = $1")
         .bind(ids[0].0)
         .execute(&mut *conn)
         .await
         .unwrap();
-    crate::bindings::save(&mut conn, &binding).await.unwrap();
     let mut tx = conn.begin().await.unwrap();
     let sources: Vec<String> = sqlx::query_scalar("SELECT name FROM registry.sources")
         .fetch_all(&mut *tx)
@@ -483,16 +475,6 @@ async fn the_metadata_epoch_advances_only_for_changed_rows(db: devkit::pg::TestD
         .await
         .unwrap();
     assert_eq!(epoch(&mut conn).await, excluded);
-    crate::bindings::save(
-        &mut conn,
-        &crate::bindings::Stored {
-            source: "other".into(),
-            ..binding
-        },
-    )
-    .await
-    .unwrap();
-    assert!(epoch(&mut conn).await > excluded);
 }
 
 #[devkit::test]

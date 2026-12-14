@@ -176,7 +176,7 @@ pub(crate) const STEPS: &[Step] = &[
     Step::SignalCheckpoints,
     Step::Sql {
         name: "no_empty_position_log",
-        statements: || vec!["DROP TABLE core.commit_log".into()],
+        statements: || vec!["DROP TABLE IF EXISTS core.commit_log".into()],
     },
     Step::Sql {
         name: "accepted_lifecycle_populations",

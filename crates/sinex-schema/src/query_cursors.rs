@@ -17,7 +17,6 @@ pub(crate) const INIT: &str = "INSERT INTO core.counters (name,value) VALUES ('q
 /// run and its manifest are inserted, so they need no epoch.
 pub(crate) const RELATIONS: &[&str] = &[
     "core.runs",
-    "raw.bindings",
     "core.manifests",
     "registry.sources",
     "raw.materials",
@@ -43,8 +42,8 @@ pub(crate) fn triggers() -> Vec<String> {
 /// The trigger that marks `table`'s rows changed for query cursors.
 /// A run's event count changes only with a commit position, which every
 /// cursor already compares, so updates of that count alone leave the epoch.
-/// Bindings and the source registry are rewritten in place by discovery and
-/// startup; only rows that actually change advance the epoch.
+/// Startup rewrites the source registry in place; only rows that actually
+/// change advance the epoch.
 pub(crate) fn trigger(table: &str) -> String {
     let (when, events, each) = match table {
         "core.runs" => (
@@ -52,7 +51,7 @@ pub(crate) fn trigger(table: &str) -> String {
             "INSERT OR DELETE OR UPDATE OF id, manifest_id, name, host, started_at, ended_at",
             "STATEMENT",
         ),
-        "raw.bindings" | "registry.sources" => ("AFTER", "INSERT OR UPDATE OR DELETE", "ROW"),
+        "registry.sources" => ("AFTER", "INSERT OR UPDATE OR DELETE", "ROW"),
         _ => ("BEFORE", "INSERT OR UPDATE OR DELETE", "STATEMENT"),
     };
     format!(
@@ -60,12 +59,9 @@ pub(crate) fn trigger(table: &str) -> String {
     )
 }
 
-/// Replace the triggers whose form changed, and add the bindings'.
+/// Replace the triggers whose form changed.
 pub(crate) fn narrow_epoch() -> Vec<String> {
-    let mut statements = vec![
-        "DROP TRIGGER query_metadata ON core.runs".to_string(),
-        "DROP TRIGGER query_metadata ON registry.sources".to_string(),
-    ];
-    statements.extend(["core.runs", "registry.sources", "raw.bindings"].map(trigger));
-    statements
+    ["core.runs", "registry.sources"]
+        .map(|table| trigger(table).replacen("CREATE TRIGGER", "CREATE OR REPLACE TRIGGER", 1))
+        .to_vec()
 }
