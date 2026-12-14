@@ -630,19 +630,6 @@ async fn admission_commits_only_its_material_and_empty_drain_keeps_unadmitted_by
     let a = blobs.put(original_a).unwrap();
     let original_b = b"source B admitted first";
     let b = blobs.put(original_b).unwrap();
-    let material = |blob: &str, length| crate::stages::Unparsed {
-        id: sinex_model::MaterialId::new(),
-        binding: blob.to_owned(),
-        input: sinex_model::InputRef {
-            kind: "file".into(),
-            locator: format!("/synthetic/{blob}"),
-            host: "test".into(),
-        },
-        observation: Default::default(),
-        blob: blob.to_owned(),
-        length,
-        manifest: Default::default(),
-    };
     let b_material = material(&b, original_b.len() as u64);
     let mut writer = crate::AdmissionContext::connect(&db.url(None))
         .await
@@ -951,46 +938,117 @@ async fn an_older_database_never_truncates_a_segment_committed_further(
     refused_without_change(&mut conn, root.path()).await;
 }
 
-/// A physical copy of the same database, put back after a later commit was
-/// acknowledged, is refused: the owner record already holds the acknowledged
-/// end. The matching database still reads every acknowledged original.
+fn material(blob: &str, length: u64) -> crate::stages::Unparsed {
+    crate::stages::Unparsed {
+        id: sinex_model::MaterialId::new(),
+        binding: blob.to_owned(),
+        input: sinex_model::InputRef {
+            kind: "file".into(),
+            locator: format!("/synthetic/{blob}"),
+            host: "test".into(),
+        },
+        observation: Default::default(),
+        blob: blob.to_owned(),
+        length,
+        manifest: Default::default(),
+    }
+}
+
+/// A commit whose owner record cannot be synced is not acknowledged, and the
+/// store refuses every later commit, including a resend of the same bytes,
+/// until it is opened again and the record is replaced.
 #[devkit::test]
-async fn an_older_copy_of_the_same_database_is_refused_after_an_acknowledged_commit(
-    db: devkit::pg::TestDatabase,
-) {
-    use sqlx::Connection;
+async fn a_failed_owner_sync_refuses_the_commit_and_every_resend(db: devkit::pg::TestDatabase) {
+    use std::sync::atomic::Ordering;
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
     let root = tempfile::tempdir().unwrap();
-    let (path, first_end) = two_commits(&mut conn, root.path()).await;
-    let copied_end = std::fs::metadata(&path).unwrap().len();
+    two_commits(&mut conn, root.path()).await;
+    let owner_before = std::fs::read_to_string(root.path().join(OWNER)).unwrap();
+
     let blobs = Blobs::open(root.path()).unwrap();
     blobs.recover(&mut conn).await.unwrap();
-    let third = blobs.put(b"third admission, acknowledged").unwrap();
+    let third = blobs.put(b"third admission").unwrap();
+    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
         .await
-        .unwrap();
-    drop(blobs);
-    let acknowledged_end = std::fs::metadata(&path).unwrap().len();
-    assert!(first_end < copied_end && copied_end < acknowledged_end);
-    let owner = std::fs::read_to_string(root.path().join(OWNER)).unwrap();
+        .unwrap_err();
+    assert!(blobs.owner_unsynced());
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
+        .await
+        .unwrap_err();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    let refused = {
+        let mut resend = writer.begin().await.unwrap();
+        match resend
+            .register_unparsed(&material(&third, b"third admission".len() as u64))
+            .await
+        {
+            Err(_) => true,
+            Ok(_) => resend.commit().await.is_err(),
+        }
+    };
     assert!(
-        owner.contains(&format!("committed {acknowledged_end:020}")),
-        "{owner}"
+        refused,
+        "a resend after a failed owner sync must not commit"
     );
+    writer.close().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(OWNER)).unwrap(),
+        owner_before
+    );
+    drop(blobs);
 
-    // The copy saw the first two admissions only.
-    let set_end =
-        |end: u64| sqlx::query("UPDATE core.blob_segments SET committed_end=$1").bind(end as i64);
-    set_end(copied_end).execute(&mut conn).await.unwrap();
-    refused_without_change(&mut conn, root.path()).await;
-
-    set_end(acknowledged_end).execute(&mut conn).await.unwrap();
+    // Reopening replaces the record with the database's committed end.
     let reopened = Blobs::open(root.path()).unwrap();
     reopened.recover(&mut conn).await.unwrap();
-    let located = reopened.locate(&mut conn, &third).await.unwrap();
-    assert_eq!(
-        reopened.read(&located).unwrap(),
-        b"third admission, acknowledged"
+    let fourth = reopened.put(b"fourth admission").unwrap();
+    commit_pending_extents(&mut conn, &reopened, std::slice::from_ref(&fourth))
+        .await
+        .unwrap();
+    let end = std::fs::metadata(root.path().join(SEGMENT)).unwrap().len();
+    assert!(
+        std::fs::read_to_string(root.path().join(OWNER))
+            .unwrap()
+            .contains(&format!("committed {end:020}"))
+    );
+}
+
+/// An admission transaction's commit is not acknowledged when its owner
+/// record cannot be synced.
+#[devkit::test]
+async fn an_admission_commit_fails_when_its_owner_record_cannot_be_synced(
+    db: devkit::pg::TestDatabase,
+) {
+    use std::sync::atomic::Ordering;
+    let root = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(root.path()).unwrap();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    blobs.recover(&mut writer).await.unwrap();
+    let original = b"an original whose record fails";
+    let name = blobs.put(original).unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    tx.register_unparsed(&material(&name, original.len() as u64))
+        .await
+        .unwrap();
+    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    tx.commit().await.unwrap_err();
+    let mut resend = writer.begin().await.unwrap();
+    let refused = match resend
+        .register_unparsed(&material(&name, original.len() as u64))
+        .await
+    {
+        Err(_) => true,
+        Ok(_) => resend.commit().await.is_err(),
+    };
+    assert!(
+        refused,
+        "a resend after a failed owner sync must not commit"
     );
 }
 

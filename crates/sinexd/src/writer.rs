@@ -907,6 +907,16 @@ pub(crate) async fn run_notifying(
                 if !answer(&mut connection, &url, store, &commits, $reply, result).await {
                     return;
                 }
+                // A commit whose segment owner record could not be synced was
+                // refused. Stop rather than answer anything more, including a
+                // resend that would find that commit recorded; the restart
+                // writes the record again before accepting any work.
+                if store.is_some_and(Blobs::owner_unsynced) {
+                    eprintln!(
+                        "sinexd writer: the segment owner record could not be synced; stopping"
+                    );
+                    return;
+                }
             }};
         }
         match job.work {

@@ -70,6 +70,7 @@ impl Blobs {
         conn: &mut sqlx::PgConnection,
         names: &[String],
     ) -> Result<Commit> {
+        self.refuse_if_owner_unsynced()?;
         self.state()?.require_known_punch()?;
         if self.state()?.database.is_none() {
             let database = database_identity(&mut *conn).await?;
@@ -212,6 +213,7 @@ impl Blobs {
         })
     }
     pub fn acknowledge(&self, commit: Commit) -> Result<()> {
+        self.refuse_if_owner_unsynced()?;
         let mut state = self.state()?;
         for blob in &commit.chunk_lists {
             state.unrecorded_chunk_lists.remove(blob);
@@ -239,8 +241,13 @@ impl Blobs {
             state.recorded = true;
             advanced = true;
         }
-        if advanced {
-            self.advance_owner(&state)?;
+        let synced = match (advanced, &state.database) {
+            (true, Some(database)) => Some((database.clone(), state.committed_end)),
+            _ => None,
+        };
+        drop(state);
+        if let Some((database, end)) = synced {
+            self.advance_owner(&database, end)?;
         }
         Ok(())
     }
