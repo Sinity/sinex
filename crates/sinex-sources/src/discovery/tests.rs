@@ -209,7 +209,11 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
     // spelling stops resolving: its cursor stays with the file it read.
     std::fs::remove_file(alias).unwrap();
     assert_eq!(
-        reconcile(vec![(format, proposed.clone())], &[saved]).bindings[0]
+        reconcile(
+            vec![(format, proposed.clone())],
+            std::slice::from_ref(&saved)
+        )
+        .bindings[0]
             .1
             .name,
         saved.name
