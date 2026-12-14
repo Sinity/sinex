@@ -59,7 +59,7 @@ pub async fn open_summary(conn: &mut PgConnection) -> Result<(i64, Option<Timest
 }
 
 pub async fn get(conn: &mut PgConnection, id: OperationId) -> Result<Option<Hold>> {
-    let row = sqlx::query!("SELECT o.actor,o.at,h.commit_position,h.blob_changes,h.schema_version,h.released_at
+    let row = sqlx::query!("SELECT o.actor,o.at,h.commit_position,h.schema_version,h.released_at
         FROM core.backup_holds h JOIN core.operations o ON o.id=h.operation_id WHERE h.operation_id=$1",id.0)
         .fetch_optional(conn).await?;
     row.map(|row| {
@@ -69,7 +69,6 @@ pub async fn get(conn: &mut PgConnection, id: OperationId) -> Result<Option<Hold
             created_at: timestamp(row.at)?,
             released_at: row.released_at.map(timestamp).transpose()?,
             commit_position: row.commit_position,
-            blob_changes: row.blob_changes,
             schema_version: row.schema_version,
         })
     })
@@ -97,10 +96,7 @@ pub async fn hold(conn: &mut PgConnection, id: OperationId, actor: &str) -> Resu
             "backup operation already has a different boundary or owner".into(),
         ));
     }
-    let blobs = sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='blob_changes'")
-        .fetch_one(&mut *tx)
-        .await?;
-    sqlx::query!("INSERT INTO core.backup_holds(operation_id,commit_position,blob_changes,schema_version) VALUES($1,$2,$3,$4)",id.0,position,blobs,sinex_schema::VERSION).execute(&mut *tx).await?;
+    sqlx::query!("INSERT INTO core.backup_holds(operation_id,commit_position,schema_version) VALUES($1,$2,$3)",id.0,position,sinex_schema::VERSION).execute(&mut *tx).await?;
     // Whole prefixes are protected, including existing holes and deleting extents.
     sqlx::query!("INSERT INTO core.backup_segments(hold_id,segment,committed_end) SELECT $1,segment,committed_end FROM core.blob_segments",id.0).execute(&mut *tx).await?;
 
@@ -275,11 +271,12 @@ impl Snapshot {
         .await?;
         // The first snapshot read must include the hold this job just committed.
         let observed = get(&mut connection, hold.id).await?;
-        let (position,blobs): (i64,i64) = sqlx::query_as(
-            "SELECT (SELECT value FROM core.counters WHERE name='commit_seq'),(SELECT value FROM core.counters WHERE name='blob_changes')")
-            .fetch_one(&mut connection).await?;
+        // Every transaction that registers stored bytes takes a position.
+        let position: i64 =
+            sqlx::query_scalar("SELECT value FROM core.counters WHERE name='commit_seq'")
+                .fetch_one(&mut connection)
+                .await?;
         if position != hold.commit_position
-            || blobs != hold.blob_changes
             || observed.as_ref() != Some(&hold)
             || hold.released_at.is_some()
         {

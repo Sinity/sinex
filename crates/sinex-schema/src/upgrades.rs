@@ -174,6 +174,10 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::parent_blocks::upgrade,
     },
     Step::SignalCheckpoints,
+    Step::Sql {
+        name: "blob_writes_take_positions",
+        statements: blob_writes_take_positions,
+    },
 ];
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
@@ -344,4 +348,16 @@ fn stored_key_inputs() -> Vec<String> {
 /// table that cached them goes; its rows were a function of those records.
 fn shown_values_on_read() -> Vec<String> {
     vec!["DROP TABLE IF EXISTS core.library_shown".into()]
+}
+
+/// A transaction that registers stored bytes takes a commit position, so a
+/// backup snapshot compares `commit_seq` alone and the separate count of
+/// blob-table changes goes.
+fn blob_writes_take_positions() -> Vec<String> {
+    vec![
+        "DROP TRIGGER IF EXISTS blob_changes ON core.blobs".into(),
+        "DROP FUNCTION IF EXISTS core.note_blob_change()".into(),
+        "DELETE FROM core.counters WHERE name = 'blob_changes'".into(),
+        "ALTER TABLE core.backup_holds DROP COLUMN IF EXISTS blob_changes".into(),
+    ]
 }

@@ -3,9 +3,14 @@
 //! A lifecycle operation moves its readings in several transactions, and a
 //! version switch archives a derivation's previous outputs in several. The
 //! keys such a transaction dirties are computed once the operation ends, not
-//! between its transactions. Which keys wait is known only while the
-//! operation runs, so the writer keeps it in memory: a stopped daemon leaves
-//! plain dirty rows, and the next start computes them.
+//! between its transactions. Which positions wait is known only while the
+//! operation runs, so the writer keeps them in memory: a stopped daemon leaves
+//! plain dirty rows, and the next start computes them. An abandoned lifecycle
+//! operation is not resumed, so a durable hold would block its keys forever.
+//!
+//! The keys of a derivation whose switch is unfinished wait too. That hold is
+//! read from `core.operations` by [`crate::derivations::dirty`], because a
+//! switch is resumed after a restart and must stay held until it ends.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use uuid::Uuid;
@@ -17,21 +22,14 @@ pub struct HeldKeys(Arc<Mutex<HashMap<Uuid, Held>>>);
 
 #[derive(Default)]
 struct Held {
-    derivation: Option<String>,
     positions: Vec<i64>,
 }
 
 /// What a transaction changes about the holds once it commits.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HoldChange {
-    /// The keys dirtied at `position` wait for `operation`. With a
-    /// derivation, a version switch of it, every key of that derivation
-    /// waits too.
-    Hold {
-        operation: Uuid,
-        position: i64,
-        derivation: Option<String>,
-    },
+    /// The keys dirtied at `position` wait for `operation`.
+    Hold { operation: Uuid, position: i64 },
     /// `operation` ended or stopped; what it held is computed.
     Release { operation: Uuid },
 }
@@ -41,15 +39,6 @@ pub(crate) enum HoldChange {
 pub struct Holds {
     /// Commit positions whose dirty keys wait.
     pub positions: Vec<i64>,
-    /// Derivations whose every key waits.
-    pub derivations: Vec<String>,
-}
-
-impl Holds {
-    /// Whether a key of `derivation` last dirtied at `position` waits.
-    pub fn cover(&self, derivation: &str, position: i64) -> bool {
-        self.positions.contains(&position) || self.derivations.iter().any(|d| d == derivation)
-    }
 }
 
 impl HeldKeys {
@@ -58,7 +47,6 @@ impl HeldKeys {
         let mut holds = Holds::default();
         for operation in held.values() {
             holds.positions.extend(&operation.positions);
-            holds.derivations.extend(operation.derivation.clone());
         }
         holds
     }
@@ -70,14 +58,12 @@ impl HeldKeys {
             if let HoldChange::Hold {
                 operation,
                 position,
-                derivation,
             } = change
             {
-                let operation = held.entry(*operation).or_default();
-                operation.positions.push(*position);
-                if derivation.is_some() {
-                    operation.derivation.clone_from(derivation);
-                }
+                held.entry(*operation)
+                    .or_default()
+                    .positions
+                    .push(*position);
             }
         }
     }
@@ -90,7 +76,6 @@ impl HeldKeys {
             if let HoldChange::Hold {
                 operation,
                 position,
-                ..
             } = change
                 && let Some(entry) = held.get_mut(operation)
             {

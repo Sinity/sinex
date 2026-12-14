@@ -7,7 +7,6 @@ fn boundary() -> Hold {
         created_at: sinex_model::Timestamp::now(),
         released_at: None,
         commit_position: 7,
-        blob_changes: 3,
         schema_version: 1,
     }
 }

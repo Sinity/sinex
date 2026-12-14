@@ -4,13 +4,11 @@
 //! size follows how long the previous batch held the writer.
 use crate::Result;
 use crate::writer::{WriteError, WriterHandle};
-use futures::{StreamExt, TryStreamExt};
 use serde_json::{Value, json};
 use sinex_model::lifecycle::{Act, Scope};
 use sinex_model::{DbCheck, OperationId};
-use sinex_store::lifecycle::{self, Comparison, Counts, Operation, Progress, Refusal, Step};
+use sinex_store::lifecycle::{self, Comparison, Counts, Operation, Progress, Refusal};
 use sqlx::PgConnection;
-use std::collections::VecDeque;
 
 type SourceRoots<'a> = futures::stream::BoxStream<'a, sinex_store::Result<uuid::Uuid>>;
 
@@ -270,101 +268,91 @@ pub(crate) async fn retry(
     }
 }
 
+/// The daemon's writer runs each batch as one job, so live admission runs
+/// between batches; the batch size follows how long the previous batch held
+/// the writer.
+struct ThroughWriter<'a> {
+    writer: &'a WriterHandle,
+    grants: Option<&'a str>,
+}
+
+impl lifecycle::Batches for ThroughWriter<'_> {
+    type Error = WriteError;
+
+    async fn batch(
+        &mut self,
+        op: &Operation,
+        roots: lifecycle::Roots,
+    ) -> std::result::Result<lifecycle::Ran, WriteError> {
+        let completed = self.writer.lifecycle_batch(op, roots, self.grants).await?;
+        Ok(lifecycle::Ran {
+            step: completed.step,
+            held: completed.held,
+        })
+    }
+
+    fn timed_out(error: &WriteError) -> bool {
+        matches!(error, WriteError::LifecycleBatchTimeout)
+    }
+
+    async fn stop(
+        &mut self,
+        op: OperationId,
+        refusals: Vec<Refusal>,
+    ) -> std::result::Result<(), WriteError> {
+        self.writer.lifecycle_stopped(op, refusals).await
+    }
+
+    fn next_roots(&self, roots: i64, held: std::time::Duration) -> i64 {
+        i64::try_from(crate::writer::next_bulk_size(
+            usize::try_from(roots).unwrap_or(1),
+            held,
+        ))
+        .unwrap_or(i64::MAX)
+    }
+}
+
 async fn drive(
     writer: &WriterHandle,
     op: &Operation,
-    mut progress: Progress,
+    progress: Progress,
     source: Option<SourceRoots<'_>>,
     grants: Option<&str>,
 ) -> Result<Answer> {
-    let mut source = source.map(StreamExt::fuse);
-    let material_only = matches!(op.scope, Scope::MaterialOnly { .. });
-    let mut pending = VecDeque::new();
-    let mut roots = if material_only {
+    let roots = if matches!(op.scope, Scope::MaterialOnly { .. }) {
         FIRST_MATERIAL_ONLY_ROOTS
     } else {
         FIRST_ROOTS
     };
-    let mut total = Counts::default();
-    loop {
-        let selected = if let Some(stream) = &mut source {
-            while (pending.len() as i64) <= roots {
-                let Some(id) = stream.try_next().await? else {
-                    break;
-                };
-                pending.push_back(id);
-            }
-            lifecycle::Roots::Source {
-                operation: op.id,
-                ids: pending.iter().copied().take(roots as usize).collect(),
-                complete: (pending.len() as i64) <= roots,
-            }
-        } else {
-            lifecycle::Roots::Query(roots)
-        };
-        let completed = match writer.lifecycle_batch(op, selected, grants).await {
-            Err(WriteError::LifecycleBatchTimeout) if material_only && roots > 1 => {
-                roots /= 2;
-                continue;
-            }
-            Err(WriteError::LifecycleBatchTimeout) if material_only && progress.batches > 0 => {
-                let refusals = vec![Refusal {
-                    member: pending.front().copied().unwrap_or(op.id.0),
-                    related_event: None,
-                    reason: "one root exceeded the database statement timeout".into(),
-                }];
-                writer.lifecycle_stopped(op.id, refusals.clone()).await?;
-                return Ok(Answer::StoppedEarly(
-                    format!(
-                        "{}; resume {} continues it",
-                        refusal_line(op, &refusals),
-                        op.id.0
-                    ),
-                    report(op, &progress, &total, &refusals),
-                ));
-            }
-            result => result?,
-        };
-        let held = completed.held;
-        match completed.step {
-            Step::ReadModelsBusy => {
-                tokio::time::sleep(lifecycle::READ_MODEL_RETRY_INTERVAL).await;
-            }
-            Step::Moved {
-                progress: saved,
-                counts,
-                done,
-                ..
-            } => {
-                pending.drain(..pending.len().min(roots as usize));
-                total.add(&counts);
-                progress = saved;
-                if done {
-                    return Ok(Answer::Done(report(op, &progress, &total, &[])));
-                }
-                roots = i64::try_from(crate::writer::next_bulk_size(
-                    usize::try_from(roots).unwrap_or(1),
-                    held,
-                ))
-                .unwrap_or(i64::MAX);
-            }
-            Step::Refused { progress, refusals } => {
-                if progress.batches == 0 {
-                    return Ok(Answer::Refused(refusal_line(op, &refusals)));
-                }
-                return Ok(Answer::StoppedEarly(
-                    format!(
-                        "{}; operation {} stopped early after {} batches; `resume {}` continues it once the cause is cleared",
-                        refusal_line(op, &refusals),
-                        op.id.0,
-                        progress.batches,
-                        op.id.0
-                    ),
-                    report(op, &progress, &total, &refusals),
-                ));
-            }
-        }
-    }
+    let ended = lifecycle::drive(
+        &mut ThroughWriter { writer, grants },
+        op,
+        progress,
+        roots,
+        source,
+    )
+    .await?;
+    Ok(match ended {
+        lifecycle::Ended::Ok {
+            progress, counts, ..
+        } => Answer::Done(report(op, &progress, &counts, &[])),
+        lifecycle::Ended::Refused(refusals) => Answer::Refused(refusal_line(op, &refusals)),
+        lifecycle::Ended::StoppedEarly {
+            progress,
+            counts,
+            refusals,
+            ..
+        } => Answer::StoppedEarly(
+            format!(
+                "{}; operation {} stopped early after {} batches; `resume {}` continues it once the cause is cleared",
+                refusal_line(op, &refusals),
+                op.id.0,
+                progress.batches,
+                op.id.0
+            ),
+            report(op, &progress, &counts, &refusals),
+        ),
+    })
 }
 
 fn report(op: &Operation, progress: &Progress, moved: &Counts, refusals: &[Refusal]) -> Value {

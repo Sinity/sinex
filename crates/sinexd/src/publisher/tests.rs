@@ -63,7 +63,7 @@ async fn lifecycle(conn: &mut PgConnection, act: Act, events: Vec<EventId>) -> (
     let op = sinex_store::lifecycle::begin(conn, act, "agent:test", scope)
         .await
         .unwrap();
-    let ended = sinex_store::lifecycle::run_on(
+    let ended = sinex_store::lifecycle::drive_on(
         conn,
         &op,
         Progress::default(),

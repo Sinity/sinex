@@ -727,11 +727,12 @@ pub async fn end(
     Ok(())
 }
 
-/// How an operation run on one connection ended.
+/// How a driven operation ended.
 #[derive(Debug, PartialEq, Eq)]
 pub enum Ended {
     Ok {
         operation: OperationId,
+        progress: Progress,
         counts: Counts,
     },
     /// Nothing moved and nothing was recorded.
@@ -739,64 +740,199 @@ pub enum Ended {
     /// Some batches moved; the operation resumes from its saved position.
     StoppedEarly {
         operation: OperationId,
+        progress: Progress,
         counts: Counts,
         refusals: Vec<Refusal>,
     },
 }
 
-/// Run `op` from `progress` to its end on a connection that holds the
-/// writer, each batch in its own transaction, `roots` roots at a time. The
-/// daemon runs the same batches as writer jobs; this is for a caller that is
-/// the writer itself. Stored bytes freed by a tombstone are left marked for
-/// [`remove_unreferenced`].
-pub async fn run_on(
-    conn: &mut PgConnection,
+/// One batch as its writer ran it.
+#[derive(Debug)]
+pub struct Ran {
+    pub step: Step,
+    /// How long the batch held the writer, excluding queueing.
+    pub held: Duration,
+}
+
+/// Where an operation's batches run, each in its own writer transaction:
+/// the daemon's writer, or [`OnConnection`] for a caller that holds the
+/// writer claim itself. A batch reads the operation's saved progress, and a
+/// refused batch after the first records the stopped prefix.
+#[allow(async_fn_in_trait)]
+pub trait Batches {
+    type Error: From<Error>;
+    async fn batch(
+        &mut self,
+        op: &Operation,
+        roots: Roots,
+    ) -> std::result::Result<Ran, Self::Error>;
+    /// Whether `error` is a batch that exceeded its statement timeout and
+    /// can be retried with fewer roots.
+    fn timed_out(error: &Self::Error) -> bool;
+    /// End `op` early after its committed batches.
+    async fn stop(
+        &mut self,
+        op: OperationId,
+        refusals: Vec<Refusal>,
+    ) -> std::result::Result<(), Self::Error>;
+    /// The roots of the next batch after one of `roots` that held the writer
+    /// for `held`.
+    fn next_roots(&self, roots: i64, held: Duration) -> i64;
+}
+
+/// Run `op` from `progress` to its end, starting with `roots` roots per
+/// batch. With `source`, roots are the streamed identities, else the scope
+/// query selects them. A material-only batch that times out is retried with
+/// half the roots; a single root that times out stops the operation early.
+pub async fn drive<B: Batches>(
+    batches: &mut B,
     op: &Operation,
     mut progress: Progress,
-    roots: i64,
-    keys: &dyn DirtyKeys,
-) -> Result<Ended> {
-    use sqlx::Connection;
+    mut roots: i64,
+    source: Option<futures::stream::BoxStream<'_, Result<Uuid>>>,
+) -> std::result::Result<Ended, B::Error> {
+    use futures::{StreamExt, TryStreamExt};
+    let mut source = source.map(StreamExt::fuse);
+    let material_only = matches!(op.scope, Scope::MaterialOnly { .. });
+    let mut pending = std::collections::VecDeque::new();
     let mut total = Counts::default();
     loop {
-        let mut tx = conn.begin().await?;
-        match step(&mut tx, op, progress, Roots::Query(roots), keys).await? {
-            Step::ReadModelsBusy => {
-                tx.rollback().await?;
-                tokio::time::sleep(READ_MODEL_RETRY_INTERVAL).await;
+        let selected = if let Some(stream) = &mut source {
+            while (pending.len() as i64) <= roots {
+                let Some(id) = stream.try_next().await? else {
+                    break;
+                };
+                pending.push_back(id);
             }
+            Roots::Source {
+                operation: op.id,
+                ids: pending.iter().copied().take(roots as usize).collect(),
+                complete: (pending.len() as i64) <= roots,
+            }
+        } else {
+            Roots::Query(roots)
+        };
+        let ran = match batches.batch(op, selected).await {
+            Err(error) if material_only && B::timed_out(&error) && roots > 1 => {
+                roots /= 2;
+                continue;
+            }
+            Err(error) if material_only && B::timed_out(&error) && progress.batches > 0 => {
+                let refusals = vec![Refusal {
+                    member: pending.front().copied().unwrap_or(op.id.0),
+                    related_event: None,
+                    reason: "one root exceeded the database statement timeout".into(),
+                }];
+                batches.stop(op.id, refusals.clone()).await?;
+                return Ok(Ended::StoppedEarly {
+                    operation: op.id,
+                    progress,
+                    counts: total,
+                    refusals,
+                });
+            }
+            result => result?,
+        };
+        match ran.step {
+            Step::ReadModelsBusy => tokio::time::sleep(READ_MODEL_RETRY_INTERVAL).await,
             Step::Moved {
                 progress: saved,
                 counts,
                 done,
                 ..
             } => {
-                tx.commit().await?;
+                pending.drain(..pending.len().min(roots as usize));
                 total.add(&counts);
                 progress = saved;
                 if done {
                     return Ok(Ended::Ok {
                         operation: op.id,
+                        progress,
                         counts: total,
                     });
                 }
+                roots = batches.next_roots(roots, ran.held);
             }
-            Step::Refused { progress, refusals } => {
-                tx.rollback().await?;
-                if progress.batches == 0 {
+            Step::Refused {
+                progress: refused,
+                refusals,
+            } => {
+                if refused.batches == 0 {
                     return Ok(Ended::Refused(refusals));
                 }
-                let mut tx = conn.begin().await?;
-                end(&mut tx, op.id, OperationResult::StoppedEarly, &refusals).await?;
-                tx.commit().await?;
                 return Ok(Ended::StoppedEarly {
                     operation: op.id,
+                    progress: refused,
                     counts: total,
                     refusals,
                 });
             }
         }
     }
+}
+
+/// Batches on a connection that holds the writer claim, with a fixed number
+/// of roots each. Stored bytes freed by a tombstone are left marked for
+/// [`remove_unreferenced`].
+pub struct OnConnection<'a> {
+    pub conn: &'a mut PgConnection,
+    pub keys: &'a dyn DirtyKeys,
+}
+
+impl Batches for OnConnection<'_> {
+    type Error = Error;
+
+    async fn batch(&mut self, op: &Operation, roots: Roots) -> Result<Ran> {
+        use sqlx::Connection;
+        let started = std::time::Instant::now();
+        let mut tx = self.conn.begin().await?;
+        let progress = saved_progress(&mut tx, op.id)
+            .await?
+            .map(|(progress, _)| progress)
+            .unwrap_or_default();
+        let step = step(&mut tx, op, progress, roots, self.keys).await?;
+        match &step {
+            Step::Moved { .. } => tx.commit().await?,
+            Step::ReadModelsBusy => tx.rollback().await?,
+            Step::Refused { progress, refusals } => {
+                tx.rollback().await?;
+                if progress.batches > 0 {
+                    self.stop(op.id, refusals.clone()).await?;
+                }
+            }
+        }
+        Ok(Ran {
+            step,
+            held: started.elapsed(),
+        })
+    }
+
+    fn timed_out(_: &Error) -> bool {
+        false
+    }
+
+    async fn stop(&mut self, op: OperationId, refusals: Vec<Refusal>) -> Result<()> {
+        use sqlx::Connection;
+        let mut tx = self.conn.begin().await?;
+        end(&mut tx, op, OperationResult::StoppedEarly, &refusals).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    fn next_roots(&self, roots: i64, _: Duration) -> i64 {
+        roots
+    }
+}
+
+/// [`drive`] on a connection that holds the writer, `roots` roots a batch.
+pub async fn drive_on(
+    conn: &mut PgConnection,
+    op: &Operation,
+    progress: Progress,
+    roots: i64,
+    keys: &dyn DirtyKeys,
+) -> Result<Ended> {
+    drive(&mut OnConnection { conn, keys }, op, progress, roots, None).await
 }
 
 /// What `op` would move, without writing anything: the same selection,
@@ -1214,7 +1350,7 @@ pub(crate) async fn move_events(
     )
     .await
     .unwrap();
-    run_on(conn, &op, Progress::default(), 64, keys)
+    drive_on(conn, &op, Progress::default(), 64, keys)
         .await
         .unwrap()
 }

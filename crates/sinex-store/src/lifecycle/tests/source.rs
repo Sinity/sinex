@@ -334,7 +334,7 @@ async fn archive_reads_consumed_payloads_and_marks_unconsumed_output_keys(
         .await
         .unwrap();
     assert!(matches!(
-        run_on(&mut writer, &op, Progress::default(), 16, &TextKeys)
+        drive_on(&mut writer, &op, Progress::default(), 16, &TextKeys)
             .await
             .unwrap(),
         Ended::Ok { .. }
@@ -425,9 +425,10 @@ async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
     assert!(matches!(archived, Ended::Ok { .. }));
     let op = begin(&mut conn, Act::Restore, "test", scope).await.unwrap();
     let keys = Overlap::default();
-    let Ended::Ok { operation, counts } = run_on(&mut conn, &op, Progress::default(), 1024, &keys)
-        .await
-        .unwrap()
+    let Ended::Ok { operation, counts } =
+        drive_on(&mut conn, &op, Progress::default(), 1024, &keys)
+            .await
+            .unwrap()
     else {
         panic!("restore refused")
     };
@@ -566,7 +567,7 @@ async fn restore_refuses_two_readings_of_one_physical_slot_across_sources(
     assert_eq!(preview.counts.restored[LogEntry::EVENT_TYPE], 2);
     assert_eq!(preview.refusals.len(), 1);
     assert_eq!(preview.refusals[0].related_event, Some(second.id.0));
-    let ended = run_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
+    let ended = drive_on(&mut conn, &op, Progress::default(), 16, &NoDerivations)
         .await
         .unwrap();
     assert!(matches!(ended, Ended::Refused(r) if r == preview.refusals));

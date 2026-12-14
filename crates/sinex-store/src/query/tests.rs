@@ -468,7 +468,7 @@ async fn delayed_search_page_keeps_only_surviving_commands(db: devkit::pg::TestD
         )
         .await
         .unwrap();
-        let result = lifecycle::run_on(
+        let result = lifecycle::drive_on(
             &mut conn,
             &operation,
             Progress::default(),

@@ -10,7 +10,6 @@ pub struct Hold {
     pub created_at: Timestamp,
     pub released_at: Option<Timestamp>,
     pub commit_position: i64,
-    pub blob_changes: i64,
     pub schema_version: i32,
 }
 

@@ -81,10 +81,6 @@ impl AdmissionContext {
         self
     }
 
-    pub fn held_keys(&self) -> crate::HeldKeys {
-        self.held.clone()
-    }
-
     pub fn with_blobs(mut self, blobs: Option<crate::Blobs>) -> Self {
         self.blobs = blobs;
         self
@@ -109,6 +105,7 @@ impl AdmissionContext {
             blobs: self.blobs.clone(),
             releasable_blob_kind: self.releasable_blob_kind,
             required_blobs: BTreeSet::new(),
+            positioned: false,
             held: self.held.clone(),
             hold_changes: Vec::new(),
         })
@@ -140,6 +137,8 @@ pub struct AdmissionTransaction<'a> {
     blobs: Option<crate::Blobs>,
     releasable_blob_kind: Option<&'static str>,
     required_blobs: BTreeSet<String>,
+    /// Whether this transaction already took a commit position.
+    positioned: bool,
     held: crate::HeldKeys,
     hold_changes: Vec<HoldChange>,
 }
@@ -176,6 +175,7 @@ impl AdmissionTransaction<'_> {
         )
         .await?;
         self.required_blobs.extend(required_blobs);
+        self.positioned |= outcome.commit_seq.is_some();
         self.hold_changes.extend(hold_change);
         Ok(outcome)
     }
@@ -200,6 +200,7 @@ impl AdmissionTransaction<'_> {
             grants,
         )
         .await?;
+        self.positioned |= position.is_some();
         if let (crate::lifecycle::Step::Moved { done, .. }, Some(position)) = (&step, position) {
             self.hold_changes.push(if *done {
                 HoldChange::Release {
@@ -209,7 +210,6 @@ impl AdmissionTransaction<'_> {
                 HoldChange::Hold {
                     operation: operation.id.0,
                     position,
-                    derivation: None,
                 }
             });
         }
@@ -255,6 +255,14 @@ impl AdmissionTransaction<'_> {
     }
 
     pub async fn commit(mut self) -> Result<()> {
+        // Registering stored bytes takes a commit position, so a backup
+        // snapshot that matches its hold's position holds the same blobs.
+        if !self.required_blobs.is_empty() && !self.positioned {
+            crate::commit_log::allocate_position(
+                self.transaction.as_mut().expect("open transaction"),
+            )
+            .await?;
+        }
         let extent_commit = if let Some(blobs) = &self.blobs {
             let required: Vec<_> = self.required_blobs.iter().cloned().collect();
             Some(

@@ -2,7 +2,6 @@
 pub(crate) const HOLDS: &str = "CREATE TABLE core.backup_holds (
   operation_id uuid PRIMARY KEY REFERENCES core.operations(id),
   commit_position bigint NOT NULL CHECK (commit_position >= 0),
-  blob_changes bigint NOT NULL CHECK (blob_changes >= 0),
   schema_version integer NOT NULL CHECK (schema_version > 0),
   released_operation uuid REFERENCES core.operations(id),
   released_at timestamptz,

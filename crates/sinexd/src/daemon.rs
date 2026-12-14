@@ -329,8 +329,7 @@ async fn serve(
             Some(writer_store),
             commits_tx,
         )
-        .await;
-        Ok(())
+        .await
     });
 
     let runner = derivation_runner::DerivationRunner::start(

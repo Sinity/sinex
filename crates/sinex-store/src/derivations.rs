@@ -955,7 +955,8 @@ pub async fn head(conn: &mut PgConnection) -> Result<i64> {
 /// Dirty keys of `derivations`, oldest dirt first. Keys a running operation
 /// holds wait for its end. `held` is read again after the rows: a batch that
 /// committed between the first reading and the query made its hold visible
-/// before its rows.
+/// before its rows. Every key of a derivation whose version switch is
+/// unfinished waits; that hold is read in the same snapshot as the rows.
 pub async fn dirty(
     conn: &mut PgConnection,
     derivations: &[String],
@@ -966,21 +967,23 @@ pub async fn dirty(
     let mut rows = sqlx::query_as!(
         DirtyKey,
         r#"SELECT derivation, key, last_dirty_seq FROM derivation.dirty d
-           WHERE derivation = ANY($1) AND derivation <> ALL($3::text[])
-             AND last_dirty_seq <> ALL($4::bigint[])
+           WHERE derivation = ANY($1)
+             AND last_dirty_seq <> ALL($3::bigint[])
+             AND NOT EXISTS (SELECT 1 FROM core.operations o
+               WHERE o.kind='producer_switch' AND o.result IS NULL
+                 AND o.scope->>'derivation'=d.derivation)
              AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
                WHERE f.derivation=d.derivation AND f.input=jsonb_build_object('key',d.key)
                  AND f.input_seq>=d.last_dirty_seq)
            ORDER BY first_dirty_seq, derivation LIMIT $2"#,
         derivations,
         limit,
-        &holds.derivations,
         &holds.positions,
     )
     .fetch_all(&mut *conn)
     .await?;
     let holds = held.now();
-    rows.retain(|key| !holds.cover(&key.derivation, key.last_dirty_seq));
+    rows.retain(|key| !holds.positions.contains(&key.last_dirty_seq));
     Ok(rows)
 }
 

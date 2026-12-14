@@ -166,7 +166,7 @@ async fn local_runner(
     time_settings: sinex_model::time_settings::TimeSettings,
 ) -> Result<(
     derivation_runner::DerivationRunner,
-    tokio::task::JoinHandle<()>,
+    tokio::task::JoinHandle<Result<()>>,
 )> {
     use sqlx::Connection;
     let writer_conn = sqlx::PgConnection::connect(database).await?;
@@ -261,7 +261,7 @@ async fn run_derive(
     }
     runner.end_runs().await?;
     drop(runner);
-    writer_task.await.map_err(Error::from)
+    writer_task.await.map_err(Error::from)?
 }
 
 /// This process's peak resident memory (VmHWM), in MB.

@@ -136,3 +136,44 @@ mod key_outputs;
 mod page_fetch;
 mod reaching;
 mod reading_orders;
+
+/// A switch left unfinished by a stopped daemon is resumed at the next start,
+/// so its derivation's keys wait with no hold in any writer's memory.
+#[devkit::test]
+async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    sqlx::query(
+        "INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
+         VALUES ('switching', '{\"day\":1}', 1, 1), ('steady', '{\"day\":1}', 1, 1)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let switch = uuid::Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+         VALUES ($1, 'producer_switch', 'operator', '{\"derivation\":\"switching\"}', 1)",
+    )
+    .bind(switch)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let names = ["switching".to_owned(), "steady".to_owned()];
+    let fresh = crate::HeldKeys::default();
+    let free = |rows: Vec<DirtyKey>| -> Vec<String> {
+        rows.into_iter().map(|row| row.derivation).collect()
+    };
+    assert_eq!(
+        free(dirty(&mut conn, &names, &fresh, 10).await.unwrap()),
+        ["steady"]
+    );
+    sqlx::query("UPDATE core.operations SET result = 'ok', end_seq = 1 WHERE id = $1")
+        .bind(switch)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let mut ended = free(dirty(&mut conn, &names, &fresh, 10).await.unwrap());
+    ended.sort();
+    assert_eq!(ended, ["steady", "switching"]);
+}

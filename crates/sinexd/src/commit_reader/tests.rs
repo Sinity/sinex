@@ -172,7 +172,7 @@ async fn read_models_get_every_event_once_across_restarts(db: devkit::pg::TestDa
         .unwrap();
     assert_eq!(position, 6);
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -195,7 +195,7 @@ async fn tombstoned_events_never_reach_consumers(db: devkit::pg::TestDatabase) {
         let op = lifecycle::begin(&mut connection, act, "agent:test", scope)
             .await
             .unwrap();
-        let ended = lifecycle::run_on(
+        let ended = lifecycle::drive_on(
             &mut connection,
             &op,
             lifecycle::Progress::default(),

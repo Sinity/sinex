@@ -388,7 +388,7 @@ async fn segment_copy_keeps_holes_and_the_hold_state_while_the_writer_advances(
         b"original independent byte oracle",
     );
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -1166,7 +1166,7 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
     .await
     .unwrap();
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
     // The hold commits its own operation event inside the snapshot. Index
     // everything, then expect the rows of exactly the events the dump holds.
     index_search(&mut conn).await;

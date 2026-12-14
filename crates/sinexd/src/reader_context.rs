@@ -14,7 +14,7 @@ pub(crate) struct ReaderContext {
     pub read_conn: PgConnection,
     pub blobs: Blobs,
     pub writer: WriterHandle,
-    task: JoinHandle<()>,
+    task: JoinHandle<Result<()>>,
 }
 
 impl ReaderContext {
@@ -63,7 +63,7 @@ impl ReaderContext {
     /// Stop the writer once everything submitted is done.
     pub(crate) async fn close(self) -> Result<()> {
         drop(self.writer);
-        self.task.await?;
+        self.task.await??;
         let mut conn = writer::claim(self.read_conn).await?;
         sinex_store::blobs::commit_pending_extents(&mut conn, &self.blobs, &[])
             .await

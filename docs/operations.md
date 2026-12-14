@@ -61,7 +61,9 @@ publication, were cancelled, or were still running when task joining ended.
 Closing the writer connection leaves PostgreSQL to finish a commit already in
 progress or roll back uncommitted work. The daemon does not need a new database
 connection to exit. A subsequent start takes the writer claim and recovers
-the segment at its committed boundary before admitting input. Producers retain
+the segment at its committed boundary before admitting input. A writer that loses its database connection answers the job it was running
+and stops, which stops the daemon; it does not reconnect in process, so the
+restart runs the same recovery. Producers retain
 unacknowledged frames and source positions for retry. The publisher advances
 its position only after JetStream acknowledges the completion marker.
 
@@ -296,7 +298,7 @@ Job connection names are fixed, untruncated tags derived from the existing hold
 identity, restricted to the same database and user. Closing the exporter also
 invalidates late imports of that job; pg_dump imports before taking table locks.
 
-A backup records the dump's commit position and schema version, the blob-only change counter, and the committed segment prefixes it protects. Both the main and wrapped-key dumps belong to one exported PostgreSQL snapshot of the same database; the keys are the `privacy.data_keys` table, not a second database.
+A backup records the dump's commit position and schema version, and the committed segment prefixes it protects. Both the main and wrapped-key dumps belong to one exported PostgreSQL snapshot of the same database; the keys are the `privacy.data_keys` table, not a second database. Every transaction that registers stored bytes takes a commit position, so the snapshot check compares that position alone.
 
 ```
 sinexctl backup hold
@@ -307,7 +309,7 @@ sinexctl backup release HOLD
 
 These operations require the operator token. The daemon computes the operation's actor. `hold` commits the boundary and operation before returning its UUID; `release` records its own operation and preserves the original boundary. Open holds have no expiry. `status` reports their count and oldest creation time, and `backup list` pages through every open hold with `--cursor`.
 
-`prepare` is split between the daemon and the client that runs it. The daemon starts the copy job: it pauses the producers, creates a fresh hold and exports its snapshot inside the same writer job (after the hold commits and before another admission advances either counter), copies the producers' state into the output, and streams the job to the client. It keeps the exporting transaction open for as long as the client's connection stays open, and closes it when the client goes away or the daemon stops. Producer transfer writes and dump-file syncs run off the async workers, so file-system waits leave the daemon able to serve other tasks. The client copies the backup: `sinexctl backup prepare` runs `sinexd admin backup-copy` beside it, which imports the snapshot and runs both real `pg_dump` calls, the segment copy and the extent check. The bulk reads therefore belong to the client's process, run at its unit's priority (the deployment's backup class), and end with it. A database password, if the deployment uses one, comes from the client's environment. The new output directory must be absolute, private and writable by both the daemon and the client; an existing attempt is refused. The artifact contains:
+`prepare` is split between the daemon and the client that runs it. The daemon starts the copy job: it pauses the producers, creates a fresh hold and exports its snapshot inside the same writer job (after the hold commits and before another admission advances the commit position), copies the producers' state into the output, and streams the job to the client. It keeps the exporting transaction open for as long as the client's connection stays open, and closes it when the client goes away or the daemon stops. Producer transfer writes and dump-file syncs run off the async workers, so file-system waits leave the daemon able to serve other tasks. The client copies the backup: `sinexctl backup prepare` runs `sinexd admin backup-copy` beside it, which imports the snapshot and runs both real `pg_dump` calls, the segment copy and the extent check. The bulk reads therefore belong to the client's process, run at its unit's priority (the deployment's backup class), and end with it. A database password, if the deployment uses one, comes from the client's environment. The new output directory must be absolute, private and writable by both the daemon and the client; an existing attempt is refused. The artifact contains:
 
 - `main/sinex.dump`, a zstd-compressed PostgreSQL custom archive, with wrapped-key table data and the search index's rows excluded;
 - `main/segments/`, containing only the committed prefixes, copied with bounded memory while later appends continue. On Linux filesystems that report data and hole ranges, the copy skips holes and preserves their logical zero bytes in the digest. Filesystems without range reporting use the same bounded dense copy. A short or truncated prefix is an error, never an inferred hole;

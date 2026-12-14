@@ -258,13 +258,6 @@ pub(super) async fn apply_derived(
                 seq,
             )
             .await?;
-            if recomputes {
-                hold_change = Some(HoldChange::Hold {
-                    operation: selection.operation,
-                    position: seq,
-                    derivation: Some(name),
-                });
-            }
             Ok(dirty)
         }
         DerivedScope::Archive {
@@ -340,7 +333,6 @@ pub(super) async fn apply_derived(
                 hold_change = Some(HoldChange::Hold {
                     operation,
                     position: seq,
-                    derivation: Some(derivation.to_owned()),
                 });
             }
             Ok(dirty)
