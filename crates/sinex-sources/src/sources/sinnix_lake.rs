@@ -81,7 +81,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             // The session bus reader declares the same source name with other
             // kinds (`notifications::SPEC`). One version number is one
             // immutable declaration, so the two readers never share a
-            // number, and neither reuses one the other has had: 1 to 5 are
+            // number, and neither reuses one the other has had: 1 to 5 and 7 are
             // taken.
             parser_version: 6,
             ..spec(

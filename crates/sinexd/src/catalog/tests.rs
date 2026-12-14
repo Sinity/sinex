@@ -94,3 +94,35 @@ fn built_in_kinds_and_sources_match_their_registered_versions() {
         "declared differently from the registered version: {differing:?}"
     );
 }
+
+/// Readers that declare the same source name and version are merged into one
+/// declaration, and a registered version never changes. Two readers at one
+/// version must therefore emit the same kinds; otherwise the merged
+/// declaration differs from what either was registered as, and a deployed
+/// database refuses to start.
+#[devkit::test]
+fn readers_sharing_a_source_version_declare_the_same_kinds() {
+    let mut seen: std::collections::BTreeMap<(&str, u32), (&str, Vec<&str>)> =
+        std::collections::BTreeMap::new();
+    let mut clashing = Vec::new();
+    for format in sinex_sources::sources::formats() {
+        for spec in (format.specs)() {
+            let mut kinds: Vec<&str> = spec.event_types.to_vec();
+            kinds.sort_unstable();
+            match seen.get(&(spec.name, spec.parser_version)) {
+                Some((parser, earlier)) if *earlier != kinds => clashing.push(format!(
+                    "{} version {}: {} and {}",
+                    spec.name, spec.parser_version, parser, spec.parser
+                )),
+                Some(_) => {}
+                None => {
+                    seen.insert((spec.name, spec.parser_version), (spec.parser, kinds));
+                }
+            }
+        }
+    }
+    assert!(
+        clashing.is_empty(),
+        "one version, different kinds: {clashing:?}"
+    );
+}
