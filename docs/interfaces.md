@@ -582,7 +582,7 @@ reported as a timeout naming the parts still being read, not as an
 unavailable daemon. The parts are read concurrently on separate connections.
 
 `consumers` lists the publisher, search index and derivations with `name`,
-`position`, `behind`, `rate`, `advance_rate`, `estimate_seconds`,
+`position`, `behind`, `behind_at_least`, `rate`, `advance_rate`, `estimate_seconds`,
 `last_advanced` and `state`. `rate` is in the unit of `behind` (commit positions
 for the publisher and search index, input events for a per-event derivation):
 how much of the backlog is worked off per second, net of new work, negative
@@ -595,7 +595,9 @@ whose sample has no commit cursor and no dirty key, `catching_up` when the
 remaining work decreases, `falling_behind` when the cursor advances while the
 backlog rose across at least three consecutive samples and its net growth over
 the window exceeds a tenth of how far the cursor advanced (and at least 10),
-`keeping_up` when the cursor advances otherwise, `stalled` when at
+`keeping_up` when the cursor advances otherwise, `progressing` when the cursor
+advances while both ends of the window are capped lower bounds
+(`behind_at_least`, which leaves `rate` and estimates unknown), `stalled` when at
 least three samples spanning five minutes show an unchanged position with work
 remaining, and `unknown` when work remains but there are fewer than two usable
 position samples or an observation span too short to classify.

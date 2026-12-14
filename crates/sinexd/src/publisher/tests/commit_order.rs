@@ -194,6 +194,10 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
         &page.entries,
         None,
         &mut Published::default(),
+        &mut Appended {
+            stream: subjects.confirmed_stream(),
+            sequence: 0,
+        },
     )
     .await
     .unwrap();

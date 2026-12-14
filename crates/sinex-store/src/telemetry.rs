@@ -9,6 +9,12 @@ use std::time::Duration;
 
 /// Per-event derivations count eligible inputs, not global commit positions.
 pub const WAITING_INPUTS: &str = "waiting_inputs";
+/// Present as 1 when [`WAITING_INPUTS`] reached [`WAITING_INPUTS_CAP`]: at
+/// least that many inputs wait.
+pub const WAITING_INPUTS_AT_LEAST: &str = "waiting_inputs_at_least";
+/// Counting stops here; a sample's cost stays bounded by it, not by the
+/// backlog, while small backlogs stay exact.
+pub const WAITING_INPUTS_CAP: i64 = 100_000;
 
 /// Queue observations exist independently of a commit cursor.
 pub const DIRTY_KEYS: &str = "dirty_keys";
@@ -117,15 +123,13 @@ pub async fn read(
         }
         if let Some((_, kinds)) = per_event.iter().find(|(name, _)| *name == d.name.as_str()) {
             let kinds: Vec<String> = kinds.iter().map(|kind| (*kind).to_owned()).collect();
-            // The kind and position let PostgreSQL skip irrelevant event chunks
-            // and use their indexes. A generic plan cannot see these values.
-            let waiting_inputs =
-                sqlx::query_file_scalar!("src/telemetry/waiting_inputs.sql", &kinds, d.position)
-                    .persistent(false)
-                    .fetch_one(&mut *tx)
-                    .await?;
+            let (waiting, at_least) =
+                waiting_inputs(&mut tx, &kinds, d.position, WAITING_INPUTS_CAP).await?;
             measures.push(("position", d.position));
-            measures.push((WAITING_INPUTS, waiting_inputs));
+            measures.push((WAITING_INPUTS, waiting));
+            if at_least {
+                measures.push((WAITING_INPUTS_AT_LEAST, 1));
+            }
         }
         out.push(reading("derivation", &d.name, &measures));
     }
@@ -147,6 +151,24 @@ pub async fn read(
     }
     tx.rollback().await?;
     Ok(out)
+}
+
+/// Inputs of `kinds` waiting after `position`, counted up to `cap`, and
+/// whether the count reached it and is only a lower bound.
+async fn waiting_inputs(
+    conn: &mut PgConnection,
+    kinds: &[String],
+    position: i64,
+    cap: i64,
+) -> Result<(i64, bool)> {
+    // The kind and position let PostgreSQL skip irrelevant event chunks
+    // and use their indexes. A generic plan cannot see these values.
+    let waiting =
+        sqlx::query_file_scalar!("src/telemetry/waiting_inputs.sql", kinds, position, cap)
+            .persistent(false)
+            .fetch_one(&mut *conn)
+            .await?;
+    Ok((waiting.min(cap), waiting >= cap))
 }
 
 /// Stored samples during `window`, oldest first within each component.

@@ -423,8 +423,8 @@ async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDat
         json!([{
             "name":"derivation synthetic.keyed", "position":null, "behind":null,
             "sampled_at":sampled_at, "dirty_keys":7, "waiting_keys":2, "refused_work":null,
-            "rate":null, "advance_rate":null, "estimate_seconds":null, "last_advanced":null,
-            "state":"unknown",
+            "behind_at_least":false, "rate":null, "advance_rate":null, "estimate_seconds":null,
+            "last_advanced":null, "state":"unknown",
         }])
     );
 }
@@ -820,4 +820,86 @@ async fn status_expects_no_sample_just_after_the_sampler_starts(db: devkit::pg::
     let status = status(&world).await;
     let reasons = status["reasons"].to_string();
     assert!(!reasons.contains("telemetry"), "{reasons}");
+}
+
+/// A capped backlog count is reported as a lower bound and never read as
+/// measured catch-up or falling behind beyond what the bounds prove.
+#[test]
+fn capped_derivation_backlog_is_a_lower_bound() {
+    let context = sinex_query::Context::utc(jiff::Timestamp::now());
+    let now = Timestamp::now();
+    let derivation = |seconds_ago: i64, position: i64, waiting: i64, at_least: bool| {
+        let mut measures: std::collections::BTreeMap<String, f64> = [
+            ("position".into(), position as f64),
+            ("waiting_inputs".into(), waiting as f64),
+        ]
+        .into();
+        if at_least {
+            measures.insert("waiting_inputs_at_least".into(), 1.0);
+        }
+        SinexTelemetry {
+            component: "derivation".into(),
+            name: "synthetic.per-event".into(),
+            sampled_at: Timestamp(now.0 - time::Duration::seconds(seconds_ago)),
+            measures,
+        }
+    };
+    let report = |samples: &[SinexTelemetry]| {
+        let status =
+            crate::api::status_fields(samples, &[], &context, &Default::default(), Vec::new())
+                .unwrap();
+        (status["consumers"][0].clone(), status.clone())
+    };
+    // Advancing while both counts sit at the cap shows progress, not a
+    // measured catch-up, and does not hold the verdict.
+    let (capped, status) = report(&[
+        derivation(120, 10, 100_000, true),
+        derivation(60, 20, 100_000, true),
+    ]);
+    assert_eq!(capped["behind"], 100_000);
+    assert_eq!(capped["behind_at_least"], true);
+    assert_eq!(capped["state"], "progressing");
+    assert_eq!(capped["estimate_seconds"], Value::Null);
+    assert_eq!(status["verdict"]["state"], "healthy", "{status}");
+    // From at least the cap to fewer is provably catching up.
+    let (below, _) = report(&[
+        derivation(120, 10, 100_000, true),
+        derivation(60, 20, 400, false),
+    ]);
+    assert_eq!(below["behind"], 400);
+    assert_eq!(below["behind_at_least"], false);
+    assert_eq!(below["state"], "catching_up");
+    // From fewer to at least the cap while advancing is falling behind.
+    let (rising, status) = report(&[
+        derivation(120, 10, 400, false),
+        derivation(60, 20, 100_000, true),
+    ]);
+    assert_eq!(rising["state"], "falling_behind");
+    assert!(
+        status["reasons"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("derivation synthetic.per-event: at least 100,000 behind"),
+        "{status}"
+    );
+    // Both capped without advancing is no progress.
+    let (idle, _) = report(&[
+        derivation(120, 10, 100_000, true),
+        derivation(60, 10, 100_000, true),
+    ]);
+    assert_eq!(idle["state"], "unknown");
+    // An unchanged position is still a stall, reported as a lower bound.
+    let (stalled, status) = report(&[
+        derivation(600, 10, 100_000, true),
+        derivation(400, 10, 100_000, true),
+        derivation(1, 10, 100_000, true),
+    ]);
+    assert_eq!(stalled["state"], "stalled");
+    assert!(
+        status["reasons"][0]
+            .as_str()
+            .unwrap()
+            .starts_with("derivation synthetic.per-event: at least 100,000 behind"),
+        "{status}"
+    );
 }
