@@ -159,6 +159,13 @@ fn status_command() -> Command {
                 .long("database")
                 .help("database URL, for --offline"),
         )
+        .arg(
+            Arg::new("sources")
+                .long("sources")
+                .value_parser(clap::value_parser!(PathBuf))
+                .default_value("/etc/sinex/sources.json")
+                .help("the daemon's sources configuration, for --offline: which derivations are turned off (read when it exists)"),
+        )
 }
 
 /// A command's arguments as the JSON object its request is built from.
@@ -387,7 +394,14 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         .unwrap_or(false);
     let read = if offline {
         match sub.try_get_one::<String>("database").ok().flatten() {
-            Some(database) => diagnostics::run("status", database, None).await,
+            Some(database) => {
+                let sources = sub
+                    .try_get_one::<PathBuf>("sources")
+                    .ok()
+                    .flatten()
+                    .filter(|path| path.exists());
+                diagnostics::run_with("status", database, None, sources.map(PathBuf::as_path)).await
+            }
             None => {
                 return fail(
                     &local(FailureKind::BadRequest, "status --offline needs --database"),

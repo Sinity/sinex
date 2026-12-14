@@ -2,20 +2,27 @@
 use super::*;
 use command_surface::Verdict;
 use sinex_model::event_types::telemetry::SinexTelemetry;
-use sinex_store::telemetry::{DIRTY_KEYS, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS};
+use sinex_store::telemetry::{
+    DIRTY_KEYS, OLDEST_DIRTY, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_KEYS,
+};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-// Fifteen minutes smooths a consumer's rate over several regular samples.
-pub(crate) const HISTORY_WINDOW: Duration = Duration::from_secs(15 * 60);
+// Twenty minutes smooths a consumer's rate over several regular samples and
+// holds a writer sample older than the keyed stall age.
+pub(crate) const HISTORY_WINDOW: Duration = Duration::from_secs(20 * 60);
+// A dirty mark older than this, while its derivation runs, is a stall.
+const KEYED_STALL_AGE: Duration = Duration::from_secs(15 * 60);
 // Five minutes of unchanged samples distinguishes a stall from one slow pass.
 const STALL_WINDOW: Duration = Duration::from_secs(5 * 60);
 
-// A backlog may grow by this share of where it started, or by the absolute
-// floor, between samples without the consumer falling behind: a reader
-// that keeps pace still sees the backlog jitter with each commit burst.
+// Falling behind is backlog growth that throughput does not cover: growth
+// across at least `RISING_SAMPLES` consecutive samples, and net growth over the
+// window above this share of how far the cursor advanced. The floor ignores
+// growth of a few entries between commit bursts.
+const RISING_SAMPLES: usize = 3;
 const FALLING_SHARE: f64 = 0.1;
-const FALLING_FLOOR: f64 = 100.0;
+const FALLING_FLOOR: f64 = 10.0;
 
 /// One current problem. Problems that `degrades` decide the verdict; the
 /// others are listed in `reasons` without making the system unhealthy.
@@ -47,6 +54,11 @@ pub(crate) fn status_fields(
     problems: Vec<Problem>,
 ) -> Result<Value> {
     let mut groups: BTreeMap<(&str, &str), Vec<&Sample>> = BTreeMap::new();
+    let mut writer: Vec<&Sample> = samples
+        .iter()
+        .filter(|sample| sample.component == "writer")
+        .collect();
+    writer.sort_by_key(|sample| sample.sampled_at);
     for sample in samples {
         if matches!(
             sample.component.as_str(),
@@ -120,7 +132,9 @@ pub(crate) fn status_fields(
             if consumer["state"] == "unknown" && !latest.measures.contains_key("position") {
                 // A keyed or paused derivation has no commit cursor: its
                 // progress is the history of its dirty keys.
-                if let Some(state) = keyed_progress(&name, &history, context, &mut degrading) {
+                if let Some(state) =
+                    keyed_progress(&name, &history, &writer, context, &mut degrading)
+                {
                     measured_progress = true;
                     consumer["state"] = json!(state.state);
                     consumer["estimate_seconds"] = json!(state.estimate_seconds);
@@ -179,7 +193,7 @@ pub(crate) fn status_fields(
         }
     } else if !measured_progress {
         Verdict::Unknown {
-            reason: "no consumer position samples in the last 15 minutes".to_owned(),
+            reason: "no consumer position samples in the last 20 minutes".to_owned(),
         }
     } else {
         Verdict::Healthy
@@ -198,13 +212,17 @@ struct KeyedState {
     estimate_seconds: Option<f64>,
 }
 
-/// A keyed derivation's state from its dirty keys over the history window:
-/// fewer dirty keys than at the start is catching up; the same nonzero count
-/// in at least three samples spanning the stall window is stalled. Waiting
-/// keys wait for an input that has not arrived, which is not computing lag.
+/// A keyed derivation's state. A dirty count cannot tell keys replaced on
+/// every pass from keys never computed, so a stall is dated by the oldest
+/// dirty mark: one already committed when a writer sample older than
+/// [`KEYED_STALL_AGE`] was taken has waited at least that long. Otherwise the
+/// count's trend says whether it is catching up, growing or keeping up.
+/// Waiting keys wait for an input that has not arrived, which is not
+/// computing lag.
 fn keyed_progress(
     name: &str,
     samples: &[&Sample],
+    writer: &[&Sample],
     context: &Context,
     reasons: &mut Vec<String>,
 ) -> Option<KeyedState> {
@@ -219,21 +237,23 @@ fn keyed_progress(
             estimate_seconds: None,
         });
     }
-    let cutoff = context.now.as_nanosecond() - STALL_WINDOW.as_nanos() as i128;
-    let unchanged: Vec<_> = series
+    let oldest = *last.0.measures.get(OLDEST_DIRTY)?;
+    let cutoff = context.now.as_nanosecond() - KEYED_STALL_AGE.as_nanos() as i128;
+    let marked_before = writer
         .iter()
-        .rev()
-        .take_while(|(_, keys)| *keys == last.1)
-        .collect();
-    let unchanged_since = unchanged
-        .last()
-        .filter(|(sample, _)| unchanged.len() >= 3 && sample.sampled_at.unix_ns() <= cutoff)
-        .map(|(sample, _)| sample.sampled_at);
-    if let Some(since) = unchanged_since {
+        .filter(|sample| sample.sampled_at.unix_ns() <= cutoff)
+        .find(|sample| {
+            sample
+                .measures
+                .get("commit_seq")
+                .is_some_and(|commit| *commit >= oldest)
+        })
+        .map(|sample| sample.sampled_at);
+    if let Some(before) = marked_before {
         reasons.push(format!(
-            "{name}: {} dirty keys, unchanged since {}",
+            "{name}: {} dirty keys, the oldest marked before {}",
             grouped_number(last.1 as i64),
-            json!(since).as_str().unwrap_or_default()
+            json!(before).as_str().unwrap_or_default()
         ));
         return Some(KeyedState {
             state: "stalled",
@@ -242,9 +262,24 @@ fn keyed_progress(
     }
     let gain = first.1 - last.1;
     let elapsed = (last.0.sampled_at.unix_ns() - first.0.sampled_at.unix_ns()) as f64 / 1e9;
-    (gain > 0.0 && elapsed > 0.0).then(|| KeyedState {
-        state: "catching_up",
-        estimate_seconds: Some(last.1 * elapsed / gain),
+    if series.len() < 2 || elapsed <= 0.0 {
+        return None;
+    }
+    Some(if gain > 0.0 {
+        KeyedState {
+            state: "catching_up",
+            estimate_seconds: Some(last.1 * elapsed / gain),
+        }
+    } else if gain < 0.0 {
+        KeyedState {
+            state: "growing",
+            estimate_seconds: None,
+        }
+    } else {
+        KeyedState {
+            state: "keeping_up",
+            estimate_seconds: None,
+        }
     })
 }
 
@@ -301,7 +336,12 @@ fn progress(
             samples.len() - *index >= 3 && sample.sampled_at.unix_ns() <= cutoff
         })
         .map(|(_, sample)| sample.sampled_at);
-    let tolerance = (first.measures[backlog_measure] * FALLING_SHARE).max(FALLING_FLOOR);
+    let advanced = last.measures["position"] - first.measures["position"];
+    let rising = samples.len() >= RISING_SAMPLES
+        && samples[samples.len() - RISING_SAMPLES..]
+            .windows(2)
+            .all(|pair| pair[1].measures[backlog_measure] > pair[0].measures[backlog_measure]);
+    let falling_behind = rising && -gain > (advanced * FALLING_SHARE).max(FALLING_FLOOR);
     // An idle consumer is measured by one sample: nothing remains.
     let state = if behind == 0 {
         "current"
@@ -311,8 +351,8 @@ fn progress(
         "stalled"
     } else if gain > 0.0 {
         "catching_up"
-    } else if position > first.measures["position"] as i64 {
-        if -gain > tolerance {
+    } else if advanced > 0.0 {
+        if falling_behind {
             "falling_behind"
         } else {
             "keeping_up"
@@ -549,7 +589,12 @@ impl Api {
             }
             None => None,
         };
-        if sampler.running {
+        // The first committed sample needs a sampling turn and the
+        // pipeline after a start; until then its absence is expected.
+        let starting = sampler.started_at.is_some_and(|at| {
+            context.now.as_nanosecond() - at.unix_ns() < STALE_SAMPLES.as_nanos() as i128
+        });
+        if sampler.running && !starting {
             match newest_age {
                 Some(age) if age > STALE_SAMPLES.as_secs_f64() => {
                     problems.push(Problem::degraded(format!(
@@ -558,7 +603,7 @@ impl Api {
                     )))
                 }
                 None => problems.push(Problem::degraded(
-                    "telemetry: no committed sample in the last 15 minutes".to_owned(),
+                    "telemetry: no committed sample in the last 20 minutes".to_owned(),
                 )),
                 _ => {}
             }
@@ -580,13 +625,21 @@ impl Api {
                 json!({"binding": binding, "error": failure.error, "since": failure.since})
             })
             .collect();
+        // A refusal stays until its input changes; only one recorded in the
+        // last day is a new failure. Older ones remain listed.
         for refusal in &derivation_refusals {
-            problems.push(Problem::degraded(format!(
-                "derivation {}: {} refused inputs, latest: {}",
+            let reason = format!(
+                "derivation {}: {} refused inputs ({} in 24h), latest: {}",
                 refusal.derivation,
                 grouped_number(refusal.failed),
+                grouped_number(refusal.failed_24h),
                 refusal.latest_reason
-            )));
+            );
+            problems.push(if refusal.failed_24h > 0 {
+                Problem::degraded(reason)
+            } else {
+                Problem::noted(reason)
+            });
         }
         for error in &producer_errors {
             problems.push(Problem::noted(format!(

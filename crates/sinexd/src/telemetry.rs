@@ -39,6 +39,7 @@ pub(crate) struct SamplerStatus(std::sync::Arc<std::sync::Mutex<SamplerState>>);
 pub(crate) struct SamplerState {
     /// Whether this daemon samples itself at all.
     pub running: bool,
+    pub started_at: Option<Timestamp>,
     /// The publisher consumer the last sample measured.
     pub publisher: Option<String>,
     pub last_sampled_at: Option<Timestamp>,
@@ -126,7 +127,10 @@ pub(crate) async fn run(
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let (mut conn, database) = connection;
-    status.update(|state| state.running = true);
+    status.update(|state| {
+        state.running = true;
+        state.started_at = Some(Timestamp::now());
+    });
     let mut writer = SpoolWriter::open(&spool, Rotation::default())
         .map_err(|e| crate::Error::file(&spool, e))?;
     loop {

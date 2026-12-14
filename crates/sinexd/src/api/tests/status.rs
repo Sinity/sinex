@@ -377,7 +377,7 @@ async fn status_reports_advancing_consumer_falling_behind(db: devkit::pg::TestDa
     let now = Timestamp::now();
     admit_events(
         &world,
-        [(301, 1000, 1000), (1, 2000, 2000)]
+        [(301, 100, 100), (151, 150, 150), (1, 200, 200)]
             .into_iter()
             .map(|(seconds, position, behind)| {
                 sample(
@@ -543,7 +543,21 @@ fn keyed(at: Timestamp, seconds_ago: i64, dirty: f64) -> SinexTelemetry {
         component: "derivation".into(),
         name: "synthetic.keyed".into(),
         sampled_at: Timestamp(at.0 - time::Duration::seconds(seconds_ago)),
-        measures: [("dirty_keys".into(), dirty), ("waiting_keys".into(), 3.0)].into(),
+        measures: [
+            ("dirty_keys".into(), dirty),
+            ("waiting_keys".into(), 3.0),
+            ("oldest_dirty_seq".into(), 50.0),
+        ]
+        .into(),
+    }
+}
+
+fn writer(at: Timestamp, seconds_ago: i64, commit_seq: f64) -> SinexTelemetry {
+    SinexTelemetry {
+        component: "writer".into(),
+        name: String::new(),
+        sampled_at: Timestamp(at.0 - time::Duration::seconds(seconds_ago)),
+        measures: [("commit_seq".into(), commit_seq)].into(),
     }
 }
 
@@ -554,37 +568,61 @@ fn fields(samples: &[SinexTelemetry], off: &[&str], problems: Vec<Problem>) -> V
 }
 
 #[test]
-fn keyed_derivation_with_falling_dirty_keys_is_catching_up() {
+fn keyed_derivation_classifies_its_dirty_key_trend() {
     let now = Timestamp::now();
-    let status = fields(&[keyed(now, 600, 9.0), keyed(now, 1, 3.0)], &[], Vec::new());
-    let consumer = &status["consumers"][0];
-    assert_eq!(consumer["state"], "catching_up", "{status}");
+    // The oldest mark (position 50) was committed after the old writer sample.
+    let young = |a: f64, b: f64| {
+        fields(
+            &[
+                writer(now, 1000, 40.0),
+                keyed(now, 600, a),
+                keyed(now, 1, b),
+            ],
+            &[],
+            Vec::new(),
+        )
+    };
+    let falling = young(9.0, 3.0);
+    assert_eq!(falling["consumers"][0]["state"], "catching_up", "{falling}");
     // Six keys in 599 s leave three keys for about half that long.
-    assert_eq!(consumer["estimate_seconds"], 299.5);
-    assert_eq!(status["verdict"]["state"], "healthy");
+    assert_eq!(falling["consumers"][0]["estimate_seconds"], 299.5);
+    assert_eq!(falling["verdict"]["state"], "healthy");
+    let growing = young(3.0, 9.0);
+    assert_eq!(growing["consumers"][0]["state"], "growing", "{growing}");
+    assert_eq!(growing["verdict"]["state"], "healthy");
+    // Churn: the same count of keys, each computed within the stall age.
+    let steady = young(5.0, 5.0);
+    assert_eq!(steady["consumers"][0]["state"], "keeping_up", "{steady}");
 }
 
 #[test]
-fn keyed_derivation_with_unchanged_dirty_keys_is_stalled() {
+fn keyed_derivation_with_an_old_dirty_mark_is_stalled_whatever_its_count() {
     let now = Timestamp::now();
+    // The writer had committed the oldest mark's position 1000 s ago.
     let samples = [
-        keyed(now, 900, 9.0),
-        keyed(now, 400, 5.0),
-        keyed(now, 200, 5.0),
-        keyed(now, 1, 5.0),
+        writer(now, 1000, 60.0),
+        keyed(now, 600, 9.0),
+        keyed(now, 1, 3.0),
     ];
     let status = fields(&samples, &[], Vec::new());
     assert_eq!(status["consumers"][0]["state"], "stalled", "{status}");
     assert_eq!(status["verdict"]["state"], "degraded");
     let reason = status["verdict"]["reason"].as_str().unwrap();
     assert!(
-        reason.starts_with("derivation synthetic.keyed: 5 dirty keys, unchanged since "),
+        reason.starts_with("derivation synthetic.keyed: 3 dirty keys, the oldest marked before "),
         "{reason}"
     );
-    // Two equal samples, or an unchanged span shorter than the stall
-    // window, do not establish a stall.
-    let short = fields(&samples[2..], &[], Vec::new());
-    assert_eq!(short["consumers"][0]["state"], "unknown", "{short}");
+    // A writer sample younger than the stall age does not date it.
+    let recent = fields(
+        &[
+            writer(now, 300, 60.0),
+            keyed(now, 600, 9.0),
+            keyed(now, 1, 3.0),
+        ],
+        &[],
+        Vec::new(),
+    );
+    assert_eq!(recent["consumers"][0]["state"], "catching_up", "{recent}");
 }
 
 #[test]
@@ -605,17 +643,51 @@ fn turned_off_derivation_holds_its_keys_outside_the_verdict() {
     assert_eq!(status["reasons"], json!([]));
 }
 
-#[test]
-fn backlog_growth_within_tolerance_keeps_up() {
-    let now = Timestamp::now();
-    let search = |seconds: i64, position: f64, behind: f64| SinexTelemetry {
+fn search_at(now: Timestamp, seconds: i64, position: f64, behind: f64) -> SinexTelemetry {
+    SinexTelemetry {
         component: "search index".into(),
         name: String::new(),
         sampled_at: Timestamp(now.0 - time::Duration::seconds(seconds)),
         measures: [("position".into(), position), ("behind".into(), behind)].into(),
-    };
+    }
+}
+
+#[test]
+fn backlog_growth_is_judged_against_throughput() {
+    let now = Timestamp::now();
+    // Rising across three samples by 900 of 10,000 while the cursor
+    // advanced 3,000: growth beyond a tenth of throughput falls behind.
+    let falling = fields(
+        &[
+            search_at(now, 900, 1000.0, 10_000.0),
+            search_at(now, 450, 2500.0, 10_450.0),
+            search_at(now, 1, 4000.0, 10_900.0),
+        ],
+        &[],
+        Vec::new(),
+    );
+    assert_eq!(
+        falling["consumers"][0]["state"], "falling_behind",
+        "{falling}"
+    );
+    assert_eq!(falling["verdict"]["state"], "degraded");
+    // The same growth against a cursor that advanced 100,000 keeps up.
+    let fast = fields(
+        &[
+            search_at(now, 900, 1000.0, 10_000.0),
+            search_at(now, 450, 51_000.0, 10_450.0),
+            search_at(now, 1, 101_000.0, 10_900.0),
+        ],
+        &[],
+        Vec::new(),
+    );
+    assert_eq!(fast["consumers"][0]["state"], "keeping_up", "{fast}");
+    // Growth that is not sustained over three samples keeps up.
     let status = fields(
-        &[search(300, 1000.0, 1000.0), search(1, 2000.0, 1050.0)],
+        &[
+            search_at(now, 300, 1000.0, 1000.0),
+            search_at(now, 1, 2000.0, 1050.0),
+        ],
         &[],
         Vec::new(),
     );
@@ -652,14 +724,14 @@ fn every_problem_is_a_reason_and_only_degrading_ones_set_the_verdict() {
             degrades: false,
         },
         Problem {
-            reason: "derivation synthetic.keyed: 2 refused inputs, latest: bad".into(),
+            reason: "derivation synthetic.keyed: 2 refused inputs (2 in 24h), latest: bad".into(),
             degrades: true,
         },
     ];
     let status = fields(&[search], &[], problems);
     assert_eq!(
         status["verdict"],
-        json!({"state": "degraded", "reason": "derivation synthetic.keyed: 2 refused inputs, latest: bad"})
+        json!({"state": "degraded", "reason": "derivation synthetic.keyed: 2 refused inputs (2 in 24h), latest: bad"})
     );
     assert_eq!(status["reasons"].as_array().unwrap().len(), 2);
 }
@@ -705,7 +777,7 @@ async fn status_reads_the_present_without_the_telemetry_pipeline(db: devkit::pg:
     assert!(search(&status)["position"].is_i64(), "{status}");
     assert_eq!(
         status["verdict"]["reason"],
-        "telemetry: no committed sample in the last 15 minutes"
+        "telemetry: no committed sample in the last 20 minutes"
     );
     assert_eq!(status["telemetry"]["sampler_running"], true);
     assert_eq!(status["telemetry"]["newest_sample_at"], Value::Null);
@@ -729,4 +801,23 @@ async fn status_timeout_names_the_parts_still_being_read(db: devkit::pg::TestDat
             && message.contains("waiting for positions, telemetry, problems"),
         "{message}"
     );
+}
+
+#[devkit::test]
+async fn status_expects_no_sample_just_after_the_sampler_starts(db: devkit::pg::TestDatabase) {
+    let world = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| {
+            api.sampler.update(|state| {
+                state.running = true;
+                state.started_at = Some(Timestamp::now());
+            })
+        },
+    )
+    .await;
+    let status = status(&world).await;
+    let reasons = status["reasons"].to_string();
+    assert!(!reasons.contains("telemetry"), "{reasons}");
 }
