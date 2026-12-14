@@ -96,33 +96,48 @@ fn built_in_kinds_and_sources_match_their_registered_versions() {
 }
 
 /// Readers that declare the same source name and version are merged into one
-/// declaration, and a registered version never changes. Two readers at one
-/// version must therefore emit the same kinds; otherwise the merged
-/// declaration differs from what either was registered as, and a deployed
-/// database refuses to start.
+/// declaration, and a registered version never changes. A merge of readers
+/// with different kinds is deliberate only when that merged declaration is
+/// the one registered: otherwise a reader took a number another reader of the
+/// name already has (as the session notifications reader once took the
+/// lake lane's 6), the merged declaration differs from what was registered,
+/// and a deployed database refuses to start.
 #[devkit::test]
-fn readers_sharing_a_source_version_declare_the_same_kinds() {
-    let mut seen: std::collections::BTreeMap<(&str, u32), (&str, Vec<&str>)> =
+fn readers_sharing_a_source_version_are_a_registered_merge() {
+    let mut seen: std::collections::BTreeMap<(&str, u32), Vec<&str>> =
         std::collections::BTreeMap::new();
-    let mut clashing = Vec::new();
+    let mut merged = std::collections::BTreeSet::new();
     for format in sinex_sources::sources::formats() {
         for spec in (format.specs)() {
             let mut kinds: Vec<&str> = spec.event_types.to_vec();
             kinds.sort_unstable();
-            match seen.get(&(spec.name, spec.parser_version)) {
-                Some((parser, earlier)) if *earlier != kinds => clashing.push(format!(
-                    "{} version {}: {} and {}",
-                    spec.name, spec.parser_version, parser, spec.parser
-                )),
+            let key = (spec.name, spec.parser_version);
+            match seen.get(&key) {
+                Some(earlier) if *earlier != kinds => {
+                    merged.insert(key);
+                }
                 Some(_) => {}
                 None => {
-                    seen.insert((spec.name, spec.parser_version), (spec.parser, kinds));
+                    seen.insert(key, kinds);
                 }
             }
         }
     }
+    let registered: std::collections::BTreeSet<(String, u32)> = include_str!("registered.txt")
+        .lines()
+        .filter_map(|line| {
+            let [what, name, version, _] = line.split(' ').collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            (what == "source").then(|| (name.to_owned(), version.parse().unwrap()))
+        })
+        .collect();
+    let unregistered: Vec<_> = merged
+        .iter()
+        .filter(|(name, version)| !registered.contains(&((*name).to_owned(), *version)))
+        .collect();
     assert!(
-        clashing.is_empty(),
-        "one version, different kinds: {clashing:?}"
+        unregistered.is_empty(),
+        "readers with different kinds share an unregistered version: {unregistered:?}"
     );
 }
