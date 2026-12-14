@@ -55,6 +55,15 @@ pub(crate) enum Admin {
         #[arg(long)]
         from: PathBuf,
     },
+    /// With sinexd stopped, close the unfinished version switch of
+    /// `derivation` as stopped early, releasing the hold on its keys. For a
+    /// switch that cannot finish archiving its previous outputs: those not
+    /// yet archived stay live until their keys are recomputed.
+    AbandonSwitch {
+        #[arg(long)]
+        database: String,
+        derivation: String,
+    },
     /// Print the NATS server `authorization` block: the daemon user with full
     /// access and one user per producer limited to its own subjects. Passwords
     /// are read from files, so they never pass through the Nix store, and the
@@ -131,6 +140,26 @@ pub(crate) async fn run(
             database,
             kind_prefixes,
         } => schema(&database, kind_prefixes, true).await,
+        Admin::AbandonSwitch {
+            database,
+            derivation,
+        } => {
+            use sqlx::Connection;
+            // The writer claim refuses while the daemon runs, so no runner
+            // archives for the switch or keeps its positions held meanwhile.
+            let mut writer =
+                crate::writer::claim(sqlx::PgConnection::connect(&database).await?).await?;
+            let mut tx = writer.begin().await?;
+            let closed =
+                sinex_store::derivations::selection::abandon_switches(tx.connection(), &derivation)
+                    .await?;
+            tx.commit().await?;
+            emit(&format!(
+                "{}\n",
+                serde_json::json!({"derivation": derivation, "closed": closed})
+            ));
+            Ok(())
+        }
         Admin::PrepareDatabase { database, owner } => {
             use sqlx::Connection;
             let mut connection = sqlx::PgConnection::connect(&database).await?;

@@ -138,7 +138,8 @@ mod reaching;
 mod reading_orders;
 
 /// A switch left unfinished by a stopped daemon is resumed at the next start,
-/// so its derivation's keys wait with no hold in any writer's memory.
+/// so its derivation's keys wait with no hold in any writer's memory, until
+/// the switch ends or is abandoned.
 #[devkit::test]
 async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::pg::TestDatabase) {
     use sqlx::Connection;
@@ -168,11 +169,13 @@ async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::
         free(dirty(&mut conn, &names, &fresh, 10).await.unwrap()),
         ["steady"]
     );
-    sqlx::query("UPDATE core.operations SET result = 'ok', end_seq = 1 WHERE id = $1")
-        .bind(switch)
-        .execute(&mut conn)
-        .await
-        .unwrap();
+    // A switch that cannot finish is abandoned, which releases the hold.
+    assert_eq!(
+        selection::abandon_switches(&mut conn, "switching")
+            .await
+            .unwrap(),
+        [switch]
+    );
     let mut ended = free(dirty(&mut conn, &names, &fresh, 10).await.unwrap());
     ended.sort();
     assert_eq!(ended, ["steady", "switching"]);

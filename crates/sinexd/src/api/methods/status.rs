@@ -334,8 +334,20 @@ impl Api {
                 json!({"binding": binding, "error": failure.error, "since": failure.since})
             })
             .collect();
+        // A switch holds every key of its derivation until it ends;
+        // `sinexd admin abandon-switch` closes one that cannot.
+        let unfinished_switches: Vec<Value> =
+            sinex_store::derivations::selection::unfinished_switches(&mut conn)
+                .await?
+                .into_iter()
+                .map(|switch| {
+                    json!({"derivation": switch.derivation, "operation": switch.operation,
+                        "selected_at": switch.selected_at})
+                })
+                .collect();
         let details = json!({
            "commit_seq": row.commit_seq,
+           "unfinished_switches": unfinished_switches,
            "schema_version": row.schema_version,
            "failures_24h": row.failures_24h,
            // Inputs that cannot be read admit no records, so no record failure

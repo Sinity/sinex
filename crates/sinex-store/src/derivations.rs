@@ -971,6 +971,7 @@ pub async fn dirty(
              AND last_dirty_seq <> ALL($3::bigint[])
              AND NOT EXISTS (SELECT 1 FROM core.operations o
                WHERE o.kind='producer_switch' AND o.result IS NULL
+                 AND o.start_seq IS NOT NULL
                  AND o.scope->>'derivation'=d.derivation)
              AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
                WHERE f.derivation=d.derivation AND f.input=jsonb_build_object('key',d.key)

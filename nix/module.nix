@@ -62,15 +62,17 @@ let
   natsArgs = { user, passwordFile, address }:
     "--nats ${escapeShellArg "nats://${user}@${address}"} --nats-password-file \"${passwordFile}\"";
 
-  # A failing service is restarted three times in ten minutes, 30 s apart,
-  # then left stopped.
+  # A failing service is restarted with a delay growing from 5 s to 5 min
+  # and no start limit, so it outlasts a PostgreSQL or NATS outage of any
+  # length; the writer stops on a lost database connection and relies on it.
   restartPolicy = {
     Restart = "on-failure";
-    RestartSec = "30s";
+    RestartSec = "5s";
+    RestartSteps = 8;
+    RestartMaxDelaySec = "5min";
   };
   startLimit = {
-    StartLimitBurst = 3;
-    StartLimitIntervalSec = 600;
+    StartLimitIntervalSec = 0;
   };
 
 

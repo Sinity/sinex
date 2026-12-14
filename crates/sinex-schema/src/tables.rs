@@ -93,6 +93,12 @@ fn operations(c: &Checks) -> String {
     )
 }
 
+/// The derivations whose switch is unfinished, which every dirty-key read
+/// checks.
+pub(crate) const UNFINISHED_SWITCHES: &str = "CREATE INDEX operations_unfinished_switch
+  ON core.operations ((scope->>'derivation'))
+  WHERE kind = 'producer_switch' AND result IS NULL AND start_seq IS NOT NULL";
+
 pub(crate) const OPERATION_REQUESTS: &str = "CREATE TABLE core.operation_requests (
   operation_id uuid PRIMARY KEY REFERENCES core.operations(id),
   caller text NOT NULL,
@@ -470,6 +476,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   events bigint NOT NULL DEFAULT 0
 )".into(),
         operations(c),
+        UNFINISHED_SWITCHES.into(),
         OPERATION_REQUESTS.into(),
         OPERATION_ROWS.into(),
         OWNED_BLOB_RELEASES.into(),

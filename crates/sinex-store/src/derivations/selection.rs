@@ -160,3 +160,23 @@ pub async fn live_outputs_through(
 
 #[cfg(test)]
 mod tests;
+
+/// Close every unfinished switch of `derivation` as stopped early, releasing
+/// the hold on its keys. For a switch that cannot finish: the previous
+/// outputs it had not archived stay live until their keys are recomputed,
+/// and a per-event derivation keeps its read position. The caller holds the
+/// writer claim, so no runner is archiving for the switch meanwhile.
+pub async fn abandon_switches(
+    conn: &mut PgConnection,
+    derivation: &str,
+) -> Result<Vec<uuid::Uuid>> {
+    Ok(sqlx::query_scalar!(
+        r#"UPDATE core.operations SET result = 'stopped_early',
+             end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
+           WHERE kind = 'producer_switch' AND result IS NULL AND scope->>'derivation' = $1
+           RETURNING id"#,
+        derivation,
+    )
+    .fetch_all(conn)
+    .await?)
+}

@@ -175,8 +175,8 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step::SignalCheckpoints,
     Step::Sql {
-        name: "blob_writes_take_positions",
-        statements: blob_writes_take_positions,
+        name: "blob_positions_and_switch_holds",
+        statements: blob_positions_and_switch_holds,
     },
 ];
 
@@ -352,12 +352,14 @@ fn shown_values_on_read() -> Vec<String> {
 
 /// A transaction that registers stored bytes takes a commit position, so a
 /// backup snapshot compares `commit_seq` alone and the separate count of
-/// blob-table changes goes.
-fn blob_writes_take_positions() -> Vec<String> {
+/// blob-table changes goes. Unfinished switches hold their derivation's
+/// keys durably, so the dirty-key read finds them by index.
+fn blob_positions_and_switch_holds() -> Vec<String> {
     vec![
         "DROP TRIGGER IF EXISTS blob_changes ON core.blobs".into(),
         "DROP FUNCTION IF EXISTS core.note_blob_change()".into(),
         "DELETE FROM core.counters WHERE name = 'blob_changes'".into(),
         "ALTER TABLE core.backup_holds DROP COLUMN IF EXISTS blob_changes".into(),
+        crate::tables::UNFINISHED_SWITCHES.into(),
     ]
 }
