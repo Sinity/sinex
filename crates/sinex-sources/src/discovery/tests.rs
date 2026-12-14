@@ -186,8 +186,10 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
             .name,
         saved.name
     );
-    let mut other = proposed.clone();
-    other.name = other.name.replace("#table", "#other");
+    let other = (format.plan.unwrap())(&input, &Settings::new("fixture"))
+        .unwrap()
+        .remove(0)
+        .named("other");
     assert_eq!(
         reconcile(vec![(format, other.clone())], std::slice::from_ref(&saved)).bindings[0]
             .1
@@ -203,12 +205,14 @@ fn keeps_saved_spelling_suffix_and_name_when_settings_change() {
         .iter()
         .any(|(_, reason)| reason.contains("several saved"))
     );
+    // The saved binding keeps the key it was planned with after its own
+    // spelling stops resolving: its cursor stays with the file it read.
     std::fs::remove_file(alias).unwrap();
     assert_eq!(
         reconcile(vec![(format, proposed.clone())], &[saved]).bindings[0]
             .1
             .name,
-        proposed.name
+        saved.name
     );
 }
 

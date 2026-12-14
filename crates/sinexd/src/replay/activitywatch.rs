@@ -1,4 +1,5 @@
-//! Qualify the retained ActivityWatch generation before replaying readings.
+//! ActivityWatch bindings that still hold window readings of an earlier kind
+//! version are only consistent again after a complete binding replay.
 use super::{Scope, Stored};
 use crate::{Error, Result};
 use sinex_model::EventPayload;
@@ -7,10 +8,6 @@ use sinex_sources::sources::activitywatch::SPEC;
 use sqlx::PgConnection;
 use std::collections::BTreeSet;
 use uuid::Uuid;
-
-pub(super) fn material(stored: &Stored) -> bool {
-    stored.parser.as_deref() == Some(SPEC.parser)
-}
 
 pub(crate) async fn has_legacy_windows(conn: &mut PgConnection, binding: &str) -> Result<bool> {
     Ok(sinex_store::bindings::has_live_reading_before_kind(
@@ -22,28 +19,27 @@ pub(crate) async fn has_legacy_windows(conn: &mut PgConnection, binding: &str) -
     .await?)
 }
 
-pub(super) async fn prepare(
+/// Refuse a partial replay of a sequence read by an earlier parser version
+/// while the binding still has legacy windows.
+pub(super) async fn refuse_partial_legacy(
     conn: &mut PgConnection,
     sequence: &[&Stored],
     selected: &BTreeSet<Uuid>,
     scope: &Scope,
-) -> Result<bool> {
-    if !sequence.iter().any(|stored| material(stored)) {
-        return Ok(false);
-    }
+) -> Result<()> {
     let first = sequence[0];
-    let legacy = if material(first)
-        && sequence.iter().any(|stored| {
+    if first.parser.as_deref() != Some(SPEC.parser)
+        || !sequence.iter().any(|stored| {
             stored.parser_version.is_some_and(|version| {
                 u32::try_from(version).is_ok_and(|version| version < SPEC.parser_version)
             })
-        }) {
-        match &first.binding {
-            Some(binding) => has_legacy_windows(conn, binding).await?,
-            None => true,
-        }
-    } else {
-        false
+        })
+    {
+        return Ok(());
+    }
+    let legacy = match &first.binding {
+        Some(binding) => has_legacy_windows(conn, binding).await?,
+        None => true,
     };
     if legacy
         && (scope.binding.is_none()
@@ -56,22 +52,5 @@ pub(super) async fn prepare(
             "legacy ActivityWatch windows require a complete binding replay",
         ));
     }
-    let generation = first.manifest.detail("database_generation").as_str();
-    if first.previous.is_some()
-        || first.part_index != 0
-        || generation.is_none()
-        || sequence.iter().any(|stored| {
-            stored.status != "live"
-                || !material(stored)
-                || stored.manifest.detail("database_generation").as_str() != generation
-        })
-        || sequence.windows(2).any(|parts| {
-            parts[1].previous != Some(parts[0].id) || parts[1].part_index != parts[0].part_index + 1
-        })
-    {
-        return Err(Error::refused(
-            "ActivityWatch replay requires a complete retained database generation",
-        ));
-    }
-    Ok(true)
+    Ok(())
 }

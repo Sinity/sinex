@@ -108,7 +108,40 @@ pub struct Binding {
     pub parser: String,
     /// The file, directory, database, spool or configuration it reads.
     pub input: PathBuf,
+    /// The input as it was resolved when the binding was planned, which
+    /// identifies it from then on: a later move of a symlink or a vanished
+    /// input does not change what an existing binding reads.
+    pub key_input: PathBuf,
+    /// What part of the input it reads, for sources reading several things
+    /// from one input (a table, a selection).
+    pub part: Option<String>,
     pub settings: Settings,
+}
+
+/// What a binding reads. Discovery reuses a stored binding, its name and
+/// cursor, for a planned binding with the same key.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BindingKey {
+    pub source: String,
+    pub parser: String,
+    pub host: String,
+    pub input: PathBuf,
+    pub part: Option<String>,
+}
+
+/// The resolved spelling of `input`, or `input` itself when it does not
+/// resolve (not created yet, or gone).
+pub fn resolved(input: &Path) -> PathBuf {
+    std::fs::canonicalize(input).unwrap_or_else(|_| input.to_path_buf())
+}
+
+/// The key input a stored binding recorded, or, for one stored before keys
+/// were, its input resolved now; recording the binding again stores it.
+pub fn stored_key_input(input: &str, key_input: Option<&str>) -> PathBuf {
+    match key_input {
+        Some(key_input) => key_input.into(),
+        None => resolved(Path::new(input)),
+    }
 }
 
 impl Binding {
@@ -119,16 +152,33 @@ impl Binding {
             source: spec.name.to_owned(),
             parser: spec.parser.to_owned(),
             input: input.to_path_buf(),
+            key_input: resolved(input),
+            part: None,
             settings,
         }
     }
 
-    /// The same binding with a distinguishing suffix in its name (a table, a
-    /// selection), for sources reading several things from one input.
+    /// The same binding reading `part` of its input, with the part in its
+    /// name.
     pub fn named(mut self, part: &str) -> Self {
-        let at = self.name.rfind('@').unwrap_or(self.name.len());
-        self.name.insert_str(at, &format!("#{part}"));
+        self.name = format!(
+            "{}:{}#{part}@{}",
+            self.source,
+            self.input.display(),
+            self.settings.host
+        );
+        self.part = Some(part.to_owned());
         self
+    }
+
+    pub fn key(&self) -> BindingKey {
+        BindingKey {
+            source: self.source.clone(),
+            parser: self.parser.clone(),
+            host: self.settings.host.clone(),
+            input: self.key_input.clone(),
+            part: self.part.clone(),
+        }
     }
 }
 

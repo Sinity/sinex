@@ -499,6 +499,8 @@ async fn status_lists_waiting_histories_largest_first(db: devkit::pg::TestDataba
                 binding: name.into(),
                 source: "synthetic.source".into(),
                 input: format!("/synthetic/{name}"),
+                key_input: None,
+                part: None,
                 settings: json!({"host": "synthetic-host"}),
             },
             bytes,

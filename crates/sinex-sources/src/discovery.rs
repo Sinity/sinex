@@ -628,32 +628,6 @@ fn capture_format_inputs(
     out
 }
 
-fn suffix(binding: &Binding) -> Option<&str> {
-    binding
-        .name
-        .strip_prefix(&format!("{}:{}", binding.source, binding.input.display()))
-}
-#[derive(PartialEq, Eq, PartialOrd, Ord)]
-struct BindingIdentity {
-    source: String,
-    parser: String,
-    host: String,
-    suffix: Option<String>,
-    input: PathBuf,
-}
-
-impl BindingIdentity {
-    fn of(binding: &Binding) -> Self {
-        Self {
-            source: binding.source.clone(),
-            parser: binding.parser.clone(),
-            host: binding.settings.host.clone(),
-            suffix: suffix(binding).map(str::to_owned),
-            input: std::fs::canonicalize(&binding.input).unwrap_or_else(|_| binding.input.clone()),
-        }
-    }
-}
-
 /// Reconciled bindings and inputs that cannot be read without choosing a cursor.
 #[derive(Default)]
 pub struct BindingPlan {
@@ -670,14 +644,14 @@ pub fn reconcile(
     let mut saved_by_input = std::collections::BTreeMap::<_, Vec<_>>::new();
     for binding in saved {
         saved_by_input
-            .entry(BindingIdentity::of(binding))
+            .entry(binding.key())
             .or_default()
             .push(binding);
     }
     let mut proposed_by_input = std::collections::BTreeMap::<_, Vec<_>>::new();
     for (format, binding) in proposed.drain(..) {
         proposed_by_input
-            .entry(BindingIdentity::of(&binding))
+            .entry(binding.key())
             .or_default()
             .push((format, binding));
     }

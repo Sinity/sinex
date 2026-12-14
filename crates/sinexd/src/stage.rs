@@ -931,6 +931,8 @@ pub(crate) async fn record(read_conn: &mut PgConnection, b: &Binding) -> Result<
             binding: b.name.clone(),
             source: b.source.clone(),
             input: b.input.display().to_string(),
+            key_input: Some(b.key_input.display().to_string()),
+            part: b.part.clone(),
             settings: serde_json::to_value(&b.settings)?,
         },
     )
