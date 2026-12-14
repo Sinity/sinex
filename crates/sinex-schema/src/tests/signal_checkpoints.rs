@@ -20,6 +20,11 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let before = upgrades::LANDED_VERSION
+        + upgrades::STEPS
+            .iter()
+            .position(|step| matches!(step, upgrades::Step::SignalCheckpoints))
+            .unwrap() as i32;
     let read = json!({"changes": 2, "tombstoned": 0});
     let exact = format!("sinex:ev/{EXACT}");
     let old = json!({
@@ -42,7 +47,7 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
         "host": {"pending": {"h": {"fired": firing("polylogue", vec![row("native", &exact)])}}},
     });
     sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
-        .bind(VERSION - 1)
+        .bind(before)
         .execute(&mut conn)
         .await
         .unwrap();
@@ -56,7 +61,7 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
     assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
-            from: VERSION - 1,
+            from: before,
             to: VERSION
         }
     );
