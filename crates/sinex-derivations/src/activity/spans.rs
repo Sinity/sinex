@@ -7,7 +7,7 @@ pub struct ActivitySpans;
 impl Keyed for ActivitySpans {
     type Key = HourKey;
     const NAME: &'static str = "activity.spans";
-    const VERSION: u32 = 6;
+    const VERSION: u32 = 7;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUTS;
     const OUTPUTS: &'static [&'static str] = &["activity.span"];

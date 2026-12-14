@@ -7,7 +7,7 @@ pub struct ActivityWindows;
 impl Keyed for ActivityWindows {
     type Key = HourKey;
     const NAME: &'static str = "activity.windows";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUTS;
     const OUTPUTS: &'static [&'static str] = &["activity.window"];
