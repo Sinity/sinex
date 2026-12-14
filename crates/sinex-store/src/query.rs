@@ -828,15 +828,7 @@ async fn availability(
             sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='query_metadata'")
                 .fetch_one(&mut *conn)
                 .await?;
-        // Neither the small binding directory nor kind declarations are
-        // covered by query_metadata. Only their queried values matter.
-        let binding_sources = if reads.binding_sources {
-            let sources = sqlx::query_scalar!(r#"SELECT coalesce(jsonb_object_agg(binding, source), '{}'::jsonb) AS "sources!" FROM raw.bindings"#)
-                .fetch_one(&mut *conn).await?;
-            Some(cursor::digest(&sources)?)
-        } else {
-            None
-        };
+        // Kind declarations are not covered by query_metadata.
         let coverage_version = if reads.coverage_version {
             sqlx::query_scalar!(
                 "SELECT max(version) FROM registry.event_types WHERE name=$1",
@@ -851,7 +843,6 @@ async fn availability(
             version: cursor::MetadataVersion {
                 epoch,
                 head,
-                binding_sources,
                 coverage_version,
             },
             answer: None,

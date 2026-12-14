@@ -43,7 +43,14 @@ pub async fn write_sources(conn: &mut PgConnection, catalog: &[Source]) -> Resul
                ON CONFLICT (name) DO UPDATE SET shapes = EXCLUDED.shapes, version = EXCLUDED.version,
                  event_types = EXCLUDED.event_types, purpose = EXCLUDED.purpose,
                  expectation = EXCLUDED.expectation, silent_after = EXCLUDED.silent_after,
-                 every = EXCLUDED.every, expires_after = EXCLUDED.expires_after"#,
+                 every = EXCLUDED.every, expires_after = EXCLUDED.expires_after
+               WHERE (registry.sources.shapes, registry.sources.version,
+                   registry.sources.event_types, registry.sources.purpose,
+                   registry.sources.expectation, registry.sources.silent_after,
+                   registry.sources.every, registry.sources.expires_after)
+                 IS DISTINCT FROM (EXCLUDED.shapes, EXCLUDED.version, EXCLUDED.event_types,
+                   EXCLUDED.purpose, EXCLUDED.expectation, EXCLUDED.silent_after,
+                   EXCLUDED.every, EXCLUDED.expires_after)"#,
             s.name,
             &s.shapes,
             s.version,
@@ -68,9 +75,12 @@ pub async fn write_exclusions(
     let names: Vec<String> = exclusions.keys().cloned().collect();
     let reasons: Vec<String> = exclusions.values().cloned().collect();
     sqlx::query!(
-        "UPDATE registry.sources s SET exclusion = (
-          SELECT x.reason FROM unnest($1::text[], $2::text[]) x(name, reason)
-          WHERE x.name = s.name)",
+        "WITH wanted AS (
+          SELECT s.name, (SELECT x.reason FROM unnest($1::text[], $2::text[]) x(name, reason)
+            WHERE x.name = s.name) AS reason
+          FROM registry.sources s)
+         UPDATE registry.sources s SET exclusion = w.reason FROM wanted w
+         WHERE w.name = s.name AND s.exclusion IS DISTINCT FROM w.reason",
         &names,
         &reasons,
     )

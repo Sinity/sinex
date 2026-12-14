@@ -182,6 +182,10 @@ pub(crate) const STEPS: &[Step] = &[
         name: "accepted_lifecycle_populations",
         statements: accepted_lifecycle_populations,
     },
+    Step::Sql {
+        name: "narrow_query_metadata_epoch",
+        statements: crate::query_cursors::narrow_epoch,
+    },
 ];
 
 /// Requests accepted before a request owned its lifecycle selection carry

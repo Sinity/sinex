@@ -12,8 +12,12 @@ pub async fn renew_query_cursor_key(
 }
 
 pub(crate) const INIT: &str = "INSERT INTO core.counters (name,value) VALUES ('query_metadata',0)";
+/// Relations whose rows queries read outside the event cut. Event fields
+/// read through a run (host, producer, producer version) are fixed when the
+/// run and its manifest are inserted, so they need no epoch.
 pub(crate) const RELATIONS: &[&str] = &[
     "core.runs",
+    "raw.bindings",
     "core.manifests",
     "registry.sources",
     "raw.materials",
@@ -37,8 +41,31 @@ pub(crate) fn triggers() -> Vec<String> {
     statements
 }
 /// The trigger that marks `table`'s rows changed for query cursors.
+/// A run's event count changes only with a commit position, which every
+/// cursor already compares, so updates of that count alone leave the epoch.
+/// Bindings and the source registry are rewritten in place by discovery and
+/// startup; only rows that actually change advance the epoch.
 pub(crate) fn trigger(table: &str) -> String {
+    let (when, events, each) = match table {
+        "core.runs" => (
+            "BEFORE",
+            "INSERT OR DELETE OR UPDATE OF id, manifest_id, name, host, started_at, ended_at",
+            "STATEMENT",
+        ),
+        "raw.bindings" | "registry.sources" => ("AFTER", "INSERT OR UPDATE OR DELETE", "ROW"),
+        _ => ("BEFORE", "INSERT OR UPDATE OR DELETE", "STATEMENT"),
+    };
     format!(
-        "CREATE TRIGGER query_metadata BEFORE INSERT OR UPDATE OR DELETE ON {table} FOR EACH STATEMENT EXECUTE FUNCTION core.advance_query_metadata()"
+        "CREATE TRIGGER query_metadata {when} {events} ON {table} FOR EACH {each} EXECUTE FUNCTION core.advance_query_metadata()"
     )
+}
+
+/// Replace the triggers whose form changed, and add the bindings'.
+pub(crate) fn narrow_epoch() -> Vec<String> {
+    let mut statements = vec![
+        "DROP TRIGGER query_metadata ON core.runs".to_string(),
+        "DROP TRIGGER query_metadata ON registry.sources".to_string(),
+    ];
+    statements.extend(["core.runs", "registry.sources", "raw.bindings"].map(trigger));
+    statements
 }

@@ -106,3 +106,12 @@ fn discarded_outputs_are_still_checked() {
     let plan = q("commands | fields id, len(text(payload.members)) as checked | fields id");
     assert_eq!(projected(&plan), [vec!["id", "checked"], vec!["id"]]);
 }
+
+/// A run's host, producer and manifest never change after the run is
+/// inserted, before any of its events, so the event cut bounds them.
+#[devkit::test]
+fn event_fields_read_through_their_run_need_no_metadata_epoch() {
+    let plan = q("events | fields host, producer, producer_version | sort by host");
+    assert!(!plan.read_dependencies(true).metadata);
+    assert!(q("runs | fields host").read_dependencies(true).metadata);
+}
