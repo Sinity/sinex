@@ -185,6 +185,9 @@ restates them in reverse.
   touches a span when its start is at or before the span's end and the time
   it reaches, its declared end or bound, is at or after the span's start.
   An open interval reaches every later span.
+  A report that lasts until the next report of its value ends where the
+  next one starts, so admitting, archiving or restoring a report also
+  counts as a change of the live report before it.
 - **A read the clock cut short has no upper bound,** and when a stored event
   after the clock would extend it, the key stays pending until that event's
   time.
