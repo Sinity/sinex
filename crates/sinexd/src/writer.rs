@@ -907,6 +907,15 @@ pub(crate) async fn run_notifying(
             ($reply:expr, $result:expr) => {{
                 let result = $result;
                 answer(&mut connection, &commits, $reply, result).await?;
+                // A commit whose segment owner record could not be synced was
+                // refused. Stop rather than answer anything more, including a
+                // resend that would find that commit recorded; the restart
+                // writes the record again before accepting any work.
+                if store.is_some_and(Blobs::owner_unsynced) {
+                    return Err(Error::internal(
+                        "the segment owner record could not be synced",
+                    ));
+                }
             }};
         }
         match job.work {
@@ -1093,7 +1102,7 @@ async fn answer<R>(
     };
     let _ = reply.send(result);
     match lost {
-        Some(cause) => Err(crate::Error::internal(format!(
+        Some(cause) => Err(Error::internal(format!(
             "the writer lost its database connection: {cause}"
         ))),
         None => Ok(()),
