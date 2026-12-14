@@ -205,6 +205,7 @@ pub(crate) async fn restore_at(
             .collect();
         dirty.add(conn, &inputs, keys).await?;
     }
+    live_intervals::followed(conn, &restored).await?;
     crate::status_readings::visibility_changed(conn, &restored, true).await?;
     dirty.mark(conn, position).await?;
     Ok(counts

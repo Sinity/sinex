@@ -62,9 +62,15 @@ fn missing_empty_and_debug_never_reveal_secrets() {
         assert!(!debug.contains(secret));
     }
     std::fs::write(&files.refresh_token_file, " \n").unwrap();
-    assert!(matches!(files.load(), Err(Error::Missing("refresh_token"))));
+    assert!(matches!(
+        files.load(),
+        Err(Error::Missing("refresh_token", _))
+    ));
     std::fs::remove_file(&files.refresh_token_file).unwrap();
-    assert!(matches!(files.load(), Err(Error::Missing("refresh_token"))));
+    assert!(matches!(
+        files.load(),
+        Err(Error::Missing("refresh_token", _))
+    ));
 }
 
 fn server(status: u16, body: &'static str) -> (String, std::thread::JoinHandle<String>) {
@@ -135,8 +141,8 @@ fn rejected_and_transient_errors_are_secret_free() {
         (400, Error::Rejected),
         (401, Error::Rejected),
         (403, Error::Rejected),
-        (429, Error::Unavailable),
-        (500, Error::Unavailable),
+        (429, Error::Unavailable(None)),
+        (500, Error::Unavailable(None)),
     ] {
         let (endpoint, handle) = server(status, "refresh-secret client-secret access-secret");
         let exchange = GoogleExchange {
@@ -166,7 +172,7 @@ impl Exchange for NarrowExchange {
 fn narrow_scope_is_refused_and_authorization_requests_full_scope() {
     let (_dir, files) = files();
     let provider = TokenProvider::new(files, NarrowExchange, SystemClock);
-    assert_eq!(provider.bearer().unwrap_err(), Error::InvalidResponse);
+    assert_eq!(provider.bearer().unwrap_err(), Error::InvalidResponse(None));
     let url = authorization_url("client &id", "http://localhost/callback", "state+value");
     assert!(url.contains("client_id=client%20%26id"));
     assert!(url.contains("scope=https%3A%2F%2Fmail.google.com%2F"));

@@ -209,6 +209,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
             ..Default::default()
         }),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         stop,
         library_cache: dir.path().join("library-cache"),

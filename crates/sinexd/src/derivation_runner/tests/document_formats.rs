@@ -187,3 +187,97 @@ async fn structured_inputs_skip_blob_reads_and_replay_replaces_text(db: devkit::
         original
     );
 }
+
+/// Members of one material share one manifest decode and one location of its
+/// bytes within a pass, however many of its members are documents.
+#[devkit::test]
+async fn members_of_one_material_load_its_manifest_once(db: devkit::pg::TestDatabase) {
+    use sinex_model::event_types::documents::DocumentCaptured;
+    let directory = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(directory.path()).unwrap();
+    let w = World::with_store(db, vec![], Some(blobs.clone())).await;
+    let texts = ["first note", "second note", "third note", "fourth note"];
+    let bytes: Vec<u8> = texts.concat().into_bytes();
+    let blob = blobs.put(&bytes).unwrap();
+    let mut offset = 0;
+    let members: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, text)| {
+            let member = json!({"path": format!("notes/{i}.txt"), "stream_offset": offset, "length": text.len()});
+            offset += text.len() as u64;
+            member
+        })
+        .collect();
+    let material = MaterialId::new();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    sqlx::query("INSERT INTO core.blobs (hash, size, status) VALUES ($1, $2, 'present') ON CONFLICT DO NOTHING")
+        .bind(&blob)
+        .bind(bytes.len() as i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO raw.materials (id, blob, length, manifest, parser, parser_version) VALUES ($1, $2, $3, $4, 'synthetic', 1)")
+        .bind(material.0)
+        .bind(&blob)
+        .bind(bytes.len() as i64)
+        .bind(json!({ "members": members }))
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let events: Vec<_> = members
+        .iter()
+        .enumerate()
+        .map(|(i, member)| {
+            Event::build(
+                &DocumentCaptured {
+                    host: "box".into(),
+                    root: "/documents".into(),
+                    path: format!("notes/{i}.txt"),
+                    native_path_bytes: None,
+                    size: Some(texts[i].len() as u64),
+                    modified_at: Some(at(0)),
+                    media_type: Some("text/plain".into()),
+                    content: Some(format!("blake3:{i:02}")),
+                    removed_at: None,
+                    located: false,
+                },
+                "knowledge.documents",
+                Origin::Record {
+                    location: RecordLocation {
+                        material,
+                        record_offset: member["stream_offset"].as_u64().unwrap(),
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(i as i64),
+                *blake3::hash(texts[i].as_bytes()).as_bytes(),
+                Class::Open,
+            )
+            .unwrap()
+        })
+        .collect();
+    w.admit(events).await;
+    let mut runner = w
+        .driver_with(
+            vec![],
+            vec![Box::new(crate::document_text::DocumentText {
+                pdf_reader: None,
+            })],
+        )
+        .await
+        .with_blobs(blobs);
+    runner.catch_up().await.unwrap();
+    let mut read: Vec<_> = w
+        .live::<DocumentText>()
+        .await
+        .into_iter()
+        .map(|output| output.text)
+        .collect();
+    read.sort();
+    let mut expected: Vec<_> = texts.iter().map(|text| (*text).to_owned()).collect();
+    expected.sort();
+    assert_eq!(read, expected);
+    assert_eq!(runner.counts["document.text"].failed, 0);
+    assert_eq!(runner.material_loads, 1);
+}

@@ -40,8 +40,12 @@ copied or read until they are accepted.
 - An append-only file follows from the end of the last record its existing
   bytes decide; a trailing record its framing cannot yet decide is read when it
   completes. The cursor records that boundary and that history waits. While it
-  waits, a rewrite of the file moves the boundary to the new revision's end
-  instead of reading the file again.
+  waits, a new revision that still begins with the waiting bytes (a writer that
+  replaces the whole file with its history plus new records) is read from the
+  boundary, so the new records are kept. A rewrite that changes the waiting
+  bytes moves the boundary to the new revision's end instead of reading the
+  file again: the records added since the last look cannot be told apart from
+  the history there.
 - Every other shape (SQLite rows, directory captures, export archives,
   API cursors, and readers a source implements itself, such as mail) has no
   reliable cut between existing and new records yet: the binding reads nothing

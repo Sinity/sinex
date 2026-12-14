@@ -589,7 +589,12 @@ async fn resolve_at(
         .ok_or_else(|| Error::Invalid(format!("{event_type} has no declared query span")))?;
     let (start, end, inclusive) = super::fields::span(sinex_query::Table::Events, Some(alias.name))
         .ok_or_else(|| Error::Invalid("event type has no query span".into()))?;
-    let (start, end) = (start.replace("{t}", "e"), end.replace("{t}", "e"));
+    // The citation names a live output, so the head's report ends apply.
+    let at_head = |sql: String| {
+        sql.replace(super::fields::REPORT_END, &super::fields::report_end(true))
+            .replace("{t}", "e")
+    };
+    let (start, end) = (at_head(start), at_head(end));
     use sinex_query::Op;
     let start_bound = super::compile::time_bound(at, Op::Le)?;
     let end_bound = super::compile::time_bound(at, if inclusive { Op::Ge } else { Op::Gt })?;

@@ -75,14 +75,19 @@ impl StagedFile {
 }
 
 /// Plan `items` against `formats` (the registry's in production). `settings`
-/// are recorded with every planned binding.
+/// are recorded with every planned binding. With `confine` (an agent's
+/// stage), each path is passed to it before any of its bytes are read, an
+/// error from it ends the plan, and a directory walk does not follow links.
 pub fn plan(
     formats: &[&'static InputFormat],
     items: &[Item],
     settings: &Settings,
+    confine: Option<&dyn Fn(&Path) -> Result<(), String>>,
 ) -> Result<StagePlan, String> {
+    let check = |path: &Path| confine.map_or(Ok(()), |confine| confine(path));
     let mut files = Vec::new();
     for item in items {
+        check(&item.path)?;
         if std::fs::metadata(&item.path).is_err() {
             return Err(format!(
                 "{}: no such file or directory",
@@ -92,11 +97,13 @@ pub fn plan(
         match &item.parser {
             Some(name) => files.extend(named(formats, name, &item.path, settings)?),
             None => {
-                for path in sinex_source_core::binding::files(
-                    &item.path,
-                    true,
-                    sinex_source_core::binding::any,
-                ) {
+                let walk = if confine.is_some() {
+                    sinex_source_core::binding::files_without_links
+                } else {
+                    sinex_source_core::binding::files
+                };
+                for path in walk(&item.path, true, sinex_source_core::binding::any) {
+                    check(&path)?;
                     files.extend(detect(formats, &path, settings)?);
                 }
             }

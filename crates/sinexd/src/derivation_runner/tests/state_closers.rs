@@ -96,7 +96,7 @@ fn presence_span(start: i64, end: i64, status: &str) -> Event {
             row: start,
             started_at: at(start),
             ended_at: at(end),
-            status: status.into(),
+            status: Some(status.into()),
         },
         "desktop.activitywatch",
         location(0),

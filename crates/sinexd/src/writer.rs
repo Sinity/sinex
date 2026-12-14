@@ -49,6 +49,10 @@ pub(crate) enum WriteError {
     Unavailable(String),
     #[error("the writer has stopped")]
     Stopped,
+    /// The blob segment holds bytes this database cannot claim; the writer
+    /// stops and the daemon exits so the operator decides.
+    #[error("{0}")]
+    SegmentAhead(String),
     #[error("{0}")]
     Internal(String),
     #[error("request identity was already used with different arguments")]
@@ -106,6 +110,9 @@ impl From<WriteError> for command_surface::Failure {
             WriteError::Unauthorized(_) => Failure::new(FailureKind::Refused, message),
             WriteError::StorageRefused(_) => {
                 Failure::new(FailureKind::Refused, message).with_code("storage_refused")
+            }
+            WriteError::SegmentAhead(_) => {
+                Failure::new(FailureKind::Refused, message).with_code("segment_ahead")
             }
             WriteError::Unavailable(_) => {
                 let mut failure = Failure::new(FailureKind::NotRunning, message)
@@ -865,11 +872,16 @@ pub(crate) async fn run(
     keys: Arc<dyn DirtyKeys>,
     store: Option<Blobs>,
 ) {
-    run_notifying(url, connection, queues, keys, store, watch::channel(0).0).await;
+    // A writer without a daemon around it reports a refused segment through
+    // the failed write itself.
+    let _ = run_notifying(url, connection, queues, keys, store, watch::channel(0).0).await;
 }
 
 /// [`run`], also counting committed batches on `commits`, which wakes the
-/// commit-log reader and the publisher.
+/// commit-log reader and the publisher. Returns why the writer stopped when
+/// it stopped because the blob segment holds bytes this database cannot
+/// claim: the daemon then exits with that refusal's status instead of
+/// answering every later write with it.
 pub(crate) async fn run_notifying(
     url: String,
     mut connection: AdmissionContext,
@@ -877,7 +889,7 @@ pub(crate) async fn run_notifying(
     keys: Arc<dyn DirtyKeys>,
     store: Option<Blobs>,
     commits: watch::Sender<u64>,
-) {
+) -> Option<String> {
     connection = connection
         .with_blobs(store.clone())
         .with_held_keys(queues.held_keys.clone());
@@ -889,7 +901,7 @@ pub(crate) async fn run_notifying(
             Some(job) = queues.live.recv() => job,
             Some(job) = queues.derived.recv() => job,
             Some(job) = queues.bulk.recv() => job,
-            else => return,
+            else => return None,
         };
         // A release leaves deferred extent punching to do. The next writer group
         // attempts it; no reopen, timer, or second task is needed.
@@ -904,8 +916,16 @@ pub(crate) async fn run_notifying(
         macro_rules! answer {
             ($reply:expr, $result:expr) => {{
                 let result = $result;
+                let ahead = match &result {
+                    Err(WriteError::SegmentAhead(message)) => Some(message.clone()),
+                    _ => None,
+                };
                 if !answer(&mut connection, &url, store, &commits, $reply, result).await {
-                    return;
+                    return None;
+                }
+                if ahead.is_some() {
+                    eprintln!("sinexd writer: the blob segment cannot be claimed; stopping");
+                    return ahead;
                 }
                 // A commit whose segment owner record could not be synced was
                 // refused. Stop rather than answer anything more, including a
@@ -915,7 +935,7 @@ pub(crate) async fn run_notifying(
                     eprintln!(
                         "sinexd writer: the segment owner record could not be synced; stopping"
                     );
-                    return;
+                    return None;
                 }
             }};
         }
@@ -1158,15 +1178,20 @@ async fn admit_batch(
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
     let checks_started = std::time::Instant::now();
     check().map_err(|error| WriteError::Refused(error.to_string()))?;
-    for name in batch.into_iter().flat_map(Batch::stored_bytes) {
-        let present = match store {
+    let names: Vec<String> = batch
+        .into_iter()
+        .flat_map(Batch::stored_bytes)
+        .map(str::to_owned)
+        .collect();
+    if !names.is_empty() {
+        let missing = match store {
             Some(store) => store
-                .contains(connection, name)
+                .first_missing(connection, &names)
                 .await
                 .map_err(|e| unavailable(&e))?,
-            None => false,
+            None => names.first().cloned(),
         };
-        if !present {
+        if let Some(name) = missing {
             return Err(WriteError::Unavailable(format!(
                 "the content store does not hold {name}; store the bytes again and resubmit"
             )));
@@ -1417,6 +1442,7 @@ impl From<sinex_store::Error> for WriteError {
             };
         }
         match error {
+            Error::SegmentAhead { .. } => Self::SegmentAhead(error.to_string()),
             Error::RequestConflict => Self::RequestConflict,
             Error::KeyOwnership | Error::LifecycleGrant | Error::MaterialSource => {
                 Self::Unauthorized(error.to_string())

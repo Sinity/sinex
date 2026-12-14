@@ -23,6 +23,16 @@ pub(super) async fn status_call(
     token: Option<&str>,
     arguments: Value,
 ) -> (StatusCode, Value) {
+    status_call_within(w, token, arguments, Value::Null).await
+}
+
+/// A status call under `deadline`: milliseconds, or null for none.
+pub(super) async fn status_call_within(
+    w: &World,
+    token: Option<&str>,
+    arguments: Value,
+    deadline: Value,
+) -> (StatusCode, Value) {
     let mut request = HttpRequest::post("/v1/status").header("content-type", "application/json");
     if let Some(token) = token {
         request = request.header("authorization", format!("Bearer {token}"));
@@ -34,7 +44,7 @@ pub(super) async fn status_call(
             request
                 .body(Body::from(
                     json!({
-                        "operation":"status", "arguments":arguments, "deadline":null,
+                        "operation":"status", "arguments":arguments, "deadline":deadline,
                     })
                     .to_string(),
                 ))

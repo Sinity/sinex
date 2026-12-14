@@ -40,7 +40,9 @@ use std::time::Duration;
 /// Event frames stay well under NATS's default 1 MiB message limit.
 const FRAME_BYTES: usize = 512 * 1024;
 /// How long to wait for an acknowledgment before asking what Sinex has.
-const ACK_WAIT: Duration = Duration::from_secs(30);
+/// How long a producer waits for Sinex to answer a frame before it treats
+/// the frame as unacknowledged and keeps capturing.
+pub const ACK_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -274,6 +276,7 @@ pub struct Producer {
     /// The local content store, when `sinexd` does not share it: material
     /// bytes and oversized frames are then sent in chunks.
     upload: Option<Store>,
+    ack_wait: Duration,
     /// The largest message the server accepts.
     max_message: usize,
     publication: sinex_transport::backup::Publication,
@@ -363,6 +366,7 @@ impl Producer {
             client,
             acks,
             upload: None,
+            ack_wait: ACK_WAIT,
             max_message,
             publication: Default::default(),
         })
@@ -370,6 +374,11 @@ impl Producer {
 
     /// Send material bytes from `store` in chunks, for a producer whose host
     /// does not share `sinexd`'s content store (a capture node).
+    pub fn with_ack_wait(mut self, wait: Duration) -> Self {
+        self.ack_wait = wait;
+        self
+    }
+
     pub fn upload_bytes(mut self, store: Store) -> Self {
         self.upload = Some(store);
         self
@@ -704,7 +713,7 @@ impl Producer {
                 &mut self.acks,
                 &root,
                 &frame,
-                ACK_WAIT,
+                self.ack_wait,
             )
             .await
             .map_err(submit_error)?;
@@ -721,7 +730,7 @@ impl Producer {
             &self.name,
             &mut self.acks,
             &frame,
-            ACK_WAIT,
+            self.ack_wait,
         )
         .await
         .map_err(submit_error)?;
@@ -744,7 +753,7 @@ impl Producer {
             &self.name,
             frames,
             &[],
-            ACK_WAIT,
+            self.ack_wait,
         )
         .await
         .map_err(nats)

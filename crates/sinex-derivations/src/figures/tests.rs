@@ -474,7 +474,7 @@ fn activity_seconds_use_supported_presence_and_keep_afk_claims_as_inputs_only() 
             row: 1,
             started_at: at(0),
             ended_at: at(3600),
-            status: "not-afk".into(),
+            status: Some("not-afk".into()),
         },
         "desktop.activitywatch",
         Origin::Record {

@@ -140,6 +140,26 @@ impl InputQuery {
         self
     }
 
+    /// Read, for each overlap-read kind whose reports last until the next
+    /// report, the first report after the window of every value the read
+    /// sees, so [`crate::clock::report_ends`] gives each report its end.
+    #[must_use]
+    pub fn with_next_reports(mut self) -> Self {
+        for interval in &self.intervals {
+            if let (crate::clock::IntervalEnd::UntilNext(_), Some(per)) =
+                (interval.end, interval.narrowed_by)
+            {
+                self.after.push(Neighbour {
+                    kinds: vec![Kind::all(interval.event_type)],
+                    per: Some(per),
+                    count: 1,
+                    lifetime: None,
+                });
+            }
+        }
+        self
+    }
+
     pub fn includes_unknown_times(&self) -> bool {
         matches!(
             self.range,

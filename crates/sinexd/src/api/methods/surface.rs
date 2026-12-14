@@ -104,9 +104,16 @@ impl Operation for StatusOperation {
                 .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
             // Database acquisition and statement cancellation use the same
             // accepted deadline as the common operation context.
-            let status =
-                crate::request_deadline::run(remaining, async move { api.status(&caller).await })
-                    .await;
+            // Each part read is reported, so a timeout names the parts
+            // still being read rather than setup.
+            let progress = context.clone();
+            let report = move |stage: String, parts: u64| {
+                let _ = progress.progress(stage, parts, None);
+            };
+            let status = crate::request_deadline::run(remaining, async move {
+                api.status(&caller, &report).await
+            })
+            .await;
             match status {
                 Ok(status) => {
                     let mut answer = SurfaceAnswer::ok(status);
