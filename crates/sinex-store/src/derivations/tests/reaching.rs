@@ -412,7 +412,7 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
             ],
         ),
     ] {
-        let found: Vec<_> = nearest(&mut tx, w, &n, after, &[])
+        let found: Vec<_> = nearest(&mut tx, w, &n, after, &[], &mut Vec::new())
             .await
             .unwrap()
             .into_iter()

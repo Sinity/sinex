@@ -990,7 +990,7 @@ async fn windows_read_in_pages_equal_windows_read_alone(db: devkit::pg::TestData
         (10_000, 1),
     ] {
         let mut reader = derivations::Windows::new(windows.clone(), page, bytes);
-        let mut read: Vec<Option<Vec<derivations::Committed>>> = vec![None; windows.len()];
+        let mut read: Vec<Option<derivations::Resolved>> = vec![None; windows.len()];
         while let Some(done) = reader.next(&mut conn).await.unwrap() {
             for (i, rows) in done {
                 assert!(
@@ -1012,18 +1012,19 @@ async fn windows_read_in_pages_equal_windows_read_alone(db: devkit::pg::TestData
             assert_eq!(got.reads, alone.reads, "{w:?}");
         }
         assert_eq!(
-            read[1].as_ref().unwrap().len(),
+            read[1].as_ref().unwrap().inputs.len(),
             5,
             "the first hour's five zsh commands"
         );
         let picked: Vec<&str> = read[14]
             .as_ref()
             .unwrap()
+            .inputs
             .iter()
             .map(|c| c.event.payload["command"].as_str().unwrap())
             .collect();
         assert_eq!(picked, ["a0", "z1", "a1", "a2", "a3", "a4"]);
-        let all = read.last().unwrap().as_ref().unwrap();
+        let all = &read.last().unwrap().as_ref().unwrap().inputs;
         assert_eq!(all.len(), 11);
         assert_eq!(all.first().unwrap().event.payload["command"], "ancient");
         assert_eq!(all.last().unwrap().event.payload["command"], "future");

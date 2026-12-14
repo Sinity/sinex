@@ -8,6 +8,7 @@
 
 /// Key membership with output coverage, before keys recorded their reads;
 /// for historical upgrades. A covered output with no end is open.
+#[cfg(test)]
 pub(crate) const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
   derivation text NOT NULL,
   key jsonb NOT NULL,
