@@ -553,6 +553,61 @@ async fn backup_prepare(
         .into_response()
 }
 
+/// Bind the API socket at `socket`, reachable only by the daemon's user.
+/// Tokens still decide what a call may do. The socket is bound inside a fresh
+/// 0700 directory, restricted, and only then renamed into place, so no one
+/// else can reach it under any name while its mode is still the umask's. A
+/// socket path is limited to `SUN_LEN`; when the private directory's path
+/// would pass it although `socket` itself fits, the socket is bound through
+/// the directory's open descriptor.
+fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
+    let parent = socket
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let prefix = format!(
+        ".{}.bind-",
+        socket
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    );
+    // A daemon stopped between binding and renaming leaves its directory.
+    if let Ok(entries) = std::fs::read_dir(parent) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|kind| kind.is_dir())
+            {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let private = tempfile::Builder::new()
+        .prefix(&prefix)
+        .tempdir_in(parent)
+        .map_err(|e| Error::file(parent, e))?;
+    let bound = private.path().join("s");
+    // sun_path holds 108 bytes, one of them the terminating NUL.
+    const SUN_PATH: usize = 107;
+    let directory = std::fs::File::open(private.path()).map_err(|e| Error::file(&bound, e))?;
+    let address = if bound.as_os_str().len() <= SUN_PATH {
+        bound.clone()
+    } else {
+        use std::os::fd::AsRawFd;
+        PathBuf::from(format!("/proc/self/fd/{}/s", directory.as_raw_fd()))
+    };
+    let listener =
+        std::os::unix::net::UnixListener::bind(&address).map_err(|e| Error::file(&bound, e))?;
+    drop(directory);
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&bound, std::fs::Permissions::from_mode(0o600))
+        .and_then(|()| std::fs::rename(&bound, socket))
+        .and_then(|()| listener.set_nonblocking(true))
+        .map_err(|e| Error::file(socket, e))?;
+    drop(private);
+    tokio::net::UnixListener::from_std(listener).map_err(|e| Error::file(socket, e))
+}
+
 /// Serve the API until `shutdown` resolves.
 pub(crate) async fn serve(
     config: Config,
@@ -581,44 +636,7 @@ pub(crate) async fn serve(
         }
         std::fs::remove_file(&config.socket).map_err(|e| Error::file(&config.socket, e))?;
     }
-    // Only the daemon's user connects; tokens still decide what a call may do.
-    // The socket is bound inside a fresh 0700 directory, restricted, and only
-    // then renamed into place, so no one else can reach it under any name
-    // while its mode is still the umask's.
-    let parent = config
-        .socket
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let prefix = format!(
-        ".{}.bind-",
-        config
-            .socket
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    );
-    // A daemon stopped between binding and renaming leaves its directory.
-    if let Ok(entries) = std::fs::read_dir(parent) {
-        for entry in entries.flatten() {
-            if entry.file_name().to_string_lossy().starts_with(&prefix)
-                && entry.file_type().is_ok_and(|kind| kind.is_dir())
-            {
-                let _ = std::fs::remove_dir_all(entry.path());
-            }
-        }
-    }
-    let private = tempfile::Builder::new()
-        .prefix(&prefix)
-        .tempdir_in(parent)
-        .map_err(|e| Error::file(parent, e))?;
-    let bound = private.path().join("socket");
-    let unix = tokio::net::UnixListener::bind(&bound).map_err(|e| Error::file(&bound, e))?;
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(&bound, std::fs::Permissions::from_mode(0o600))
-        .and_then(|()| std::fs::rename(&bound, &config.socket))
-        .map_err(|e| Error::file(&config.socket, e))?;
-    drop(private);
+    let unix = bind_private(&config.socket)?;
     let mut unix_stop = stopped.clone();
     let unix_task = tokio::spawn(
         axum::serve(unix, app.clone())

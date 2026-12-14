@@ -1261,3 +1261,33 @@ async fn query(
 ) -> (StatusCode, Value) {
     surface::rows_as(w, token, rows_request(selection, page_size, cursor)).await
 }
+
+/// A socket path that fits `SUN_LEN` binds even when its private binding
+/// directory's path would not, and ends up restricted, reachable and alone.
+#[devkit::test]
+async fn a_socket_path_at_the_length_limit_binds_privately() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let base = root.path().as_os_str().len();
+    // 107 bytes in all, the longest path sun_path holds.
+    let directory = root
+        .path()
+        .join("d".repeat(107 - base - "/api.sock".len() - 1));
+    std::fs::create_dir(&directory).unwrap();
+    let socket = directory.join("api.sock");
+    assert_eq!(socket.as_os_str().len(), 107);
+    let listener = super::bind_private(&socket).unwrap();
+    assert_eq!(
+        std::fs::metadata(&socket).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    assert_eq!(
+        std::fs::read_dir(&directory).unwrap().count(),
+        1,
+        "only the socket remains"
+    );
+    let connect = tokio::net::UnixStream::connect(&socket);
+    let (accepted, connected) = tokio::join!(listener.accept(), connect);
+    accepted.unwrap();
+    connected.unwrap();
+}
