@@ -22,18 +22,11 @@ pub use stream_start::StreamStart;
 
 /// Take a lifecycle position while holding the same counter lock as admission.
 pub(crate) async fn allocate_position(conn: &mut PgConnection) -> Result<i64> {
-    let position = sqlx::query_scalar!(
+    Ok(sqlx::query_scalar!(
         "UPDATE core.counters SET value=value+1 WHERE name='commit_seq' RETURNING value"
     )
-    .fetch_one(&mut *conn)
-    .await?;
-    sqlx::query!(
-        "INSERT INTO core.commit_log(commit_seq) VALUES($1)",
-        position
-    )
-    .execute(conn)
-    .await?;
-    Ok(position)
+    .fetch_one(conn)
+    .await?)
 }
 
 /// The payload-free skeleton a tombstone keeps. Historical missing values stay unknown.
@@ -79,10 +72,10 @@ pub struct Page {
 
 /// Up to `limit` positions after `after`, in commit order, ending early once
 /// the events' payloads pass `bytes` (the first position is always read).
-/// Event positions are on the events; the commit log holds the positions that
-/// admitted no event. The page ends at the last position it read a row for,
-/// never at a later head, so a commit whose rows this read could not see is
-/// read by the next page.
+/// Event positions are on the events. A page that reads fewer than `limit`
+/// events within its byte budget ends at the head it read in the same snapshot,
+/// covering the positions that hold no event; a full page ends at its last
+/// event's position.
 pub async fn after(conn: &mut PgConnection, after: i64, limit: i64, bytes: i64) -> Result<Page> {
     after_wanted(conn, after, limit, bytes, |_, _| true).await
 }

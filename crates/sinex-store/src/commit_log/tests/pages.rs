@@ -35,7 +35,6 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
         jsonb_build_object('n',n,'text',repeat(md5(n::text),128)),n,decode(repeat(md5(n::text),2),'hex'),
         CASE n%3 WHEN 0 THEN 'open' WHEN 1 THEN 'guarded' ELSE 'sealed' END
       FROM lineage;
-      INSERT INTO core.commit_log(commit_seq) VALUES(8449),(8450);
       UPDATE core.counters SET value=8450 WHERE name='commit_seq'")
         .await.unwrap();
     for compressed in [false, true] {
@@ -116,60 +115,4 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
         assert!(skipped.events.is_empty());
         assert_eq!(skipped.up_to, Some(8450));
     }
-}
-
-/// The head counter can cover a commit whose rows a page did not read; the
-/// page then ends at the last position it read a row for, and the next page
-/// reads that commit once its rows are visible.
-#[devkit::test]
-async fn a_page_ends_at_the_last_position_it_read_a_row_for(db: devkit::pg::TestDatabase) {
-    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    let declaration = sinex_model::KindDeclaration::schemaless(
-        sinex_model::KindRef {
-            name: "synthetic.page".into(),
-            version: 1,
-        },
-        "synthetic".into(),
-    );
-    sinex_schema::kinds::register(&mut conn, "synthetic", &[declaration])
-        .await
-        .unwrap();
-    let insert = |n: i64| {
-        format!(
-            "WITH seeded AS MATERIALIZED (SELECT uuidv7() AS id), lineage AS MATERIALIZED (
-               SELECT id,core.store_event_parents(id,ARRAY[uuidv7()]) FROM seeded
-             )
-             INSERT INTO core.events(id,event_type,source,run_id,ts_orig,ts_quality,commit_seq,payload,reading_order,record_hash)
-             SELECT id,'synthetic.page','synthetic.page',uuidv7(),now(),'intrinsic',{n},
-               jsonb_build_object('n',{n}),{n},decode(repeat(md5('{n}'),2),'hex') FROM lineage"
-        )
-    };
-    conn.execute(
-        format!(
-            "{}; {}; UPDATE core.counters SET value=4 WHERE name='commit_seq'",
-            insert(1),
-            insert(2)
-        )
-        .as_str(),
-    )
-    .await
-    .unwrap();
-    let read = after(&mut conn, 0, 16, i64::MAX).await.unwrap();
-    assert_eq!(read.up_to, Some(2));
-    let unseen = after(&mut conn, 2, 16, i64::MAX).await.unwrap();
-    assert_eq!(unseen.up_to, None);
-    assert!(unseen.events.is_empty());
-    conn.execute(format!("{}; {}", insert(3), insert(4)).as_str())
-        .await
-        .unwrap();
-    let later = after(&mut conn, 2, 16, i64::MAX).await.unwrap();
-    assert_eq!(later.up_to, Some(4));
-    assert_eq!(
-        later
-            .events
-            .iter()
-            .map(|e| e.row.commit_seq)
-            .collect::<Vec<_>>(),
-        [3, 4]
-    );
 }

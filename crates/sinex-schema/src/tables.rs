@@ -178,14 +178,6 @@ pub(crate) const COMPRESSIBLE_EVENT_TIME: &str = "CONSTRAINT compressible_event_
 /// per-run index.
 const EVENTS_RECORD_LOCATION: &str = "CREATE INDEX events_record_location ON core.events USING brin (material_id, record_offset) WITH (pages_per_range = 32)";
 
-/// A position taken by a transaction that admitted no event: lifecycle
-/// changes, tombstones and empty transactions. An event's position is on its
-/// own row.
-const COMMIT_LOG: &str = "CREATE TABLE core.commit_log (
-  commit_seq bigint PRIMARY KEY,
-  persisted_at timestamptz DEFAULT now()
-)";
-
 /// Acknowledgment lookups and diagnostics read frames by their requested keys,
 /// not all frames.
 const FRAMES_BY_MATERIAL: &str = "CREATE INDEX ingress_frames_material ON core.ingress_frames (material_id, number) WHERE material_id IS NOT NULL";
@@ -294,8 +286,6 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   completed_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (operation_id, first_part)
 )".into(),
-        // Positions without an event; events carry their own.
-        COMMIT_LOG.into(),
         // The writer's counters. One writer, so a row update allocates a range.
         "CREATE TABLE core.counters (name text PRIMARY KEY, value bigint NOT NULL)".into(),
         "INSERT INTO core.counters (name, value) VALUES ('commit_seq', 0), ('tombstoned', 0)".into(),

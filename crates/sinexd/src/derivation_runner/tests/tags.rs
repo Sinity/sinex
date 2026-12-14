@@ -228,22 +228,6 @@ async fn changed_rules_replace_even_a_large_previous_reading_order(db: devkit::p
 }
 
 #[devkit::test]
-async fn a_new_per_event_derivation_reads_inputs_after_commit_log_pruning(
-    db: devkit::pg::TestDatabase,
-) {
-    let w = World::new(db).await;
-    w.admit(vec![zsh("make", 0, 1)]).await;
-    let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    let mut runner = w.driver_with(vec![], vec![Box::new(tags())]).await;
-    runner.catch_up().await.unwrap();
-    assert_eq!(w.live::<TagApplied>().await.len(), 1);
-}
-
-#[devkit::test]
 async fn removing_rules_and_disabling_every_rule_cleans_up_real_tag_assignments(
     db: devkit::pg::TestDatabase,
 ) {

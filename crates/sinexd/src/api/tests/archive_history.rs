@@ -77,15 +77,7 @@ async fn explicit_historical_api_views_survive_repeated_archive_and_restore(
     assert_eq!(totals(&w, &archived_at).await, 1);
     let restored_at = format!("archive | as of seq {}", moved_at[1]);
     assert_eq!(totals(&w, &restored_at).await, 0);
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&w.reads)
-        .await
-        .unwrap();
-    assert_eq!(
-        totals(&w, &time_before).await,
-        3,
-        "hot-log pruning must not erase time truth"
-    );
+    assert_eq!(totals(&w, &time_before).await, 3);
     let after_first_archive = format!("events | as of seq {}", moved_at[0]);
     assert_eq!(totals(&w, &after_first_archive).await, 2);
 }

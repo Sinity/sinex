@@ -670,8 +670,7 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
         "SELECT set_config('sinex.tombstone_operation', gen_random_uuid()::text, false);
          DELETE FROM core.events;
          RESET sinex.tombstone_operation;
-         UPDATE core.counters SET value = 3 WHERE name = 'commit_seq';
-         INSERT INTO core.commit_log (commit_seq) VALUES (3)",
+         UPDATE core.counters SET value = 3 WHERE name = 'commit_seq'",
     )
     .execute(&mut *conn)
     .await

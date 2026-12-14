@@ -104,8 +104,8 @@ async fn ensure_index(conn: &mut PgConnection, space: &str, dimensions: usize) -
     Ok(())
 }
 
-/// New consumers and explicit rebuilds read stored events, so pruned commit
-/// log rows cannot skip historical embeddings. Each transfer page is bounded;
+/// New consumers and explicit rebuilds read stored events up to the head.
+/// Each transfer page is bounded;
 /// the index vectors and their scalar checkpoint become visible together.
 pub async fn rebuild(conn: &mut PgConnection) -> Result<()> {
     let mut tx = conn.begin().await?;

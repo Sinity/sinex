@@ -42,7 +42,6 @@ impl AdmissionContext {
             for statement in [
                 "CREATE TEMP TABLE admission_stage (LIKE core.admission_stage INCLUDING ALL) ON COMMIT DELETE ROWS",
                 "SET search_path = pg_temp, core, public",
-                "DELETE FROM core.admission_stage",
             ] {
                 sqlx::query(statement).execute(&mut *tx).await?;
             }

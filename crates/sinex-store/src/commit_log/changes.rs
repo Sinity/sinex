@@ -113,8 +113,7 @@ impl EventRows for EventHeader {
         let rows = sqlx::query_as!(
             EventHeader,
             "SELECT e.commit_seq,e.id,e.event_type,e.class FROM core.events e
-            WHERE e.id=ANY($1)
-              AND NOT EXISTS(SELECT 1 FROM core.event_tombstones t WHERE t.event_id=e.id)",
+            WHERE e.id=ANY($1)",
             ids
         )
         .fetch_all(conn)
@@ -314,8 +313,7 @@ async fn read_page<E: EventRows>(
 async fn load_events(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Committed>> {
     let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
       FROM unnest($1::uuid[]) selected(id) CROSS JOIN LATERAL (
-        SELECT e.* FROM core.events e WHERE e.id=selected.id OFFSET 0) e
-      WHERE NOT EXISTS(SELECT 1 FROM core.event_tombstones t WHERE t.event_id=e.id)"#, ids)
+        SELECT e.* FROM core.events e WHERE e.id=selected.id OFFSET 0) e"#, ids)
       .fetch_all(&mut *conn).await?;
     let mut events: Vec<_> = rows
         .into_iter()

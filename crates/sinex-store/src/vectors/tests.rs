@@ -241,10 +241,6 @@ async fn arbitrary_original_vectors_use_explicit_fallback_and_rebuild_after_prun
             .await
             .unwrap();
     assert_eq!(stored["vector"], json!(original.vector));
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     rebuild(&mut conn).await.unwrap();
     assert_eq!(rank(&mut conn, ids[0], large, head).await, Some(1.0));
     assert_eq!(

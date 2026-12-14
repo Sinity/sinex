@@ -368,10 +368,6 @@ async fn tombstoning_sends_a_notice_and_erases_nothing(db: devkit::pg::TestDatab
             .collect::<Vec<_>>(),
         expected
     );
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&mut publisher_conn)
-        .await
-        .unwrap();
     js.delete_stream(subjects.confirmed_stream()).await.unwrap();
     ensure_stream(
         &mut PgConnection::connect(&db.url(None)).await.unwrap(),

@@ -38,7 +38,6 @@ fn declarations_are_deterministic_and_named() {
         "core.events",
         "core.live_locations",
         "core.live_equivalence",
-        "core.commit_log",
         "audit.archive_changes",
         "raw.materials",
         "raw.positions",

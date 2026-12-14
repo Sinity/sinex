@@ -174,7 +174,47 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::parent_blocks::upgrade,
     },
     Step::SignalCheckpoints,
+    Step::Sql {
+        name: "no_empty_position_log",
+        statements: || vec!["DROP TABLE core.commit_log".into()],
+    },
+    Step::Sql {
+        name: "accepted_lifecycle_populations",
+        statements: accepted_lifecycle_populations,
+    },
 ];
+
+/// Requests accepted before a request owned its lifecycle selection carry
+/// exact scopes on their plans. Their population is the earliest plan's
+/// scope and cut, so readers need no fallback. The writer stages batches in
+/// its own temporary table; rows an older writer left in the declared table go.
+fn accepted_lifecycle_populations() -> Vec<String> {
+    [
+        r#"UPDATE core.operations o SET progress=jsonb_set(o.progress,'{lifecycle_population}',
+             jsonb_build_object('scope',p.plan->'scope','count',
+               CASE p.plan->'scope'->>'by'
+                 WHEN 'events' THEN jsonb_array_length(p.plan->'scope'->'events')
+                 WHEN 'materials' THEN jsonb_array_length(p.plan->'scope'->'materials')
+                 ELSE 1 END,
+               'position',p.plan->'start_seq'))
+           FROM (SELECT DISTINCT ON (r.id) r.id,l.value AS plan
+                 FROM core.operations r CROSS JOIN LATERAL jsonb_each(r.progress->'lifecycle') l
+                 WHERE r.kind='request' AND jsonb_typeof(r.progress->'lifecycle')='object'
+                 ORDER BY r.id,l.key::int) p
+           WHERE o.id=p.id AND NOT o.progress ? 'lifecycle_population'"#,
+        r#"DO $$ BEGIN
+             IF EXISTS (SELECT 1 FROM core.operations
+                        WHERE kind='request' AND progress ? 'lifecycle_population'
+                          AND (jsonb_typeof(progress->'lifecycle_population'->'scope') IS DISTINCT FROM 'object'
+                            OR jsonb_typeof(progress->'lifecycle_population'->'position') IS DISTINCT FROM 'number')) THEN
+               RAISE EXCEPTION 'a lifecycle request has a plan without a scope or start position';
+             END IF;
+           END $$"#,
+        "DELETE FROM core.admission_stage",
+    ]
+    .map(String::from)
+    .to_vec()
+}
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
 /// and the mark of which operation holds a dirty key goes: the writer keeps
