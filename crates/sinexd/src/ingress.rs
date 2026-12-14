@@ -1350,6 +1350,13 @@ impl Requests {
         request: &RecordedQuery,
     ) -> Result<sinex_protocol::RecordedPage> {
         use sqlx::Connection;
+        // Recorded frames are acknowledgments; none is given while a commit's
+        // segment owner record is unsynced and the writer is stopping.
+        if self.blobs.owner_unsynced() {
+            return Err(crate::Error::internal(
+                "the segment owner record could not be synced; sinexd is stopping",
+            ));
+        }
         let mut connection = self.reads.acquire().await?;
         let mut conn = connection.begin().await?;
         sinex_store::query::read_one_snapshot(&mut conn).await?;
