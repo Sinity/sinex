@@ -2,12 +2,16 @@
 //! marks the keys whose spans it touches: by start, or by the time an
 //! interval reaches, narrowed by payload fields, or among unknown times.
 use super::*;
+use sinex_model::EventPayload;
 use sinex_model::derivation::{Kind, Read, Span};
 use std::collections::BTreeSet;
 use uuid::Uuid;
 
 const NAME: &str = "fixture.reads";
-const KIND: &str = "synthetic.instant";
+/// An instant read by its event time, which its payload's start records.
+const KIND: &str = CommandExecuted::EVENT_TYPE;
+/// The schemaless type of outputs whose selection the membership test follows.
+const OUTPUT: &str = "synthetic.output";
 /// A declared interval kind: it reaches to its `ended_at`, or stays open.
 const INTERVAL: &str = "activity.window";
 
@@ -58,9 +62,23 @@ fn event(kind: &str, payload: Value) -> Event {
     )
 }
 
+/// A command of `scope` (its session) started at `second`.
 fn instant(second: i64, scope: &str) -> Event {
-    let mut e = event(KIND, json!({ "scope": scope, "n": second }));
-    e.ts_orig = sinex_model::TsOrig::known(at(second), sinex_model::TimeQuality::Intrinsic);
+    let mut e = keyed("synthetic", (second.rem_euclid(200)) as u8, 0, 1);
+    let mut payload: CommandExecuted = e.payload_as().unwrap();
+    payload.native_id = format!("{scope}-{second}");
+    payload.session = scope.into();
+    payload.started_at = at(second);
+    payload.duration_ns = None;
+    e = Event::build(
+        &payload,
+        "synthetic",
+        e.origin,
+        ReadingOrder(1),
+        *blake3::hash(payload.native_id.as_bytes()).as_bytes(),
+        Class::Open,
+    )
+    .unwrap();
     e
 }
 
@@ -110,7 +128,7 @@ async fn admit(conn: &mut crate::AdmissionContext, batch: &Batch) -> Outcome {
 async fn declare_kinds(conn: &mut crate::AdmissionContext) {
     let declarations = vec![sinex_model::KindDeclaration::schemaless(
         sinex_model::KindRef {
-            name: KIND.into(),
+            name: OUTPUT.into(),
             version: 1,
         },
         "synthetic".into(),
@@ -146,7 +164,7 @@ fn labels(labels: &[&str]) -> BTreeSet<String> {
 #[devkit::test]
 async fn an_input_touches_the_spans_that_contain_or_meet_it(db: devkit::pg::TestDatabase) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    let scoped = Kind::only(KIND, &[("scope", "a")]);
+    let scoped = Kind::only(KIND, &[("session", "a")]);
     let reads: Vec<(Value, Vec<Read>)> = vec![
         (
             json!("window"),
@@ -198,7 +216,7 @@ async fn an_input_touches_the_spans_that_contain_or_meet_it(db: devkit::pg::Test
                 .collect::<BTreeSet<_>>()
         }
     };
-    let a = json!({"scope": "a"});
+    let a = json!({"session": "a"});
     assert_eq!(
         touched(KIND, Some(10), a.clone()).await,
         labels(&["window"])
@@ -209,7 +227,7 @@ async fn an_input_touches_the_spans_that_contain_or_meet_it(db: devkit::pg::Test
     );
     assert!(touched(KIND, Some(21), a.clone()).await.is_empty());
     assert!(
-        touched(KIND, Some(15), json!({"scope": "b"}))
+        touched(KIND, Some(15), json!({"session": "b"}))
             .await
             .is_empty(),
         "another scope"
@@ -378,7 +396,7 @@ async fn a_concurrent_tombstone_cannot_hide_a_read(db: devkit::pg::TestDatabase)
                 json!("new"),
                 vec![],
                 vec![between(
-                    Kind::only(KIND, &[("scope", "a")]),
+                    Kind::only(KIND, &[("session", "a")]),
                     Some(0),
                     Some(100),
                     false,
@@ -445,7 +463,7 @@ async fn a_shared_output_retires_only_after_its_last_key_leaves(db: devkit::pg::
         }
     };
     for separate in [false, true] {
-        let mut output = event(KIND, json!({"case":separate}));
+        let mut output = event(OUTPUT, json!({"case":separate}));
         output.source = NAME.into();
         let offered = if separate {
             vec![selected(&a, &output)]
