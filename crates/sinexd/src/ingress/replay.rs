@@ -422,6 +422,7 @@ impl Ingest {
                 Err(
                     error @ (WriteError::Unavailable(_)
                     | WriteError::StorageRefused(_)
+                    | WriteError::SegmentAhead(_)
                     | WriteError::Stopped
                     | WriteError::ReadDeadline
                     | WriteError::LifecycleBatchTimeout

@@ -83,45 +83,59 @@ fn capture_sees_changes_including_in_new_directories() {
         skip: vec!["target".into()],
         excluded_roots: vec![],
     };
-    let r2 = root.clone();
-    let writer = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(300));
-        std::fs::write(r2.join("f"), b"x").unwrap();
-        std::fs::create_dir(r2.join("new")).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        std::fs::write(r2.join("new/g"), b"y").unwrap();
-        std::fs::create_dir(r2.join("target")).unwrap();
-        std::thread::sleep(Duration::from_millis(300));
-        std::fs::write(r2.join("target/ignored"), b"z").unwrap();
-    });
-    capture(&roots, &spool, Some(Duration::from_millis(1500))).unwrap();
-    writer.join().unwrap();
-    let acquired = driver(spool, "h".into()).poll(&Value::Null).unwrap();
-    let m = acquired.material.unwrap();
+    let stop = std::sync::Arc::new(sinex_source_core::capture::CaptureStop::new(Some(
+        Duration::from_secs(30),
+    )));
+    let capture_stop = stop.clone();
+    let capture_spool = spool.clone();
+    let capture = std::thread::spawn(move || capture_until(&roots, &capture_spool, &capture_stop));
+    let mut reader = driver(spool.clone(), "fixture".into());
     let mut seen = Vec::new();
-    for (s, e) in &m.records {
-        let r: Map<String, Value> =
-            serde_json::from_slice(&crate::test_support::body(&m)[*s..*e]).unwrap();
-        for c in FileWatchParser
-            .parse(&r, &sinex_source_core::RecordContext::none())
-            .unwrap()
-        {
-            if let FileWatchEvent::Changed(change) = c {
-                seen.push((change.change, change.path.unwrap_or_default()));
+    let names = |seen: &[Value]| -> Vec<String> {
+        seen.iter()
+            .filter_map(|line| line["paths"].as_array())
+            .flatten()
+            .filter_map(|p| p.as_str().map(str::to_owned))
+            .collect()
+    };
+    // Each step repeats its write until capture reports it, so the next
+    // step runs only once the watches it depends on are in place.
+    let mut until_seen = |path: PathBuf, write: &dyn Fn(&Path)| {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            write(&path);
+            if spool.exists() {
+                seen = captured_changes(&mut reader);
             }
+            if names(&seen).iter().any(|p| Path::new(p) == path) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "capture did not observe {path:?}: {seen:?}"
+            );
+            std::thread::sleep(Duration::from_millis(10));
         }
-    }
-    let has =
-        |change: &str, suffix: &str| seen.iter().any(|(c, p)| c == change && p.ends_with(suffix));
-    assert!(has("created", "/f"), "{seen:?}");
-    assert!(has("created", "/new"), "{seen:?}");
+    };
+    until_seen(root.join("f"), &|p| std::fs::write(p, b"x").unwrap());
+    until_seen(root.join("new"), &|p| {
+        let _ = std::fs::create_dir(p);
+        std::fs::write(p.join("touch"), b"t").unwrap();
+    });
+    until_seen(root.join("new/g"), &|p| std::fs::write(p, b"y").unwrap());
+    std::fs::create_dir(root.join("target")).unwrap();
+    std::fs::write(root.join("target/ignored"), b"z").unwrap();
+    // A change after the ignored one: once it is captured, the ignored
+    // write has been through the watcher too.
+    until_seen(root.join("after-ignored"), &|p| {
+        std::fs::write(p, b"s").unwrap()
+    });
+    stop.stop();
+    capture.join().unwrap().unwrap();
+    let all = names(&captured_changes(&mut reader));
     assert!(
-        has("created", "/new/g"),
-        "a file in a directory made after capture started: {seen:?}"
-    );
-    assert!(
-        !seen.iter().any(|(_, p)| p.ends_with("target/ignored")),
-        "{seen:?}"
+        !all.iter().any(|p| p.ends_with("target/ignored")),
+        "{all:?}"
     );
 }
 

@@ -590,13 +590,18 @@ impl Api {
         // The operator's token stages any path the daemon can read; an
         // agent's only under the declared and configured roots.
         let operator = caller.actor == "operator";
-        let plan = tokio::task::spawn_blocking(move || {
-            if !operator {
-                crate::stage::within_roots(&planned.items, &config.agent_stage_roots(&host)?)?;
-            }
-            let plan = planned.plan()?;
+        let (plan, confine) = tokio::task::spawn_blocking(move || {
+            let confine = if operator {
+                None
+            } else {
+                Some(config.agent_stage_roots(&host)?)
+            };
+            let plan = match &confine {
+                Some(roots) => planned.plan_within(roots)?,
+                None => planned.plan()?,
+            };
             crate::stage::not_continuous(&plan, &crate::binding_runner::plan(&config, &host)?)?;
-            Ok::<_, Error>(plan)
+            Ok::<_, Error>((plan, confine))
         })
         .await??;
         let claim = crate::stage::Claim::take(&self.running_stages, operation, &plan)?;
@@ -620,6 +625,7 @@ impl Api {
             let _claim = claim;
             let mut conn = reads.acquire().await?;
             let mut staging = crate::stage::Staging {
+                confine,
                 read_conn: &mut conn,
                 blobs: &blobs,
                 writer: &writer,

@@ -307,7 +307,7 @@ async fn focus_alias_marks_withheld_fields(db: devkit::pg::TestDatabase) {
         started_at: Timestamp::from_unix_secs(BASE).unwrap(),
         ended_at: Timestamp::from_unix_secs(BASE + 60).unwrap(),
         app: "editor".into(),
-        title: "draft".into(),
+        title: Some("draft".into()),
         merged: 1,
     };
     let event = Event::build(

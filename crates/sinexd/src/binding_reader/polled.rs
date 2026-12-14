@@ -26,7 +26,7 @@ impl PolledReader {
         crate::submit::blocking::run(crate::writer::Priority::Bulk, move || {
             reader
                 .lock()
-                .map_err(|_| Error::internal("the reader stopped in a panic"))?
+                .map_err(|_| Error::internal(STOPPED))?
                 .follow_from()
                 .map_err(Error::from)
         })
@@ -44,9 +44,7 @@ impl PolledReader {
         };
         let reader = self.reader.clone();
         crate::submit::blocking::run(priority, move || {
-            let mut reader = reader
-                .lock()
-                .map_err(|_| Error::internal("the reader stopped in a panic"))?;
+            let mut reader = reader.lock().map_err(|_| Error::internal(STOPPED))?;
             let acquired = reader.poll(&cursor)?;
             let more = reader.has_more();
             Ok::<_, Error>((acquired, more, reader.looked()))
@@ -59,33 +57,37 @@ impl PolledReader {
     }
 }
 
-impl Reader for PolledReader {
-    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+/// A poll that panicked leaves the lock poisoned. The reader's state is then
+/// unknown, so this binding reports that failure on every later call instead
+/// of panicking the binding runner and with it the daemon.
+const STOPPED: &str = "the reader stopped in a panic";
+
+impl PolledReader {
+    fn state(&self) -> Result<std::sync::MutexGuard<'_, Box<dyn Reader>>, drivers::DriverError> {
         self.reader
             .lock()
-            .expect("reader state")
-            .append_file_facts()
+            .map_err(|_| drivers::DriverError::Read(STOPPED.into()))
+    }
+}
+
+impl Reader for PolledReader {
+    fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
+        self.state().ok()?.append_file_facts()
     }
 
     fn spool(&self) -> Option<drivers::spool_health::Spool> {
-        self.reader.lock().expect("reader state").spool()
+        self.state().ok()?.spool()
     }
 
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
-        self.reader
-            .lock()
-            .expect("reader state")
-            .history_from(cursor)
+        self.state().ok()?.history_from(cursor)
     }
     fn restore(
         &mut self,
         cursor: &Value,
         material: StoredMaterial,
     ) -> Result<bool, drivers::DriverError> {
-        self.reader
-            .lock()
-            .expect("reader state")
-            .restore(cursor, material)
+        self.state()?.restore(cursor, material)
     }
     fn restore_memory(
         &mut self,
@@ -93,28 +95,25 @@ impl Reader for PolledReader {
         memory_part: Option<&sinex_model::MaterialRef>,
         admitted: Option<u64>,
     ) -> Result<bool, drivers::DriverError> {
-        self.reader
-            .lock()
-            .expect("reader state")
-            .restore_memory(memory, memory_part, admitted)
+        self.state()?.restore_memory(memory, memory_part, admitted)
     }
     fn restored(&mut self) -> Result<(), drivers::DriverError> {
-        self.reader.lock().expect("reader state").restored()
+        self.state()?.restored()
     }
     fn follow_from(&mut self) -> Result<Option<Value>, drivers::DriverError> {
-        self.reader.lock().expect("reader state").follow_from()
+        self.state()?.follow_from()
     }
     fn poll(&mut self, cursor: &Value) -> Result<drivers::Acquired, drivers::DriverError> {
-        self.reader.lock().expect("reader state").poll(cursor)
+        self.state()?.poll(cursor)
     }
     fn looked(&self) -> bool {
-        self.reader.lock().expect("reader state").looked()
+        self.state().is_ok_and(|reader| reader.looked())
     }
     fn has_more(&self) -> bool {
-        self.reader.lock().expect("reader state").has_more()
+        self.state().is_ok_and(|reader| reader.has_more())
     }
     fn committed(&mut self, cursor: &Value) -> Result<usize, drivers::DriverError> {
-        self.reader.lock().expect("reader state").committed(cursor)
+        self.state()?.committed(cursor)
     }
 }
 

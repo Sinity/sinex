@@ -58,11 +58,13 @@ that same operation table with a complete request, without a daemon.
 - `sinexd` serves a Unix socket and an HTTP listener carrying one typed request
   protocol: `POST /v1` with a tagged request, `GET /v1/commands` for the table's
   metadata, SSE for `follow`. There are no dotted method aliases.
-- The listen address and authentication mode are deployment configuration (default
-  loopback with a peer-uid check; a token file for any other address) set through the
-  NixOS module, the config file or environment variables
-  ([configuration](operations.md#configuration)). Phone or remote access is that
-  configuration, not a product feature.
+- Every request on either listener presents one of the three tokens as
+  `Authorization: Bearer`; the token decides what the call may do. The Unix socket is
+  mode 0600 for the daemon's user. The HTTP address is deployment configuration
+  ([configuration](operations.md#configuration)) and must be a loopback address; the
+  daemon does not check which local user opened a TCP connection, so any local
+  process holding a token can use it. Phone or remote access goes through a proxy
+  the deployment configures, not a product feature.
 - **Requests are strict.** Unknown fields are refused. A request that changes state
   (archive, restore, replay, tombstone, stage, recompute) has no default scope: an
   omitted scope is an error, never "everything".
@@ -258,8 +260,9 @@ staging checks the configured hosts and redirects.
 ### Current selection lines
 
 The current `sinexctl` accepts a query or exact source reference as one argument,
-followed by the declared `read` and `save` steps. `sinexctl note TEXT` writes a
-moment note without a selection and requires operator credentials. The shared step declarations own
+followed by the declared steps: `read`, `save`, `note`, and the lifecycle steps
+`archive`, `restore` and `undo` ([the lifecycle](lifecycle.md)). `sinexctl note TEXT`
+writes a moment note without a selection and requires operator credentials. The shared step declarations own
 argument arity and option types. Existing command words take precedence and keep
 their existing handlers; `--` forces the next word to be a selection. Query parsing,
 saved `query:NAME` expansion, reference resolution and permissions remain daemon

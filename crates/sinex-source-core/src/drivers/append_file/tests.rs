@@ -1046,3 +1046,28 @@ fn following_from_the_existing_end_reads_only_later_records_and_a_rewrite_moves_
     assert_eq!(moved.offset, 18);
     assert!(moved.history_waits);
 }
+
+#[devkit::test]
+fn a_whole_file_rewrite_that_keeps_the_waiting_history_reads_the_records_added_after_it() {
+    let path = temp("h");
+    std::fs::write(&path, b"old 1\nold 2\n").unwrap();
+    let d = AppendFile {
+        path: path.clone(),
+        host: "h".into(),
+        framer: crate::Framer::incremental(lines),
+    };
+    let boundary = d.follow_from().unwrap();
+    let mut state = AppendState::default();
+    // The writer replaces the file with its whole history plus new records,
+    // as a shell without `histappend` does on exit.
+    let replacement = path.with_extension("new");
+    std::fs::write(&replacement, b"old 1\nold 2\nnew 1\nnew 2\n").unwrap();
+    std::fs::rename(&replacement, &path).unwrap();
+    let read = d.poll(&boundary, &mut state).unwrap();
+    assert_eq!(records(&read), vec!["new 1\n", "new 2\n"]);
+    let m = read.material.as_ref().unwrap();
+    assert_eq!(m.manifest.file_offset, Some(12));
+    let after: Cursor =
+        serde_json::from_value((m.cursor_at)(crate::test_support::body(m).len()).unwrap()).unwrap();
+    assert!(after.history_waits, "the earlier bytes still wait");
+}

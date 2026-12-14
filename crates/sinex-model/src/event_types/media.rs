@@ -233,7 +233,7 @@ pub enum NoteFrontMatterError {
 /// A book shelved or read in a reading tracker (Goodreads). Dates are days,
 /// so these serve long-horizon interest, not daily behaviour.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "book.status",
+#[event(version = 3, type = "book.status",
     key = ["service", "book_id", "action"],
     replace = newer,
     time = at,
@@ -244,7 +244,8 @@ pub struct BookStatus {
     pub book_id: String,
     /// `shelved` (added) or `read` (finished).
     pub action: String,
-    /// The day, at midnight UTC; the export gives no time of day.
+    /// The start of the day in the binding's zone; the export gives no time
+    /// of day.
     pub at: Option<Timestamp>,
     pub title: String,
     pub author: Option<String>,

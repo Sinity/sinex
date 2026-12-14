@@ -55,6 +55,13 @@ pub(crate) async fn sample(
         .expect("samples serialize");
         writer.append(at, &line)?;
     }
+    // A sample is rare and small; sync it now rather than leaving up to a
+    // segment's age of samples in the page cache, off the async workers.
+    if let Some(file) = writer.sync_later()? {
+        tokio::task::spawn_blocking(move || file.sync_data())
+            .await
+            .map_err(std::io::Error::other)??;
+    }
     Ok(readings.len())
 }
 

@@ -94,7 +94,7 @@ pub struct DesktopOther {
 /// One row of ActivityWatch's window watcher. Heartbeats revise the row in
 /// place. The database generation and row identify the native observation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "window.row", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "window.row", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct WindowRow {
     pub scope: Option<String>,
     pub host: Option<String>,
@@ -105,12 +105,14 @@ pub struct WindowRow {
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
     pub app: String,
-    pub title: String,
+    /// Unknown when the watcher wrote none; an empty title is kept as empty.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// Adjacent window rows with the same app and corrected title.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "window.span", key = ["database_generation", "bucket", "span_id"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 4, type = "window.span", key = ["database_generation", "bucket", "span_id"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct WindowSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -124,15 +126,17 @@ pub struct WindowSpan {
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
     pub app: String,
-    /// The title with animation glyphs removed (see the ActivityWatch source).
-    pub title: String,
+    /// The title with animation glyphs removed (see the ActivityWatch source);
+    /// unknown when the rows had none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// How many ActivityWatch events this span combines.
     pub merged: u32,
 }
 
 /// ActivityWatch's AFK watcher: whether the operator was at the machine.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "presence.span", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "presence.span", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct PresenceSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
@@ -142,8 +146,9 @@ pub struct PresenceSpan {
     pub row: i64,
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
-    /// `afk` or `not-afk`, as reported.
-    pub status: String,
+    /// `afk` or `not-afk`, as reported; unknown when the watcher wrote none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
 }
 
 /// Presence reconciled from physical input, recorded acts and absence boundaries.
@@ -176,15 +181,18 @@ pub struct ActivityWatchOther {
 
 /// ActivityWatch's browser watcher: the active tab over a span.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "browser.tab_active", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "browser.tab_active", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct BrowserTabActive {
     pub bucket: String,
     pub row: i64,
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
     pub browser: String,
-    pub url: String,
-    pub title: String,
+    /// Unknown when the watcher wrote none, as aw-android rows do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub incognito: Option<bool>,
     pub audible: Option<bool>,
     pub tab_count: Option<i64>,

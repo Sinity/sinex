@@ -117,7 +117,11 @@ fn a_changed_issue_is_read_again_and_a_missing_one_is_removed() {
     assert_eq!(ids(&read), ["demo-a", "demo-c", "demo-b"]);
     assert!(read[0].get("removed_at").is_none());
     let removed = parse(&read[2]).unwrap().remove(0);
-    assert!(removed.deleted_at.is_some());
+    assert!(removed.deleted);
+    assert_eq!(
+        removed.deleted_at, None,
+        "Beads gave no removal time and Sinex's look is not one"
+    );
     assert_eq!(
         removed
             .evaluate(sinex_model::Class::Open)
@@ -143,7 +147,8 @@ fn after_a_restart_an_unchanged_file_is_only_remembered() {
     export(&path, &[line("demo-a", "A", "open")]);
     let read = records(&restarted.poll(&cursor(&again)).unwrap());
     assert_eq!(ids(&read), ["demo-b"]);
-    assert!(read[0].contains_key("removed_at"));
+    assert_eq!(read[0].get("missing_from_export"), Some(&json!(true)));
+    assert!(!read[0].contains_key("removed_at"));
 }
 
 #[devkit::test]
@@ -224,4 +229,13 @@ fn a_damaged_export_does_not_claim_missing_issues_were_deleted() {
             .record_state,
         RecordState::Removed
     );
+}
+
+#[devkit::test]
+fn an_earlier_sinex_removal_record_replays_with_an_unknown_time() {
+    let record = json!({"_type": "issue", "id": "demo-a", "removed_at": "2030-01-02T03:04:05Z"});
+    let task = parse(record.as_object().unwrap()).unwrap().remove(0);
+    assert!(task.deleted);
+    assert_eq!(task.deleted_at, None);
+    assert!(!task.extra.contains_key("removed_at"));
 }
