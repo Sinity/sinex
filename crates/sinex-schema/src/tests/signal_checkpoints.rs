@@ -20,11 +20,6 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    let before = upgrades::LANDED_VERSION
-        + upgrades::STEPS
-            .iter()
-            .position(|step| matches!(step, upgrades::Step::SignalCheckpoints))
-            .unwrap() as i32;
     let read = json!({"changes": 2, "tombstoned": 0});
     let exact = format!("sinex:ev/{EXACT}");
     let old = json!({

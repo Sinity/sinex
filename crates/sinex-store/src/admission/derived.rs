@@ -822,6 +822,20 @@ impl DirtyInputs {
             }
             read.push(input.clone());
         }
+        let preceding = crate::live_intervals::preceding_reports(conn, &read).await?;
+        let preceding: Vec<_> = preceding
+            .iter()
+            .map(|(id, event_type, ts_orig, payload)| KeyInput {
+                id: *id,
+                event_type,
+                ts_orig: *ts_orig,
+                payload,
+            })
+            .collect();
+        for input in &preceding {
+            self.direct.extend(keys.keys(input));
+        }
+        read.extend(preceding);
         self.direct
             .extend(crate::reads::touched(conn, &read).await?);
         Ok(())

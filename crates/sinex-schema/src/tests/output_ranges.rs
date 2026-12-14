@@ -138,19 +138,15 @@ async fn recorded_reads_replace_coverage_and_owe_each_keyed_derivation_a_recompu
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
-    let before = upgrades::LANDED_VERSION
-        + upgrades::STEPS
-            .iter()
-            .position(|step| {
-                matches!(
-                    step,
-                    upgrades::Step::Sql {
-                        name: "derivation_reads",
-                        ..
-                    }
-                )
-            })
-            .unwrap() as i32;
+    let before = super::version_before(|step| {
+        matches!(
+            step,
+            upgrades::Step::Sql {
+                name: "derivation_reads",
+                ..
+            }
+        )
+    });
     conn.execute(
         format!(
             "DROP TABLE derivation.reads;
