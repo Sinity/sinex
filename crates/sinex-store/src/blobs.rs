@@ -34,10 +34,10 @@ pub enum Verified {
 
 const SEGMENT: &str = "segments/current.hb";
 /// Names the database that last committed into [`SEGMENT`] and the end it
-/// committed. Replaced durably when the writer opens and synced when the store
-/// closes; after each acknowledged commit only its end is overwritten in place,
-/// unsynced, so an operating-system crash can leave an earlier end but never
-/// a later one than a committed database row.
+/// committed. Replaced durably when the writer opens; after each database
+/// commit its end is overwritten in place and synced before the commit is
+/// acknowledged, so it can lag the database only by commits no producer was
+/// told about.
 const OWNER: &str = "segments/current.owner";
 const WRITER_LOCK: &str = "segments/current.lock";
 struct SegmentOwner {
@@ -70,19 +70,6 @@ struct Inner {
     mode: u32,
     state: Mutex<State>,
     pending_claims: RwLock<()>,
-}
-impl Drop for Inner {
-    /// A clean close makes the last in-place end durable.
-    fn drop(&mut self) {
-        let writing = self
-            .state
-            .get_mut()
-            .map(|s| s.writer.is_some())
-            .unwrap_or(false);
-        if writing && let Ok(file) = std::fs::File::open(self.root.join(OWNER)) {
-            let _ = file.sync_all();
-        }
-    }
 }
 #[derive(Clone)]
 pub struct Blobs(Arc<Inner>);
@@ -522,10 +509,9 @@ impl Blobs {
         Ok(())
     }
 
-    /// Overwrite the record's end after an acknowledged commit, without
-    /// syncing: a sync here would cost each commit about as much as the
-    /// database's own. Losing the write leaves an earlier end; see
-    /// docs/materials.md for what that weakens.
+    /// Overwrite the record's end after a database commit and sync it before
+    /// the commit is acknowledged. The file is not replaced, so its directory
+    /// needs no sync.
     fn advance_owner(&self, state: &State) -> Result<()> {
         let Some(database) = &state.database else {
             return Ok(());
@@ -549,6 +535,7 @@ impl Blobs {
             Self::owner_text(database, state.committed_end).as_bytes(),
             0,
         )?;
+        file.sync_data()?;
         Ok(())
     }
 

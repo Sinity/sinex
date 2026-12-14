@@ -951,9 +951,53 @@ async fn an_older_database_never_truncates_a_segment_committed_further(
     refused_without_change(&mut conn, root.path()).await;
 }
 
+/// A physical copy of the same database, put back after a later commit was
+/// acknowledged, is refused: the owner record already holds the acknowledged
+/// end. The matching database still reads every acknowledged original.
+#[devkit::test]
+async fn an_older_copy_of_the_same_database_is_refused_after_an_acknowledged_commit(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (path, first_end) = two_commits(&mut conn, root.path()).await;
+    let copied_end = std::fs::metadata(&path).unwrap().len();
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let third = blobs.put(b"third admission, acknowledged").unwrap();
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
+        .await
+        .unwrap();
+    drop(blobs);
+    let acknowledged_end = std::fs::metadata(&path).unwrap().len();
+    assert!(first_end < copied_end && copied_end < acknowledged_end);
+    let owner = std::fs::read_to_string(root.path().join(OWNER)).unwrap();
+    assert!(
+        owner.contains(&format!("committed {acknowledged_end:020}")),
+        "{owner}"
+    );
+
+    // The copy saw the first two admissions only.
+    let set_end =
+        |end: u64| sqlx::query("UPDATE core.blob_segments SET committed_end=$1").bind(end as i64);
+    set_end(copied_end).execute(&mut conn).await.unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+
+    set_end(acknowledged_end).execute(&mut conn).await.unwrap();
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    let located = reopened.locate(&mut conn, &third).await.unwrap();
+    assert_eq!(
+        reopened.read(&located).unwrap(),
+        b"third admission, acknowledged"
+    );
+}
+
 /// Each acknowledged commit moves the owner record's end to the committed
-/// end; a record left at an earlier end by a lost overwrite still lets the
-/// same database cut its own uncommitted tail.
+/// end; a record behind the database (an interruption between the database
+/// commit and the record's sync, before acknowledgment) still lets the same
+/// database cut its own uncommitted tail.
 #[devkit::test]
 async fn the_owner_record_follows_commits_and_an_earlier_end_still_recovers(
     db: devkit::pg::TestDatabase,
