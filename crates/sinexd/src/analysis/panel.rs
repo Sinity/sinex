@@ -201,16 +201,41 @@ pub(super) fn span_text(span: Span) -> (String, String) {
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Gap {
     pub source: String,
-    pub from: String,
-    pub to: String,
-    /// `gap`: outside every stretch the source covered; `unknown`: Sinex holds
-    /// nothing that bounds the source's coverage.
+    /// `None`: a recorded gap whose bound its stream did not know, or whose
+    /// payload the caller may not read.
+    pub from: Option<String>,
+    pub to: Option<String>,
+    /// `gap`: a recorded capture gap, or outside every stretch the source
+    /// covered; `unknown`: Sinex holds nothing that bounds the source's
+    /// coverage there.
     pub state: &'static str,
+    /// The stream's reason for a recorded capture gap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// A recorded capture gap's span within `range`, with each unknown bound
+/// left open to the range, its reason and its known bounds. `None` when the
+/// gap lies outside the range, or when its payload is withheld from the
+/// caller, for whom that stretch stays unknown.
+fn recorded(
+    payload: Option<serde_json::Value>,
+    range: Span,
+) -> Option<(Span, String, Option<i64>, Option<i64>)> {
+    let micros = |t: sinex_model::Timestamp| {
+        i64::try_from(t.unix_ns() / 1000).expect("timestamps fit microseconds")
+    };
+    let gap = serde_json::from_value::<sinex_model::event_types::capture::Gap>(payload?).ok()?;
+    let (start, end) = (gap.start.map(micros), gap.end.map(micros));
+    let span = Span::new(start.unwrap_or(range.start), end.unwrap_or(range.end));
+    let inside = range.intersect(&span)?;
+    Some((inside, gap.reason, start, end))
 }
 
 /// Where each of `sources` (every source with events when `None`) could not
-/// have recorded between the days `from` and `to`, at the current
-/// commit position.
+/// have recorded between the days `from` and `to`, at the current commit
+/// position: its recorded capture gaps, with their reasons and the bounds
+/// their streams knew, and the stretches its coverage does not reach.
 pub(crate) async fn gaps(
     conn: &mut PgConnection,
     settings: &Settings,
@@ -224,11 +249,27 @@ pub(crate) async fn gaps(
         Some(s) => s.to_vec(),
         None => sinex_store::coverage::sources(conn).await?,
     };
+    let captured = sinex_store::live::capture_gaps(conn, &names).await?;
     let mut out = Vec::new();
     for name in &names {
+        let mut rows = Vec::new();
+        let mut held = Vec::new();
+        for (_, payload) in captured.iter().filter(|(source, _)| source == name) {
+            let Some((span, reason, start, end)) = recorded(payload.clone(), range) else {
+                continue;
+            };
+            held.push(span);
+            rows.push(Gap {
+                source: name.clone(),
+                from: start.map(rfc3339),
+                to: end.map(rfc3339),
+                state: "gap",
+                reason: Some(reason),
+            });
+        }
         let covered = coverage(conn, &[name.as_str()], as_of).await?;
         let (uncovered, state) = if covered.is_empty() {
-            (vec![range], "unknown")
+            (sinex_analysis::SpanSet::from_spans([range]), "unknown")
         } else {
             let covered = sinex_analysis::SpanSet::from_spans(
                 covered
@@ -236,15 +277,22 @@ pub(crate) async fn gaps(
                     .filter(|c| c.completeness != coverage::Completeness::Unknown)
                     .map(|c| c.span),
             );
-            let all = sinex_analysis::SpanSet::from_spans([range]);
-            (all.subtract(&covered).spans().to_vec(), "gap")
+            (
+                sinex_analysis::SpanSet::from_spans([range]).subtract(&covered),
+                "gap",
+            )
         };
-        out.extend(uncovered.into_iter().map(|s| Gap {
+        // A recorded gap is reported once, with its reason.
+        let uncovered = uncovered.subtract(&sinex_analysis::SpanSet::from_spans(held));
+        rows.extend(uncovered.spans().iter().map(|s| Gap {
             source: name.clone(),
-            from: rfc3339(s.start),
-            to: rfc3339(s.end),
+            from: Some(rfc3339(s.start)),
+            to: Some(rfc3339(s.end)),
             state,
+            reason: None,
         }));
+        rows.sort_by(|a, b| a.from.cmp(&b.from));
+        out.extend(rows);
     }
     Ok(out)
 }

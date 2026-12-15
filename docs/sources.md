@@ -246,6 +246,8 @@ The state itself is never stored; it is computed from exclusions, current covera
 
 **Gaps at a position.** The `gaps` relation projects recorded capture gaps at the accepted cut, under current grants, each unknown bound left unknown. Admission run lifetimes describe the admission process, and read-attempt timestamps record when Sinex looked; neither establishes temporal coverage.
 
+A gaps answer lists each recorded gap once, with its reason and the bounds its stream knew, and reports coverage-derived stretches around it, never over it. A gap whose class the caller may see but whose payload is withheld is not reported; that stretch stays unknown to that caller.
+
 ## Completeness
 
 Three questions always have an exact answer: what does Sinex hold, how is it known to be complete, and how did each fact get here. A quiet source and a dead one look different everywhere, and missing data is visible as missing in every answer, not only on a status page.

@@ -849,7 +849,7 @@ pub const COMMANDS: &[Command] = &[
     Command {
         examples: &["sinexctl gaps 2026-09-01 2026-09-14"],
         name: "gaps",
-        summary: "Where each source could not have recorded between two logical days: the stretches its coverage (its runs, reads and records) does not reach, or the whole span when its coverage is unknown.",
+        summary: "Where each source could not have recorded between two logical days: its recorded capture gaps with their reasons and the bounds their streams knew, and the stretches its coverage (its runs, reads and records) does not reach, or that are unknown when nothing bounds its coverage.",
         args: &[
             pos("first", ArgKind::Text, "first logical day, YYYY-MM-DD"),
             pos("last", ArgKind::Text, "last logical day, included"),
