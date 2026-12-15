@@ -2091,24 +2091,27 @@ async fn per_event_paging_resumes_inside_one_restore_position(db: devkit::pg::Te
     assert_eq!(restored, 1, "the restore is one position");
 
     let kinds = vec!["command.executed".to_owned()];
-    let mut cursor = Cursor::through(before_restore);
-    let mut seen = BTreeSet::new();
-    loop {
-        let page = after_seq(&mut conn, &kinds, cursor, 2, i64::MAX)
-            .await
-            .unwrap();
-        let Some(last) = page.last() else { break };
-        cursor = Cursor::past(last);
-        for row in &page {
-            assert!(
-                seen.insert(row.event.id.0),
-                "read twice: {}",
-                row.event.id.0
-            );
-        }
-    }
     let expected: BTreeSet<_> = readings.iter().map(|e| e.id.0).collect();
-    assert_eq!(seen, expected);
+    // A page ends at its row limit or, with a one-byte budget, after each row.
+    for (rows, bytes) in [(2, i64::MAX), (1000, 1)] {
+        let mut cursor = Cursor::through(before_restore);
+        let mut seen = BTreeSet::new();
+        loop {
+            let page = after_seq(&mut conn, &kinds, cursor, rows, bytes)
+                .await
+                .unwrap();
+            let Some(last) = page.last() else { break };
+            cursor = Cursor::past(last);
+            for row in &page {
+                assert!(
+                    seen.insert(row.event.id.0),
+                    "read twice: {}",
+                    row.event.id.0
+                );
+            }
+        }
+        assert_eq!(seen, expected, "rows {rows}, bytes {bytes}");
+    }
 }
 
 /// The saved cursor moves only forward, and a batch that covers part of a

@@ -391,6 +391,9 @@ struct Decisions {
 struct PairDecisions {
     governing: Option<(Decision, String)>,
     others: Vec<StandingDecision>,
+    /// The readings of the governing author's current decision on the pair,
+    /// cited by what that decision controls.
+    evidence: Vec<sinex_model::EventId>,
 }
 
 fn pair_of(a: &str, b: &str) -> (String, String) {
@@ -409,6 +412,7 @@ impl Decisions {
     fn read(family: &Family, inputs: &[Event]) -> Self {
         let mut history = authored::History::new();
         let mut records: BTreeMap<authored::Revision, Duplicate> = BTreeMap::new();
+        let mut readings: BTreeMap<authored::Revision, Vec<sinex_model::EventId>> = BTreeMap::new();
         for event in inputs {
             if event.event_type != Duplicate::EVENT_TYPE
                 || event.record_state == RecordState::Removed
@@ -424,6 +428,10 @@ impl Decisions {
             let Ok(header) = record.header() else {
                 continue;
             };
+            readings
+                .entry(header.revision())
+                .or_default()
+                .push(event.id);
             records.insert(header.revision(), record.clone());
             history.push(header, record.slots());
         }
@@ -432,6 +440,8 @@ impl Decisions {
         };
         let mut by_author: BTreeMap<((String, String), String), BTreeSet<Decision>> =
             BTreeMap::new();
+        let mut evidence: BTreeMap<((String, String), String), Vec<sinex_model::EventId>> =
+            BTreeMap::new();
         for revision in current {
             let Some(record) = records.get(&revision) else {
                 continue;
@@ -439,13 +449,15 @@ impl Decisions {
             let Some(decision) = record.decision else {
                 continue;
             };
-            by_author
-                .entry((
-                    pair_of(&record.pair[0], &record.pair[1]),
-                    record.author.clone(),
-                ))
+            let at = (
+                pair_of(&record.pair[0], &record.pair[1]),
+                record.author.clone(),
+            );
+            evidence
+                .entry(at.clone())
                 .or_default()
-                .insert(decision);
+                .extend(readings.get(&revision).into_iter().flatten().copied());
+            by_author.entry(at).or_default().insert(decision);
         }
         let mut pairs: BTreeMap<(String, String), PairDecisions> = BTreeMap::new();
         let mut standing: BTreeMap<(String, String), Vec<(String, Decision)>> = BTreeMap::new();
@@ -478,13 +490,46 @@ impl Decisions {
                     decision: *decision,
                 })
                 .collect();
-            pairs.insert(pair, PairDecisions { governing, others });
+            let mut cited = governing
+                .as_ref()
+                .and_then(|(_, by)| evidence.get(&(pair.clone(), by.clone())))
+                .cloned()
+                .unwrap_or_default();
+            cited.sort_unstable_by_key(|id| id.0);
+            cited.dedup();
+            pairs.insert(
+                pair,
+                PairDecisions {
+                    governing,
+                    others,
+                    evidence: cited,
+                },
+            );
         }
         Self { pairs }
     }
 
     fn governing(&self, a: &str, b: &str) -> Option<&(Decision, String)> {
         self.pairs.get(&pair_of(a, b))?.governing.as_ref()
+    }
+
+    /// The readings of the governing decisions on any pair among `members`.
+    fn evidence<'c>(
+        &self,
+        members: impl IntoIterator<Item = &'c str>,
+    ) -> Vec<sinex_model::EventId> {
+        let members: Vec<&str> = members.into_iter().collect();
+        let mut cited = Vec::new();
+        for (i, a) in members.iter().enumerate() {
+            for b in &members[i + 1..] {
+                if let Some(pair) = self.pairs.get(&pair_of(a, b)) {
+                    cited.extend(pair.evidence.iter().copied());
+                }
+            }
+        }
+        cited.sort_unstable_by_key(|id| id.0);
+        cited.dedup();
+        cited
     }
 
     fn distinct(&self, a: &str, b: &str) -> bool {
@@ -1232,6 +1277,13 @@ impl AnyKeyed for Fusion {
         seen.sort_by(|a, b| (a.at, a.rank, &a.citation).cmp(&(b.at, b.rank, &b.citation)));
         let decisions = Decisions::read(family, inputs);
         let g = group(&seen, family, &decisions);
+        // A governing decision is cited beside the observations it groups or
+        // separates; it supplies no clock to the fused record.
+        let by_id: HashMap<sinex_model::EventId, &Event> =
+            inputs.iter().map(|event| (event.id, event)).collect();
+        let cited = |ids: Vec<sinex_model::EventId>| -> Vec<&Event> {
+            ids.iter().filter_map(|id| by_id.get(id).copied()).collect()
+        };
         let built = |kind: &str, payload: Value, parents: Vec<&Event>| {
             let registered = sinex_model::event_types::find(kind).ok_or_else(|| {
                 sinex_model::BuildError::Declaration(format!("validator_unavailable: {kind}"))
@@ -1262,11 +1314,11 @@ impl AnyKeyed for Fusion {
                 continue;
             }
             let payload = Value::Object(fused_payload(family, &group, &g));
-            outputs.push(built(
-                family.output,
-                payload,
-                group.iter().map(|&m| seen[m].event).collect(),
+            let mut parents: Vec<&Event> = group.iter().map(|&m| seen[m].event).collect();
+            parents.extend(cited(
+                decisions.evidence(group.iter().map(|&m| seen[m].citation.as_str())),
             ));
+            outputs.push(built(family.output, payload, parents));
         }
         for c in &g.considered {
             if !hour.contains(&seen[c.a].at.min(seen[c.b].at)) {
@@ -1274,11 +1326,11 @@ impl AnyKeyed for Fusion {
             }
             let row = considered_pair(family, c, &g);
             let payload = serde_json::to_value(&row).expect("duplicate rows serialize");
-            outputs.push(built(
-                ConsideredPair::EVENT_TYPE,
-                payload,
-                vec![seen[c.a].event, seen[c.b].event],
+            let mut parents = vec![seen[c.a].event, seen[c.b].event];
+            parents.extend(cited(
+                decisions.evidence([seen[c.a].citation.as_str(), seen[c.b].citation.as_str()]),
             ));
+            outputs.push(built(ConsideredPair::EVENT_TYPE, payload, parents));
         }
         Computed::from_outputs(outputs, None)
     }

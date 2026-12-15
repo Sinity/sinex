@@ -6,7 +6,10 @@ use crate::{AnyPerEvent, Env, Input, Reads};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sinex_model::event_types::TagApplied;
-use sinex_model::record::identity as record_identity;
+use sinex_model::record::admission_identity as record_identity;
+
+/// How a tag names its target record; part of every rule set's version.
+const TAG_RECORD_FORMAT: u32 = 2;
 use sinex_model::{Event, EventPayload};
 use std::collections::BTreeMap;
 
@@ -197,7 +200,12 @@ impl TagApplier {
             canonical_json::canonical_json(rule).expect("rules serialize")
         });
         rules.dedup();
-        let hash = blake3::hash(&canonical_json::canonical_json(&rules).expect("rules serialize"));
+        // The output format is part of the version: a record identity change
+        // (tags keyed by the full admission identity) yields new versions for
+        // the same rules.
+        let hash = blake3::hash(
+            &canonical_json::canonical_json(&(TAG_RECORD_FORMAT, &rules)).expect("rules serialize"),
+        );
         let bytes: [u8; 4] = hash.as_bytes()[..4].try_into().expect("four bytes");
         let version = if rules.is_empty() {
             1

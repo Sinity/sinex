@@ -580,3 +580,32 @@ async fn analysis_refresh_in_period(db: devkit::pg::TestDatabase) {
     assert_eq!(payload, cold.payload);
     assert!(dirty);
 }
+
+/// The first coverage observation of a binding can arrive after a panel was
+/// saved and span its whole period, with its event time at its far end.
+/// The saved panel reads every observation of its sources, so it is derived
+/// again and no longer reports the period as unobserved.
+#[devkit::test]
+async fn a_saved_panel_rederives_when_late_coverage_spans_its_period(db: devkit::pg::TestDatabase) {
+    let w = World::new(db).await;
+    w.derive(vec![commit("first", 0)]).await;
+    let mut conn = w.conn().await;
+    let day = parse_day("2026-09-14").unwrap();
+    let metric = sinex_derivations::figures::metric("git.commits").unwrap();
+    let request = w
+        .prepare(&mut conn, "panel", None, &[metric], day, day)
+        .await;
+    let first = super::super::access::find(&mut conn, "analysis.panel", &request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(first["cells"][0]["cell"]["kind"], "observed", "{first}");
+    // Observed from well before the day to well after it.
+    w.derive(vec![observed_by("late", -48, 96)]).await;
+    let revised = super::super::access::find(&mut conn, "analysis.panel", &request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(revised["cells"], first["cells"], "{revised}");
+    assert!(revised["read_as"].as_i64().unwrap() > first["read_as"].as_i64().unwrap());
+}

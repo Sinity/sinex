@@ -990,6 +990,41 @@ fn the_operators_distinct_keeps_a_pair_apart_and_same_joins_one() {
     );
 }
 
+/// A governing decision is cited beside the observations: the fused record
+/// it joined and the considered pair it decided both name it as a parent.
+#[devkit::test]
+fn a_governing_decision_is_cited_by_what_it_controls() {
+    let a = atuin("deploy", H + 10.0, 0);
+    let far = zsh("deploy", H + 200.0);
+    let together = stored(&decided(
+        "command",
+        &a,
+        &far,
+        Some(Decision::Same),
+        OPERATOR,
+        "d2",
+    ));
+    let parents = |event: &Event| match &event.origin {
+        Origin::Derived { parents } => parents.iter().map(|p| p.0).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    let out = fuse_events(commands(), &[a.clone(), far.clone(), together.clone()]);
+    for kind in [commands().output, "fusion.considered_pair"] {
+        let event = out
+            .iter()
+            .find(|e| e.event_type == kind)
+            .unwrap_or_else(|| panic!("no {kind}"));
+        let cited = parents(event);
+        for parent in [&a, &far, &together] {
+            assert!(
+                cited.contains(&parent.id.0),
+                "{kind} does not cite {}",
+                parent.event_type
+            );
+        }
+    }
+}
+
 #[devkit::test]
 fn agent_decisions_are_recorded_and_govern_only_where_the_family_admits_them() {
     let a = atuin("deploy", H + 10.0, 0);

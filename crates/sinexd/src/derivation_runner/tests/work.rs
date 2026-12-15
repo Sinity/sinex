@@ -233,6 +233,49 @@ async fn wake_day_reads_stop_at_the_next_recorded_wake(db: devkit::pg::TestDatab
     assert_eq!(output.outputs[0].payload["provisional"], false);
 }
 
+/// Providers report the next night separately and overlapping: one ends at
+/// 1000, another at 1300, and a third starts at 1200, after the first report's
+/// end. The wake day reads the whole merged rest and ends at its latest end.
+#[devkit::test]
+async fn wake_day_reads_the_next_rest_through_its_overlapping_reports(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    w.admit(vec![
+        sleep(0, 100),
+        sleep(900, 1000),
+        sleep(950, 1300),
+        sleep(1200, 1400),
+        sleep(1900, 2000),
+    ])
+    .await;
+    let env = Env::at(
+        at(3000),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let key = json!({"start":at(100)});
+    let query = AnyKeyed::inputs(&ActivityDays, &key, &env).unwrap();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let input: Vec<_> = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .inputs
+        .into_iter()
+        .map(|row| row.event)
+        .collect();
+    let starts: Vec<_> = input.iter().filter_map(|e| e.ts_orig.at).collect();
+    for start in [900, 950, 1200] {
+        assert!(
+            starts.contains(&at(start)),
+            "missing report at {start}: {starts:?}"
+        );
+    }
+    let output = AnyKeyed::compute(&ActivityDays, &key, &input, &env);
+    assert_eq!(output.outputs.len(), 1);
+    assert_eq!(output.outputs[0].payload["ended_at"], json!(at(1400)));
+}
+
 #[devkit::test]
 async fn an_episode_becomes_dormant_without_a_new_act(db: devkit::pg::TestDatabase) {
     let w = world(db).await;

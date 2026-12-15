@@ -223,3 +223,27 @@ fn an_is_value_written_in_another_key_order_keeps_the_version() {
     assert_eq!(first.version(), second.version());
     assert_ne!(first.version(), written(json!({"a": 2})).version());
 }
+
+/// Two records of one source and kind can share a native ID while their
+/// admission keys differ (rows of different tables in one export); each keeps
+/// its own tag. Two readings of the same keyed record share one.
+#[devkit::test]
+fn records_sharing_a_native_id_but_not_an_admission_key_keep_separate_tags() {
+    let rule = applier(json!([{"tag": "terminal", "event_type": "command.imported"}]));
+    let mut first = event();
+    first.payload["native_id"] = json!("1");
+    first.equivalence_key = Some(sinex_model::EquivalenceKey("[\"calls\",\"1\"]".into()));
+    let mut second = first.clone();
+    second.equivalence_key = Some(sinex_model::EquivalenceKey("[\"contacts\",\"1\"]".into()));
+    let one = read(&rule, &first);
+    let two = read(&rule, &second);
+    assert_ne!(one[0].payload["record"], two[0].payload["record"]);
+    assert_ne!(one[0].equivalence_key, two[0].equivalence_key);
+    let mut revised = first.clone();
+    revised.id = sinex_model::EventId::new();
+    revised.payload["command"] = json!("echo revised");
+    assert_eq!(
+        read(&rule, &revised)[0].equivalence_key,
+        one[0].equivalence_key
+    );
+}

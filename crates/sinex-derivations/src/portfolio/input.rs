@@ -15,6 +15,9 @@ const KINDS: &[&str] = &[
     "pointer.scrolled",
     "input.coverage",
 ];
+/// Input points closer than this belong to one bout; a day reads this far
+/// past each of its ends to find the bouts that cross them.
+const BOUT_MARGIN: i128 = 30 * SECOND;
 fn at(payload: &Value, field: &str) -> Option<Timestamp> {
     serde_json::from_value(payload.get(field)?.clone()).ok()
 }
@@ -46,11 +49,17 @@ impl Keyed for InputWorkloads {
         let Some(start) = input.ts_orig else {
             return vec![];
         };
-        let Ok(mut day) = env.time_settings.day(start) else {
+        let until = at(input.payload, "ended_at").unwrap_or(start);
+        // Each day reads its neighbours' input within the bout margin, so a
+        // point that close to a boundary changes both days.
+        let (Ok(first), Ok(last)) = (
+            Timestamp::from_unix_ns(start.unix_ns() - BOUT_MARGIN),
+            Timestamp::from_unix_ns(until.unix_ns() + BOUT_MARGIN),
+        ) else {
             return vec![];
         };
-        let until = at(input.payload, "ended_at").unwrap_or(start);
-        let Ok(last) = env.time_settings.day(until) else {
+        let (Ok(mut day), Ok(last)) = (env.time_settings.day(first), env.time_settings.day(last))
+        else {
             return vec![];
         };
         let scope = scope(input.payload, input.event_type);
@@ -74,8 +83,8 @@ impl Keyed for InputWorkloads {
         let end = env.time_settings.day_end(day).ok()?;
         let mut query = InputQuery::window(
             KINDS,
-            Timestamp::from_unix_ns(start.unix_ns() - 30 * SECOND).ok()?,
-            Timestamp::from_unix_ns(end.unix_ns() + 30 * SECOND).ok()?,
+            Timestamp::from_unix_ns(start.unix_ns() - BOUT_MARGIN).ok()?,
+            Timestamp::from_unix_ns(end.unix_ns() + BOUT_MARGIN).ok()?,
         );
         query.intervals = crate::overlapping(&["input.coverage"]);
         Some(query)
@@ -126,7 +135,7 @@ impl Keyed for InputWorkloads {
         let mut groups: Vec<Vec<(Timestamp, &Event)>> = vec![];
         for point in points {
             if groups.last().is_none_or(|group| {
-                point.0.unix_ns() - group.last().unwrap().0.unix_ns() > 30 * SECOND
+                point.0.unix_ns() - group.last().unwrap().0.unix_ns() > BOUT_MARGIN
             }) {
                 groups.push(vec![])
             }

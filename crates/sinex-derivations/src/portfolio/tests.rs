@@ -275,3 +275,37 @@ fn default_portfolio_registers_the_named_stored_products() {
         assert!(kinds.contains(kind), "missing default kind {kind}");
     }
 }
+/// A day's bouts read physical input 30 seconds past each end of the day, so
+/// a point within that margin of a boundary changes both days' results and
+/// must dirty both.
+#[devkit::test]
+fn input_within_the_bout_margin_of_a_day_boundary_dirties_both_days() {
+    let env = Env::at(
+        at(100_000),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let day = env.time_settings.day(at(0)).unwrap();
+    let boundary = env.time_settings.day_end(day).unwrap();
+    let keys_at = |offset_ns: i128| {
+        let mut event = key_point(0, true);
+        let when = Timestamp::from_unix_ns(boundary.unix_ns() + offset_ns).unwrap();
+        event.ts_orig.at = Some(when);
+        let view = crate::KeyView {
+            event_type: &event.event_type,
+            ts_orig: event.ts_orig.at,
+            payload: &event.payload,
+        };
+        input::InputWorkloads
+            .keys_for(&view, &env)
+            .into_iter()
+            .map(|key| key["day"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let next = day.tomorrow().unwrap().to_string();
+    for offset in [-10 * SECOND, 10 * SECOND] {
+        assert_eq!(keys_at(offset), [day.to_string(), next.clone()], "{offset}");
+    }
+    assert_eq!(keys_at(-40 * SECOND), [day.to_string()]);
+    assert_eq!(keys_at(40 * SECOND), [next]);
+}

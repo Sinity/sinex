@@ -22,6 +22,20 @@ pub fn identity(event: &Event) -> String {
     .expect("every event has a reading ID")
 }
 
+/// The record's admission identity within its source and kind: its
+/// equivalence key when it has one, else its location, else its citation.
+/// Unlike [`identity`], a native ID does not stand for a whole key that
+/// holds more than that ID (rows of different tables sharing an ID).
+pub fn admission_identity(event: &Event) -> String {
+    match (&event.equivalence_key, event.location()) {
+        (Some(key), _) => format!("key:{}", key.0),
+        (None, Some((location, output_index))) => {
+            format!("at:{}", coordinates(location, output_index))
+        }
+        (None, None) => identity(event),
+    }
+}
+
 fn citation(
     event_type: &str,
     source: &str,

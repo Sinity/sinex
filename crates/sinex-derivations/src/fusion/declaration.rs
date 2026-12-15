@@ -22,6 +22,10 @@
 //! type must be registered, and every field the family writes must be a
 //! field of its fused kind. A family's version covers its declared version
 //! and its declaration's text, so a changed rule is a new version.
+/// What a fused output cites, as computed here: part of every family's
+/// version, so a change to it (citing governing decisions) is a new version.
+const OUTPUT_FORMAT: u32 = 2;
+
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sinex_model::EventPayload;
@@ -498,6 +502,7 @@ fn family(text: &FamilyText) -> Result<Family, String> {
     input_types.push(sinex_model::event_types::duplicate::Duplicate::EVENT_TYPE);
     let declaration_json = serde_json::to_vec(text).map_err(|e| e.to_string())?;
     let mut hash = blake3::Hasher::new();
+    hash.update(&OUTPUT_FORMAT.to_le_bytes());
     hash.update(&text.version.to_le_bytes());
     hash.update(&declaration_json);
     let version = 1
