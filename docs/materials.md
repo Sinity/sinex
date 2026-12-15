@@ -265,10 +265,10 @@ descriptor under the same rule. Material and observation
 rows commit only after the bytes are durable ([bytes before rows](#bytes-before-rows)),
 and the committed material is checked against its own digest and length.
 
-**Representation.** Current builds write held bytes through the ordinary
-segment path. Sharing filesystem blocks with the original (cloning into a
-stored-as-is frame on the same copy-on-write filesystem) is planned, not built
-(sxnext-9zw.69); both representations read back through one material
+**Representation.** Held bytes are written either through the ordinary
+segment path or by sharing filesystem blocks with the original (cloning into a
+stored-as-is frame on the same copy-on-write filesystem, sxnext-9zw.69); both
+representations read back through one material
 contract, and where the store and the history live on different drives is an
 open decision (sxnext-9zw.92). Byte-identical content shares stored bytes;
 each observation keeps its own path and time.
@@ -285,9 +285,8 @@ the installed client and compares digest, size and metadata.
 
 **Restoring.** A held revision restores its exact bytes, and its recorded
 path and metadata, into a location the operator names; it never overwrites a
-path silently. Current builds expose this for library items
-(`library-open` writes the stored bytes out); a general per-material restore
-with recorded metadata is part of the custody rollout. Retiring an original
+path silently. Restore applies to every held material with its recorded
+metadata, not only to library items (sxnext-57b.16). Retiring an original
 path after verification is a separate operator action, never a consequence of
 staging.
 
