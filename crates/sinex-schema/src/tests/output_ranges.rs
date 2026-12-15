@@ -4,14 +4,6 @@ use sqlx::Executor;
 use sqlx::types::Uuid;
 use std::collections::BTreeSet;
 
-/// 2026-01-01T00:00:00Z in microseconds.
-const START: i64 = 1_767_225_600_000_000;
-const MINUTE: i64 = 60_000_000;
-
-fn time(micros: i64) -> Value {
-    json!(sinex_model::Timestamp::from_unix_ns(i128::from(START + micros) * 1000).unwrap())
-}
-
 /// What a stored event of a derivation is besides its payload.
 #[derive(Clone, Copy)]
 struct Stored<'a> {
@@ -58,8 +50,6 @@ async fn store(conn: &mut PgConnection, stored: Stored<'_>, payload: Value) -> U
     }
     id
 }
-
-type Row = (String, String, Uuid, i64, Option<i64>);
 
 #[devkit::test]
 async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::TestDatabase) {
@@ -137,153 +127,103 @@ async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::
     assert_eq!(preserved, 2);
 }
 
-/// The stored live outputs of every derivation that declares what its
-/// outputs cover get their rows, one per key: with the end, the fence when
-/// there is no end, or no end for an open output. An archived output, an
-/// event that is no key's output, another type, another derivation's output
-/// of the same type and an output with no readable start get none.
+/// Keys recording their reads replace output coverage and waking keys. The
+/// upgrade drops both and removes the boots keys of unit runs. Each keyed
+/// derivation owes a whole-history recompute, recorded as a pending
+/// operation; existing dirty marks stay, and nothing is marked for a
+/// per-event derivation or an outside producer.
 #[devkit::test]
-async fn upgrade_fills_the_ranges_of_stored_live_outputs(db: devkit::pg::TestDatabase) {
+async fn recorded_reads_replace_coverage_and_owe_each_keyed_derivation_a_recompute(
+    db: devkit::pg::TestDatabase,
+) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     let fresh = catalog(&mut conn).await.unwrap();
-    outputs_before_ranges(&mut conn).await;
+    let before = super::version_before(|step| {
+        matches!(
+            step,
+            upgrades::Step::Sql {
+                name: "derivation_reads",
+                ..
+            }
+        )
+    });
     conn.execute(
-        "DELETE FROM sinex_schema.applied; INSERT INTO sinex_schema.applied(version) VALUES (52)",
+        format!(
+            "DROP TABLE derivation.reads;
+             DROP INDEX derivation.waiting_due;
+             ALTER TABLE derivation.waiting ADD COLUMN woken_by jsonb;
+             {any}; {woken}; {refresh};
+             ALTER TABLE derivation.outputs ADD COLUMN coverage_type text,
+               ADD COLUMN coverage_start timestamptz, ADD COLUMN coverage_end timestamptz,
+               ADD CONSTRAINT outputs_coverage_check CHECK (
+                 (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
+                 OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL));
+             {coverage};
+             DELETE FROM sinex_schema.applied;
+             INSERT INTO sinex_schema.applied(version) VALUES({before});
+             UPDATE core.counters SET value = 40 WHERE name = 'commit_seq';
+             INSERT INTO registry.derivations (name,version,kind,inputs,outputs) VALUES
+               ('state.intervals',1,'keyed','{{}}','{{}}'),
+               ('unit.intervals',1,'keyed','{{}}','{{}}'),
+               ('tags.applier',1,'per_event','{{}}','{{}}');
+             INSERT INTO derivation.outputs (derivation,key,event_id,selected) VALUES
+               ('state.intervals','{{\"day\":1}}',gen_random_uuid(),true),
+               ('state.intervals','{{\"day\":2}}',gen_random_uuid(),false),
+               ('outside.producer','{{\"day\":1}}',gen_random_uuid(),true);
+             INSERT INTO derivation.waiting (derivation,key,woken_by) VALUES
+               ('state.intervals','{{\"day\":3}}','{{\"day\":3}}'),
+               ('unit.intervals','{{\"boots_of\":\"host\"}}',NULL);
+             INSERT INTO derivation.dirty (derivation,key,first_dirty_seq,last_dirty_seq) VALUES
+               ('state.intervals','{{\"day\":1}}',7,9),
+               ('unit.intervals','{{\"boots_of\":\"host\"}}',7,9)",
+            any = crate::tables::WAITING_ANY_INPUT,
+            woken = crate::tables::WAITING_WOKEN_BY,
+            refresh = crate::tables::WAITING_REFRESH,
+            coverage = crate::output_ranges::COVERAGE_INDEXES.join(";"),
+        )
+        .as_str(),
     )
     .await
     .unwrap();
-
-    let state = Stored {
-        derivation: "state.intervals",
-        event_type: "state.interval",
-        keys: &["day"],
-        live: true,
-    };
-    let mut expected: BTreeSet<Row> = BTreeSet::new();
-    let mut expect = |stored: Stored<'_>, id: Uuid, ended: Option<i64>| {
-        for key in stored.keys {
-            expected.insert((
-                stored.derivation.into(),
-                (*key).to_owned(),
-                id,
-                START,
-                ended.map(|micros| START + micros),
-            ));
-        }
-    };
-    let ended = json!({"started_at": time(0), "ended_at": time(MINUTE)});
-    let id = store(&mut conn, state, ended.clone()).await;
-    expect(state, id, Some(MINUTE));
-    let id = store(&mut conn, state, json!({"started_at": time(0)})).await;
-    expect(state, id, None);
-    let fenced = json!({"started_at": time(0), "fenced_at": time(2 * MINUTE)});
-    let id = store(&mut conn, state, fenced).await;
-    expect(state, id, Some(2 * MINUTE));
-    let both =
-        json!({"started_at": time(0), "ended_at": time(MINUTE), "fenced_at": time(2 * MINUTE)});
-    let id = store(&mut conn, state, both).await;
-    expect(state, id, Some(MINUTE));
-    // An unreadable end reads as none; an output that ends before it starts
-    // keeps the bounds its payload records.
-    let unreadable = json!({"started_at": time(0), "ended_at": "soon"});
-    let id = store(&mut conn, state, unreadable).await;
-    expect(state, id, None);
-    let inverted = json!({"started_at": time(0), "ended_at": time(-MINUTE)});
-    let id = store(&mut conn, state, inverted).await;
-    expect(state, id, Some(-MINUTE));
-    let two_keys = Stored {
-        keys: &["day", "next"],
-        ..state
-    };
-    let id = store(&mut conn, two_keys, ended.clone()).await;
-    expect(two_keys, id, Some(MINUTE));
-    for absent in [
-        Stored {
-            live: false,
-            ..state
-        },
-        Stored { keys: &[], ..state },
-        Stored {
-            event_type: "state.other",
-            ..state
-        },
-        Stored {
-            derivation: "unit.intervals",
-            ..state
-        },
-    ] {
-        store(&mut conn, absent, ended.clone()).await;
-    }
-    store(&mut conn, state, json!({"started_at": "soon"})).await;
-    store(&mut conn, state, json!({"ended_at": time(MINUTE)})).await;
-
-    let day = Stored {
-        derivation: "activity.days",
-        event_type: "activity.day",
-        ..state
-    };
-    let provisional = json!({"started_at": time(0), "ended_at": time(MINUTE), "provisional": true});
-    let id = store(&mut conn, day, provisional).await;
-    expect(day, id, None);
-    let settled = json!({"started_at": time(0), "ended_at": time(MINUTE), "provisional": false});
-    let id = store(&mut conn, day, settled).await;
-    expect(day, id, Some(MINUTE));
-    let episode = Stored {
-        derivation: "work.episodes",
-        event_type: "work.episode",
-        ..state
-    };
-    let active =
-        json!({"started_at": time(0), "last_activity": time(MINUTE), "ended_at": time(5 * MINUTE)});
-    let id = store(&mut conn, episode, active).await;
-    expect(episode, id, Some(MINUTE));
-    for (derivation, event_type) in [
-        ("activity.sessions", "activity.session"),
-        ("analysis.products", "analysis.panel"),
-    ] {
-        let other = Stored {
-            derivation,
-            event_type,
-            ..state
-        };
-        let id = store(&mut conn, other, ended.clone()).await;
-        expect(other, id, Some(MINUTE));
-    }
-    conn.execute("SELECT compress_chunk(chunk) FROM show_chunks('core.events') chunk")
-        .await
-        .unwrap();
-
-    assert!(matches!(
+    assert_eq!(
         apply(&mut conn).await.unwrap(),
         Applied::Upgraded {
-            from: 52,
+            from: before,
             to: VERSION
         }
-    ));
+    );
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
-    let stored: Vec<Row> = sqlx::query_as(
-        "SELECT derivation, key->>'key', event_id,
-                (extract(epoch FROM coverage_start) * 1000000)::bigint,
-                (extract(epoch FROM coverage_end) * 1000000)::bigint
-         FROM derivation.outputs WHERE coverage_start IS NOT NULL",
+    let dirty: BTreeSet<(String, String, i64, i64)> = sqlx::query_as(
+        "SELECT derivation, key::text, first_dirty_seq, last_dirty_seq FROM derivation.dirty",
     )
     .fetch_all(&mut conn)
     .await
-    .unwrap();
-    assert_eq!(stored.into_iter().collect::<BTreeSet<_>>(), expected);
-    assert!(
-        sqlx::query_scalar::<_, bool>("SELECT to_regclass('derivation.output_ranges') IS NULL")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap()
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        dirty,
+        BTreeSet::from([("state.intervals".into(), r#"{"day": 1}"#.into(), 7, 9)])
     );
-
-    assert!(
-        !sqlx::query_scalar::<_, bool>(
-            "SELECT has_table_privilege('sinex_reader','derivation.outputs','SELECT')"
-        )
+    let owed: BTreeSet<(String, Option<i64>, Option<String>)> = sqlx::query_as(
+        "SELECT scope->>'derivation', start_seq, result FROM core.operations
+         WHERE kind = 'derivation_recompute'",
+    )
+    .fetch_all(&mut conn)
+    .await
+    .unwrap()
+    .into_iter()
+    .collect();
+    assert_eq!(
+        owed,
+        BTreeSet::from([
+            ("state.intervals".into(), Some(40), None),
+            ("unit.intervals".into(), Some(40), None),
+        ])
+    );
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM derivation.waiting")
         .fetch_one(&mut conn)
         .await
-        .unwrap()
-    );
+        .unwrap();
+    assert_eq!(waiting, 1);
 }

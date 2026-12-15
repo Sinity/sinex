@@ -3,7 +3,6 @@ use crate::derived_event::derived;
 use crate::{Computed, Env, InputQuery, InputRange, KeyView, Keyed, Kind};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::desktop::{WindowRow, WindowSpan};
 use sinex_model::{Event, RecordState, Timestamp};
 
@@ -49,16 +48,6 @@ impl WindowKey {
             ],
         }
     }
-
-    fn affected(&self, input: &KeyView<'_>) -> (Timestamp, Timestamp) {
-        let end = serde_json::from_value::<Timestamp>(input.payload["ended_at"].clone())
-            .unwrap_or(self.at)
-            .max(self.at);
-        (
-            Timestamp::from_unix_ns(self.at.unix_ns() - GAP_NS - 1_000).unwrap_or(self.at),
-            Timestamp::from_unix_ns(end.unix_ns() + GAP_NS + 1_000).unwrap_or(end),
-        )
-    }
 }
 
 pub struct Windows;
@@ -69,45 +58,8 @@ impl Keyed for Windows {
     const VERSION: u32 = 1;
     const INPUTS: &'static [&'static str] = &[ROW];
     const OUTPUTS: &'static [&'static str] = &[SPAN];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: SPAN,
-        start_field: "started_at",
-        end_field: "ended_at",
-        open_field: None,
-        fence_field: None,
-    }];
-
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
         WindowKey::from_view(input).into_iter().collect()
-    }
-
-    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        let key = WindowKey::from_view(input)?;
-        let (start, end) = key.affected(input);
-        let stream = key.stream();
-        Some(InputQuery::new(
-            vec![stream.clone()],
-            InputRange::IntervalEnvelope {
-                kind: stream,
-                subject: None,
-                start,
-                end,
-                gap_us: 0,
-            },
-        ))
-    }
-
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let Some(key) = WindowKey::from_view(input) else {
-            return vec![];
-        };
-        let (start, end) = key.affected(input);
-        vec![AffectedRange {
-            key_field: None,
-            output_type: SPAN,
-            start,
-            end,
-        }]
     }
 
     fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
@@ -118,7 +70,7 @@ impl Keyed for Windows {
             vec![stream.clone()],
             InputRange::IntervalEnvelope {
                 kind: stream,
-                subject: Some(key.subject.clone()),
+                subject: key.subject.clone(),
                 start: key.at,
                 end: key.at,
                 gap_us: GAP_US + 1,

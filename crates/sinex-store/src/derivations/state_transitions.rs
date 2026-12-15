@@ -61,6 +61,8 @@ impl Row {
 #[derive(Default)]
 pub(super) struct Selection {
     pub ids: Vec<Uuid>,
+    /// The spans the day, its predecessors and its closers were read from.
+    pub reads: Vec<Read>,
     #[cfg(test)]
     pub visited: usize,
 }
@@ -121,6 +123,11 @@ pub(super) async fn resolve(
     let fields = rule.fields();
     let selected = rule.inputs();
     let mut result = Selection::default();
+    result.reads.extend(
+        selected
+            .iter()
+            .map(|kind| between(kind, Some(start), Some(end), false)),
+    );
     let mut day = Vec::new();
     let mut prior = HashMap::<String, Option<Step<Uuid>>>::new();
     {
@@ -185,6 +192,19 @@ pub(super) async fn resolve(
         }
     }
 
+    // Each observed scope was read back to its predecessor, or to the start
+    // of history when it has none.
+    for (name, step) in &prior {
+        let from = step.as_ref().map(|step| step.order.at.0);
+        for kind in &rule.kinds {
+            for field in state_transition::SCOPE_FIELDS {
+                let mut kind = kind.clone();
+                kind.equal
+                    .push(((*field).to_owned(), Value::String(name.clone())));
+                result.reads.push(between(&kind, from, Some(start), false));
+            }
+        }
+    }
     let mut fold = Fold::new(Timestamp(start)..Timestamp(end));
     let mut prior: Vec<_> = prior.into_values().flatten().collect();
     let stops: Vec<_> = rule
@@ -198,6 +218,11 @@ pub(super) async fn resolve(
     if let Some(first) = prior.last()
         && !stops.is_empty()
     {
+        result.reads.extend(
+            stops
+                .iter()
+                .map(|kind| between(kind, Some(first.order.at.0), Some(start), false)),
+        );
         let mut stream = rows(
             conn,
             &stops,
@@ -230,10 +255,13 @@ pub(super) async fn resolve(
 
     // A refresh can introduce a host inside this very page. Keep all
     // interruption kinds eligible until no owned scope needs another row.
+    let stops_read = stops.clone();
     let stop_types: Vec<_> = stops.into_iter().map(|k| k.event_type).collect();
     let mut after = end;
     let mut upper = end.checked_add(NEAR);
     let mut take = 256_i64;
+    // How far the closers were read: past `end` only while a scope is open.
+    let mut reach = Some(end);
     loop {
         let pending = candidates(fold.pending());
         if pending.is_empty() {
@@ -260,6 +288,7 @@ pub(super) async fn resolve(
             }
         }
         fold.advance(&mut page);
+        reach = if count >= take { Some(last) } else { upper };
         if count >= take {
             let Some(next) = last.checked_add(time::Duration::MICROSECOND) else {
                 break;
@@ -272,6 +301,10 @@ pub(super) async fn resolve(
             break;
         }
     }
+    let closers = selected.iter().chain(&stops_read);
+    result
+        .reads
+        .extend(closers.map(|kind| between(kind, Some(end), reach, false)));
     for run in fold.finish() {
         result.ids.push(run.start);
         result.ids.extend(run.refreshes);

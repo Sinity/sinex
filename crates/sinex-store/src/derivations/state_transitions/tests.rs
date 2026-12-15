@@ -102,6 +102,7 @@ async fn times(conn: &mut PgConnection, rule: Transitions, day: i64) -> Vec<i64>
     read_window(conn, &window)
         .await
         .unwrap()
+        .inputs
         .into_iter()
         .map(|row| (row.event.ts_orig.at.unwrap().0 - at(0)).whole_seconds())
         .collect()
@@ -331,7 +332,7 @@ async fn transition_window_stops_at_a_suspend_for_the_same_host(db: devkit::pg::
             rule,
         },
     );
-    let rows = read_window(&mut conn, &window).await.unwrap();
+    let rows = read_window(&mut conn, &window).await.unwrap().inputs;
     assert_eq!(
         rows.into_iter().map(|row| row.event.id).collect::<Vec<_>>(),
         expected
@@ -434,7 +435,7 @@ async fn compare_history(conn: &mut PgConnection, day: i64) {
             rule: rule(kinds(None)),
         },
     );
-    let read = read_window(conn, &window).await.unwrap();
+    let read = read_window(conn, &window).await.unwrap().inputs;
     assert_eq!(
         read.iter().map(|row| row.event.id.0).collect::<Vec<_>>(),
         expected,

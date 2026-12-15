@@ -1351,6 +1351,7 @@ async fn save_signal_commit(
                             key: event.payload["delivery_id"].clone(),
                             dirty_seq: commit.observed_seq.unwrap_or(0),
                             wait: None,
+                            reads: Vec::new(),
                         }],
                         read: *read,
                         replaces_at_most: None,

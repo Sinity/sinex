@@ -155,13 +155,6 @@ pub(crate) fn fuse_events(family: &'static Family, inputs: &[Event]) -> Vec<Even
     };
     for e in inputs {
         add(&mut keys, e);
-        // Admission also dirties the keys of the records a nearby query
-        // selects.
-        if let Some(nearby) = fusion.nearby_inputs(&view(e), &env) {
-            for other in inputs.iter().filter(|o| nearby.admits(o).unwrap()) {
-                add(&mut keys, other);
-            }
-        }
     }
     let mut out = Vec::new();
     for k in keys {
@@ -775,7 +768,9 @@ fn a_command_end_dirties_the_hour_its_command_started_in() {
     }
     let started = H + 10.0;
     let execution = token(started, 5);
-    let report = reported(&execution, None, "make", "box", started);
+    // The report records how long the command ran: its token lives that long.
+    let mut report = reported(&execution, None, "make", "box", started);
+    report.payload["duration_ns"] = json!(3 * 3_600_000_000_000_i64);
     let other = reported(&token(started, 6), None, "make", "box", started);
     let end = kitty_end(Some(&execution), "make", "box", started + 3.0 * 3_600.0);
     let report_keys = fusion.keys_for(&view(&report), &env);
@@ -785,9 +780,29 @@ fn a_command_end_dirties_the_hour_its_command_started_in() {
             .iter()
             .all(|k| !report_keys.contains(k))
     );
-    let nearby = fusion.nearby_inputs(&view(&end), &env).unwrap();
-    assert!(nearby.admits(&report).unwrap());
-    assert!(!nearby.admits(&other).unwrap());
+    // The report's hour reads, after its window, the records holding its
+    // token through the token's lifetime: the recorded read the end touches.
+    let hour = report_keys
+        .iter()
+        .find(|key| fusion.inputs(key, &env).unwrap().admits(&report).unwrap())
+        .unwrap();
+    let query = fusion.inputs(hour, &env).unwrap();
+    let reaches = |e: &Event| {
+        query.after.iter().any(|n| {
+            let Some(per) = n.per else { return false };
+            let value = report.payload[per].as_str().unwrap();
+            let (_, hi) = n.lifetime.unwrap().bounds(
+                value,
+                report.ts_orig.at.unwrap().unix_ns(),
+                &report.payload,
+            );
+            n.kinds.iter().any(|k| k.admits(&e.event_type, &e.payload))
+                && e.payload.get(per) == report.payload.get(per)
+                && e.ts_orig.at.unwrap().unix_ns() <= hi
+        })
+    };
+    assert!(reaches(&end));
+    assert!(!reaches(&other));
 }
 
 #[devkit::test]

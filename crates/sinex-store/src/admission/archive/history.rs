@@ -98,7 +98,6 @@ pub(crate) async fn archive_at(
     }
     crate::admission::orders::retain(conn, floors).await?;
     crate::live_intervals::archived(conn, ids).await?;
-    crate::output_ranges::archived(conn, ids).await?;
     crate::status_readings::visibility_changed(conn, &applied, false).await?;
     // The input is no longer eligible for derivation. Its original reading
     // remains archived; the current-work diagnosis has no remaining owner.
@@ -195,21 +194,20 @@ pub(crate) async fn restore_at(
         )
         .fetch_all(&mut *conn)
         .await?;
-        for row in rows {
-            dirty.add(
-                &KeyInput {
-                    id: row.id,
-                    event_type: &row.event_type,
-                    ts_orig: row.ts_orig,
-                    payload: &row.payload,
-                },
-                keys,
-            );
-        }
+        let inputs: Vec<_> = rows
+            .iter()
+            .map(|row| KeyInput {
+                id: row.id,
+                event_type: &row.event_type,
+                ts_orig: row.ts_orig,
+                payload: &row.payload,
+            })
+            .collect();
+        dirty.add(conn, &inputs, keys).await?;
     }
     live_intervals::followed(conn, &restored).await?;
     crate::status_readings::visibility_changed(conn, &restored, true).await?;
-    dirty.mark(conn, position, keys).await?;
+    dirty.mark(conn, position).await?;
     Ok(counts
         .into_iter()
         .map(|(kind, n)| (kind.to_owned(), n))

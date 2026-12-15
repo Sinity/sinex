@@ -89,7 +89,10 @@ async fn work_reads_the_objective_and_next_boundary_with_unknown_time_metadata(
     );
     let query = AnyKeyed::inputs(&WorkEpisodes, &json!({"episode": first.episode}), &env).unwrap();
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
-    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+    let selected = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .inputs;
     assert_eq!(selected.len(), 4);
     assert!(
         selected
@@ -207,7 +210,10 @@ async fn wake_day_reads_stop_at_the_next_recorded_wake(db: devkit::pg::TestDatab
     let open = AnyKeyed::inputs(&ActivityDays, &json!({"start":at(100)}), &early).unwrap();
     let requests = HashSet::from([open.clone(), query.clone()]);
     assert_eq!(requests.len(), 2, "the clock changes this read");
-    let early_rows = derivations::read_window(&mut conn, &open).await.unwrap();
+    let early_rows = derivations::read_window(&mut conn, &open)
+        .await
+        .unwrap()
+        .inputs;
     assert_eq!(early_rows.len(), 1, "the next sleep is still in the future");
     assert_eq!(early_rows[0].event.ts_orig.at, Some(at(0)));
     assert_eq!(
@@ -215,7 +221,10 @@ async fn wake_day_reads_stop_at_the_next_recorded_wake(db: devkit::pg::TestDatab
         None,
         "needs the live snapshot"
     );
-    let selected = derivations::read_window(&mut conn, &query).await.unwrap();
+    let selected = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .inputs;
     assert_eq!(selected.len(), 2);
     let input: Vec<_> = selected.into_iter().map(|event| event.event).collect();
     let output = AnyKeyed::compute(&ActivityDays, &json!({"start":at(100)}), &input, &env);
@@ -382,6 +391,7 @@ async fn an_episode_reads_absence_states_and_no_unit_run(db: devkit::pg::TestDat
     let states: Vec<(String, Timestamp)> = derivations::read_window(&mut conn, &query)
         .await
         .unwrap()
+        .inputs
         .into_iter()
         .filter(|input| input.event.event_type == "state.interval")
         .map(|input| {
@@ -472,6 +482,7 @@ async fn full_inputs(runner: &mut DerivationRunner, d: &dyn AnyKeyed) -> Vec<Eve
     derivations::read_window(&mut runner.read, &all)
         .await
         .unwrap()
+        .inputs
         .into_iter()
         .map(|r| r.event)
         .collect()

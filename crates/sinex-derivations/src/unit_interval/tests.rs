@@ -96,12 +96,7 @@ fn boot_fences_unknown_unit_end_without_inventing_continuous_uptime() {
     let start = unit("unit.started", 0, "boot-a", "run-a");
     let boot = journal_event("boot.started", 3 * 86400, json!({"boot_id":"boot-b"}));
     let open = computed(std::slice::from_ref(&start));
-    assert!(open.wait.is_some());
-    assert_eq!(
-        open.wait.unwrap().woken_by,
-        Some(key_of(&boot)),
-        "an open run names the key its host's boots dirty"
-    );
+    assert!(open.wait.is_some(), "an open run is pending");
     let fenced = computed(&[start, boot]);
     assert!(fenced.wait.is_none(), "a fenced run waits for nothing");
     let result: Vec<StateInterval> = fenced
@@ -196,11 +191,23 @@ fn a_unit_record_without_a_host_has_no_key_and_opens_no_interval() {
     assert_eq!(runs[0].started_at, at(5));
 }
 
+/// A boot names no key: it reaches the runs that read it.
 #[devkit::test]
-fn only_scope_keys_read_stored_inputs() {
+fn scope_keys_read_stored_inputs_and_boots_name_no_key() {
     let start = unit("unit.started", 0, "boot-a", "run-a");
     let boot = journal_event("boot.started", 9, json!({"boot_id":"boot-b"}));
     assert!(AnyKeyed::stores_inputs(&UnitIntervals, &key_of(&start)));
-    assert!(!AnyKeyed::stores_inputs(&UnitIntervals, &key_of(&boot)));
-    assert_eq!(key_of(&boot), json!({"boots_of": "box"}));
+    assert!(
+        AnyKeyed::keys_for(
+            &UnitIntervals,
+            &KeyView {
+                event_type: &boot.event_type,
+                ts_orig: boot.ts_orig.at,
+                payload: &boot.payload,
+            },
+            &env(),
+        )
+        .is_empty(),
+        "a boot marks the runs whose reads it touches"
+    );
 }

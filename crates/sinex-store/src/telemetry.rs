@@ -19,6 +19,8 @@ pub const WAITING_INPUTS_CAP: i64 = 100_000;
 /// Queue observations exist independently of a commit cursor.
 pub const DIRTY_KEYS: &str = "dirty_keys";
 pub const WAITING_KEYS: &str = "waiting_keys";
+/// Whole-history recomputes a derivation owes and has not yet marked.
+pub const PENDING_RECOMPUTES: &str = "pending_recomputes";
 pub const REFUSED_WORK: &str = "refused_work";
 /// The commit position of a keyed derivation's oldest dirty mark. Against the
 /// writer's sampled commit positions it dates the mark, which a count of keys
@@ -104,6 +106,8 @@ pub async fn read(
              (SELECT count(*) FROM derivation.dirty k WHERE k.derivation = d.name) AS "dirty!",
              (SELECT count(*) FROM derivation.waiting w WHERE w.derivation = d.name) AS "waiting!",
              (SELECT count(*) FROM derivation.refusals f WHERE f.derivation = d.name) AS "refused!",
+             (SELECT count(*) FROM core.operations o WHERE o.kind = 'derivation_recompute'
+                AND o.result IS NULL AND o.scope->>'derivation' = d.name) AS "recomputes!",
              (SELECT min(k.first_dirty_seq) FROM derivation.dirty k WHERE k.derivation = d.name) AS oldest_dirty,
              coalesce(p.commit_seq, 0) AS "position!"
            FROM registry.derivations d
@@ -117,6 +121,7 @@ pub async fn read(
             (DIRTY_KEYS, d.dirty),
             (WAITING_KEYS, d.waiting),
             (REFUSED_WORK, d.refused),
+            (PENDING_RECOMPUTES, d.recomputes),
         ];
         if let Some(oldest) = d.oldest_dirty {
             measures.push((OLDEST_DIRTY, oldest));

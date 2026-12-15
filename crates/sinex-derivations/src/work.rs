@@ -5,7 +5,6 @@ use crate::derived_event::derived;
 use crate::observed::{REST, is_sleep, sleep_kinds};
 use crate::{Computed, Env, InputQuery, InputRange, KeyState, KeyView, Keyed, Kind};
 use serde_json::{Value, json};
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::event_types::{activity::Agency, work::*};
 use sinex_model::record::stable;
 use sinex_model::{Event, Timestamp};
@@ -127,13 +126,6 @@ impl Keyed for WorkEpisodes {
     const INPUTS: &'static [&'static str] = &["work.act", "state.interval", "health.record"];
     const OUTPUTS: &'static [&'static str] =
         &["work.episode", "work.suspension", "work.resumption"];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: "work.episode",
-        start_field: "started_at",
-        end_field: "last_activity",
-        open_field: None,
-        fence_field: None,
-    }];
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
         if input.event_type != "work.act" {
             return vec![];
@@ -145,37 +137,6 @@ impl Keyed for WorkEpisodes {
             .map(|id| {
                 vec![EpisodeKey {
                     episode: id.to_owned(),
-                }]
-            })
-            .unwrap_or_default()
-    }
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        // Admission asks this for every state interval it stores, and nearly
-        // all of them are unit runs.
-        if input.event_type == "state.interval"
-            && !input.payload["state_kind"]
-                .as_str()
-                .is_some_and(|state| ABSENCE_STATES.contains(&state))
-        {
-            return vec![];
-        }
-        input
-            .ts_orig
-            .map(|at| {
-                vec![AffectedRange {
-                    key_field: None,
-                    output_type: "work.episode",
-                    start: Timestamp::from_unix_ns(at.unix_ns() - DORMANCY_NS)
-                        .unwrap_or(Timestamp(time::PrimitiveDateTime::MIN.assume_utc())),
-                    end: input
-                        .payload
-                        .get(if input.event_type == "health.record" {
-                            "end"
-                        } else {
-                            "ended_at"
-                        })
-                        .and_then(|value| serde_json::from_value::<Timestamp>(value.clone()).ok())
-                        .unwrap_or(at),
                 }]
             })
             .unwrap_or_default()
@@ -410,9 +371,8 @@ impl Keyed for WorkEpisodes {
             Self::NAME,
             parents,
         ));
-        let wait = (!dormant).then(|| crate::Wait {
+        let wait = (!dormant).then_some(crate::Wait {
             refresh_at: dormant_at,
-            ..crate::Wait::on(key)
         });
         Computed::from_outputs(outputs, wait)
     }
@@ -546,45 +506,10 @@ impl Keyed for ActivityDays {
     const VERSION: u32 = 3;
     const INPUTS: &'static [&'static str] = &["health.record", "activity.span"];
     const OUTPUTS: &'static [&'static str] = &["activity.day"];
-    const OUTPUT_RANGES: &'static [OutputRange] = &[OutputRange {
-        output_type: "activity.day",
-        start_field: "started_at",
-        end_field: "ended_at",
-        open_field: Some("provisional"),
-        fence_field: None,
-    }];
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
         sleep_end(input)
             .map(|start| vec![WakeKey { start }])
             .unwrap_or_default()
-    }
-    fn affected_ranges(&self, input: &KeyView<'_>, _: &Env) -> Vec<AffectedRange> {
-        let end = if input.event_type == "health.record" {
-            let Some(end) = sleep_end(input) else {
-                return vec![];
-            };
-            Some(end)
-        } else {
-            input
-                .payload
-                .get("ended_at")
-                .and_then(|value| serde_json::from_value(value.clone()).ok())
-        };
-        input
-            .ts_orig
-            .map(|start| {
-                vec![AffectedRange {
-                    key_field: None,
-                    output_type: "activity.day",
-                    start,
-                    end: end.unwrap_or(start),
-                }]
-            })
-            .unwrap_or_default()
-    }
-    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        let end = sleep_end(input)?;
-        Some(sleep_group(input.ts_orig?.min(end), end, None))
     }
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         let mut query = sleep_group(key.start, key.start, Some(env.now));
@@ -714,7 +639,7 @@ impl Keyed for ActivityDays {
             ));
         }
         let waiting = !outputs.is_empty() && !wakes.iter().any(|(at, _)| *at > start_key);
-        Computed::from_outputs(outputs, waiting.then(|| crate::Wait::on(key)))
+        Computed::from_outputs(outputs, waiting.then(crate::Wait::default))
     }
 }
 

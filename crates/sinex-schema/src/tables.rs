@@ -497,13 +497,15 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         DERIVATION_REFUSALS.into(),
         DERIVATION_REFUSALS_LATEST.into(),
         DERIVATION_REFUSALS_INPUT.into(),
-        crate::output_ranges::OUTPUTS.into(),
+        DERIVATION_OUTPUTS.into(),
         "CREATE INDEX outputs_event ON derivation.outputs (event_id)".into(),
-        WAITING_WITH_WAKERS.into(),
-        WAITING_ANY_INPUT.into(),
-        WAITING_WOKEN_BY.into(),
-        WAITING_REFRESH.into(),
+        WAITING.into(),
+        WAITING_DUE.into(),
         DERIVATION_INPUTS.into(),
+        DERIVATION_READS.into(),
+        DERIVATION_READS_KEY.into(),
+        DERIVATION_READS_SPAN.into(),
+        DERIVATION_READS_UNKNOWN_TIME.into(),
         // A comparison: what a recompute of a derivation would change,
         // computed without writing outputs, kept so a version change can be
         // judged before it is applied.
@@ -621,7 +623,6 @@ pub(crate) fn after_tables() -> Vec<String> {
             .iter()
             .chain(crate::live_intervals::INDEXES)
             .chain([&crate::live_intervals::STARTED_INDEX])
-            .chain(crate::output_ranges::COVERAGE_INDEXES)
             .chain(crate::status_readings::COVERAGE_INDEXES)
             .map(|sql| (*sql).into()),
     );
@@ -786,10 +787,8 @@ const PRODUCER_ORDERS: &str = "CREATE TABLE core.producer_orders (
   PRIMARY KEY (source, event_type, key_hash)
 )";
 
-/// Keys whose outputs wait for inputs outside their window (an open
-/// interval). A key that names what wakes it is recomputed when that key of
-/// its derivation is dirty; one that names nothing, whenever the derivation
-/// runs.
+/// Pending keys and the keys that woke them, before keys recorded their
+/// reads; for historical upgrades.
 pub(crate) const WAITING_WITH_WAKERS: &str = "CREATE TABLE derivation.waiting (
   derivation text NOT NULL,
   key jsonb NOT NULL,
@@ -802,6 +801,46 @@ pub(crate) const WAITING_ANY_INPUT: &str =
     "CREATE INDEX waiting_any_input ON derivation.waiting (derivation) WHERE woken_by IS NULL";
 pub(crate) const WAITING_WOKEN_BY: &str = "CREATE INDEX waiting_woken_by ON derivation.waiting (derivation, woken_by) WHERE woken_by IS NOT NULL";
 pub(crate) const WAITING_REFRESH: &str = "CREATE INDEX waiting_refresh ON derivation.waiting (derivation, refresh_at) WHERE woken_by IS NOT NULL AND refresh_at IS NOT NULL";
+/// A key's exact output selections. Membership outlives a key's selection
+/// and a reading's visibility, so membership history survives.
+pub(crate) const DERIVATION_OUTPUTS: &str = "CREATE TABLE derivation.outputs (
+  derivation text NOT NULL,
+  key jsonb NOT NULL,
+  event_id uuid NOT NULL,
+  selected boolean,
+  PRIMARY KEY (derivation, key, event_id)
+)";
+
+/// Keys whose result may still change without new input (an open interval,
+/// a provisional window), recomputed at their deadline when they have one.
+/// Inputs that change them mark them through their recorded reads.
+pub(crate) const WAITING: &str = "CREATE TABLE derivation.waiting (
+  derivation text NOT NULL,
+  key jsonb NOT NULL,
+  since timestamptz NOT NULL DEFAULT now(),
+  refresh_at timestamptz,
+  PRIMARY KEY (derivation, key)
+)";
+pub(crate) const WAITING_DUE: &str = "CREATE INDEX waiting_due ON derivation.waiting (derivation, refresh_at) WHERE refresh_at IS NOT NULL";
+
+/// The spans each key of a keyed derivation read, replaced with its outputs.
+/// A changed event of `event_type` whose payload contains `narrowing` marks
+/// the key when its time lies in `span`, or, for a read by overlap, when the
+/// time it reaches meets `span`. A null span is a read of unknown times.
+pub(crate) const DERIVATION_READS: &str = "CREATE TABLE derivation.reads (
+  derivation text NOT NULL,
+  key jsonb NOT NULL,
+  event_type text NOT NULL,
+  narrowing jsonb NOT NULL,
+  span tstzrange,
+  overlap boolean NOT NULL
+)";
+pub(crate) const DERIVATION_READS_KEY: &str =
+    "CREATE INDEX reads_key ON derivation.reads (derivation, key)";
+pub(crate) const DERIVATION_READS_SPAN: &str = "CREATE INDEX reads_span ON derivation.reads USING gist (event_type, span) WHERE span IS NOT NULL";
+pub(crate) const DERIVATION_READS_UNKNOWN_TIME: &str =
+    "CREATE INDEX reads_unknown_time ON derivation.reads (event_type) WHERE span IS NULL";
+
 /// For keys whose shape declares it: the events their key function names
 /// them for, so the key is read by event ID. Rows outlive archival; readers
 /// keep the live ones. There is one row per input, so the key is stored as

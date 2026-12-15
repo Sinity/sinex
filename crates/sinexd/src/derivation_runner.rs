@@ -29,7 +29,7 @@ use serde_json::Value;
 use sinex_derivations::{
     AnyKeyed, AnyPerEvent, ComputationError, Env, Input, KeyView, Reads, Wait,
 };
-use sinex_model::derivation::InputQuery;
+use sinex_model::derivation::{InputQuery, InputRange};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Batch, BatchKind, Event, ReadingOrder, RecordOutcome, RunId, Timestamp};
 use sinex_store::blobs::Blobs;
@@ -284,6 +284,7 @@ impl DerivationRunner {
             .archive_removed_derivation_outputs(built_names)
             .await?;
         runner.finish_switches(None).await?;
+        runner.settle_recomputes().await?;
         Ok(runner)
     }
 
@@ -496,6 +497,18 @@ impl DerivationRunner {
         name: &str,
         range: Option<(Timestamp, Timestamp)>,
     ) -> Result<RecomputedKeys> {
+        self.recompute(name, range, None).await
+    }
+
+    /// Mark every key of a derivation, over a range or its whole history;
+    /// a whole-history recompute can settle a pending operation with its
+    /// last batch.
+    async fn recompute(
+        &mut self,
+        name: &str,
+        range: Option<(Timestamp, Timestamp)>,
+        settles: Option<uuid::Uuid>,
+    ) -> Result<RecomputedKeys> {
         let _lock = self.writer.lock_derivations().await;
         let d = self
             .keyed
@@ -512,13 +525,20 @@ impl DerivationRunner {
         }
         let (keys, inputs_read) = self.find_keys(name, range).await?;
         let run = self.run_of(name)?;
-        for chunk in keys.chunks(KEYS_PER_REQUEST) {
+        let chunks: Vec<&[Value]> = if keys.is_empty() {
+            vec![&[]]
+        } else {
+            keys.chunks(KEYS_PER_REQUEST).collect()
+        };
+        let last = chunks.len() - 1;
+        for (index, chunk) in chunks.into_iter().enumerate() {
             let batch = Batch {
                 run,
                 kind: BatchKind::Derived {
                     derivation: name.to_owned(),
                     scope: DerivedScope::Recompute {
                         keys: chunk.to_vec(),
+                        settles: settles.filter(|_| index == last),
                     }
                     .to_value(),
                 },
@@ -555,20 +575,12 @@ impl DerivationRunner {
         let inputs = if let Some(ids) = d.exact_inputs(key, env) {
             Some(exact_inputs(&mut snapshot, ids).await?)
         } else if d.stores_inputs(key) {
-            Some(
-                stored_inputs(&mut snapshot, d, &[key], env)
-                    .await?
-                    .pop()
-                    .unwrap_or_default(),
-            )
+            stored_inputs(&mut snapshot, d, &[key], env)
+                .await?
+                .pop()
+                .map(|read| read.events)
         } else if let Some(q) = d.inputs(key, env) {
-            Some(
-                derivations::read_window(&mut snapshot, &q)
-                    .await?
-                    .into_iter()
-                    .map(|input| input.event)
-                    .collect(),
-            )
+            Some(KeyInputs::from(derivations::read_window(&mut snapshot, &q).await?).events)
         } else {
             None
         };
@@ -695,31 +707,15 @@ impl DerivationRunner {
             for index in indices {
                 let name = self.keyed[index].name();
                 let (done, mut keys) = touched.remove(&index).unwrap_or_default();
-                let dirty: Vec<Value> = keys.iter().map(|(key, _)| key.clone()).collect();
-                let waiting = derivations::waiting(&mut self.read, name, &dirty, env.now.0).await?;
-                // A key that woke others keeps its dirty mark until they are
-                // computed: a stop in between leaves it dirty, and the next
-                // pass wakes them again.
-                let wakers: HashSet<String> = waiting
-                    .iter()
-                    .filter_map(|waiting| waiting.woken_by.as_ref())
-                    .map(Value::to_string)
-                    .filter(|waker| done.contains(waker))
-                    .collect();
-                let (last, mut keys): (Vec<KeyWork>, Vec<KeyWork>) = keys
-                    .drain(..)
-                    .partition(|(key, _)| wakers.contains(&key.to_string()));
-                for waiting in waiting {
+                for waiting in derivations::waiting(&mut self.read, name, env.now.0).await? {
                     if done.contains(&waiting.key.to_string()) {
                         continue;
                     }
                     keys.push((waiting.key, 0));
                     work += 1;
                 }
-                for keys in [keys, last] {
-                    if !keys.is_empty() {
-                        self.compute_keys(index, keys, env).await?;
-                    }
+                if !keys.is_empty() {
+                    self.compute_keys(index, keys, env).await?;
                 }
             }
         }
@@ -1231,6 +1227,29 @@ impl DerivationRunner {
     /// outputs go in transactions of their own, so live batches are admitted
     /// between them; until the switch ends the derivation's keys wait and a
     /// per-event derivation keeps its position.
+    /// Mark every key of each derivation that owes a whole-history
+    /// recompute, before the first pass. A derivation this runner does not
+    /// run, or whose selected version this build does not run, keeps its
+    /// recompute pending: the runner that runs it, or the switch that
+    /// recomputes its history, settles it.
+    async fn settle_recomputes(&mut self) -> Result<()> {
+        for pending in derivations::pending_recomputes(&mut self.read).await? {
+            let name = pending.derivation.as_str();
+            let Some(d) = self.keyed.iter().find(|d| d.name() == name) else {
+                continue;
+            };
+            let version = i64::from(d.version_for(&self.time_settings));
+            if registry::selected(&mut self.read, name)
+                .await?
+                .is_some_and(|selected| selected != version)
+            {
+                continue;
+            }
+            self.recompute(name, None, Some(pending.operation)).await?;
+        }
+        Ok(())
+    }
+
     async fn finish_switches(&mut self, only: Option<&str>) -> Result<()> {
         for switch in derivations::selection::unfinished_switches(&mut self.read).await? {
             let name = switch.derivation.as_str();
@@ -1860,6 +1879,25 @@ async fn archive_outputs(
 /// in, until about one writer batch is ready. Keys whose rows are complete are
 /// computed as their pages arrive; reading stops after the key that fills the
 /// batch, and keys not computed are read again in the next snapshot.
+/// What one key read: its inputs, the spans the reads covered, and when a
+/// read the clock cut short next returns more.
+#[derive(Default)]
+struct KeyInputs {
+    events: Vec<Event>,
+    reads: Vec<sinex_model::derivation::Read>,
+    refresh_at: Option<Timestamp>,
+}
+
+impl From<derivations::Resolved> for KeyInputs {
+    fn from(read: derivations::Resolved) -> Self {
+        Self {
+            events: read.inputs.into_iter().map(|c| c.event).collect(),
+            reads: read.reads,
+            refresh_at: read.refresh_at,
+        }
+    }
+}
+
 async fn compute_segment(
     conn: &mut PgConnection,
     derivation: &dyn AnyKeyed,
@@ -1886,7 +1924,10 @@ async fn compute_segment(
     for &index in remaining {
         let key = &work[index].0;
         let inputs = if let Some(ids) = derivation.exact_inputs(key, env) {
-            Some(exact_inputs(&mut *conn, ids).await?)
+            Some(KeyInputs {
+                events: exact_inputs(&mut *conn, ids).await?,
+                ..KeyInputs::default()
+            })
         } else if derivation.stores_inputs(key) {
             stored.push(index);
             continue;
@@ -1942,8 +1983,8 @@ async fn compute_segment(
         let next = reader.next(&mut *conn).await?;
         counts.read += t.elapsed();
         let Some(done) = next else { break };
-        for (window, rows) in done {
-            let inputs = rows.into_iter().map(|c| c.event).collect();
+        for (window, read) in done {
+            let inputs = KeyInputs::from(read);
             compute_one(
                 conn,
                 derivation,
@@ -1973,10 +2014,14 @@ async fn compute_one(
     segment: &mut Segment,
     work: &[KeyWork],
     index: usize,
-    inputs: Option<Vec<Event>>,
+    inputs: Option<KeyInputs>,
     env: &Env,
 ) -> Result<()> {
     let (key, dirty_seq) = &work[index];
+    let (inputs, reads, refresh_at) = match inputs {
+        Some(read) => (Some(read.events), read.reads, read.refresh_at),
+        None => (None, Vec::new(), None),
+    };
     counts.inputs += inputs.as_ref().map_or(0, Vec::len);
     let t = Instant::now();
     let mut result = compute_key(derivation, key, inputs, env);
@@ -1995,7 +2040,12 @@ async fn compute_one(
             input_seq: segment.position,
             reason,
         }),
-        Computation::Outputs((events, wait)) => {
+        Computation::Outputs((events, mut wait)) => {
+            // A read the clock cut short changes once the clock passes a
+            // stored event: the key stays pending until then.
+            if let Some(at) = refresh_at {
+                wait.get_or_insert_with(Default::default).schedule(at);
+            }
             segment.outputs += events.len();
             segment.bytes += events
                 .iter()
@@ -2005,6 +2055,7 @@ async fn compute_one(
                 key: key.clone(),
                 dirty_seq: *dirty_seq,
                 wait,
+                reads,
             });
             segment.records.push(RecordOutcome::Events {
                 location: None,
@@ -2121,7 +2172,7 @@ async fn stored_inputs(
     derivation: &dyn AnyKeyed,
     keys: &[&Value],
     env: &Env,
-) -> Result<Vec<Vec<Event>>> {
+) -> Result<Vec<KeyInputs>> {
     let owned: Vec<Value> = keys.iter().map(|key| (*key).clone()).collect();
     let listed = derivations::stored_inputs(conn, derivation.name(), &owned).await?;
     let mut ids_of: std::collections::HashMap<Vec<u8>, Vec<uuid::Uuid>> =
@@ -2143,7 +2194,7 @@ async fn stored_inputs(
     let mut inputs = Vec::with_capacity(keys.len());
     // Keys of one group often add the same query (the boot records of one
     // host): it is read once.
-    let mut added: std::collections::HashMap<InputQuery, Vec<derivations::Committed>> =
+    let mut added: std::collections::HashMap<InputQuery, derivations::Resolved> =
         std::collections::HashMap::new();
     for key in keys {
         let mut rows: Vec<derivations::Committed> = ids_of
@@ -2152,23 +2203,42 @@ async fn stored_inputs(
             .flatten()
             .filter_map(|id| live.get(id).cloned())
             .collect();
-        if let Some(query) = derivation.inputs(key, env) {
-            let read = match added.entry(query) {
+        let mut read = KeyInputs::default();
+        // A stored range spans the key's own stored inputs; with none, the
+        // key has nothing for its query to add to.
+        let query = derivation.inputs(key, env).and_then(|mut query| {
+            if query.range == InputRange::Stored {
+                let times = rows.iter().filter_map(|row| row.event.ts_orig.at);
+                let (start, last) = (times.clone().min()?, times.max()?);
+                query.range = InputRange::Window {
+                    start,
+                    end: Timestamp::from_unix_ns(last.unix_ns() + 1).unwrap_or(last),
+                };
+            }
+            Some(query)
+        });
+        if let Some(query) = query {
+            let resolved = match added.entry(query) {
                 std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
                 std::collections::hash_map::Entry::Vacant(entry) => {
-                    let rows = derivations::read_window(conn, entry.key()).await?;
-                    entry.insert(rows)
+                    let resolved = derivations::read_window(conn, entry.key()).await?;
+                    entry.insert(resolved)
                 }
             };
             let listed: HashSet<_> = rows.iter().map(|row| row.event.id).collect();
             rows.extend(
-                read.iter()
+                resolved
+                    .inputs
+                    .iter()
                     .filter(|row| !listed.contains(&row.event.id))
                     .cloned(),
             );
+            read.reads = resolved.reads.clone();
+            read.refresh_at = resolved.refresh_at;
         }
         rows.sort_by_key(|row| (row.event.ts_orig.at, row.commit_seq));
-        inputs.push(rows.into_iter().map(|row| row.event).collect());
+        read.events = rows.into_iter().map(|row| row.event).collect();
+        inputs.push(read);
     }
     Ok(inputs)
 }

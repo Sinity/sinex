@@ -31,13 +31,8 @@
 //! `bench synthetic` measures admission alone: it stages a generated shell
 //! history of small events into its own PostgreSQL and records the rate under
 //! `synthetic-admission`.
-//!
-//! `bench output-ranges` stores generated output ranges of one derivation at
-//! three sizes and records what admission's lookup of the outputs an input's
-//! range touches reads at each, under `output-range-lookup`.
 mod cases;
 mod measurements;
-mod output_ranges;
 
 use devkit::bench::{self, Candidate, Limit, LoadMonitor, Manifest, Process};
 use devkit::history::Store;
@@ -135,13 +130,6 @@ pub enum Bench {
         #[arg(long)]
         output: PathBuf,
     },
-    /// Measure what the lookup of stored outputs an input's range touches
-    /// reads at 10,000, 100,000 and 1,000,000 stored outputs of one derivation.
-    OutputRanges {
-        /// Parent directory for kept run artifacts.
-        #[arg(long)]
-        output: PathBuf,
-    },
     #[command(flatten)]
     Shared(devkit::cli::Bench),
 }
@@ -175,7 +163,6 @@ pub fn execute(command: Bench) -> ExitCode {
             mixed,
         }),
         Bench::Cases { events, output } => cases::run(events, &output),
-        Bench::OutputRanges { output } => output_ranges::run(&output),
         Bench::Shared(b) => return devkit::cli::bench("sinex", b),
     };
     match result {

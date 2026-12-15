@@ -412,6 +412,12 @@ pub fn check(d: &KindDeclaration) -> Result<(), String> {
     }
     if let Some(schema) = &d.payload_schema {
         let properties = declared_fields(schema, schema, &mut std::collections::BTreeSet::new());
+        if properties.contains(sinex_model::kinds::WITHHELD) {
+            return Err(format!(
+                "payload field {} is reserved for withheld readings",
+                sinex_model::kinds::WITHHELD
+            ));
+        }
         for hint in &d.field_hints {
             let root_field = hint.field[1..]
                 .split('/')
