@@ -441,9 +441,17 @@ async fn lifecycle_members_are_the_whole_chain_among_unrelated_history(
         .chain(&grandchildren)
         .map(|event| (event.id.0, event.event_type.as_str()))
         .collect();
+    let op = begin_at(
+        Act::Archive,
+        "agent:test",
+        events(&roots.iter().collect::<Vec<_>>()),
+        0,
+    )
+    .unwrap();
+    let none = HashSet::new();
     let mut tx = conn.begin().await.unwrap();
     for phase in [Phase::Archive, Phase::ArchiveMadeLive, Phase::Tombstone] {
-        let planned = plan(&mut tx, phase, &ids, &HashSet::new(), false)
+        let planned = plan(&mut tx, &op, phase, &ids, &none, &none, false)
             .await
             .unwrap();
         assert_eq!(
@@ -482,7 +490,7 @@ async fn lifecycle_members_are_the_whole_chain_among_unrelated_history(
     .await;
     assert!(matches!(archived, Ended::Ok { .. }));
     let mut tx = conn.begin().await.unwrap();
-    let restored = plan(&mut tx, Phase::Restore, &ids, &HashSet::new(), false)
+    let restored = plan(&mut tx, &op, Phase::Restore, &ids, &none, &none, false)
         .await
         .unwrap();
     assert_eq!(
@@ -673,6 +681,44 @@ async fn restore_brings_back_the_chain_that_left_together(db: devkit::pg::TestDa
         4
     );
     assert_state_order(&mut conn).await;
+}
+
+/// Parents that left in one operation restore with it whatever batches its
+/// roots fall into: a child of both waits for the batch that brings back the
+/// later parent instead of refusing, and a comparison agrees with the run.
+#[devkit::test]
+async fn an_operation_restores_children_of_parents_in_different_batches(
+    db: devkit::pg::TestDatabase,
+) {
+    for roots in [1, 2, 16] {
+        let db = devkit::pg::test_database().unwrap();
+        let mut conn = context(&db).await;
+        let a = reading("parents", 1, 1, MaterialId::new(), 0);
+        let b = reading("parents", 2, 2, MaterialId::new(), 0);
+        admit(&mut conn, &batch(vec![a.clone(), b.clone()])).await;
+        let child = derived("parents", 3, &[&a, &b]);
+        admit(&mut conn, &batch(vec![child.clone()])).await;
+        let grandchild = derived("parents", 4, &[&child]);
+        admit(&mut conn, &batch(vec![grandchild.clone()])).await;
+        let archive = operation(&operate(&mut conn, Act::Archive, events(&[&a, &b]), 16).await);
+        let scope = Scope::Operation { operation: archive };
+        let op = begin(&mut conn, Act::Restore, "agent:test", scope.clone())
+            .await
+            .unwrap();
+        let compared = compare(&mut conn, &op, roots).await.unwrap();
+        assert!(
+            compared.refusals.is_empty(),
+            "{roots}: {:?}",
+            compared.refusals
+        );
+        let ended = operate(&mut conn, Act::Restore, scope, roots).await;
+        assert!(matches!(ended, Ended::Ok { .. }), "{roots}: {ended:?}");
+        for event in [&a, &b, &child, &grandchild] {
+            assert_eq!(state(&mut conn, event).await, "live", "{roots}");
+        }
+        assert_state_order(&mut conn).await;
+    }
+    drop(db);
 }
 
 #[devkit::test]

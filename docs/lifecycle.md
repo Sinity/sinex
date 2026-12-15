@@ -103,7 +103,7 @@ Restore (archived → live) is the inverse of archive: it moves back the chains 
 - **Scope**: an archive operation (undoing it), or a reference, query or material over archived readings. The chain restored with a reading is the set of readings that left the live set in the same operation as that reading, across all of that operation's batches.
 - **Refused while a different reading of the same record is live.** Archive that reading first; then the restore succeeds.
 - A batch also refuses two readings that would occupy the same live slot. For keyless readings, material, offset, kind and output index identify that slot even when the sources differ.
-- **Also refused** for a tombstoned member, and for a member whose parent would not be live after the move. Refusal is per batch, as for archive.
+- **Also refused** for a tombstoned member, and for a member whose parent would not be live after the move. Refusal is per batch, as for archive. Restoring a whole operation is the exception for parents that left in that operation: a reading whose other parent is still archived by it outside the current batch waits, with its descendants, for the batch that restores that parent, so the outcome does not depend on how roots fall into batches.
 - **Keyed aggregates are not restored as rows.** Derived readings that are keyed aggregates (a day's figures, an episode) and request-made derived events (keyed `query:<hash>`) get their keys marked dirty, and the derivation produces new readings from what is live after the restore. Re-deriving from what is live is a new derivation, and the old aggregate reading stays archived.
 
 ## Replay
