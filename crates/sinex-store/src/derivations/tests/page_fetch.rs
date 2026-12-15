@@ -150,9 +150,15 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         listed_rows.extend(rows);
     }
     assert_eq!(identities(&listed_rows), identities(&expected));
-    let feed = after_seq(&mut conn, &[LogEntry::EVENT_TYPE.into()], 0, 10, i64::MAX)
-        .await
-        .unwrap();
+    let feed = after_seq(
+        &mut conn,
+        &[LogEntry::EVENT_TYPE.into()],
+        Cursor::through(0),
+        10,
+        i64::MAX,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         feed.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[0], ids[1], ids[3], ids[4], ids[5]]
@@ -244,9 +250,15 @@ async fn bounded_payload_fetches_return_selected_rows_beside_many_compressed_row
         .execute(&mut *conn)
         .await
         .unwrap();
-    let feed = after_seq(&mut conn, &[LogEntry::EVENT_TYPE.into()], 4, 2, i64::MAX)
-        .await
-        .unwrap();
+    let feed = after_seq(
+        &mut conn,
+        &[LogEntry::EVENT_TYPE.into()],
+        Cursor::through(4),
+        2,
+        i64::MAX,
+    )
+    .await
+    .unwrap();
     assert_eq!(
         feed.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[4], ids[5]]

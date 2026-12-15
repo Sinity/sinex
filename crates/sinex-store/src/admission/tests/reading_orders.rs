@@ -28,6 +28,7 @@ fn derived(parent: &Event, events: Vec<Event>, position: i64) -> Batch {
             scope: crate::DerivedScope::Position {
                 inputs: vec![parent.id.0],
                 position,
+                after: None,
                 read: Default::default(),
             }
             .to_value(),

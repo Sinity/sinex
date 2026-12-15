@@ -173,10 +173,33 @@ pub async fn removed_derivations(conn: &mut PgConnection, known: &[String]) -> R
 
 /// End a removed derivation's registration once its outputs are archived, so
 /// a later start, or an undo of that archive, finds nothing to archive.
-pub async fn forget_derivation(conn: &mut PgConnection, name: &str) -> Result<()> {
+/// Nothing computes its keys or inputs any more, so its progress, pending and
+/// waiting keys, diagnoses, stored inputs and reads go with it. Runs in the
+/// writer's transaction ([`crate::DerivedScope::Forget`]).
+pub(crate) async fn forget_derivation(conn: &mut PgConnection, name: &str) -> Result<()> {
     sqlx::query!("DELETE FROM registry.derivations WHERE name = $1", name)
         .execute(&mut *conn)
         .await?;
-    // Nothing computes its keys any more; their reads would only mark them.
+    sqlx::query!("DELETE FROM derivation.dirty WHERE derivation = $1", name)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query!("DELETE FROM derivation.waiting WHERE derivation = $1", name)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query!(
+        "DELETE FROM derivation.refusals WHERE derivation = $1",
+        name
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!("DELETE FROM derivation.inputs WHERE derivation = $1", name)
+        .execute(&mut *conn)
+        .await?;
+    sqlx::query!(
+        "DELETE FROM core.consumer_positions WHERE consumer = $1",
+        crate::derivations::consumer(name)
+    )
+    .execute(&mut *conn)
+    .await?;
     crate::reads::forget(conn, name).await
 }

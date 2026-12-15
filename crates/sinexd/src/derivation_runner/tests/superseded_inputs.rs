@@ -170,6 +170,7 @@ async fn a_per_event_output_of_an_input_archived_meanwhile_is_dropped(
                     scope: DerivedScope::Position {
                         inputs: vec![first.id.0, other.id.0],
                         position,
+                        after: None,
                         read: Default::default(),
                     }
                     .to_value(),

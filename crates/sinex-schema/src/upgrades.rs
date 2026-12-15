@@ -202,6 +202,21 @@ pub(crate) const STEPS: &[Step] = &[
         name: "blob_positions_and_switch_holds",
         statements: blob_positions_and_switch_holds,
     },
+    Step::Sql {
+        name: "comparison_references",
+        statements: comparison_references,
+    },
+    Step::Sql {
+        name: "derivation_cursors",
+        statements: || {
+            vec![
+                "ALTER TABLE core.consumer_positions ADD COLUMN IF NOT EXISTS after_event uuid"
+                    .into(),
+                crate::tables::DERIVATION_INPUTS_EVENT
+                    .replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS"),
+            ]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and
@@ -497,4 +512,25 @@ fn blob_positions_and_switch_holds() -> Vec<String> {
         "ALTER TABLE core.backup_holds DROP COLUMN IF EXISTS blob_changes".into(),
         crate::tables::UNFINISHED_SWITCHES.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS"),
     ]
+}
+
+/// Stored comparisons kept copies of old and new output payloads, which no
+/// grant or tombstone reached. Each copy becomes a hash of its stored text;
+/// comparisons made from now on keep output references.
+fn comparison_references() -> Vec<String> {
+    let side = |field: &str| {
+        format!(
+            "CASE WHEN jsonb_typeof(x->'{field}') IN ('null') OR NOT x ? '{field}' THEN 'null'::jsonb \
+             ELSE jsonb_build_object('hash', encode(sha256(convert_to((x->'{field}')::text, 'UTF8')), 'hex')) END"
+        )
+    };
+    vec![format!(
+        "UPDATE derivation.comparisons SET examples = (
+           SELECT coalesce(jsonb_agg(jsonb_build_object('kind', x->'kind', 'key', x->'key',
+             'old', {old}, 'new', {new}) ORDER BY n), '[]'::jsonb)
+           FROM jsonb_array_elements(examples) WITH ORDINALITY e(x, n))
+         WHERE jsonb_typeof(examples) = 'array'",
+        old = side("old"),
+        new = side("new"),
+    )]
 }

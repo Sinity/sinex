@@ -499,6 +499,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         WAITING.into(),
         WAITING_DUE.into(),
         DERIVATION_INPUTS.into(),
+        DERIVATION_INPUTS_EVENT.into(),
         DERIVATION_READS.into(),
         DERIVATION_READS_KEY.into(),
         DERIVATION_READS_SPAN.into(),
@@ -716,12 +717,16 @@ const EVENTS_COMMIT_SEQ_SKIPPING: &str =
 /// and the per-event derivations (`derivation/<name>`). Each commits its row
 /// with the work it covers. A derivation's row also keeps the largest reading
 /// order of the outputs it has admitted, which outlives a reset of its
-/// position at a version switch.
+/// position at a version switch. A per-event derivation also keeps the last
+/// input it covered within `commit_seq` (`after_event`): one restore gives
+/// every restored reading the same position, so a page or writer batch can
+/// end inside it. `NULL` covers the whole position.
 const CONSUMER_POSITIONS: &str = "CREATE TABLE core.consumer_positions (
   consumer text PRIMARY KEY,
   commit_seq bigint NOT NULL,
   reading_order bigint NOT NULL DEFAULT 0,
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  after_event uuid
 )";
 
 const REPLAY_REFUSALS: &str = "CREATE TABLE core.replay_refusals (
@@ -831,6 +836,10 @@ pub(crate) const DERIVATION_INPUTS: &str = "CREATE TABLE derivation.inputs (
   event_id uuid NOT NULL,
   PRIMARY KEY (derivation, key_hash, event_id)
 )";
+
+/// A tombstone removes the memberships of the erased events.
+pub(crate) const DERIVATION_INPUTS_EVENT: &str =
+    "CREATE INDEX inputs_event ON derivation.inputs (event_id)";
 
 /// Current terminal input failures, committed with derivation progress. Native
 /// key values and per-event IDs have distinct tagged input identities.

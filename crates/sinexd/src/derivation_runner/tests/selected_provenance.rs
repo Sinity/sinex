@@ -193,7 +193,14 @@ async fn wide_previous_products_keep_read_context_by_membership(db: devkit::pg::
     changed.clock = Some(at(WIDE_PARENTS + 20));
     let reported = changed.compare(name, None, 1).await.unwrap();
     assert_eq!((reported.same, reported.changed), (0, SIBLINGS));
-    let [(Change::Changed, example_key, Some(old), Some(new))] = reported.examples.as_slice()
+    let [
+        comparison::Example {
+            change: Change::Changed,
+            key: example_key,
+            old: Some(comparison::Side { payload: old, .. }),
+            new: Some(comparison::Side { payload: new, .. }),
+        },
+    ] = reported.examples.as_slice()
     else {
         panic!("expected one example with both payloads");
     };

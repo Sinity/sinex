@@ -959,6 +959,7 @@ async fn no_dead_parents(db: devkit::pg::TestDatabase) {
                 scope: DerivedScope::Position {
                     inputs: vec![input.id.0, other.id.0],
                     position,
+                    after: None,
                     read,
                 }
                 .to_value(),
@@ -2020,3 +2021,168 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
 mod compressed;
 mod source;
 mod status_readings;
+
+/// One restore batch gives every restored reading one position. A per-event
+/// page that ends inside that position must resume inside it, not after it.
+#[devkit::test]
+async fn per_event_paging_resumes_inside_one_restore_position(db: devkit::pg::TestDatabase) {
+    use crate::derivations::{Cursor, after_seq};
+    let mut conn = context(&db).await;
+    let readings: Vec<Event> = (1..=5)
+        .map(|key| reading("restored", key, key, MaterialId::new(), 0))
+        .collect();
+    admit(&mut conn, &batch(readings.clone())).await;
+    let all: Vec<&Event> = readings.iter().collect();
+    operation(&operate(&mut conn, Act::Archive, events(&all), 16).await);
+    let before_restore = crate::query::current_seq(&mut conn).await.unwrap();
+    operation(&operate(&mut conn, Act::Restore, events(&all), 16).await);
+    let restored: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT commit_seq) FROM audit.archive_changes WHERE NOT archived",
+    )
+    .fetch_one(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(restored, 1, "the restore is one position");
+
+    let kinds = vec!["command.executed".to_owned()];
+    let mut cursor = Cursor::through(before_restore);
+    let mut seen = BTreeSet::new();
+    loop {
+        let page = after_seq(&mut conn, &kinds, cursor, 2, i64::MAX)
+            .await
+            .unwrap();
+        let Some(last) = page.last() else { break };
+        cursor = Cursor::past(last);
+        for row in &page {
+            assert!(
+                seen.insert(row.event.id.0),
+                "read twice: {}",
+                row.event.id.0
+            );
+        }
+    }
+    let expected: BTreeSet<_> = readings.iter().map(|e| e.id.0).collect();
+    assert_eq!(seen, expected);
+}
+
+/// The saved cursor moves only forward, and a batch that covers part of a
+/// position leaves the rest of it to be read again after a restart.
+#[devkit::test]
+async fn per_event_cursor_saves_inside_a_position(db: devkit::pg::TestDatabase) {
+    use crate::derivations::{Cursor, cursor};
+    let mut conn = context(&db).await;
+    let input = reading("cursor", 1, 1, MaterialId::new(), 0);
+    admit(&mut conn, &batch(vec![input.clone()])).await;
+    let position = crate::query::current_seq(&mut conn).await.unwrap();
+    let low = uuid::Uuid::from_u128(1);
+    let high = uuid::Uuid::from_u128(2);
+    let save = |after: Option<uuid::Uuid>| Batch {
+        run: RunId::new(),
+        kind: BatchKind::Derived {
+            derivation: "cursor.derived".into(),
+            scope: DerivedScope::Position {
+                inputs: vec![],
+                position,
+                after,
+                read: ReadMark::default(),
+            }
+            .to_value(),
+        },
+        records: vec![RecordOutcome::Events {
+            location: None,
+            events: vec![],
+        }],
+        archive: vec![],
+    };
+    admit(&mut conn, &save(Some(high))).await;
+    assert_eq!(
+        cursor(&mut conn, "cursor.derived").await.unwrap(),
+        Cursor {
+            seq: position,
+            after: Some(high)
+        }
+    );
+    admit(&mut conn, &save(Some(low))).await;
+    assert_eq!(
+        cursor(&mut conn, "cursor.derived").await.unwrap(),
+        Cursor {
+            seq: position,
+            after: Some(high)
+        },
+        "an earlier input does not move the cursor back"
+    );
+    admit(&mut conn, &save(None)).await;
+    assert_eq!(
+        cursor(&mut conn, "cursor.derived").await.unwrap(),
+        Cursor::through(position)
+    );
+}
+
+/// A stored comparison names its old outputs; their payloads are read through
+/// the reader's grants and are gone once the output is tombstoned.
+#[devkit::test]
+async fn stored_comparisons_show_old_outputs_through_visibility(db: devkit::pg::TestDatabase) {
+    use crate::derivations::{StoredComparison, comparisons, store_comparison};
+    let mut conn = context(&db).await;
+    let mut old = reading("compared", 1, 1, MaterialId::new(), 0);
+    old.class = Class::Guarded;
+    admit(&mut conn, &batch(vec![old.clone()])).await;
+    store_comparison(
+        &mut conn,
+        &StoredComparison {
+            id: 0,
+            derivation: "compared".into(),
+            version: 2,
+            range: None,
+            made_at: Timestamp::from_unix_secs(1_700_000_000).unwrap(),
+            keys: 1,
+            unchanged: 0,
+            added: 0,
+            changed: 1,
+            removed: 0,
+            examples: json!([{
+                "kind": "changed", "key": "k",
+                "old": {"event": old.id.0, "class": "guarded", "hash": "h"},
+                "new": {"event": null, "class": "guarded", "hash": "g"},
+            }]),
+            context: json!({}),
+        },
+    )
+    .await
+    .unwrap();
+    let shown = |kept: Vec<StoredComparison>| kept[0].examples[0]["old"].clone();
+
+    crate::query::set_grants(&mut conn, "").await.unwrap();
+    let ungranted = shown(
+        comparisons(&mut conn, Some("compared"), 1, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(ungranted["payload"], json!({"withheld": "guarded"}));
+    crate::query::set_grants(&mut conn, "guarded")
+        .await
+        .unwrap();
+    let granted = shown(
+        comparisons(&mut conn, Some("compared"), 1, None)
+            .await
+            .unwrap(),
+    );
+    assert_eq!(granted["payload"], old.payload);
+
+    operation(&operate(&mut conn, Act::Archive, events(&[&old]), 16).await);
+    operation(&operate(&mut conn, Act::Tombstone, events(&[&old]), 16).await);
+    let erased = shown(
+        comparisons(&mut conn, Some("compared"), 1, None)
+            .await
+            .unwrap(),
+    );
+    assert!(erased.get("payload").is_none(), "{erased}");
+    let stored: Value = sqlx::query_scalar("SELECT examples FROM derivation.comparisons")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert!(
+        !stored.to_string().contains("cmd-1"),
+        "no payload copy is stored: {stored}"
+    );
+}

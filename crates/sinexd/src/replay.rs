@@ -300,6 +300,12 @@ pub(crate) async fn run(
             // They are context only unless already in the accepted scope.
             last = sequence.len() - 1;
         }
+        // Where a successor left off reading the last kept part outlives
+        // dropping that successor from the replay.
+        let cut_through = sequence
+            .get(last + 1)
+            .filter(|next| next.previous == Some(sequence[last].id))
+            .and_then(|next| next.manifest.previous_through);
         let sequence: Vec<Stored> = sequence[..=last].iter().map(|m| (*m).clone()).collect();
         let parsers = match sources_of(read_conn, &sequence).await {
             Ok(parsers) => parsers,
@@ -345,6 +351,7 @@ pub(crate) async fn run(
             operation,
             bytes,
             unlock: o.unlock.clone(),
+            cut_through,
         }
         .replace(writer, o.actor.clone(), saved_scope.clone(), o.compare)
         .await
@@ -482,6 +489,8 @@ struct SequenceReader {
     operation: OperationId,
     bytes: HashMap<Uuid, crate::material_access::sealing::ReplayBytes>,
     unlock: Option<crate::material_access::sealing::Unlock>,
+    /// How much of the last part its dropped successor records as admitted.
+    cut_through: Option<u64>,
 }
 
 impl SequenceReader {
@@ -521,6 +530,7 @@ impl SequenceReader {
                 &self.bytes,
                 self.unlock.as_ref(),
                 &check,
+                self.cut_through,
             )?;
             Ok((prepared.finish(archive)?, read))
         });
@@ -565,6 +575,7 @@ fn read_sequence_into(
     bytes: &HashMap<Uuid, crate::material_access::sealing::ReplayBytes>,
     unlock: Option<&crate::material_access::sealing::Unlock>,
     check: &crate::writer::AdmissionCheck,
+    cut_through: Option<u64>,
 ) -> Result<Batch> {
     let mut send = |batch: Batch| {
         check()?;
@@ -588,10 +599,12 @@ fn read_sequence_into(
     for (position, (m, parser)) in sequence.iter().zip(parsers).enumerate() {
         let source = &parser.source;
         // A later part read again what the reader had not admitted of this one.
-        let admitted = sequence
-            .get(position + 1)
-            .filter(|next| next.previous == Some(m.id))
-            .and_then(|next| next.manifest.previous_through);
+        let admitted = match sequence.get(position + 1) {
+            Some(next) => (next.previous == Some(m.id))
+                .then_some(next.manifest.previous_through)
+                .flatten(),
+            None => cut_through,
+        };
         if m.manifest.role == sinex_model::MaterialRole::OriginalArchive {
             continue;
         }

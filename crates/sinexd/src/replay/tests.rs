@@ -331,6 +331,94 @@ async fn a_narrowed_replay_touches_only_its_window_and_reads_an_archived_record_
     );
 }
 
+/// Capture admitted only a prefix of part A before stopping, and read the rest
+/// again into part B, which records where A stopped. Replaying A alone reads
+/// it only that far: B, though outside the replay, still holds the rest.
+#[devkit::test]
+async fn replaying_an_interrupted_part_alone_stops_where_its_successor_starts(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 100:0;one\n: 200:0;two\n");
+    let mut state = AppendState::default();
+    {
+        // The first part's first batch commits; the daemon stops before the rest.
+        let driver = zsh::driver(path.clone(), "h".into());
+        let source = zsh::source("h".into());
+        let mut acquired = driver.poll(&Value::Null, &mut state).unwrap();
+        drivers::note_previous_through(&Value::Null, &mut acquired);
+        let first = drivers::batches(
+            &source,
+            "zsh@h",
+            RunId::new(),
+            acquired,
+            Value::Null,
+            &Sink(f.ctx.blobs.clone()),
+            sinex_source_core::drain::Limits {
+                max_events: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .into_iter()
+        .next()
+        .unwrap();
+        f.ctx.writer.submit(Priority::Bulk, first).await.unwrap();
+    }
+    ingest(&mut f.ctx, &path, &mut AppendState::default()).await;
+    assert_eq!(
+        live_commands(&mut f.ctx.read_conn).await,
+        vec!["one", "two"]
+    );
+    let parts: Vec<(Uuid, Option<Uuid>)> =
+        sqlx::query_as("SELECT id, previous_part_id FROM raw.materials ORDER BY part_index")
+            .fetch_all(&mut f.ctx.read_conn)
+            .await
+            .unwrap();
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    assert_eq!(
+        parts[1].1,
+        Some(parts[0].0),
+        "the second part continues the first"
+    );
+
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(
+            Scope {
+                materials: vec![parts[0].0],
+                ..Scope::default()
+            },
+            false,
+        ),
+    )
+    .await
+    .unwrap();
+    // Only what the first part admitted is read again; a keyed reading of the
+    // rest would merely repeat, but a keyless one would be a second reading.
+    assert_eq!(report.events_read, 1, "{report:?}");
+    assert_eq!((report.archived, report.admitted), (1, 1), "{report:?}");
+    assert_eq!(
+        live_commands(&mut f.ctx.read_conn).await,
+        vec!["one", "two"]
+    );
+    let two_from: Uuid = sqlx::query_scalar(
+        "SELECT e.material_id FROM core.events e JOIN core.live_locations l ON l.event_id = e.id
+         WHERE e.payload->>'command' = 'two'
+         UNION ALL SELECT e.material_id FROM core.events e JOIN core.live_equivalence l ON l.event_id = e.id
+         WHERE e.payload->>'command' = 'two'",
+    )
+    .fetch_one(&mut f.ctx.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(
+        two_from, parts[1].0,
+        "the rest stays read from the second part"
+    );
+}
+
 #[devkit::test]
 async fn a_rewritten_history_file_is_aligned_and_replays_without_duplicates(
     db: devkit::pg::TestDatabase,
@@ -930,10 +1018,15 @@ async fn changed_parser(context: &mut ReaderContext, empty: bool) -> (SequenceRe
 }
 
 async fn first_command_id(conn: &mut PgConnection) -> Uuid {
-    let events =
-        sinex_store::derivations::after_seq(conn, &["command.imported".into()], 0, 2, i64::MAX)
-            .await
-            .unwrap();
+    let events = sinex_store::derivations::after_seq(
+        conn,
+        &["command.imported".into()],
+        Default::default(),
+        2,
+        i64::MAX,
+    )
+    .await
+    .unwrap();
     events
         .into_iter()
         .find(|row| row.event.payload["command"] == "first")

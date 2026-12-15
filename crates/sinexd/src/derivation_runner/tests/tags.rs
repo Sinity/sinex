@@ -142,6 +142,7 @@ async fn changed_rules_replace_even_a_large_previous_reading_order(db: devkit::p
                     scope: DerivedScope::Position {
                         inputs: vec![input.id.0],
                         position: 1,
+                        after: None,
                         read: Default::default(),
                     }
                     .to_value(),

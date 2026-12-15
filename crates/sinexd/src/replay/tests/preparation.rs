@@ -107,6 +107,7 @@ pub(super) async fn reader(context: &mut ReaderContext) -> (SequenceReader, Valu
             operation: OperationId::new(),
             bytes,
             unlock: None,
+            cut_through: None,
         },
         saved_scope,
     )

@@ -54,6 +54,7 @@ async fn absent_material_refuses_every_admission_route(db: devkit::pg::TestDatab
             scope: DerivedScope::Position {
                 inputs: vec![],
                 position: 1,
+                after: None,
                 read: Default::default(),
             }
             .to_value(),

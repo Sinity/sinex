@@ -1085,20 +1085,51 @@ async fn nearest(
     Ok(out)
 }
 
-/// Live committed and unhidden events after `after_seq`, in writer order,
+/// Where a per-event pass has reached: a commit position and the last input
+/// covered within it, `None` covering the whole position. Several readings
+/// share one position (a restore batch), so the position alone cannot resume
+/// a page or writer batch that ended inside it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cursor {
+    pub seq: i64,
+    pub after: Option<Uuid>,
+}
+
+impl Cursor {
+    /// The whole of `seq` and everything before it.
+    pub fn through(seq: i64) -> Self {
+        Self { seq, after: None }
+    }
+
+    /// Just past `committed`.
+    pub fn past(committed: &Committed) -> Self {
+        Self {
+            seq: committed.commit_seq,
+            after: Some(committed.event.id.0),
+        }
+    }
+
+    /// Whether `committed` is after this cursor.
+    pub fn before(&self, committed: &Committed) -> bool {
+        (committed.commit_seq, committed.event.id.0) > (self.seq, self.after.unwrap_or(Uuid::max()))
+    }
+}
+
+/// Live committed and unhidden events after `after`, in writer order,
 /// ending early once their payloads pass `bytes` (the first is always read).
 pub async fn after_seq(
     conn: &mut PgConnection,
     event_types: &[String],
-    after_seq: i64,
+    after: Cursor,
     limit: i64,
     bytes: i64,
 ) -> Result<Vec<Committed>> {
     let selected: Vec<crate::commit_log::Selected> = sqlx::query_file!(
         "src/derivations/sql/after_seq.sql",
         event_types,
-        after_seq,
+        after.seq,
         limit,
+        after.after,
     )
     .fetch_all(&mut *conn)
     .await?
@@ -1570,12 +1601,26 @@ pub async fn position(conn: &mut PgConnection, derivation: &str) -> Result<i64> 
     crate::commit_log::consumer_position(conn, &consumer(derivation)).await
 }
 
+/// A per-event derivation's [`Cursor`].
+pub async fn cursor(conn: &mut PgConnection, derivation: &str) -> Result<Cursor> {
+    Ok(sqlx::query!(
+        "SELECT commit_seq, after_event FROM core.consumer_positions WHERE consumer = $1",
+        consumer(derivation)
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    .map_or_else(Cursor::default, |row| Cursor {
+        seq: row.commit_seq,
+        after: row.after_event,
+    }))
+}
+
 /// Reset a per-event producer only as part of an explicit version switch.
 /// Its largest output order stays, so the outputs it admits next are newer
 /// than every earlier one.
 pub async fn reset_position(conn: &mut PgConnection, derivation: &str) -> Result<()> {
     sqlx::query!(
-        "UPDATE core.consumer_positions SET commit_seq = 0, updated_at = now() WHERE consumer = $1",
+        "UPDATE core.consumer_positions SET commit_seq = 0, after_event = NULL, updated_at = now() WHERE consumer = $1",
         consumer(derivation)
     )
     .execute(&mut *conn)
@@ -1642,9 +1687,9 @@ pub async fn comparisons(
         page_size,
         before,
     )
-    .fetch_all(conn)
+    .fetch_all(&mut *conn)
     .await?;
-    Ok(rows
+    let mut kept: Vec<StoredComparison> = rows
         .into_iter()
         .map(|r| StoredComparison {
             id: r.id,
@@ -1661,7 +1706,50 @@ pub async fn comparisons(
             examples: r.examples,
             context: r.context,
         })
-        .collect())
+        .collect();
+    resolve_old_payloads(conn, &mut kept).await?;
+    Ok(kept)
+}
+
+/// A comparison keeps references to its old outputs. Their payloads are read
+/// now, as this connection's grants show them; a tombstoned output has none.
+async fn resolve_old_payloads(
+    conn: &mut PgConnection,
+    kept: &mut [StoredComparison],
+) -> Result<()> {
+    let old = |example: &Value| {
+        example["old"]["event"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+    };
+    let ids: Vec<Uuid> = kept
+        .iter()
+        .filter_map(|c| c.examples.as_array())
+        .flatten()
+        .filter_map(old)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let payloads: std::collections::HashMap<Uuid, Value> = sqlx::query!(
+        r#"SELECT id AS "id!", payload AS "payload!" FROM core.visible_events WHERE id = ANY($1)"#,
+        &ids
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.payload))
+    .collect();
+    for example in kept
+        .iter_mut()
+        .filter_map(|c| c.examples.as_array_mut())
+        .flatten()
+    {
+        if let Some(payload) = old(example).and_then(|id| payloads.get(&id)) {
+            example["old"]["payload"] = payload.clone();
+        }
+    }
+    Ok(())
 }
 
 pub mod selection;

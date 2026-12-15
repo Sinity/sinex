@@ -773,10 +773,20 @@ fn comparison_pairs_each_output_within_its_type_and_optional_key() {
         (cmp.same, cmp.changed, cmp.added, cmp.removed),
         (2, 1, 1, 1)
     );
+    let payloads = |example: &comparison::Example| {
+        (
+            example.old.as_ref().map(|side| side.payload.clone()),
+            example.new.as_ref().map(|side| side.payload.clone()),
+        )
+    };
+    assert_eq!(payloads(&cmp.examples[0]), (Some(json!(2)), Some(json!(5))));
+    assert_eq!(payloads(&cmp.examples[2]), (Some(json!(4)), None));
+    // What is stored refers to outputs and hashes their payloads.
     let examples = cmp.stored_examples();
-    assert_eq!(examples[0]["old"], 2);
-    assert_eq!(examples[0]["new"], 5);
-    assert_eq!(examples[2]["old"], 4);
+    assert_eq!(examples[0]["old"]["event"], json!(old[1].id.0));
+    assert_eq!(examples[0]["new"]["event"], Value::Null);
+    assert_ne!(examples[0]["old"]["hash"], examples[0]["new"]["hash"]);
+    assert!(examples[0]["old"].get("payload").is_none());
 }
 
 #[devkit::test]
@@ -793,8 +803,11 @@ async fn compare_shows_a_derivation_update_before_switching(db: devkit::pg::Test
     let mut v2 = w.driver_with(vec![Box::new(Count::<2>)], vec![]).await;
     let cmp = v2.compare("test.count", None, 3).await.unwrap();
     assert_eq!((cmp.changed, cmp.added, cmp.removed), (1, 0, 0), "{cmp}");
-    assert!(cmp.to_string().contains("v2:2"));
-    // The comparison is kept, newest first, with its examples.
+    // The summary a caller sees names outputs; it shows no payload.
+    assert!(!cmp.to_string().contains("v2:2"), "{cmp}");
+    assert!(!cmp.to_string().contains("v1:2"), "{cmp}");
+    // The comparison is kept, newest first, with its examples; the old
+    // output's payload is read through the reader's visibility.
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let kept = derivations::comparisons(&mut conn, Some("test.count"), 10, None)
         .await
@@ -803,6 +816,8 @@ async fn compare_shows_a_derivation_update_before_switching(db: devkit::pg::Test
     assert_eq!(Some(kept[0].id), cmp.id);
     assert_eq!((kept[0].version, kept[0].changed), (2, 1));
     assert_eq!(kept[0].examples[0]["kind"], "changed");
+    assert_eq!(kept[0].examples[0]["old"]["payload"]["command"], "v1:2");
+    assert!(kept[0].examples[0]["new"].get("payload").is_none());
     // Comparing alone preserves outputs; selecting the comparison schedules history.
     assert_eq!(v2.pass().await.unwrap(), 0);
     v2.switch("test.count", cmp.id.unwrap(), "test")
@@ -920,7 +935,10 @@ async fn per_event_position_advances_without_matching_events(db: devkit::pg::Tes
         .count("SELECT value FROM core.counters WHERE name = 'commit_seq'")
         .await;
     let empty = &d.empty_passes["test.echo"];
-    assert_eq!((empty.stored, empty.head), (0, head));
+    assert_eq!(
+        (empty.stored, empty.head),
+        (derivations::Cursor::default(), head)
+    );
 
     w.admit(vec![zsh("c", 20, 3)]).await;
     d.catch_up().await.unwrap();

@@ -32,6 +32,9 @@ pub enum DerivedScope {
         /// Successfully computed inputs, including those with no output.
         inputs: Vec<Uuid>,
         position: i64,
+        /// The last input covered at `position`; `None` covers all of it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Uuid>,
         read: ReadMark,
     },
     /// A deterministic refusal of complete keys or inputs. Previous outputs
@@ -39,6 +42,9 @@ pub enum DerivedScope {
     Refused {
         inputs: Vec<RefusedWork>,
         position: Option<i64>,
+        /// The last input covered at `position`, as for `Position`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<Uuid>,
         read: ReadMark,
     },
     /// Recompute these keys (a version change, `sinexctl recompute`). Carries
@@ -83,6 +89,11 @@ pub enum DerivedScope {
     /// pair is a key and an event its key function names it for. Carries no
     /// events and marks nothing dirty.
     Inputs { inputs: Vec<(Value, Uuid)> },
+    /// End the registration of a derivation the build no longer has, after
+    /// its outputs were archived: its registration, progress, pending work,
+    /// diagnoses and stored inputs go. Output memberships stay with the
+    /// archived outputs they describe. Carries no events.
+    Forget,
 }
 
 /// One native work identity, distinct even when a keyed value is a UUID.
@@ -221,6 +232,7 @@ pub(super) async fn apply_derived(
         DerivedScope::Refused {
             inputs,
             position,
+            after,
             read,
         } => {
             if batch.event_count() != 0 {
@@ -228,7 +240,8 @@ pub(super) async fn apply_derived(
             }
             refusals::record(conn, derivation, &inputs, batch.run, read).await?;
             if let Some(position) = position {
-                refusals::position(conn, derivation, position, admitted_reading_order).await?;
+                refusals::position(conn, derivation, position, after, admitted_reading_order)
+                    .await?;
             }
             Ok(0)
         }
@@ -381,6 +394,13 @@ pub(super) async fn apply_derived(
             hold_change = Some(HoldChange::Release { operation });
             Ok(0)
         }
+        DerivedScope::Forget => {
+            if batch.event_count() != 0 {
+                return Err(Error::Invalid("forgetting carries no events".into()));
+            }
+            crate::registry::forget_derivation(conn, derivation).await?;
+            Ok(0)
+        }
         DerivedScope::Inputs { inputs } => {
             if batch.event_count() != 0 {
                 return Err(Error::Invalid("stored inputs carry no events".into()));
@@ -417,7 +437,10 @@ pub(super) async fn apply_derived(
             .await
         }
         DerivedScope::Position {
-            inputs, position, ..
+            inputs,
+            position,
+            after,
+            ..
         } => {
             refusals::clear_inputs(conn, derivation, &inputs).await?;
             let produced: Vec<Uuid> = resolved.iter().flatten().copied().collect();
@@ -454,7 +477,7 @@ pub(super) async fn apply_derived(
                 )
                 .await?
             };
-            refusals::position(conn, derivation, position, admitted_reading_order).await?;
+            refusals::position(conn, derivation, position, after, admitted_reading_order).await?;
             Ok(dirty)
         }
         DerivedScope::Keys {
@@ -610,6 +633,7 @@ pub(super) async fn without_superseded_inputs(
         | DerivedScope::Archive { .. }
         | DerivedScope::Switched { .. }
         | DerivedScope::Inputs { .. }
+        | DerivedScope::Forget
         | DerivedScope::Refused { .. } => return Ok(None),
     };
     // Nothing archived or tombstoned since the inputs were read: all still live.
@@ -691,6 +715,7 @@ pub(super) async fn without_superseded_inputs(
         DerivedScope::Position {
             inputs,
             position,
+            after,
             read,
         } => {
             kept.kind = BatchKind::Derived {
@@ -701,6 +726,7 @@ pub(super) async fn without_superseded_inputs(
                         .filter(|id| !superseded.contains(id))
                         .collect(),
                     position,
+                    after,
                     read,
                 }
                 .to_value(),
@@ -718,6 +744,7 @@ pub(super) async fn without_superseded_inputs(
         | DerivedScope::Archive { .. }
         | DerivedScope::Switched { .. }
         | DerivedScope::Inputs { .. }
+        | DerivedScope::Forget
         | DerivedScope::Refused { .. } => return Ok(None),
     }
     Ok(Some((kept, dropped)))

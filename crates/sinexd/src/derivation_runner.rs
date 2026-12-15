@@ -209,7 +209,7 @@ struct MemberMaterial {
 /// again.
 struct EmptyPass {
     kinds: Vec<String>,
-    stored: i64,
+    stored: derivations::Cursor,
     head: i64,
 }
 
@@ -304,7 +304,22 @@ impl DerivationRunner {
             .await?
             {
                 crate::lifecycle::Answer::Done(_) => {
-                    registry::forget_derivation(&mut self.read, &producer).await?;
+                    // The writer owns the transaction; the producer has no
+                    // run of this build to attribute it to.
+                    self.writer
+                        .submit(
+                            Priority::Derived,
+                            Batch {
+                                run: RunId::new(),
+                                kind: BatchKind::Derived {
+                                    derivation: producer.clone(),
+                                    scope: DerivedScope::Forget.to_value(),
+                                },
+                                records: vec![],
+                                archive: vec![],
+                            },
+                        )
+                        .await?;
                 }
                 // A refusal names what blocked it and leaves the operation
                 // resumable; the daemon still starts.
@@ -348,7 +363,7 @@ impl DerivationRunner {
         // Fill missing list entries for inputs this request reads. Only a
         // whole-history operation can seed lists across the entire store.
         let mut stored: Vec<(Value, uuid::Uuid)> = Vec::new();
-        let mut after_seq = 0i64;
+        let mut after = derivations::Cursor::default();
         let mut after_time = None;
         let mut inputs_read = 0;
         loop {
@@ -370,14 +385,14 @@ impl DerivationRunner {
                 derivations::after_seq(
                     &mut self.read,
                     &types,
-                    after_seq,
+                    after,
                     ROWS_PER_PAGE,
                     sinex_store::PAGE_BYTES,
                 )
                 .await?
             };
             let Some(last) = page.last() else { break };
-            after_seq = last.commit_seq;
+            after = derivations::Cursor::past(last);
             after_time = last.event.ts_orig.at.map(|at| (at, last.commit_seq));
             inputs_read += page.len();
             for c in &page {
@@ -609,12 +624,12 @@ impl DerivationRunner {
             }
             cmp.outputs(
                 key,
-                stored.iter().map(|e| {
-                    (
-                        e.event_type.as_str(),
-                        e.equivalence_key.as_deref(),
-                        &e.payload,
-                    )
+                stored.iter().map(|e| comparison::Output {
+                    kind: e.event_type.as_str(),
+                    identity: e.equivalence_key.as_deref(),
+                    event: e.id.0,
+                    class: e.class,
+                    payload: &e.payload,
                 }),
                 &outputs,
             );
@@ -746,9 +761,11 @@ impl DerivationRunner {
         let name = d.name();
         let version = d.version();
         let types: Vec<String> = d.inputs_types().iter().map(|s| (*s).to_owned()).collect();
-        let stored = derivations::position(&mut self.read, name).await?;
+        let stored = derivations::cursor(&mut self.read, name).await?;
         let position = match self.empty_passes.get(name) {
-            Some(empty) if empty.stored == stored && empty.kinds == types => empty.head,
+            Some(empty) if empty.stored == stored && empty.kinds == types => {
+                derivations::Cursor::through(empty.head)
+            }
             _ => stored,
         };
         sinex_store::query::initialize_calendar(&mut self.read).await?;
@@ -776,7 +793,7 @@ impl DerivationRunner {
                 EmptyPass {
                     kinds: types,
                     stored,
-                    head: head.max(position),
+                    head: head.max(position.seq),
                 },
             );
             return Ok(0);
@@ -827,9 +844,11 @@ impl DerivationRunner {
                 position: c.commit_seq,
                 outputs,
             });
+            // Each batch covers exactly its inputs: a later input at the same
+            // position stays after the saved cursor until its batch commits.
             if batch.full() || i + 1 == events.len() {
                 let batch = std::mem::take(&mut batch);
-                self.submit_position(index, batch, c.commit_seq, read)
+                self.submit_position(index, batch, derivations::Cursor::past(c), read)
                     .await?;
             }
         }
@@ -840,13 +859,13 @@ impl DerivationRunner {
         Ok(events.len())
     }
 
-    /// Admit one batch of a per-event pass, its position the commit sequence
-    /// of the last input it covers.
+    /// Admit one batch of a per-event pass, its cursor just past the last
+    /// input it covers.
     async fn submit_position(
         &mut self,
         index: usize,
         batch: PositionBatch,
-        position: i64,
+        position: derivations::Cursor,
         read: ReadMark,
     ) -> Result<()> {
         let name = self.per_event[index].name();
@@ -863,13 +882,14 @@ impl DerivationRunner {
         if !refused.is_empty() {
             admit_refusals(&self.writer, name, run, refused, None, read).await?;
         }
-        let position_batch = |inputs, position, events| Batch {
+        let position_batch = |inputs, position: derivations::Cursor, events| Batch {
             run,
             kind: BatchKind::Derived {
                 derivation: name.to_owned(),
                 scope: DerivedScope::Position {
                     inputs,
-                    position,
+                    position: position.seq,
+                    after: position.after,
                     read,
                 }
                 .to_value(),
@@ -898,16 +918,14 @@ impl DerivationRunner {
                 let mut out = sinex_store::Outcome::default();
                 let single = items.len() == 1;
                 for item in items {
+                    let cursor = item.cursor();
                     let mut refusals = Vec::new();
                     if let Some(range) = item.outputs {
                         let reason = if single {
                             initial.content_refusal()
                         } else {
-                            let unit = position_batch(
-                                vec![item.id],
-                                item.position,
-                                events[range].to_vec(),
-                            );
+                            let unit =
+                                position_batch(vec![item.id], cursor, events[range].to_vec());
                             match self.writer.submit(Priority::Derived, unit).await {
                                 Ok(admitted) => {
                                     out += &admitted;
@@ -927,8 +945,7 @@ impl DerivationRunner {
                         });
                     }
                     // Previously diagnosed inputs only need the position write.
-                    admit_refusals(&self.writer, name, run, refusals, Some(item.position), read)
-                        .await?;
+                    admit_refusals(&self.writer, name, run, refusals, Some(cursor), read).await?;
                 }
                 out
             }
@@ -1331,9 +1348,9 @@ impl DerivationRunner {
         let d = &self.per_event[index];
         let name = d.name();
         let inputs: Vec<String> = d.inputs_types().iter().map(|s| (*s).to_owned()).collect();
-        let mut after = 0;
+        let mut after = derivations::Cursor::default();
         loop {
-            let derived_to = derivations::position(&mut self.read, name).await?;
+            let derived_to = derivations::cursor(&mut self.read, name).await?;
             let page = derivations::after_seq(
                 &mut self.read,
                 &inputs,
@@ -1345,11 +1362,11 @@ impl DerivationRunner {
             let Some(last) = page.last() else {
                 return Ok(());
             };
-            after = last.commit_seq;
+            after = derivations::Cursor::past(last);
             self.member_material = None;
             for row in page {
                 let result = self.compute_event(index, &row.event, env).await?;
-                if let Some(outputs) = cmp.account(row.commit_seq > derived_to, result) {
+                if let Some(outputs) = cmp.account(derived_to.before(&row), result) {
                     let old =
                         derivations::children_outputs(&mut self.read, name, row.event.id).await?;
                     cmp.outputs(
@@ -1515,6 +1532,15 @@ struct PositionInput {
     outputs: Option<std::ops::Range<usize>>,
 }
 
+impl PositionInput {
+    fn cursor(&self) -> derivations::Cursor {
+        derivations::Cursor {
+            seq: self.position,
+            after: Some(self.id),
+        }
+    }
+}
+
 impl PositionBatch {
     fn full(&self) -> bool {
         self.outputs.len() >= OUTPUTS_PER_BATCH || self.bytes >= OUTPUT_BYTES_PER_BATCH
@@ -1558,7 +1584,7 @@ async fn admit_refusals(
     name: &str,
     run: RunId,
     inputs: Vec<RefusedWork>,
-    position: Option<i64>,
+    position: Option<derivations::Cursor>,
     read: ReadMark,
 ) -> Result<()> {
     writer
@@ -1570,7 +1596,8 @@ async fn admit_refusals(
                     derivation: name.to_owned(),
                     scope: DerivedScope::Refused {
                         inputs,
-                        position,
+                        position: position.map(|cursor| cursor.seq),
+                        after: position.and_then(|cursor| cursor.after),
                         read,
                     }
                     .to_value(),

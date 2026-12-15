@@ -35,15 +35,19 @@ pub(super) async fn position(
     conn: &mut PgConnection,
     derivation: &str,
     position: i64,
+    after: Option<Uuid>,
     order: Option<i64>,
 ) -> Result<()> {
+    // The cursor (position, last input) only moves forward; a NULL input
+    // covers the whole position.
     sqlx::query!(
-        r#"INSERT INTO core.consumer_positions AS p (consumer,commit_seq,reading_order) VALUES ($1,$2,coalesce($3::bigint,0))
+        r#"INSERT INTO core.consumer_positions AS p (consumer,commit_seq,after_event,reading_order) VALUES ($1,$2,$3,coalesce($4::bigint,0))
            ON CONFLICT (consumer) DO UPDATE SET
-           commit_seq=greatest(p.commit_seq,EXCLUDED.commit_seq),
-           reading_order=greatest(p.reading_order,$3),
+           (commit_seq,after_event)=(SELECT c.seq,c.after FROM (VALUES (p.commit_seq,p.after_event),(EXCLUDED.commit_seq,EXCLUDED.after_event)) c(seq,after)
+             ORDER BY c.seq DESC, coalesce(c.after,'ffffffff-ffff-ffff-ffff-ffffffffffff'::uuid) DESC LIMIT 1),
+           reading_order=greatest(p.reading_order,$4),
            updated_at=now()"#,
-        crate::derivations::consumer(derivation), position, order,
+        crate::derivations::consumer(derivation), position, after, order,
     ).execute(conn).await?;
     Ok(())
 }

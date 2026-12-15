@@ -1,8 +1,48 @@
 //! What a recompute would change, computed without admitting outputs.
+//!
+//! A comparison outlives the readings it describes and is read by callers
+//! with fewer grants than the producer, so what it keeps and shows of an
+//! output is a reference: the stored output's ID, the class and a hash of
+//! each payload. An old payload is read through the caller's visibility when
+//! the comparison is read, and is gone once its reading is tombstoned.
 use super::Computation;
 use serde_json::Value;
-use sinex_model::Event;
+use sinex_model::{Class, Event};
 use std::collections::{BTreeMap, VecDeque};
+
+/// One output on either side of a change. The payload stays in memory for
+/// the computation that made it; it is never stored or shown.
+#[derive(Debug)]
+pub(crate) struct Side {
+    /// The stored output, for an old one.
+    pub event: Option<uuid::Uuid>,
+    pub class: Class,
+    pub payload: Value,
+}
+
+impl Side {
+    fn reference(&self) -> Value {
+        serde_json::json!({
+            "event": self.event,
+            "class": self.class,
+            "hash": payload_hash(&self.payload),
+        })
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Example {
+    pub change: Change,
+    pub key: Value,
+    pub old: Option<Side>,
+    pub new: Option<Side>,
+}
+
+fn payload_hash(payload: &Value) -> String {
+    blake3::hash(&serde_json::to_vec(payload).expect("payloads serialize"))
+        .to_hex()
+        .to_string()
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Change {
@@ -27,8 +67,8 @@ pub(crate) struct Comparison {
     pub added: usize,
     pub changed: usize,
     pub removed: usize,
-    /// (kind, key, old payload, new payload) for the first few of each kind.
-    pub examples: Vec<(Change, Value, Option<Value>, Option<Value>)>,
+    /// The first few changes of each kind.
+    pub examples: Vec<Example>,
     pub(super) limit: usize,
 }
 
@@ -54,67 +94,93 @@ impl Comparison {
     pub(super) fn outputs<'a>(
         &mut self,
         key: &Value,
-        old: impl Iterator<Item = (&'a str, Option<&'a str>, &'a Value)>,
+        old: impl Iterator<Item = Output<'a>>,
         new: &'a [Event],
     ) {
         // A trial already fixes the producer. Pair occurrences within the
         // remaining identity, including outputs without an equivalence key.
         let mut prior = BTreeMap::new();
-        for (kind, identity, payload) in old {
+        for output in old {
             prior
-                .entry((kind, identity))
+                .entry((output.kind, output.identity))
                 .or_insert_with(VecDeque::new)
-                .push_back(payload);
+                .push_back(output);
         }
-        for (kind, identity, payload) in new.iter().map(event_value) {
+        for output in new.iter().map(event_value) {
             match prior
-                .get_mut(&(kind, identity))
+                .get_mut(&(output.kind, output.identity))
                 .and_then(VecDeque::pop_front)
             {
-                None => self.note(Change::Added, key, None, Some(payload)),
-                Some(previous) if previous == payload => self.same += 1,
-                Some(previous) => self.note(Change::Changed, key, Some(previous), Some(payload)),
+                None => self.note(Change::Added, key, None, Some(output)),
+                Some(previous) if previous.payload == output.payload => self.same += 1,
+                Some(previous) => self.note(Change::Changed, key, Some(previous), Some(output)),
             }
         }
-        for payload in prior.into_values().flatten() {
-            self.note(Change::Removed, key, Some(payload), None);
+        for output in prior.into_values().flatten() {
+            self.note(Change::Removed, key, Some(output), None);
         }
     }
 
-    fn note(&mut self, kind: Change, key: &Value, old: Option<&Value>, new: Option<&Value>) {
-        let count = match kind {
+    fn note(&mut self, change: Change, key: &Value, old: Option<Output>, new: Option<Output>) {
+        let count = match change {
             Change::Added => &mut self.added,
             Change::Changed => &mut self.changed,
             Change::Removed => &mut self.removed,
         };
         *count += 1;
         if *count <= self.limit {
-            self.examples
-                .push((kind, key.clone(), old.cloned(), new.cloned()));
+            self.examples.push(Example {
+                change,
+                key: key.clone(),
+                old: old.map(|output| output.side(true)),
+                new: new.map(|output| output.side(false)),
+            });
         }
     }
 
+    /// The examples as stored: references, never payloads.
     pub(super) fn stored_examples(&self) -> Value {
         self.examples
             .iter()
-            .map(|(kind, key, old, new)| {
+            .map(|example| {
                 serde_json::json!({
-                    "kind": format!("{kind:?}").to_lowercase(),
-                    "key": key,
-                    "old": old,
-                    "new": new,
+                    "kind": format!("{:?}", example.change).to_lowercase(),
+                    "key": example.key,
+                    "old": example.old.as_ref().map(Side::reference),
+                    "new": example.new.as_ref().map(Side::reference),
                 })
             })
             .collect()
     }
 }
 
-pub(super) fn event_value(event: &Event) -> (&str, Option<&str>, &Value) {
-    (
-        &event.event_type,
-        event.equivalence_key.as_ref().map(|k| k.0.as_str()),
-        &event.payload,
-    )
+/// One output as the comparison pairs it.
+pub(super) struct Output<'a> {
+    pub kind: &'a str,
+    pub identity: Option<&'a str>,
+    pub event: uuid::Uuid,
+    pub class: Class,
+    pub payload: &'a Value,
+}
+
+impl Output<'_> {
+    fn side(&self, stored: bool) -> Side {
+        Side {
+            event: stored.then_some(self.event),
+            class: self.class,
+            payload: self.payload.clone(),
+        }
+    }
+}
+
+pub(super) fn event_value(event: &Event) -> Output<'_> {
+    Output {
+        kind: &event.event_type,
+        identity: event.equivalence_key.as_ref().map(|k| k.0.as_str()),
+        event: event.id.0,
+        class: event.class,
+        payload: &event.payload,
+    }
 }
 
 impl std::fmt::Display for Comparison {
@@ -130,13 +196,13 @@ impl std::fmt::Display for Comparison {
         for reason in &self.refusal_reasons {
             writeln!(f, "  {reason}")?;
         }
-        for (kind, key, old, new) in &self.examples {
-            writeln!(f, "{kind:?} at {key}")?;
-            if let Some(old) = old {
-                writeln!(f, "  old {old}")?;
+        for example in &self.examples {
+            writeln!(f, "{:?} at {}", example.change, example.key)?;
+            if let Some(old) = &example.old {
+                writeln!(f, "  old {}", old.reference())?;
             }
-            if let Some(new) = new {
-                writeln!(f, "  new {new}")?;
+            if let Some(new) = &example.new {
+                writeln!(f, "  new {}", new.reference())?;
             }
         }
         Ok(())
