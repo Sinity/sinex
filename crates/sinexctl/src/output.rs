@@ -158,8 +158,18 @@ pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> 
         }
     }
     let total = result["total"].as_i64().unwrap_or(rows.len() as i64);
+    // A first page counts the whole answer only with --total.
+    let at_least = if result["total_exact"] == false {
+        "+"
+    } else {
+        ""
+    };
     let zone = &local.zone_name;
-    let _ = write!(out, "{} of {total} rows; times in {zone}", rows.len());
+    let _ = write!(
+        out,
+        "{} of {total}{at_least} rows; times in {zone}",
+        rows.len()
+    );
     match (result["page"]["cursor"].as_str(), next_hint) {
         (Some(c), Some(hint)) => {
             let _ = writeln!(out, "; next page: {hint} --cursor {c}");

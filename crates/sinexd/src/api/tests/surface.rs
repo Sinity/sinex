@@ -178,7 +178,7 @@ async fn declared_rows_followup_keeps_options_and_advances_the_actual_page(
     let mut request = json!({
         "operation":"rows", "request_id":"synthetic-read", "deadline":null,
         "budget_tokens":300, "format":"json",
-        "arguments":{"selection":"events | sort by id","page_size":1},
+        "arguments":{"selection":"events | sort by id","page_size":1,"total":true},
     });
     let mut seen = std::collections::BTreeSet::new();
     let mut identities = std::collections::BTreeSet::new();

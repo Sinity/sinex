@@ -26,6 +26,7 @@ async fn selected_private_name_keeps_public_value_and_cursor_identity(
             &mut conn,
             query,
             Page {
+                total: true,
                 size: Some(1),
                 cursor,
             },
@@ -94,6 +95,7 @@ async fn projected_values_cannot_replace_the_hidden_order_in_later_pages(
                 &mut conn,
                 &query,
                 Page {
+                    total: false,
                     size: Some(1),
                     cursor,
                 },
@@ -298,6 +300,7 @@ async fn first_in_each_group_keeps_original_rows_order_and_page_identity(
         &mut conn,
         text,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -309,6 +312,7 @@ async fn first_in_each_group_keeps_original_rows_order_and_page_identity(
         &mut conn,
         text,
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },
@@ -443,6 +447,7 @@ async fn filter_operands_read_the_input_match_before_exposing_a_new_one(
         &mut conn,
         &first_query,
         Page {
+            total: true,
             size: Some(1),
             cursor: None,
         },
@@ -454,6 +459,7 @@ async fn filter_operands_read_the_input_match_before_exposing_a_new_one(
         &mut conn,
         &second_query,
         Page {
+            total: true,
             size: Some(2),
             cursor: first.page.cursor,
         },

@@ -55,6 +55,7 @@ async fn ask(ctx: &mut ReaderContext, text: &str) -> QueryPage {
         None,
         &context,
         &Page {
+            total: false,
             size: Some(100),
             cursor: None,
         },

@@ -248,9 +248,14 @@ A word or phrase predicate narrows the rows read without changing the answer: th
   definition, grant or incompatible change refuses with `stale_cursor` and says how to
   restart. Totals count rows after semantic stages. A first page fetches one extra row
   to detect continuation. When that page contains the whole answer, its row count
-  is the exact total. Otherwise the reader obtains it from the retained
-  population, an ordered comparison or a count in the same snapshot.
-  Continued pages retain the sealed total.
+  is the exact total. Otherwise the total is exact only when the caller asks for it
+  (`total` on the request, `--total` on the CLI) or when it is already known without
+  a scan (a retained population, a recall's accounting, an ordered comparison); a
+  count over the answer would read the whole population a second time. Without it
+  the page reports `total_exact: false` and a lower bound, the rows delivered so far
+  plus one. The cursor seals which kind of total the first page reported: continued
+  pages keep an exact total, and a lower bound grows with the pages read and becomes
+  exact on the last page.
 - SQL continuations seek after the last row's typed sort values and stable identity;
   grouped results retain their complete group identity even when fields hide a key.
   The seal key belongs to the database and is unavailable through public read-only SQL.

@@ -113,6 +113,7 @@ async fn page(conn: &mut PgConnection, text: &str, size: u64, cursor: Option<Str
         &operation,
         &context,
         &Page {
+            total: false,
             size: Some(size),
             cursor,
         },

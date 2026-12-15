@@ -172,6 +172,7 @@ async fn status_source_rows_match_paged_rows_without_calendar_scratch(
         let mut public = sqlx::PgConnection::connect(&url).await.unwrap();
         set_grants(&mut public, grants).await.unwrap();
         let mut page = Page {
+            total: false,
             size: Some(211),
             cursor: None,
         };

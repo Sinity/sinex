@@ -55,6 +55,7 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
     let context = ctx();
     let text = "commands where cargo";
     let mut page = Page {
+        total: false,
         size: Some(2),
         cursor: None,
     };

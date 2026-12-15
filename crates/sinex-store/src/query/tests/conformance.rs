@@ -315,6 +315,7 @@ async fn compare(
 ) -> Result<(), String> {
     let mut actual = Vec::new();
     let mut page = Page {
+        total: true,
         size: Some(size),
         cursor: None,
     };

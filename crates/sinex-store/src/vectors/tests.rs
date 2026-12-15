@@ -179,6 +179,7 @@ async fn pgvector_indexed_candidates_match_cosine_and_filtered_unembedded_rows_s
         None,
         &context,
         &crate::query::Page {
+            total: false,
             size: Some(10),
             cursor: None,
         },

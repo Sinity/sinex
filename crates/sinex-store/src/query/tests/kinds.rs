@@ -547,6 +547,7 @@ async fn continuation_keeps_its_field_types_when_another_version_registers(
         &mut conn,
         text,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -562,6 +563,7 @@ async fn continuation_keeps_its_field_types_when_another_version_registers(
         &mut conn,
         text,
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },

@@ -146,8 +146,10 @@ fn ctx() -> Context {
 }
 
 impl Page {
+    /// A first page that counts the whole answer, as callers showing a total ask.
     pub(crate) fn first(size: u64) -> Self {
         Self {
+            total: true,
             size: Some(size),
             cursor: None,
         }
@@ -155,6 +157,7 @@ impl Page {
 
     pub(crate) fn after(first: &QueryPage) -> Self {
         Self {
+            total: false,
             size: None,
             cursor: Some(first.page.cursor.clone().expect("another page")),
         }
@@ -325,6 +328,7 @@ async fn complete_first_pages_do_not_execute_a_total_query(db: devkit::pg::TestD
             &mut conn,
             text,
             Page {
+                total: false,
                 size: Some(2),
                 cursor: None,
             },
@@ -336,17 +340,32 @@ async fn complete_first_pages_do_not_execute_a_total_query(db: devkit::pg::TestD
         assert_eq!(counts(&mut conn).await - before, 0, "{text}");
     }
 
+    // A first page that does not hold the answer counts it only when asked.
     let before = counts(&mut conn).await;
-    let first = ask_page(
+    let bound = ask_page(
         &mut conn,
         "commands",
         Page {
+            total: false,
             size: Some(2),
             cursor: None,
         },
     )
     .await;
-    assert_eq!(first.total, 3);
+    assert_eq!((bound.total, bound.total_exact), (3, false));
+    assert_eq!(counts(&mut conn).await - before, 0);
+    let before = counts(&mut conn).await;
+    let first = ask_page(
+        &mut conn,
+        "commands",
+        Page {
+            total: true,
+            size: Some(2),
+            cursor: None,
+        },
+    )
+    .await;
+    assert_eq!((first.total, first.total_exact), (3, true));
     assert_eq!(first.rows.len(), 2);
     assert_eq!(counts(&mut conn).await - before, 1);
     let before = counts(&mut conn).await;
@@ -354,6 +373,7 @@ async fn complete_first_pages_do_not_execute_a_total_query(db: devkit::pg::TestD
         &mut conn,
         "commands",
         Page {
+            total: false,
             size: Some(2),
             cursor: Some(first.page.cursor.unwrap()),
         },
@@ -534,6 +554,7 @@ async fn pages_read_one_answer_at_one_commit_position(db: devkit::pg::TestDataba
         &mut conn,
         "commands | sort by when desc",
         Page {
+            total: true,
             size: Some(2),
             cursor: None,
         },
@@ -550,6 +571,7 @@ async fn pages_read_one_answer_at_one_commit_position(db: devkit::pg::TestDataba
             &mut conn,
             "commands | sort by when desc",
             Page {
+                total: true,
                 size: Some(2),
                 cursor: Some(c),
             },
@@ -697,6 +719,7 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
         &mut conn,
         question,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -715,6 +738,7 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
         &mut conn,
         question,
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },
@@ -1321,6 +1345,7 @@ async fn recall_selects_intervals_crossing_into_the_window_at_head_and_at_an_old
         &mut conn,
         question,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -1333,6 +1358,7 @@ async fn recall_selects_intervals_crossing_into_the_window_at_head_and_at_an_old
         &mut conn,
         question,
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },

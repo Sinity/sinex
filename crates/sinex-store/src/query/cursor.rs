@@ -121,18 +121,31 @@ struct Metadata {
     declarations: Declarations,
     bound: String,
     seq: i64,
-    total: i64,
+    total: Total,
     key_types: Vec<String>,
     availability: Availability,
 }
 // Earlier cursors put raw JSONB values in the boundary, losing SQL NULL and
-// potentially numeric precision before they could be compared again.
-const METADATA_KEY: &str = "sinex.query.v2";
+// potentially numeric precision before they could be compared again; v2
+// cursors sealed an exact total for every answer.
+const METADATA_KEY: &str = "sinex.query.v3";
+
+/// What a page knows about the size of its answer. An exact total is counted
+/// only when the caller asks for it; otherwise it is a lower bound that grows
+/// as pages are read and becomes exact on the last page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Total {
+    pub value: i64,
+    pub exact: bool,
+    /// Rows delivered by this page and the pages before it.
+    pub seen: i64,
+}
 
 pub(super) struct Cursor {
     bound: String,
     pub seq: i64,
-    pub total: i64,
+    pub total: Total,
     pub key_types: Vec<String>,
     pub after: OrderPosition,
     pub availability: Availability,
@@ -149,7 +162,7 @@ impl Pending {
         let authenticated = continuation::authenticate(seal, raw)?;
         let versions = &authenticated.context().versions;
         let metadata = versions.get(METADATA_KEY).ok_or_else(|| {
-            if versions.contains_key("sinex.query") {
+            if versions.contains_key("sinex.query") || versions.contains_key("sinex.query.v2") {
                 Error::StaleCursor
             } else {
                 invalid()
@@ -171,7 +184,9 @@ impl Pending {
         let m = self.metadata;
         ctx.now = c.context.clock.now;
         if m.seq < 0
-            || m.total < 0
+            || m.total.value < 0
+            || m.total.seen < 0
+            || m.total.seen > m.total.value
             || m.bound.len() != 64
             || m.key_types.len() != c.after.values.len()
         {
@@ -203,7 +218,7 @@ impl Cursor {
         bound: &str,
         ctx: &Context,
         seq: i64,
-        total: i64,
+        total: Total,
         key_types: Vec<String>,
         after: OrderPosition,
         availability: Availability,

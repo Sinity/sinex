@@ -20,6 +20,7 @@ impl Api {
                     since,
                     until,
                     Page {
+                        total: false,
                         size: page_size,
                         cursor,
                     },
