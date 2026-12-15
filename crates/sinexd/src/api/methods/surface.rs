@@ -21,6 +21,9 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
         .bind("sql", SqlOperation(api))
         .expect("SQL binds its typed request and page");
     table
+        .check_bound()
+        .expect("every declared operation has a handler");
+    table
 }
 
 struct SqlOperation(Api);

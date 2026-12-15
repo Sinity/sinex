@@ -363,7 +363,7 @@ async fn a_batch_whose_bytes_are_not_stored_is_refused(db: devkit::pg::TestDatab
     let scratch = tempfile::tempdir().unwrap();
     let prepared = hashed_blobs::Preparation::new(scratch.path())
         .unwrap()
-        .plain(original.as_slice(), 3)
+        .plain_checked(original.as_slice(), 3, || Ok::<_, hashed_blobs::Error>(()))
         .unwrap();
     let descriptor = prepared.descriptor();
     let file = prepared.into_file();

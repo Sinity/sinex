@@ -37,7 +37,7 @@ async fn offer(
             ChunkBytes::Prepared(
                 Preparation::new(scratch)
                     .unwrap()
-                    .plain(chunk.as_slice(), 3)
+                    .plain_checked(chunk.as_slice(), 3, || Ok::<_, hashed_blobs::Error>(()))
                     .unwrap(),
             )
         };
@@ -329,7 +329,7 @@ async fn unrelated_commit_and_cleanup_keep_pending_chunk_ownership(db: devkit::p
                     ChunkBytes::Prepared(
                         Preparation::new(scratch.path())
                             .unwrap()
-                            .plain(tail.as_slice(), 3)
+                            .plain_checked(tail.as_slice(), 3, || Ok::<_, hashed_blobs::Error>(()))
                             .unwrap(),
                     ),
                 ),
@@ -411,7 +411,9 @@ async fn chunk_extent_marks_survive_hold_and_failed_ack_then_same_digest_can_ret
 
     let later = Preparation::new(dir.path().join("scratch"))
         .unwrap()
-        .plain(b"later chunk".as_slice(), 3)
+        .plain_checked(b"later chunk".as_slice(), 3, || {
+            Ok::<_, hashed_blobs::Error>(())
+        })
         .unwrap();
     let bytes = b"covered chunklater chunk";
     let blob = name(bytes);
@@ -567,7 +569,9 @@ async fn a_prepared_chunk_reclaims_the_same_marked_extent_under_a_hold(
     let prep = Preparation::new(dir.path().join("scratch")).unwrap();
     let tail = b" and fresh bytes";
     let parts = [chunk.as_slice(), tail].map(|part| {
-        let prepared = prep.plain(part, 3).unwrap();
+        let prepared = prep
+            .plain_checked(part, 3, || Ok::<_, hashed_blobs::Error>(()))
+            .unwrap();
         (prepared.hash().to_string(), ChunkBytes::Prepared(prepared))
     });
     let whole = [chunk.as_slice(), tail].concat();

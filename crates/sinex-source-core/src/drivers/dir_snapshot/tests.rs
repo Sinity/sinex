@@ -485,14 +485,14 @@ impl FixtureSink {
 impl super::super::MaterialSink for FixtureSink {
     fn put(&self, bytes: &[u8]) -> Result<String, String> {
         self.0
-            .plain(bytes, 3)
+            .plain_checked(bytes, 3, || Ok::<_, hashed_blobs::Error>(()))
             .map(|prepared| prepared.hash().to_string())
             .map_err(|e| e.to_string())
     }
     fn put_file(&self, path: &std::path::Path) -> Result<String, String> {
         let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
         self.0
-            .plain(file, 3)
+            .plain_checked(file, 3, || Ok::<_, hashed_blobs::Error>(()))
             .map(|prepared| prepared.hash().to_string())
             .map_err(|e| e.to_string())
     }
