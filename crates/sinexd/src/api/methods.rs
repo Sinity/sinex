@@ -24,6 +24,8 @@ mod signals;
 mod sql;
 mod status;
 pub(crate) mod surface;
+#[cfg(test)]
+pub(crate) use status::Problem;
 pub(crate) use status::{HISTORY_WINDOW, status_fields, waiting_histories};
 
 pub(crate) use sql::SqlCursors;
@@ -49,6 +51,9 @@ pub(crate) struct Api {
     pub host: String,
     pub source_config: std::sync::Arc<crate::binding_runner::Config>,
     pub source_status: crate::binding_runner::SourceStatus,
+    /// The self-sampler's last outcome, which status reports beside the
+    /// samples it committed.
+    pub sampler: crate::telemetry::SamplerStatus,
     /// The stages this daemon is reading now, so one is never read twice
     /// at once.
     pub running_stages: crate::stage::Running,

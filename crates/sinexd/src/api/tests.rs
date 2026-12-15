@@ -224,6 +224,7 @@ async fn world_with_api(
         backup_producers: None,
         source_config: Arc::new(source_config),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stopped.clone(),

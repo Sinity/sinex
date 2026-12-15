@@ -125,6 +125,23 @@ pub(crate) async fn events_before_live_intervals(conn: &mut PgConnection) {
     .unwrap();
 }
 
+/// Layout before player reports were interval kinds: no index of intervals
+/// by start and no report rows.
+pub(crate) async fn before_player_report_intervals(conn: &mut PgConnection) {
+    conn.execute(
+        "DROP INDEX core.live_intervals_started;
+         DELETE FROM core.live_intervals WHERE event_type = 'player.changed'",
+    )
+    .await
+    .unwrap();
+}
+
+/// The version a named step upgrades from.
+pub(crate) fn version_before(step: impl Fn(&crate::upgrades::Step) -> bool) -> i32 {
+    crate::upgrades::LANDED_VERSION
+        + i32::try_from(crate::upgrades::STEPS.iter().position(step).unwrap()).unwrap()
+}
+
 /// The waiting table before a key could name what wakes it, and no stored
 /// inputs.
 pub(crate) async fn waiting_before_wakers(conn: &mut PgConnection) {

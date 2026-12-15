@@ -2261,6 +2261,7 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
         source_config: Default::default(),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop,
@@ -2376,6 +2377,7 @@ mod snapshot;
 mod recorded_continuations;
 
 mod acl_diagnostics;
+mod owner_sync;
 
 /// A file rewritten whole and captured again after a change in one place:
 /// the producer offers its bytes as content-defined chunks, sending only the

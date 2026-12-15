@@ -207,6 +207,7 @@ pub(crate) async fn restore_at(
             );
         }
     }
+    live_intervals::followed(conn, &restored).await?;
     crate::status_readings::visibility_changed(conn, &restored, true).await?;
     dirty.mark(conn, position, keys).await?;
     Ok(counts

@@ -1178,15 +1178,20 @@ async fn admit_batch(
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
     let checks_started = std::time::Instant::now();
     check().map_err(|error| WriteError::Refused(error.to_string()))?;
-    for name in batch.into_iter().flat_map(Batch::stored_bytes) {
-        let present = match store {
+    let names: Vec<String> = batch
+        .into_iter()
+        .flat_map(Batch::stored_bytes)
+        .map(str::to_owned)
+        .collect();
+    if !names.is_empty() {
+        let missing = match store {
             Some(store) => store
-                .contains(connection, name)
+                .first_missing(connection, &names)
                 .await
                 .map_err(|e| unavailable(&e))?,
-            None => false,
+            None => names.first().cloned(),
         };
-        if !present {
+        if let Some(name) = missing {
             return Err(WriteError::Unavailable(format!(
                 "the content store does not hold {name}; store the bytes again and resubmit"
             )));

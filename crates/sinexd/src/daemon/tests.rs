@@ -398,6 +398,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         backup_producers: Some((client, subjects, vec![producer])),
         source_config: Default::default(),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stopped.clone(),

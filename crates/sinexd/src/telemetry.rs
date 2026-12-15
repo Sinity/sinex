@@ -30,12 +30,39 @@ pub(crate) enum Error {
     Spool(#[from] std::io::Error),
 }
 
+/// What the running sampler last did, shared with status so status does not
+/// learn about a failing sampler only through the samples it failed to write.
+#[derive(Clone, Default)]
+pub(crate) struct SamplerStatus(std::sync::Arc<std::sync::Mutex<SamplerState>>);
+
+#[derive(Clone, Debug, Default, serde::Serialize)]
+pub(crate) struct SamplerState {
+    /// Whether this daemon samples itself at all.
+    pub running: bool,
+    pub started_at: Option<Timestamp>,
+    /// The publisher consumer the last sample measured.
+    pub publisher: Option<String>,
+    pub last_sampled_at: Option<Timestamp>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<Timestamp>,
+}
+
+impl SamplerStatus {
+    pub(crate) fn get(&self) -> SamplerState {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+    pub(crate) fn update(&self, change: impl FnOnce(&mut SamplerState)) {
+        change(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 /// Write one sample of every part to `writer`.
 pub(crate) async fn sample(
     conn: &mut PgConnection,
     writer: &mut SpoolWriter,
     broker: (&jetstream::Context, &str),
     per_event: &[(&str, &[&str])],
+    status: &SamplerStatus,
 ) -> Result<usize, Error> {
     let publisher = match publisher::current_consumer(conn, broker.0, broker.1).await {
         Ok(consumer) => Some(consumer),
@@ -46,6 +73,7 @@ pub(crate) async fn sample(
     };
     let readings = sinex_store::telemetry::read(conn, publisher.as_deref(), per_event).await?;
     let at = Timestamp::now();
+    status.update(|state| state.publisher = publisher);
     for r in &readings {
         let line = serde_json::to_vec(&Sample {
             component: r.component.to_owned(),
@@ -73,14 +101,15 @@ async fn sample_reconnecting(
     writer: &mut SpoolWriter,
     broker: (&jetstream::Context, &str),
     per_event: &[(&str, &[&str])],
+    status: &SamplerStatus,
 ) -> Result<usize, Error> {
-    match sample(conn, writer, broker, per_event).await {
+    match sample(conn, writer, broker, per_event, status).await {
         Err(Error::Read(error)) => {
             eprintln!("sinexd: telemetry read: {error}; reconnecting");
             *conn = PgConnection::connect(database)
                 .await
                 .map_err(sinex_store::Error::from)?;
-            sample(conn, writer, broker, per_event).await
+            sample(conn, writer, broker, per_event, status).await
         }
         result => result,
     }
@@ -94,22 +123,35 @@ pub(crate) async fn run(
     js: jetstream::Context,
     confirmed: String,
     per_event: Vec<(&'static str, &'static [&'static str])>,
+    status: SamplerStatus,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
     let (mut conn, database) = connection;
+    status.update(|state| {
+        state.running = true;
+        state.started_at = Some(Timestamp::now());
+    });
     let mut writer = SpoolWriter::open(&spool, Rotation::default())
         .map_err(|e| crate::Error::file(&spool, e))?;
     loop {
-        if let Err(error) = sample_reconnecting(
+        match sample_reconnecting(
             &mut conn,
             &database,
             &mut writer,
             (&js, &confirmed),
             &per_event,
+            &status,
         )
         .await
         {
-            eprintln!("sinexd: telemetry: {error}");
+            Ok(_) => status.update(|state| state.last_sampled_at = Some(Timestamp::now())),
+            Err(error) => {
+                eprintln!("sinexd: telemetry: {error}");
+                status.update(|state| {
+                    state.last_error = Some(error.to_string());
+                    state.last_error_at = Some(Timestamp::now());
+                });
+            }
         }
         tokio::select! {
             () = tokio::time::sleep(EVERY) => {}

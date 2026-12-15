@@ -10,13 +10,23 @@
 /// The end of an interval that started at `started_at`, from the value its
 /// payload records under its kind's end field. A missing or unreadable time
 /// leaves an `at` interval open (null) and an `end_or_instant` one an
-/// instant; a duration is whole microseconds, rounded up, and absent, wrong
-/// or negative durations are zero. It never raises, because admission runs
-/// it on every interval it stores.
+/// instant; an `after_ns` duration is whole microseconds, rounded up, and
+/// absent, wrong or negative durations are zero. An `until_next_us` report
+/// reaches at most its length: a whole number of microseconds from one to
+/// `MAX_LENGTH_US` (366 days), else the length is unknown (null); the store
+/// caps it at the next report. It never raises, because admission runs it
+/// on every interval it stores.
 pub(crate) const INTERVAL_END: &str =
-    "CREATE FUNCTION core.interval_end(rule text, started_at timestamptz, recorded jsonb)
+    "CREATE OR REPLACE FUNCTION core.interval_end(rule text, started_at timestamptz, recorded jsonb)
 RETURNS timestamptz LANGUAGE plpgsql STABLE AS $$
 BEGIN
+  IF rule = 'until_next_us' THEN
+    RETURN CASE
+      WHEN jsonb_typeof(recorded) = 'number'
+       AND (recorded #>> '{}')::numeric BETWEEN 1 AND 31622400000000
+       AND (recorded #>> '{}')::numeric % 1 = 0
+      THEN started_at + (recorded #>> '{}')::numeric::bigint * interval '1 microsecond' END;
+  END IF;
   IF rule = 'after_ns' THEN
     RETURN started_at + interval '1 microsecond' * ceil(
       CASE WHEN jsonb_typeof(recorded) = 'number'
@@ -146,5 +156,38 @@ pub(crate) fn bound_fenced_intervals() -> Vec<String> {
          FROM fenced f
          WHERE l.event_id = f.id AND l.ended_at IS NULL AND f.fenced_at > l.started_at"
             .into(),
+    ]
+}
+
+/// The intervals of one kind by narrowing value and start: a report's next
+/// report, and the reports a new one ends, are found by it.
+pub(crate) const STARTED_INDEX: &str = "CREATE INDEX live_intervals_started ON core.live_intervals (event_type, narrowing, started_at)";
+
+/// Player reports became an interval kind: a report lasts until the same
+/// player's next report, at most its recorded length, and the last one of
+/// unknown length is open. Replace the end function with one that knows the
+/// `until_next_us` rule and record every stored report with a known time,
+/// as admission now keeps them. Only `player.changed` rows are read, by
+/// their segments in compressed chunks; no event row is written.
+pub(crate) fn player_report_intervals() -> Vec<String> {
+    vec![
+        INTERVAL_END.into(),
+        "INSERT INTO core.live_intervals (event_id, event_type, narrowing, started_at, ended_at)
+         WITH reports AS MATERIALIZED (
+           SELECT e.id, e.payload->>'player' AS player, e.ts_orig,
+                  core.interval_end('until_next_us', e.ts_orig, e.payload->'length_us') AS bound
+           FROM core.events e
+           WHERE e.event_type = 'player.changed' AND e.ts_orig IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+         ), instants AS (
+           SELECT player, ts_orig, lead(ts_orig) OVER (PARTITION BY player ORDER BY ts_orig) AS next
+           FROM (SELECT DISTINCT player, ts_orig FROM reports WHERE player IS NOT NULL) d
+         )
+         SELECT r.id, 'player.changed', r.player, r.ts_orig, least(r.bound, i.next)
+         FROM reports r
+         LEFT JOIN instants i ON i.player = r.player AND i.ts_orig = r.ts_orig"
+            .into(),
+        // A database created at a later version already has the index.
+        STARTED_INDEX.replace("CREATE INDEX", "CREATE INDEX IF NOT EXISTS"),
     ]
 }
