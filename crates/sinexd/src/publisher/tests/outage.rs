@@ -519,3 +519,61 @@ async fn confirmed_stream_keeps_an_old_message_across_restart(db: devkit::pg::Te
     let message: Confirmed = serde_json::from_slice(&after.payload).unwrap();
     assert_eq!(event_message(&message), Some((1, old_id)));
 }
+
+/// One running session sees the stream lose its newest messages: the next
+/// acknowledgment lands at an old sequence, so the session fails before its
+/// completion marker could hide the loss, and the reopened session publishes
+/// what was lost again.
+#[devkit::test(multi_thread)]
+async fn a_session_fails_when_the_stream_loses_its_newest_messages(db: devkit::pg::TestDatabase) {
+    let subjects = Subjects::new(format!("span{}", uuid::Uuid::now_v7().simple()));
+    let mut broker = Broker::start();
+    let js = context(async_nats::connect(broker.url.as_str()).await.unwrap());
+    let url = db.url(None);
+    let mut conn = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    let mut publisher = PgConnection::connect(&url).await.unwrap();
+    let mut session = Session::open(&mut publisher, &js, &subjects).await.unwrap();
+    let a = vec![imported("a0", 0), imported("a1", 1)];
+    let b = vec![imported("b0", 2), imported("b1", 3)];
+    let c = vec![imported("c0", 4)];
+    let committed: BTreeSet<EventId> = a.iter().chain(&b).chain(&c).map(|e| e.id).collect();
+    admit(&mut conn, batch(a)).await;
+    session
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap();
+    let copy = broker.copy_store();
+    let js = context(async_nats::connect(broker.url.as_str()).await.unwrap());
+    admit(&mut conn, batch(b)).await;
+    session
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap();
+    broker.lose_newest(&copy);
+    admit(&mut conn, batch(c)).await;
+    let js = context(async_nats::connect(broker.url.as_str()).await.unwrap());
+    let error = session
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("lost its newest messages"),
+        "{error}"
+    );
+    Session::open(&mut publisher, &js, &subjects)
+        .await
+        .unwrap()
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap();
+    let on_stream: BTreeSet<EventId> = read_filtered(
+        &js,
+        &subjects.confirmed_stream(),
+        vec![subjects.confirmed_all()],
+    )
+    .await
+    .iter()
+    .filter_map(|m| event_message(m).map(|(_, event)| event))
+    .collect();
+    assert_eq!(on_stream, committed);
+}

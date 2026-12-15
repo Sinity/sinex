@@ -374,7 +374,9 @@ impl StatelessParser for CalendarParser {
     }
 }
 
-/// The instant a civil time names in `zone`.
+/// The instant a civil time names in `zone`. RFC 5545 resolves a time the
+/// zone repeats to its first occurrence and a skipped time with the offset
+/// before the gap, which is jiff's compatible choice.
 fn instant(civil: jiff::civil::DateTime, zone: &jiff::tz::TimeZone) -> Result<Timestamp, String> {
     let zoned = zone
         .to_ambiguous_zoned(civil)

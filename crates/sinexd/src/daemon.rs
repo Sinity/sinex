@@ -100,13 +100,10 @@ impl Tasks {
     async fn join_next(&mut self) -> Option<Result<&'static str>> {
         let (id, outcome, error) = match self.running.join_next_with_id().await? {
             Ok((id, Ok(outcome))) => (id, outcome, None),
+            // The task's own error, typed, so a refusal keeps its exit status.
             Ok((id, Err(error))) => {
                 self.shutdown.failed += 1;
-                (
-                    id,
-                    StopOutcome::Failed,
-                    Some(Error::internal(error.to_string())),
-                )
+                (id, StopOutcome::Failed, Some(error))
             }
             Err(error) => {
                 let outcome = if error.is_cancelled() {
@@ -388,6 +385,7 @@ async fn serve(
         .await
         .map_err(|e| Error::from(e).within("read pool"))?;
     let source_status = crate::binding_runner::SourceStatus::default();
+    let sampler = telemetry::SamplerStatus::default();
     let reader_api = Api {
         backup_copy: Default::default(),
         backup_producers: Some((
@@ -401,6 +399,7 @@ async fn serve(
         )),
         source_config: Arc::new(sources.clone()),
         source_status: source_status.clone(),
+        sampler: sampler.clone(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stop.clone(),
@@ -482,6 +481,7 @@ async fn serve(
                 telemetry_js,
                 confirmed,
                 sampled_derivations,
+                sampler,
                 stop.clone(),
             ),
         );

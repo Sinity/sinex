@@ -49,6 +49,10 @@ pub(crate) enum WriteError {
     Unavailable(String),
     #[error("the writer has stopped")]
     Stopped,
+    /// The blob segment holds bytes this database cannot claim; the writer
+    /// stops and the daemon exits so the operator decides.
+    #[error("{0}")]
+    SegmentAhead(String),
     #[error("{0}")]
     Internal(String),
     #[error("request identity was already used with different arguments")]
@@ -106,6 +110,9 @@ impl From<WriteError> for command_surface::Failure {
             WriteError::Unauthorized(_) => Failure::new(FailureKind::Refused, message),
             WriteError::StorageRefused(_) => {
                 Failure::new(FailureKind::Refused, message).with_code("storage_refused")
+            }
+            WriteError::SegmentAhead(_) => {
+                Failure::new(FailureKind::Refused, message).with_code("segment_ahead")
             }
             WriteError::Unavailable(_) => {
                 let mut failure = Failure::new(FailureKind::NotRunning, message)
@@ -871,7 +878,10 @@ pub(crate) async fn run(
 }
 
 /// [`run`], also counting committed batches on `commits`, which wakes the
-/// commit-log reader and the publisher.
+/// commit-log reader and the publisher. Returns why the writer stopped when
+/// it stopped because the blob segment holds bytes this database cannot
+/// claim: the daemon then exits with that refusal's status instead of
+/// answering every later write with it.
 pub(crate) async fn run_notifying(
     url: String,
     mut connection: AdmissionContext,
@@ -906,7 +916,20 @@ pub(crate) async fn run_notifying(
         macro_rules! answer {
             ($reply:expr, $result:expr) => {{
                 let result = $result;
+                let ahead = match &result {
+                    Err(WriteError::SegmentAhead(message)) => Some(message.clone()),
+                    _ => None,
+                };
                 answer(&mut connection, &commits, $reply, result).await?;
+                if let Some(message) = ahead {
+                    return Err(Error::Stopped {
+                        exit: crate::error::SEGMENT_AHEAD_EXIT,
+                        failure: command_surface::Failure::new(
+                            command_surface::FailureKind::Refused,
+                            message,
+                        ),
+                    });
+                }
                 // A commit whose segment owner record could not be synced was
                 // refused. Stop rather than answer anything more, including a
                 // resend that would find that commit recorded; the restart
@@ -1144,15 +1167,20 @@ async fn admit_batch(
     let unavailable = |e: &dyn std::fmt::Display| WriteError::Unavailable(e.to_string());
     let checks_started = std::time::Instant::now();
     check().map_err(|error| WriteError::Refused(error.to_string()))?;
-    for name in batch.into_iter().flat_map(Batch::stored_bytes) {
-        let present = match store {
+    let names: Vec<String> = batch
+        .into_iter()
+        .flat_map(Batch::stored_bytes)
+        .map(str::to_owned)
+        .collect();
+    if !names.is_empty() {
+        let missing = match store {
             Some(store) => store
-                .contains(connection, name)
+                .first_missing(connection, &names)
                 .await
                 .map_err(|e| unavailable(&e))?,
-            None => false,
+            None => names.first().cloned(),
         };
-        if !present {
+        if let Some(name) = missing {
             return Err(WriteError::Unavailable(format!(
                 "the content store does not hold {name}; store the bytes again and resubmit"
             )));
@@ -1402,6 +1430,7 @@ impl From<sinex_store::Error> for WriteError {
             };
         }
         match error {
+            Error::SegmentAhead { .. } => Self::SegmentAhead(error.to_string()),
             Error::RequestConflict => Self::RequestConflict,
             Error::KeyOwnership | Error::LifecycleGrant | Error::MaterialSource => {
                 Self::Unauthorized(error.to_string())

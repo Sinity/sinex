@@ -1,7 +1,7 @@
 use super::*;
 use crate::sources::fields;
 use serde_json::json;
-use sinex_model::Class;
+use sinex_model::{Class, Timestamp};
 
 const LOG: &[u8] = b"---\nid: logs.raw-log\n---\n\n- **2025-04-15 23:33:35** hello, world\n- **2025-04-15 23:34:10** another one\n  continued here\n- **2025-04-15 23:40:13** [mood] fine\n";
 
@@ -328,4 +328,26 @@ fn a_continuation_appended_after_the_last_entry_was_read_joins_it() {
             b"- **2025-04-15 23:40:13** another entry\n".to_vec(),
         ]
     );
+}
+
+#[devkit::test]
+fn an_entry_in_the_repeated_hour_keeps_its_written_time_as_a_label() {
+    let p = RawLogParser {
+        zone: jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+    };
+    let parse = |line: &[u8]| {
+        p.parse(&line, &sinex_source_core::RecordContext::none())
+            .unwrap()
+            .remove(0)
+    };
+    // 02:30 happened twice on 2030-10-27 in Warsaw.
+    let repeated = parse(b"- **2030-10-27 02:30:00** which one\n");
+    assert_eq!(repeated.written_at, None);
+    assert_eq!(repeated.label.as_deref(), Some("2030-10-27 02:30:00"));
+    let after = parse(b"- **2030-10-27 03:30:00** after the change\n");
+    assert_eq!(
+        after.written_at,
+        fields::rfc3339("2030-10-27T02:30:00Z").ok()
+    );
+    assert_eq!(after.label, None);
 }

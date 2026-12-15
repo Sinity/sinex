@@ -60,14 +60,35 @@ impl Located {
             .collect()
     }
     pub(super) fn present(&self, root: &Path) -> Result<bool> {
+        self.present_in(root, &mut BTreeMap::new())
+    }
+    /// Presence with the segment lengths already read for this check, so a
+    /// selection of blobs sharing one segment stats it once.
+    fn present_in(
+        &self,
+        root: &Path,
+        lengths: &mut BTreeMap<std::path::PathBuf, Option<u64>>,
+    ) -> Result<bool> {
         for part in &self.values {
             match part {
-                Part::Stored(extent) => match std::fs::metadata(root.join(&extent.segment)) {
-                    Ok(value) if value.len() >= extent.end() => {}
-                    Ok(_) => return Ok(false),
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-                    Err(error) => return Err(error.into()),
-                },
+                Part::Stored(extent) => {
+                    let path = root.join(&extent.segment);
+                    let length = match lengths.get(&path) {
+                        Some(length) => *length,
+                        None => {
+                            let length = match std::fs::metadata(&path) {
+                                Ok(value) => Some(value.len()),
+                                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                                Err(error) => return Err(error.into()),
+                            };
+                            lengths.insert(path, length);
+                            length
+                        }
+                    };
+                    if length.is_none_or(|length| length < extent.end()) {
+                        return Ok(false);
+                    }
+                }
                 Part::Prepared(value) => {
                     // Duplication verifies the encoded inode's exact length.
                     value.try_clone()?;
@@ -123,6 +144,24 @@ impl Blobs {
             Some(located) => self.available(&located),
             None => Ok(false),
         }
+    }
+    /// The first of `names` whose bytes are not held, resolving them together
+    /// in a fixed number of catalog queries and reading each segment's length
+    /// once.
+    pub async fn first_missing(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        names: &[String],
+    ) -> Result<Option<String>> {
+        let located = self.locate_many(conn, names).await?;
+        let mut lengths = BTreeMap::new();
+        for (name, located) in names.iter().zip(located) {
+            match located {
+                Some(located) if located.present_in(self.root(), &mut lengths)? => {}
+                _ => return Ok(Some(name.clone())),
+            }
+        }
+        Ok(None)
     }
     /// Resolve a selected group in a fixed number of catalog queries. Results
     /// retain the caller's order, including repeated names and absent blobs.

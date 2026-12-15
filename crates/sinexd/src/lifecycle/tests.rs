@@ -217,7 +217,7 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
     ).bind(&ids).fetch_one(&mut read).await.unwrap();
     assert_eq!(state, (3, 0, 0));
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -360,7 +360,7 @@ async fn queued_lifecycle_retry_uses_committed_progress_and_completed_counts(
     assert_eq!(recorded["cascade"]["restored"]["command.executed"], 1);
     assert_eq!(live(&mut read).await, 2);
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -472,7 +472,7 @@ async fn operations_run_in_writer_batches_and_resume(db: devkit::pg::TestDatabas
     assert_eq!(resumed["result"], "ok");
     assert_eq!(live(&mut read).await, 600);
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -633,5 +633,5 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
         1
     );
     drop(writer);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }

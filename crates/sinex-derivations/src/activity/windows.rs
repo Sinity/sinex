@@ -7,7 +7,7 @@ pub struct ActivityWindows;
 impl Keyed for ActivityWindows {
     type Key = HourKey;
     const NAME: &'static str = "activity.windows";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUTS;
     const OUTPUTS: &'static [&'static str] = &["activity.window"];
@@ -25,7 +25,7 @@ impl Keyed for ActivityWindows {
         let Some((from, until)) = partition(key, env) else {
             return Computed::default();
         };
-        let pieces = pieces(inputs);
+        let pieces = pieces(inputs, until + GAP_NS);
         let absent: Vec<_> = pieces
             .iter()
             .filter(|piece| piece.cue == Cue::Absent)

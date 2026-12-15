@@ -73,15 +73,80 @@ struct Inner {
     /// The end the owner record holds on disk. Its writes are serialized
     /// here, outside `state`, so a sync does not hold up readers.
     owner: Mutex<u64>,
+    /// The end the owner record holds synced, published after each sync so
+    /// a reader can wait for a commit's record without taking `owner`.
+    synced: tokio::sync::watch::Sender<u64>,
     /// Set when the record could not be synced after a commit. The store
     /// then refuses every further commit and acknowledgment until it is
     /// opened again, which replaces the record.
     owner_unsynced: std::sync::atomic::AtomicBool,
 }
-/// Test fault point: the next owner sync fails.
-#[cfg(test)]
-pub(crate) static FAIL_OWNER_SYNC: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
+/// Test fault points in the owner sync that follows a database commit.
+#[cfg(any(test, feature = "test-faults"))]
+pub mod faults {
+    use std::sync::{Condvar, Mutex};
+    /// The next owner sync fails.
+    pub static FAIL_OWNER_SYNC: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    /// The next owner sync waits, after its database commit, until released.
+    pub static HOLD_OWNER_SYNC: Hold = Hold {
+        stage: Mutex::new(Stage::Idle),
+        changed: Condvar::new(),
+    };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stage {
+        Idle,
+        Armed,
+        Held,
+        Released,
+    }
+    pub struct Hold {
+        stage: Mutex<Stage>,
+        changed: Condvar,
+    }
+    impl Hold {
+        pub fn arm(&self) {
+            *self.stage.lock().unwrap() = Stage::Armed;
+        }
+        /// Block until an owner sync is held here.
+        pub fn wait_held(&self) {
+            let stage = self.stage.lock().unwrap();
+            drop(
+                self.changed
+                    .wait_while(stage, |stage| *stage != Stage::Held),
+            );
+        }
+        pub fn release(&self) {
+            *self.stage.lock().unwrap() = Stage::Released;
+            self.changed.notify_all();
+        }
+        /// Called from the async writer: on a multi-thread runtime the wait
+        /// hands this worker's queued tasks and drivers to another thread.
+        pub(super) fn pass(&self) {
+            use tokio::runtime::{Handle, RuntimeFlavor};
+            if Handle::try_current()
+                .is_ok_and(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
+            {
+                tokio::task::block_in_place(|| self.hold());
+            } else {
+                self.hold();
+            }
+        }
+        fn hold(&self) {
+            let mut stage = self.stage.lock().unwrap();
+            if *stage != Stage::Armed {
+                return;
+            }
+            *stage = Stage::Held;
+            self.changed.notify_all();
+            let mut stage = self
+                .changed
+                .wait_while(stage, |stage| *stage != Stage::Released)
+                .unwrap();
+            *stage = Stage::Idle;
+        }
+    }
+}
 #[derive(Clone)]
 pub struct Blobs(Arc<Inner>);
 impl Blobs {
@@ -100,6 +165,7 @@ impl Blobs {
             mode,
             pending_claims: RwLock::new(()),
             owner: Mutex::new(0),
+            synced: tokio::sync::watch::Sender::new(0),
             owner_unsynced: Default::default(),
             state: Mutex::new(State {
                 initialized: !root.join(SEGMENT).exists(),
@@ -555,6 +621,7 @@ impl Blobs {
         std::fs::rename(&partial, &path)?;
         std::fs::File::open(path.parent().expect("owner parent"))?.sync_all()?;
         *self.owner()? = state.committed_end;
+        self.0.synced.send_replace(state.committed_end);
         Ok(())
     }
 
@@ -578,8 +645,10 @@ impl Blobs {
         }
         let path = self.root().join(OWNER);
         let synced = (|| -> Result<()> {
-            #[cfg(test)]
-            if FAIL_OWNER_SYNC.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            #[cfg(any(test, feature = "test-faults"))]
+            faults::HOLD_OWNER_SYNC.pass();
+            #[cfg(any(test, feature = "test-faults"))]
+            if faults::FAIL_OWNER_SYNC.swap(false, std::sync::atomic::Ordering::AcqRel) {
                 return Err(crate::Error::Invalid("injected owner sync failure".into()));
             }
             // Never recreated here: a missing record means something removed
@@ -605,12 +674,15 @@ impl Blobs {
         match synced {
             Ok(()) => {
                 *written = end;
+                self.0.synced.send_replace(end);
                 Ok(())
             }
             Err(error) => {
                 self.0
                     .owner_unsynced
                     .store(true, std::sync::atomic::Ordering::Release);
+                // Wake readers waiting for this end; they refuse instead.
+                self.0.synced.send_modify(|_| {});
                 Err(crate::Error::Invalid(format!(
                     "the commit is in the database, but its segment owner record was not \
                      synced ({error}); this store refuses further commits until sinexd \

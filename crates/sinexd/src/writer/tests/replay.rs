@@ -35,7 +35,7 @@ async fn disconnected_queued_replay_never_admits_its_prepared_events(db: devkit:
         None,
     ));
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
     let mut connection = <PgConnection as Connection>::connect(&url).await.unwrap();
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM core.events")
@@ -103,5 +103,5 @@ async fn a_later_prepared_batch_refusal_rolls_back_the_entire_replay(db: devkit:
         1
     );
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }

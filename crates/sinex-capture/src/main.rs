@@ -91,6 +91,7 @@ async fn run(
         subjects: sinex_protocol::Subjects::new(cli.subject_root.clone()),
         producer: cli.producer.clone(),
         upload: cli.upload,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
     use sinex_sources::discovery::{self, CapturedBy, Configuration};
     let configuration = cli

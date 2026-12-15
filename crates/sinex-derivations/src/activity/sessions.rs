@@ -185,7 +185,7 @@ impl Keyed for ActivitySessions {
                     .push((event, window));
             }
         }
-        let cue_pieces = super::cues::pieces(inputs);
+        let cue_pieces = super::cues::pieces(inputs, env.now.unix_ns());
         let mut outputs = Vec::new();
         let mut wait = None;
         for (scope, mut windows) in by_scope {

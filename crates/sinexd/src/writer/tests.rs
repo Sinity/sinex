@@ -93,7 +93,7 @@ async fn live_batches_go_before_queued_bulk_work(db: devkit::pg::TestDatabase) {
     assert_eq!(live_seq, 1, "the live batch committed first");
     assert!(bulk_seqs.iter().all(|s| *s > live_seq));
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -123,7 +123,7 @@ async fn a_refused_batch_does_not_stop_the_writer(db: devkit::pg::TestDatabase) 
         1
     );
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 /// No silent loss under backpressure: with the writer stalled, far
@@ -172,7 +172,7 @@ async fn a_stalled_writer_makes_producers_wait_and_loses_nothing(db: devkit::pg:
     }
     assert_eq!(seqs.len(), N);
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 /// One writer per database: a second claim is refused while the
@@ -270,7 +270,7 @@ async fn queued_checks_reject_a_revoked_unlock_and_roll_back_before_commit(
         1
     );
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 /// A capture that stored its bytes before a tombstone removed the same bytes
@@ -401,7 +401,7 @@ async fn a_batch_whose_bytes_are_not_stored_is_refused(db: devkit::pg::TestDatab
         "integrity refusal cannot be recorded as source success"
     );
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -581,7 +581,7 @@ async fn source_content_refusals_keep_material_failures_and_advance_the_cursor(
             .unwrap();
     assert_eq!(cursor["offset"], bytes.len());
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 #[devkit::test]
@@ -691,9 +691,33 @@ async fn schema_is_validated_after_waiting_for_the_writer_claim(db: devkit::pg::
         .execute(&mut *tx)
         .await
         .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let claimant_url = url.clone();
     let waiting =
-        tokio::spawn(async move { claim(PgConnection::connect(&url).await.unwrap()).await });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::spawn(
+            async move { claim(PgConnection::connect(&claimant_url).await.unwrap()).await },
+        );
+    // The claim is really waiting on the lock, not merely not yet started.
+    // The holder's own activity view is fixed for its transaction, so a third
+    // connection watches.
+    let mut watch = PgConnection::connect(&url).await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock'",
+    )
+    .bind(holder)
+    .fetch_one(&mut watch)
+    .await
+    .unwrap()
+        == 0
+    {
+        assert!(!waiting.is_finished(), "the claim ended without waiting");
+        assert!(std::time::Instant::now() < deadline, "the claim never waited for the lock");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     assert!(!waiting.is_finished());
     sqlx::query("UPDATE sinex_schema.applied SET version=version+1")
         .execute(&mut *tx)
@@ -838,7 +862,7 @@ async fn backup_release_dirties_held_punches_for_the_next_group_without_reopen(
         before
     );
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
 }
 
 #[test]

@@ -6,6 +6,10 @@ edition.workspace = true
 publish.workspace = true
 license.workspace = true
 
+[features]
+# Fault points in the owner sync, for other crates' tests.
+test-faults = []
+
 [dependencies]
 sinex-query.workspace = true
 command-surface.workspace = true

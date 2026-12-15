@@ -121,6 +121,6 @@ async fn live_binding_precedes_derived_manual_stage_is_bulk(db: devkit::pg::Test
             }
         }
         drop(handle);
-        writer.await.unwrap();
+        writer.await.unwrap().unwrap();
     }
 }

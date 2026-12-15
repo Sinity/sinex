@@ -26,7 +26,7 @@ pub const VISITS: SourceSpec = SourceSpec {
     expires_after: Some(sinex_source_core::registry::days(90)),
     purpose: "browsing recall and the attention stream",
     parser: "chromium-visits",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["browser.visit"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -98,7 +98,12 @@ impl StatelessParser for VisitParser {
         row: &Map<String, Value>,
         context: &RecordContext<'_>,
     ) -> Result<Vec<BrowserVisit>, RecordError> {
-        let from_visit = fields::int(row, "from_visit").unwrap_or(0);
+        // Chromium writes 0 for a visit with no referrer; a value that is
+        // present but not an integer is a damaged row, not "none".
+        let from_visit = match row.get("from_visit") {
+            None | Some(Value::Null) => 0,
+            Some(_) => fields::int(row, "from_visit")?,
+        };
         let duration = row.i64("visit_duration").unwrap_or(0);
         let payload = BrowserVisit {
             database_generation: database_generation(context)?,

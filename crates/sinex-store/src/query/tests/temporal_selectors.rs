@@ -387,3 +387,194 @@ async fn missing_span_is_unknown_and_known_matches_win(db: devkit::pg::TestDatab
         "without a known match an unknown candidate remains unknown"
     );
 }
+
+/// Admit synthetic player reports `(player, title, status, seconds after
+/// BASE, length in µs)` and return their IDs in order.
+async fn player_reports(
+    conn: &mut crate::AdmissionContext,
+    reports: &[(&str, &str, &str, i64, Option<i64>)],
+) -> Vec<EventId> {
+    use sinex_model::event_types::session::{CaptureProgram, PlayerChanged};
+    let events: Vec<_> = reports
+        .iter()
+        .map(|(player, title, status, offset, length_us)| {
+            Event::build(
+                &PlayerChanged {
+                    captured_by: CaptureProgram::Sinex,
+                    received_at: Timestamp::from_unix_secs(BASE + offset).unwrap(),
+                    player: format!("org.mpris.MediaPlayer2.{player}"),
+                    status: Some((*status).into()),
+                    title: Some((*title).into()),
+                    artists: vec!["synthetic".into()],
+                    album: None,
+                    url: None,
+                    length_us: *length_us,
+                    position_us: None,
+                    snapshot: false,
+                    heartbeat: false,
+                    properties: Default::default(),
+                },
+                "synthetic.player",
+                Origin::Record {
+                    location: RecordLocation {
+                        material: MaterialId::new(),
+                        record_offset: 0,
+                    },
+                    output_index: 0,
+                },
+                ReadingOrder(1),
+                *blake3::hash(title.as_bytes()).as_bytes(),
+                Class::Open,
+            )
+            .unwrap()
+        })
+        .collect();
+    let ids = events.iter().map(|event| event.id).collect();
+    let batch = Batch {
+        run: RunId::new(),
+        kind: BatchKind::Api {
+            actor: "synthetic".into(),
+        },
+        records: vec![RecordOutcome::Events {
+            location: None,
+            events,
+        }],
+        archive: vec![],
+    };
+    let mut tx = conn.begin().await.unwrap();
+    tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
+    tx.commit().await.unwrap();
+    ids
+}
+
+/// How far each stored player report reaches, by title: seconds after BASE,
+/// or `None` while it is ongoing.
+async fn report_reach(conn: &mut PgConnection) -> Vec<(String, Option<i64>)> {
+    sqlx::query_as(
+        "SELECT e.payload->>'title', extract(epoch FROM l.ended_at)::bigint - $1
+         FROM core.live_intervals l JOIN core.events e ON e.id = l.event_id
+         WHERE l.event_type = 'player.changed' ORDER BY 1",
+    )
+    .bind(BASE)
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}
+
+const MINUTE_US: i64 = 60_000_000;
+const WINDOW: &str = "overlaps 2026-09-14T08:04:00Z .. 2026-09-14T08:06:00Z";
+
+/// A player's report lasts until the same player's next report, at most its
+/// length; only the latest report of unknown length is ongoing. Old streams
+/// stay out of later windows, a skipped track ends at the next report, and a
+/// stream that starts inside a window is in it.
+#[devkit::test]
+async fn player_reports_last_until_the_same_players_next_report(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let ids = player_reports(
+        &mut conn,
+        &[
+            ("one", "old-stream", "Playing", -3600, None),
+            ("one", "endless", "Playing", -3000, Some(i64::MAX)),
+            ("one", "skipped", "Playing", -120, Some(10 * MINUTE_US)),
+            ("one", "paused", "Paused", 60, Some(10 * MINUTE_US)),
+            ("one", "stream", "Playing", 300, None),
+            ("two", "other", "Playing", -600, Some(20 * MINUTE_US)),
+        ],
+    )
+    .await;
+    let reach = |pairs: &[(&str, Option<i64>)]| -> Vec<(String, Option<i64>)> {
+        pairs.iter().map(|(t, r)| ((*t).to_owned(), *r)).collect()
+    };
+    assert_eq!(
+        report_reach(&mut conn).await,
+        reach(&[
+            ("endless", Some(-120)),
+            ("old-stream", Some(-3000)),
+            ("other", Some(600)),
+            ("paused", Some(300)),
+            ("skipped", Some(60)),
+            ("stream", None),
+        ])
+    );
+    let in_window = [json!("other"), json!("stream")];
+    for text in [
+        format!("plays where {WINDOW} | sort by title | fields title"),
+        format!(
+            "events where event_type = player.changed AND {WINDOW} | sort by payload.title | fields payload.title as title"
+        ),
+        format!("events where {WINDOW} | sort by payload.title | fields payload.title as title"),
+    ] {
+        let answer = ask(&mut conn, &text).await;
+        assert_eq!(column(&answer, "title"), in_window, "{text}");
+    }
+    let recalled = read_recall(
+        &mut conn,
+        "recall 2026-09-14T08:05:00Z ±60s | where event_type = player.changed | sort by payload.title | fields payload.title as title",
+        &ctx(),
+        &Page::default(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(column(&recalled.answer, "title"), in_window);
+
+    // The end a read sees at an earlier position is the one the head had
+    // there: a later report, then its archive, change the head only.
+    let ends = "plays | sort by title | fields title, end";
+    let before = current_seq(&mut conn).await.unwrap();
+    let at_head = ask(&mut conn, ends).await.rows;
+    let later = player_reports(&mut conn, &[("one", "next", "Playing", 330, None)]).await;
+    assert_eq!(
+        report_reach(&mut conn)
+            .await
+            .into_iter()
+            .find(|(t, _)| t == "stream"),
+        Some(("stream".into(), Some(330)))
+    );
+    let as_of = format!("{ends} | as of seq {before}");
+    assert_eq!(ask(&mut conn, &as_of).await.rows, at_head);
+    let middle = current_seq(&mut conn).await.unwrap();
+    let with_next = ask(&mut conn, ends).await.rows;
+    crate::lifecycle::move_events(
+        &mut conn,
+        sinex_model::lifecycle::Act::Archive,
+        later,
+        &NoDerivations,
+    )
+    .await;
+    assert_eq!(ask(&mut conn, ends).await.rows, at_head);
+    assert_eq!(
+        ask(&mut conn, &format!("{ends} | as of seq {middle}"))
+            .await
+            .rows,
+        with_next
+    );
+    // Archiving a report hands the report it ended its next end; restoring
+    // it ends that report again.
+    crate::lifecycle::move_events(
+        &mut conn,
+        sinex_model::lifecycle::Act::Archive,
+        vec![ids[3]],
+        &NoDerivations,
+    )
+    .await;
+    let reached = report_reach(&mut conn).await;
+    assert!(
+        reached.contains(&("skipped".into(), Some(300))),
+        "{reached:?}"
+    );
+    crate::lifecycle::move_events(
+        &mut conn,
+        sinex_model::lifecycle::Act::Restore,
+        vec![ids[3]],
+        &NoDerivations,
+    )
+    .await;
+    assert!(
+        report_reach(&mut conn)
+            .await
+            .contains(&("skipped".into(), Some(60)))
+    );
+}

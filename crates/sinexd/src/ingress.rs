@@ -49,6 +49,10 @@ use sinex_protocol::{
 };
 use sinex_store::commit_log::{self, FrameResult as StoredResult, StoredFrame};
 use sinex_store::{Blobs, runs};
+
+/// How long a `recorded` request waits for a commit's segment owner record to
+/// be synced before refusing; the producer asks again.
+const OWNER_SYNC_WAIT: Duration = Duration::from_secs(10);
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -1350,13 +1354,6 @@ impl Requests {
         request: &RecordedQuery,
     ) -> Result<sinex_protocol::RecordedPage> {
         use sqlx::Connection;
-        // Recorded frames are acknowledgments; none is given while a commit's
-        // segment owner record is unsynced and the writer is stopping.
-        if self.blobs.owner_unsynced() {
-            return Err(crate::Error::internal(
-                "the segment owner record could not be synced; sinexd is stopping",
-            ));
-        }
         let mut connection = self.reads.acquire().await?;
         let mut conn = connection.begin().await?;
         sinex_store::query::read_one_snapshot(&mut conn).await?;
@@ -1375,6 +1372,11 @@ impl Requests {
                     .await?,
             );
         }
+        // The snapshot can show a commit whose owner record is still being
+        // synced; its frames are acknowledged only once that sync is done.
+        self.blobs
+            .await_owner_synced(&mut conn, OWNER_SYNC_WAIT)
+            .await?;
         conn.commit().await?;
         Ok(sinex_protocol::RecordedPage {
             acknowledgments: rows

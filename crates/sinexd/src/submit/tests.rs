@@ -605,7 +605,7 @@ async fn queued_submission(db: devkit::pg::TestDatabase, cancel: bool, source_pu
         assert_eq!(submission.await.unwrap().unwrap().outcome.admitted, 3);
     }
     drop(writer);
-    worker.await.unwrap();
+    worker.await.unwrap().unwrap();
     let mut read = sqlx::PgConnection::connect(&url).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
         .fetch_one(&mut read)

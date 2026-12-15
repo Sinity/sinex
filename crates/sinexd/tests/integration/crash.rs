@@ -1315,11 +1315,22 @@ async fn publisher_survives(between_pages: bool) {
         );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    // Derivations can commit between this read and the kill; only events the
+    // publisher had recorded as published by now must be on the stream.
+    let published_through = scalar(
+        &mut c,
+        &format!("SELECT commit_seq FROM core.consumer_positions WHERE consumer='{consumer}'"),
+    )
+    .await;
     daemon.kill().unwrap();
     daemon.wait().unwrap();
     consistent(&target).await;
 
-    let committed = scalar(&mut c, "SELECT count(*) FROM core.events").await;
+    let committed = scalar(
+        &mut c,
+        &format!("SELECT count(*) FROM core.events WHERE commit_seq <= {published_through}"),
+    )
+    .await;
     let expected: std::collections::BTreeMap<sinex_model::EventId, i64> =
         sqlx::query_as::<_, (uuid::Uuid, i64)>("SELECT id,commit_seq FROM core.events")
             .fetch_all(&mut c)
@@ -1342,6 +1353,7 @@ async fn publisher_survives(between_pages: bool) {
         .await
         .unwrap();
     let mut seen = std::collections::BTreeSet::new();
+    let mut published = 0_i64;
     let mut read = 0;
     // A fetch returns at most a server-set batch; fetch until all are read.
     while read < total {
@@ -1367,6 +1379,9 @@ async fn publisher_survives(between_pages: bool) {
                     "the message names its committed event and position"
                 );
                 assert!(seen.insert(event), "event {event} is on the stream twice");
+                if commit_seq <= published_through {
+                    published += 1;
+                }
             }
         }
         assert!(
@@ -1375,9 +1390,8 @@ async fn publisher_survives(between_pages: bool) {
         );
     }
     assert_eq!(
-        seen.len() as i64,
-        committed,
-        "every committed event is on the stream once"
+        published, committed,
+        "every event committed through the publisher's recorded position is on the stream once"
     );
 }
 

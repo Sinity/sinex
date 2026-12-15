@@ -63,7 +63,7 @@ async fn request_retry_after_restart_returns_committed_identity_without_second_e
         receipt = Some(done.reply);
         assert_eq!(done.outcome.admitted, 1);
         drop(handle);
-        writer.await.unwrap();
+        writer.await.unwrap().unwrap();
     }
     let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
@@ -109,7 +109,7 @@ async fn failed_request_response_rolls_back_effect_and_receipt(db: devkit::pg::T
         .await;
     assert!(matches!(result, Err(WriteError::Internal(_))));
     drop(handle);
-    writer.await.unwrap();
+    writer.await.unwrap().unwrap();
     let mut conn = sqlx::PgConnection::connect(&url).await.unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
         .fetch_one(&mut conn)

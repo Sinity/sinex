@@ -142,14 +142,28 @@ pub enum Format {
     TagLines,
 }
 
-/// Read a sidecar file; `None` when it is absent or not of its format, an
-/// error when it exists and cannot be read.
+/// Read a sidecar file; `None` when it is absent, a symbolic link (not
+/// followed: the daemon may read what the importer cannot) or not of its
+/// format, an error when it exists and cannot be read as a regular file.
 pub fn read(path: &std::path::Path, format: Format) -> std::io::Result<Option<Sidecar>> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(error),
+    use rustix::fs::{Mode, OFlags};
+    let file = match rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    ) {
+        Ok(fd) => std::fs::File::from(fd),
+        Err(rustix::io::Errno::NOENT | rustix::io::Errno::LOOP) => return Ok(None),
+        Err(error) => return Err(error.into()),
     };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other(format!(
+            "{}: not a regular file",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::new();
+    std::io::Read::read_to_end(&mut &file, &mut bytes)?;
     Ok(match format {
         Format::GalleryDl => serde_json::from_slice::<Value>(&bytes)
             .ok()

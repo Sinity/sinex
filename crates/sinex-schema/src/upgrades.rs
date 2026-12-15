@@ -175,6 +175,10 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step::SignalCheckpoints,
     Step::Sql {
+        name: "player_report_intervals",
+        statements: crate::live_intervals::player_report_intervals,
+    },
+    Step::Sql {
         name: "blob_positions_and_switch_holds",
         statements: blob_positions_and_switch_holds,
     },

@@ -8,14 +8,14 @@ use sinex_source_core::drivers::DriverError;
 use sinex_source_core::drivers::api_cursor::{Api, Page};
 use std::collections::BTreeSet;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("Gmail HTTP status {0}")]
     Status(u16),
     #[error("Gmail transport unavailable")]
-    Unavailable,
+    Unavailable(#[source] Option<oauth::Cause>),
     #[error("Gmail response invalid")]
-    InvalidResponse,
+    InvalidResponse(#[source] Option<oauth::Cause>),
     #[error(transparent)]
     OAuth(#[from] oauth::Error),
 }
@@ -58,7 +58,7 @@ impl<E: Exchange, C: Clock> Transport for Http<E, C> {
             .get(&url)
             .header("Authorization", format!("Bearer {token}"))
             .call()
-            .map_err(|_| Error::Unavailable)?;
+            .map_err(|error| Error::Unavailable(oauth::Cause::of(error)))?;
         let status = response.status().as_u16();
         if status == 401 || status == 403 {
             self.tokens.invalidate();
@@ -71,8 +71,9 @@ impl<E: Exchange, C: Clock> Transport for Http<E, C> {
             .with_config()
             .limit(u64::MAX)
             .read_to_vec()
-            .map_err(|_| Error::Unavailable)?;
-        serde_json::from_slice(&bytes).map_err(|_| Error::InvalidResponse)
+            .map_err(|error| Error::Unavailable(oauth::Cause::of(error)))?;
+        serde_json::from_slice(&bytes)
+            .map_err(|error| Error::InvalidResponse(oauth::Cause::of(error)))
     }
 }
 

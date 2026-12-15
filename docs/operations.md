@@ -104,14 +104,14 @@ writes.
 
 ### Listen address and authentication
 
-The daemon serves its API on a Unix socket and, for HTTP and the reader web, on a configured address (`services.sinex.api.listen`), by default loopback at the one default port declared in the module. Authentication is configured with it:
+The daemon serves its API on a Unix socket and, for HTTP and the reader web, on a configured address (`services.sinex.api.listen`), by default loopback at the one default port declared in the module. A non-loopback address refuses to start. Both listeners require a bearer token from the tokens directory on every request, and the token alone decides what the call may do:
 
-| Listen address | Authentication |
+| Listener | Who can connect |
 |---|---|
-| loopback (default) | peer-uid check on the connection |
-| any other address | a token file; a non-loopback address without one refuses to start |
+| Unix socket | the daemon's user (mode 0600) |
+| loopback TCP | any local process; the daemon does not check the connecting user |
 
-Reaching Sinex from a phone or another machine (a tailnet address, a reverse proxy) is the deployment's choice, made by setting these options; Sinex has no remote-access feature of its own.
+So anyone who can read a token file can use the TCP address. Reaching Sinex from a phone or another machine (a tailnet address, a reverse proxy) is the deployment's choice, made with a proxy in front of the loopback address; Sinex has no remote-access feature of its own.
 
 Clients find the daemon through `SINEX_ENDPOINT` (the socket or HTTP address) and `SINEX_TOKEN_FILE`, which the modules set for login shells. Integrations in other languages (Kitty, Neovim) read the one variable the deployment sets for them. Which callers hold which powers is [interfaces.md](interfaces.md).
 

@@ -229,3 +229,19 @@ fn invalid_timestamp_is_a_record_error() {
         .unwrap_err();
     assert!(error.to_string().contains("invalid time"));
 }
+
+#[devkit::test]
+fn a_time_in_the_repeated_hour_stays_unknown_and_keeps_its_text() {
+    // 02:30 happened twice on 2030-10-27 in Warsaw.
+    let WykopEvent::Post(p) = one(json!({"kind": "entry", "entry_id": 1,
+        "entry_created_at": "2030-10-27 02:30:00", "entry_content": "x",
+        "entry_tags": [], "votes_score": 0, "page": 1, "platform": "wykop"}))
+    else {
+        panic!()
+    };
+    assert_eq!(p.created_at, None);
+    assert_eq!(
+        p.extra.get("entry_created_at_local"),
+        Some(&json!("2030-10-27 02:30:00"))
+    );
+}

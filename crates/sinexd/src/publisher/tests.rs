@@ -463,6 +463,54 @@ async fn archive_consumer_observes_archive_restore_archive_without_duplicate_eve
     );
 }
 
+/// A running publisher checks the stream and reads its saved position once;
+/// later wakes continue from the session's own cursor.
+#[devkit::test]
+async fn a_session_continues_from_its_cursor(db: devkit::pg::TestDatabase) {
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let js = context(async_nats::connect(nats.url()).await.unwrap());
+    let mut publisher = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut session = Session::open(&mut publisher, &js, &subjects).await.unwrap();
+    let mut conn = sinex_store::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit(&mut conn, batch(vec![executed("a", "pwd", 1, Class::Open)])).await;
+    let first = session
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(first.events, 1);
+    // A session that read the saved position again would publish the first
+    // event again from here.
+    sqlx::query("UPDATE core.consumer_positions SET commit_seq = 0 WHERE consumer = $1")
+        .bind(&session.consumer)
+        .execute(&mut publisher)
+        .await
+        .unwrap();
+    admit(&mut conn, batch(vec![executed("b", "ls", 2, Class::Open)])).await;
+    let second = session
+        .publish(&mut publisher, &js, &subjects, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(second.events, 1);
+    assert_eq!(
+        session
+            .publish(&mut publisher, &js, &subjects, |_| {})
+            .await
+            .unwrap(),
+        Published::default()
+    );
+    assert_eq!(
+        read_all(&js, &subjects)
+            .await
+            .iter()
+            .filter_map(event_message)
+            .count(),
+        2
+    );
+}
+
 mod commit_order;
 mod outage;
 

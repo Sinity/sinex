@@ -41,14 +41,11 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
         },
         "host": {"pending": {"h": {"fired": firing("polylogue", vec![row("native", &exact)])}}},
     });
-    // The version just before the checkpoint step; later steps run too.
-    let from = crate::upgrades::LANDED_VERSION
-        + crate::upgrades::STEPS
-            .iter()
-            .position(|step| matches!(step, crate::upgrades::Step::SignalCheckpoints))
-            .expect("checkpoint step") as i32;
+    // The version this step upgrades from; later steps run after it.
+    let before = version_before(|step| matches!(step, upgrades::Step::SignalCheckpoints));
+    before_player_report_intervals(&mut conn).await;
     sqlx::query("UPDATE sinex_schema.applied SET version = $1, declaration_hash = NULL")
-        .bind(from)
+        .bind(before)
         .execute(&mut conn)
         .await
         .unwrap();
@@ -61,7 +58,10 @@ async fn checkpoint_rows_take_their_certain_inputs_and_refusals_become_withdrawa
     .unwrap();
     assert_eq!(
         apply(&mut conn).await.unwrap(),
-        Applied::Upgraded { from, to: VERSION }
+        Applied::Upgraded {
+            from: before,
+            to: VERSION
+        }
     );
     let (revision, state): (i64, Value) =
         sqlx::query_as("SELECT revision,state FROM core.signal_checkpoints WHERE host='fixture'")

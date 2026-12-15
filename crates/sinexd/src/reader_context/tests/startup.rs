@@ -55,7 +55,7 @@ async fn refuse_other_version(db: devkit::pg::TestDatabase, derive: bool) {
             Err(error) => Some(error),
             Ok((runner, task)) => {
                 drop(runner);
-                task.await.unwrap();
+                task.await.unwrap().unwrap();
                 None
             }
         }
@@ -130,7 +130,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
             .unwrap();
     }
     drop(runner);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
     assert!(
         !acquired,
         "the derivation writer must keep its advisory claim"
@@ -147,7 +147,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
     tokio::pin!(startup);
     tokio::select! {
         result = &mut startup => {
-            if let Ok((runner,task))=result { drop(runner);task.await.unwrap(); }
+            if let Ok((runner,task))=result { drop(runner);task.await.unwrap().unwrap(); }
             panic!("standalone derivations must wait for the active writer");
         }
         _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
@@ -158,7 +158,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
         .unwrap()
         .unwrap();
     drop(runner);
-    task.await.unwrap();
+    task.await.unwrap().unwrap();
 }
 
 #[devkit::test]

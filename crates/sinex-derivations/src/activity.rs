@@ -198,6 +198,25 @@ fn inputs(key: &HourKey, env: &Env) -> Option<InputQuery> {
         .iter()
         .filter_map(|kind| IntervalKind::of(kind))
         .collect();
+    Some(query.with_next_reports())
+}
+
+/// The report a player's new report ends: the same player's latest earlier
+/// one. Its hours, up to its length, change when the new report cuts it.
+fn previous_report(input: &KeyView<'_>) -> Option<InputQuery> {
+    let kind = IntervalKind::of(input.event_type)
+        .filter(|kind| matches!(kind.end, sinex_model::clock::IntervalEnd::UntilNext(_)))?;
+    let field = kind.narrowed_by?;
+    let value = input.payload.get(field)?.as_str()?;
+    let at = input.ts_orig?;
+    let only = crate::Kind::only(kind.event_type, &[(field, value)]);
+    let mut query = InputQuery::of(vec![only.clone()], at, at);
+    query.before.push(sinex_model::derivation::Neighbour {
+        kinds: vec![only],
+        per: None,
+        count: 1,
+        lifetime: None,
+    });
     Some(query)
 }
 

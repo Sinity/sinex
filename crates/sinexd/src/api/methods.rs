@@ -24,6 +24,8 @@ mod signals;
 mod sql;
 mod status;
 pub(crate) mod surface;
+#[cfg(test)]
+pub(crate) use status::Problem;
 pub(crate) use status::{HISTORY_WINDOW, status_fields, waiting_histories};
 
 pub(crate) use sql::SqlCursors;
@@ -49,6 +51,9 @@ pub(crate) struct Api {
     pub host: String,
     pub source_config: std::sync::Arc<crate::binding_runner::Config>,
     pub source_status: crate::binding_runner::SourceStatus,
+    /// The self-sampler's last outcome, which status reports beside the
+    /// samples it committed.
+    pub sampler: crate::telemetry::SamplerStatus,
     /// The stages this daemon is reading now, so one is never read twice
     /// at once.
     pub running_stages: crate::stage::Running,
@@ -342,11 +347,11 @@ impl Api {
         if caller.actor != "operator"
             && let Request::LibraryAdd { path, .. } | Request::LibraryImport { path } = &request
         {
-            let items = crate::stage::items(std::slice::from_ref(path), &[])?;
+            let path = std::path::PathBuf::from(path);
             let config = self.source_config.clone();
             let host = self.host.clone();
             tokio::task::spawn_blocking(move || {
-                crate::stage::within_roots(&items, &config.agent_stage_roots(&host)?)
+                crate::stage::within_roots([path.as_path()], &config.agent_stage_roots(&host)?)
             })
             .await??;
         }

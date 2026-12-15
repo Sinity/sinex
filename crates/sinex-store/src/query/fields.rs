@@ -287,14 +287,11 @@ pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
         ("plays", "album") => format!("coalesce({}, {})", payload_text("album_name"), payload_text("album")),
         ("plays", "player") => payload_text("player"),
         ("plays", "start") => "{t}.ts_orig".to_string(),
-        // A player's report ends its track's length later; a stream of
-        // unknown length reports a length no track reaches.
-        ("plays", "end") => format!(
-            "coalesce({}, CASE WHEN {length} BETWEEN 0 AND 9223372036854775 \
-              THEN {{t}}.ts_orig + make_interval(secs => {length} / 1e6) END)",
-            payload_time("ended_at"),
-            length = payload_number("length_us"),
-        ),
+        // A streaming export records its play's end. A player's report
+        // lasts until the same player's next report, at most its track's
+        // length; the last report of unknown length is ongoing. The end is
+        // the one `core.live_intervals` keeps, as of the read position.
+        ("plays", "end") => format!("coalesce({}, {REPORT_END})", payload_time("ended_at")),
         ("focus", "start") => payload_time("started_at"),
         ("focus", "end") => payload_time("ended_at"),
         ("focus" | "plays", "duration") => format!(
@@ -331,6 +328,52 @@ pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
         }
         _ => return None,
     })
+}
+
+/// Where a field's SQL needs the end of a report that lasts until the next
+/// report; [`report_end`] gives it for the read position.
+pub(crate) const REPORT_END: &str = "{report_end}";
+
+/// The end of a row's report, null for other kinds or an ongoing report. At
+/// the store's head it is the end `core.live_intervals` keeps; at an earlier
+/// position it is computed from the reports live there (`{seq}`), by the
+/// same rule: the first strictly later report with the same narrowing
+/// value, capped by the recorded length.
+pub(crate) fn report_end(at_head: bool) -> String {
+    let kinds: Vec<_> = sinex_model::clock::INTERVAL_KINDS
+        .iter()
+        .filter(|kind| matches!(kind.end, sinex_model::clock::IntervalEnd::UntilNext(_)))
+        .collect();
+    if at_head {
+        let types: Vec<String> = kinds
+            .iter()
+            .map(|k| format!("'{}'", k.event_type))
+            .collect();
+        return format!(
+            "(CASE WHEN {{t}}.event_type IN ({}) THEN \
+             (SELECT li.ended_at FROM core.live_intervals li WHERE li.event_id = {{t}}.id) END)",
+            types.join(", ")
+        );
+    }
+    let mut out = String::from("(CASE");
+    for kind in kinds {
+        let narrowing = kind
+            .narrowed_by
+            .expect("a report kind names what orders its reports");
+        out.push_str(&format!(
+            " WHEN {{t}}.event_type = '{kind}' THEN least(\
+               core.interval_end('{rule}', {{t}}.ts_orig, {{t}}.payload -> '{field}'), \
+               (SELECT min(n.ts_orig) FROM core.events n WHERE n.event_type = '{kind}' \
+                AND n.payload ->> '{narrowing}' = {{t}}.payload ->> '{narrowing}' \
+                AND n.ts_orig > {{t}}.ts_orig AND n.commit_seq <= {{seq}} \
+                AND NOT audit.is_archived_at(n.id, {{seq}})))",
+            kind = kind.event_type,
+            rule = kind.end.rule(),
+            field = kind.end.field(),
+        ));
+    }
+    out.push_str(" END)");
+    out
 }
 
 /// The span of a row, for `during` and `containing`: `(start, end)`. An end

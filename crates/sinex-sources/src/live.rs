@@ -24,6 +24,9 @@ pub struct Connection {
     pub subjects: sinex_protocol::Subjects,
     pub producer: String,
     pub upload: bool,
+    /// How long to wait for each frame's acknowledgment
+    /// ([`sinex_source_core::drivers::producer::ACK_WAIT`] in production).
+    pub ack_wait: std::time::Duration,
 }
 
 impl Connection {
@@ -35,7 +38,8 @@ impl Connection {
             &self.producer,
             hello,
         )
-        .await?;
+        .await?
+        .with_ack_wait(self.ack_wait);
         Ok(if self.upload {
             producer.upload_bytes(store.clone())
         } else {
