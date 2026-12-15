@@ -131,7 +131,8 @@ async fn atuin_states(conn: &mut PgConnection) -> Vec<(String, String)> {
 /// A row deleted from the provider's database: the next full pass (here the
 /// one a restart begins with) leaves the other row present and the deleted
 /// row's reading removed at source, and stores the pass's own line naming
-/// the row it found missing. Another restart and pass change nothing.
+/// the row it found missing. Another restart and pass change nothing, and
+/// a complete replay keeps the row removed.
 #[devkit::test]
 async fn a_row_deleted_at_the_provider_is_removed_at_source_by_the_next_full_pass(
     db: devkit::pg::TestDatabase,
@@ -221,6 +222,28 @@ async fn a_row_deleted_at_the_provider_is_removed_at_source_by_the_next_full_pas
         .await
         .unwrap();
     assert_eq!(events_after, events_before);
+
+    // A complete replay of the binding reads the deleted row's stored
+    // reading again; the removal its full pass recorded still applies.
+    let report = crate::replay::run(
+        &mut ctx.read_conn,
+        &ctx.blobs,
+        &ctx.writer,
+        crate::replay::Options {
+            scope: crate::replay::Scope {
+                binding: Some(binding.name.clone()),
+                ..Default::default()
+            },
+            compare: false,
+            resume: None,
+            actor: "synthetic".into(),
+            unlock: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(atuin_states(&mut ctx.read_conn).await, after);
     ctx.close().await.unwrap();
 }
 

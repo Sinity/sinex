@@ -232,8 +232,20 @@ fn streams_that_cannot_run_are_reported_with_their_reason() {
     let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
     let counter = initialize_binding(&positions, &binding).unwrap();
     let since = sinex_model::Timestamp::from_unix_secs(1_800_000_000).unwrap();
-    live_stream::mark_unable(&spool, since, "no Hyprland instance answers");
-    live_stream::mark_unable(&unplanned, since, "capture requires wayland, grim");
+    live_stream::mark_unable(
+        &spool,
+        since,
+        live_stream::Outage::Disconnected,
+        "no Hyprland instance answers",
+    )
+    .unwrap();
+    live_stream::mark_unable(
+        &unplanned,
+        since,
+        live_stream::Outage::CaptureFailed,
+        "capture requires wayland, grim",
+    )
+    .unwrap();
     let report = || -> Value {
         snapshot(&positions, &[(binding.clone(), counter.clone())]).unwrap();
         serde_json::from_slice(&std::fs::read(dir.path().join("health.json")).unwrap()).unwrap()

@@ -431,6 +431,8 @@ async fn invalid_saved_binding_settings_do_not_publish_open_coverage(db: devkit:
             binding: binding.name.clone(),
             source: binding.source.clone(),
             input: "synthetic".into(),
+            key_input: Some(binding.key_input.display().to_string()),
+            part: binding.part.clone(),
             settings: serde_json::json!({"host":"synthetic","class":false}),
         },
     )

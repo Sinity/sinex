@@ -436,6 +436,59 @@ pub fn recorded_removals(
     Ok(pass.result.missing_rowids.into_owned())
 }
 
+/// Whether a stored rows part ends with a full-pass line naming removed
+/// rows: bytes after its last record. Read from stored facts, without the
+/// bytes.
+pub fn records_removals(manifest: &sinex_model::Manifest, length: u64) -> bool {
+    generation(manifest).is_some()
+        && manifest
+            .records
+            .as_deref()
+            .is_some_and(|records| records.last().map_or(0, |&(_, end)| end as u64) < length)
+}
+
+/// The database file a rows part was read from (host, device, inode). Row
+/// IDs, and so removals, mean something only within one generation.
+pub fn generation(manifest: &sinex_model::Manifest) -> Option<&str> {
+    manifest.detail("database_generation").as_str()
+}
+
+/// The removals a replay of one rows-part sequence issues again. Each record
+/// that offered readings in the replay is remembered by the rowid framed in
+/// its line; a later part's full pass that found the row gone withdraws the
+/// remembered reading. A row that failed interpretation, or whose readings
+/// fall outside the replay's scope, offered nothing and is not withdrawn.
+#[derive(Default)]
+pub struct ReplayRemovals(HashMap<i64, RecordLocation>);
+
+impl ReplayRemovals {
+    /// `record` is the framed line at `location` that offered readings.
+    pub fn offered(&mut self, location: RecordLocation, record: &[u8]) -> Result<(), DriverError> {
+        #[derive(Deserialize)]
+        struct Framed {
+            #[serde(rename = "_rowid")]
+            rowid: i64,
+        }
+        let framed: Framed = serde_json::from_slice(record)
+            .map_err(|e| DriverError::Read(format!("rows part record has no rowid: {e}")))?;
+        self.0.insert(framed.rowid, location);
+        Ok(())
+    }
+
+    /// The offered readings the part's closing full pass found gone.
+    pub fn withdraw(
+        &mut self,
+        manifest: &sinex_model::Manifest,
+        body: &dyn RecordRead,
+        admitted: Option<u64>,
+    ) -> Result<Vec<RecordLocation>, DriverError> {
+        Ok(recorded_removals(manifest, body, admitted)?
+            .into_iter()
+            .filter_map(|row| self.0.remove(&row))
+            .collect())
+    }
+}
+
 impl SqliteRows {
     fn input(&self) -> InputRef {
         InputRef {

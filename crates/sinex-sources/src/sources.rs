@@ -450,6 +450,8 @@ pub fn binding_for_parser(parser: &str, host: &str) -> Option<Binding> {
         source: spec.name.to_owned(),
         parser: spec.parser.to_owned(),
         input: Default::default(),
+        key_input: Default::default(),
+        part: None,
         settings: Settings::new(host),
     })
 }

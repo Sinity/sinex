@@ -750,7 +750,7 @@ sinex_model::payload_enum! {
     #[derive(Clone, Debug, PartialEq)]
     pub enum ImapRecord {
         Mail(sinex_model::event_types::communication::MailMessage),
-        Gap(sinex_source_core::gaps::Gap),
+        Gap(sinex_model::event_types::capture::Gap),
     }
 }
 
@@ -773,23 +773,25 @@ impl sinex_source_core::StatelessParser for ImapParser {
                 .manifest
                 .read_at_ns
                 .and_then(|ns| Timestamp::from_unix_ns(i128::from(ns)).ok());
-            return Ok(vec![ImapRecord::Gap(sinex_source_core::gaps::Gap {
-                stream: format!(
-                    "{}:{}",
-                    SPEC.name,
-                    context
-                        .manifest
-                        .detail("mailbox")
-                        .as_str()
-                        .unwrap_or_default()
-                ),
-                // What happened between the last read of the old numbering
-                // and this read is not known.
-                start: None,
-                end: read_at,
-                reason: "provider".into(),
-                sequence: None,
-            })]);
+            return Ok(vec![ImapRecord::Gap(
+                sinex_model::event_types::capture::Gap {
+                    stream: format!(
+                        "{}:{}",
+                        SPEC.name,
+                        context
+                            .manifest
+                            .detail("mailbox")
+                            .as_str()
+                            .unwrap_or_default()
+                    ),
+                    // What happened between the last read of the old numbering
+                    // and this read is not known.
+                    start: None,
+                    end: read_at,
+                    reason: "provider".into(),
+                    sequence: None,
+                },
+            )]);
         }
         Ok(
             sinex_source_core::StatelessParser::parse(&super::mail::MailParser, record, context)?

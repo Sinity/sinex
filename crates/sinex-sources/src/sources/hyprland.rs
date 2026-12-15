@@ -40,7 +40,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Window titles are free text that can contain anything.
     class: Class::Guarded,
     parser: "hyprland-socket2",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &[
         "capture.gap",
         "window.focused",
@@ -67,7 +67,6 @@ sinex_model::payload_enum! {
         Workspace(WorkspaceSwitched),
         Monitor(MonitorFocused),
         Other(DesktopOther),
-        Gap(sinex_source_core::gaps::Gap),
     }
 }
 
@@ -171,17 +170,6 @@ impl Parser for HyprlandParser {
         _context: &sinex_source_core::RecordContext<'_>,
     ) -> Result<(Vec<Desktop>, Carry), RecordError> {
         let pending = &carry.pending;
-        if let Some(gap) = live_stream::gap(record) {
-            // The first half of a focus change that was waiting cannot be
-            // completed across the gap: keep what it said.
-            let gap = gap.map_err(RecordError::new)?;
-            let mut out: Vec<Desktop> = pending
-                .iter()
-                .filter_map(|p| Some(waiting_focus(p, _context, pending_time(p).or(gap.start)?)))
-                .collect();
-            out.push(Desktop::Gap(gap));
-            return Ok(carry.next(out, None));
-        }
         let (received_at, bytes) = live_stream::received(record).map_err(RecordError::new)?;
         let line = String::from_utf8(bytes).record("Hyprland event is not UTF-8")?;
         let mut out = Vec::new();
@@ -382,34 +370,20 @@ pub fn driver(spool: PathBuf, host: String) -> LiveStream {
 /// `spool` until the socket closes (Hyprland exited) or `stop`. Returns the
 /// number of lines captured.
 ///
-/// While no instance answers, the stream is marked unable to run with the
-/// reason. Once one does, the interval it could not run for is written to
-/// the spool as a gap before the first line. The end of a connection marks
-/// the stream unable again, so the time until the next connection is a gap
-/// too.
+/// A failed connection and the end of one return to the live capture loop,
+/// which marks the stream unable to run; the spool records the interval as
+/// a gap before the next line.
 fn capture(
     sockets: &[PathBuf],
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> Result<u64, String> {
-    let stream = connect(sockets).inspect_err(|reason| {
-        live_stream::mark_unable(spool, Timestamp::now(), reason);
-    })?;
     let io = |error: std::io::Error| error.to_string();
+    let stream = connect(sockets)?;
     let _woken_by_stop = stop.shutdown_on_stop(&stream).map_err(io)?;
     let mut writer = SpoolWriter::open(spool, Rotation::default()).map_err(io)?;
-    writer.resume(SPEC.name, Timestamp::now()).map_err(io)?;
-    let lines =
-        live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
-            .map_err(io);
-    if !stop.stopped() {
-        live_stream::mark_unable(
-            spool,
-            Timestamp::now(),
-            "the Hyprland instance closed its event socket",
-        );
-    }
-    lines
+    live_stream::capture_lines(BufReader::new(stream), &mut writer, Duration::from_secs(1))
+        .map_err(io)
 }
 
 super::input_format! {

@@ -193,6 +193,8 @@ async fn record(
             binding: binding.clone(),
             source: coverage::OBSERVATION.name.into(),
             input: acquired.input.locator.clone(),
+            key_input: None,
+            part: None,
             settings: serde_json::json!({"host": observation.host}),
         },
     )

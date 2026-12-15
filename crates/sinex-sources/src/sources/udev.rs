@@ -31,7 +31,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(30),
     purpose: "which devices were attached when, peripheral and storage history",
     parser: "udev-blocks",
-    event_types: &["device.changed"],
+    parser_version: 2,
+    event_types: &["device.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
 };

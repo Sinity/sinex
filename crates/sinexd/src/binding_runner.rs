@@ -284,6 +284,11 @@ pub(crate) async fn backup_bindings(
         let saved = Binding {
             name: row.binding,
             source: row.source,
+            key_input: sinex_source_core::binding::stored_key_input(
+                &row.input,
+                row.key_input.as_deref(),
+            ),
+            part: row.part,
             input: row.input.into(),
             parser,
             settings,
@@ -329,6 +334,11 @@ async fn saved(conn: &mut PgConnection, database: &str, host: &str) -> Result<Ve
                 name: row.binding.clone(),
                 source: row.source.clone(),
                 input: std::path::PathBuf::from(&row.input),
+                key_input: sinex_source_core::binding::stored_key_input(
+                    &row.input,
+                    row.key_input.as_deref(),
+                ),
+                part: row.part.clone(),
                 parser,
                 settings: settings.clone(),
             });
@@ -555,6 +565,8 @@ impl Bindings {
                 binding: name.clone(),
                 source: binding.source.clone(),
                 input: binding.input.display().to_string(),
+                key_input: Some(binding.key_input.display().to_string()),
+                part: binding.part.clone(),
                 settings: match serde_json::to_value(&binding.settings) {
                     Ok(settings) => settings,
                     Err(error) => {

@@ -13,6 +13,11 @@ pub struct Stored {
     pub binding: String,
     pub source: String,
     pub input: String,
+    /// The input that identifies a discovered binding, with `part`. None for
+    /// a binding Sinex names itself (a request, a coverage observation), and
+    /// for one stored before keys were, until it is recorded again.
+    pub key_input: Option<String>,
+    pub part: Option<String>,
     pub settings: Value,
 }
 
@@ -80,15 +85,21 @@ pub async fn has_live_reading_before_kind(
 /// Record `b` (or update it when its settings changed).
 pub async fn save(conn: &mut PgConnection, b: &Stored) -> Result<()> {
     sqlx::query!(
-        "INSERT INTO raw.bindings (binding, source, input, settings) VALUES ($1, $2, $3, $4)
+        "INSERT INTO raw.bindings (binding, source, input, key_input, part, settings)
+         VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (binding) DO UPDATE
            SET source = EXCLUDED.source, input = EXCLUDED.input,
+               key_input = EXCLUDED.key_input, part = EXCLUDED.part,
                settings = EXCLUDED.settings, updated_at = now()
-         WHERE (raw.bindings.source, raw.bindings.input, raw.bindings.settings)
-               IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.input, EXCLUDED.settings)",
+         WHERE (raw.bindings.source, raw.bindings.input, raw.bindings.key_input,
+                raw.bindings.part, raw.bindings.settings)
+               IS DISTINCT FROM (EXCLUDED.source, EXCLUDED.input, EXCLUDED.key_input,
+                                 EXCLUDED.part, EXCLUDED.settings)",
         b.binding,
         b.source,
         b.input,
+        b.key_input,
+        b.part,
         b.settings
     )
     .execute(&mut *conn)
@@ -100,7 +111,7 @@ pub async fn save(conn: &mut PgConnection, b: &Stored) -> Result<()> {
 pub async fn load(conn: &mut PgConnection, binding: &str) -> Result<Option<Stored>> {
     Ok(sqlx::query_as!(
         Stored,
-        "SELECT binding, source, input, settings FROM raw.bindings WHERE binding = $1",
+        "SELECT binding, source, input, key_input, part, settings FROM raw.bindings WHERE binding = $1",
         binding
     )
     .fetch_optional(&mut *conn)
@@ -111,7 +122,7 @@ pub async fn load(conn: &mut PgConnection, binding: &str) -> Result<Option<Store
 pub async fn all(conn: &mut PgConnection) -> Result<Vec<Stored>> {
     Ok(sqlx::query_as!(
         Stored,
-        "SELECT binding, source, input, settings FROM raw.bindings"
+        "SELECT binding, source, input, key_input, part, settings FROM raw.bindings"
     )
     .fetch_all(conn)
     .await?)
@@ -121,7 +132,7 @@ pub async fn all(conn: &mut PgConnection) -> Result<Vec<Stored>> {
 pub async fn for_source(conn: &mut PgConnection, source: &str) -> Result<Vec<Stored>> {
     Ok(sqlx::query_as!(
         Stored,
-        "SELECT binding, source, input, settings FROM raw.bindings WHERE source = $1",
+        "SELECT binding, source, input, key_input, part, settings FROM raw.bindings WHERE source = $1",
         source
     )
     .fetch_all(&mut *conn)

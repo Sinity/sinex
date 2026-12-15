@@ -419,6 +419,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
   failed_at timestamptz NOT NULL DEFAULT now()
 )".into(),
         BINDINGS.into(),
+        BINDINGS_KEY.into(),
         WAITING_HISTORIES.into(),
         "CREATE TABLE raw.positions (
   binding text PRIMARY KEY,
@@ -871,8 +872,16 @@ pub(crate) const BINDINGS: &str = "CREATE TABLE raw.bindings (
   input text NOT NULL,
   settings jsonb NOT NULL,
   updated_at timestamptz NOT NULL DEFAULT now(),
-  found_at timestamptz NOT NULL DEFAULT now()
+  found_at timestamptz NOT NULL DEFAULT now(),
+  key_input text,
+  part text
 )";
+
+/// One stored binding per key: source, host, resolved input and part. A
+/// binding Sinex names itself has no key.
+pub(crate) const BINDINGS_KEY: &str = "CREATE UNIQUE INDEX bindings_key ON raw.bindings
+  (source, (settings->>'host'), key_input, part) NULLS NOT DISTINCT
+  WHERE key_input IS NOT NULL";
 
 /// The bytes a newly found input already held, waiting to be accepted: how
 /// many there were, and either the cursor from which the binding follows only
