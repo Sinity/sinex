@@ -7,8 +7,9 @@
 //! between answers, so a part's manifest records it as an exact change from
 //! the cursor recorded for the previous part (`asked_with_change`), with
 //! the BLAKE3 digest of its canonical JSON (`asked_with_blake3`). The first
-//! part of an input, and every `FULL_CURSOR_EVERY`-th part, records it whole
-//! (`asked_with`), which bounds how far back a reader walks `previous_part`.
+//! part of an input, and every `cursor_delta::FULL_CURSOR_EVERY`-th part,
+//! records it whole (`asked_with`), which bounds how far back a reader walks
+//! `previous_part`.
 //!
 //! The cursor advances only when the whole answer is stored: a crash between
 //! batches of one answer asks again from the old cursor, and what was already
@@ -17,6 +18,7 @@ use super::{Acquired, DriverError, NewMaterial};
 use crate::binding::Reader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::cursor_delta;
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
 
 /// One answer: its records, and the cursor to ask from next time.
@@ -48,9 +50,6 @@ pub struct Cursor {
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub material_asked_with: Value,
 }
-
-/// How often a part records the cursor whole rather than as a change.
-pub const FULL_CURSOR_EVERY: u32 = 256;
 
 pub struct ApiCursor<A> {
     pub api: A,
@@ -115,7 +114,7 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
         let base_cursor = &previous.material_asked_with;
         if previous.material.is_some()
             && !base_cursor.is_null()
-            && part_index % FULL_CURSOR_EVERY != 0
+            && cursor_delta::records_change(part_index)
         {
             manifest["asked_with_change"] = cursor_delta::diff(base_cursor, &previous.api);
             manifest["asked_with_blake3"] = json!(cursor_delta::digest(&previous.api));
@@ -166,8 +165,6 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
         })
     }
 }
-
-pub mod cursor_delta;
 
 #[cfg(test)]
 mod tests;

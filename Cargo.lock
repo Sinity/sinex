@@ -4404,6 +4404,7 @@ dependencies = [
  "devkit",
  "jiff",
  "query-language",
+ "proptest",
  "schemars",
  "serde",
  "serde_json",

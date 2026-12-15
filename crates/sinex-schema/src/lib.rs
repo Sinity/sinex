@@ -17,6 +17,7 @@ use sqlx::{Connection, Executor, PgConnection};
 
 mod backups;
 mod blob_chunks;
+mod cursor_changes;
 mod library_copy_fields;
 mod lifecycle;
 mod live_intervals;
