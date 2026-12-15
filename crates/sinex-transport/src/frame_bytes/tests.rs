@@ -3,7 +3,10 @@ fn name(bytes: &[u8]) -> String {
     format!("blake3:{}", blake3::hash(bytes).to_hex())
 }
 fn encoding(root: &Path, bytes: &[u8]) -> (EncodedBlob, Vec<u8>) {
-    let prepared = Preparation::new(root).unwrap().plain(bytes, 3).unwrap();
+    let prepared = Preparation::new(root)
+        .unwrap()
+        .plain_checked(bytes, 3, || Ok::<_, hashed_blobs::Error>(()))
+        .unwrap();
     let descriptor = prepared.descriptor();
     let mut data = Vec::new();
     prepared.into_file().read_to_end(&mut data).unwrap();
@@ -192,7 +195,9 @@ fn locally_linked_and_remotely_transferred_frame_bytes_write_only_shared_encodin
     let temporary = tempfile::NamedTempFile::new_in(sender.path()).unwrap();
     let prepared = Preparation::new(sender.path())
         .unwrap()
-        .plain_into(temporary.reopen().unwrap(), bytes.as_slice(), 3)
+        .plain_into_checked(temporary.reopen().unwrap(), bytes.as_slice(), 3, || {
+            Ok::<_, hashed_blobs::Error>(())
+        })
         .unwrap();
     let descriptor = prepared.descriptor();
     let source = sender.path().join("owned");

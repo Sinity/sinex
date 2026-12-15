@@ -14,7 +14,7 @@ fn encoded_fixture(bytes: &[u8]) -> (hashed_blobs::EncodedBlob, Vec<u8>) {
     let directory = tempfile::tempdir().unwrap();
     let prepared = hashed_blobs::Preparation::new(directory.path())
         .unwrap()
-        .plain(bytes, 3)
+        .plain_checked(bytes, 3, || Ok::<_, hashed_blobs::Error>(()))
         .unwrap();
     let descriptor = prepared.descriptor();
     let mut encoded = Vec::new();
@@ -2533,7 +2533,7 @@ async fn append_integrity_failure_keeps_ingress_unacknowledged_and_spooled(
     let original = b"producer original retained until admission";
     let prepared = hashed_blobs::Preparation::new(scratch.path())
         .unwrap()
-        .plain(original.as_slice(), 3)
+        .plain_checked(original.as_slice(), 3, || Ok::<_, hashed_blobs::Error>(()))
         .unwrap();
     let descriptor = prepared.descriptor();
     let file = prepared.into_file();

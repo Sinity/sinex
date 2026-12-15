@@ -32,6 +32,11 @@ pub enum Verified {
     Missing,
 }
 
+/// These store entry points have no caller-supplied cancellation.
+fn uncancelled() -> hashed_blobs::Result<()> {
+    Ok(())
+}
+
 const SEGMENT: &str = "segments/current.hb";
 /// Names the database that last committed into [`SEGMENT`] and the end it
 /// committed. Replaced durably when the writer opens; after each database
@@ -233,14 +238,14 @@ impl Blobs {
     }
     /// Compression and hashing happen outside the writer lock; admission syncs its named bytes.
     pub fn put(&self, bytes: &[u8]) -> Result<String> {
-        self.prepare(self.preparation()?.plain(bytes, 3)?)
+        self.prepare(self.preparation()?.plain_checked(bytes, 3, uncancelled)?)
     }
     pub fn put_seekable(&self, reader: impl Read + Seek) -> Result<String> {
         self.prepare(self.prepare_seekable(reader)?)
     }
     /// Encode without registering the bytes, so the caller can validate its input.
     pub fn prepare_seekable(&self, reader: impl Read + Seek) -> Result<Prepared> {
-        Ok(self.preparation()?.plain(reader, 3)?)
+        Ok(self.preparation()?.plain_checked(reader, 3, uncancelled)?)
     }
     pub fn put_sealed_reader(
         &self,
@@ -255,7 +260,9 @@ impl Blobs {
         reader: impl Read + Seek,
         key: &sinex_sealing::DataKey,
     ) -> Result<Prepared> {
-        Ok(self.preparation()?.sealed(reader, 3, key)?)
+        Ok(self
+            .preparation()?
+            .sealed_checked(reader, 3, key, uncancelled)?)
     }
 
     /// Record `name` as the concatenation of `chunks`, each either held

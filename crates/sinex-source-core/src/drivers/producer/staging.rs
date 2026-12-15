@@ -16,10 +16,11 @@ impl Snapshots {
             tempfile::NamedTempFile::new_in(self.0.path()).map_err(|error| error.to_string())?;
         let prepared = Preparation::new(self.0.path())
             .map_err(|error| error.to_string())?
-            .plain_into(
+            .plain_into_checked(
                 temporary.reopen().map_err(|error| error.to_string())?,
                 reader,
                 3,
+                || Ok::<_, hashed_blobs::Error>(()),
             )
             .map_err(|error| error.to_string())?;
         let descriptor = prepared.descriptor();

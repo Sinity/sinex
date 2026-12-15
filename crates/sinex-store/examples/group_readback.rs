@@ -22,7 +22,7 @@ fn actor(operation: &str) {
             let shared = root.join("shared");
             let prepared = Preparation::new(shared.join("incoming"))
                 .unwrap()
-                .plain(BODY, 3)
+                .plain_checked(BODY, 3, || Ok::<_, hashed_blobs::Error>(()))
                 .unwrap();
             let mut writer =
                 SegmentWriter::open(&shared, "segments/current.hb", 0, &[], 0o640).unwrap();

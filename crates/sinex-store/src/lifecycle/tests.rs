@@ -1906,7 +1906,7 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
     let parent = format!("blake3:{}", blake3::hash(b"abcxyz").to_hex());
     let other = hashed_blobs::Preparation::new(scratch.path())
         .unwrap()
-        .plain(b"xyz".as_slice(), 3)
+        .plain_checked(b"xyz".as_slice(), 3, || Ok::<_, hashed_blobs::Error>(()))
         .unwrap();
     blobs
         .put_chunks(

@@ -141,7 +141,12 @@ pub fn write(
     let temporary = tempfile::NamedTempFile::new_in(&dir).map_err(Error::Storage)?;
     let prepared = Preparation::new(&dir)
         .map_err(encoding_error)?
-        .plain_into(temporary.reopen().map_err(Error::Storage)?, input, 3)
+        .plain_into_checked(
+            temporary.reopen().map_err(Error::Storage)?,
+            input,
+            3,
+            || Ok::<_, hashed_blobs::Error>(()),
+        )
         .map_err(encoding_error)?;
     let descriptor = prepared.descriptor();
     validate(&descriptor, blob, Some(length))?;
