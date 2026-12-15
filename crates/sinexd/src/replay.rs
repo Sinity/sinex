@@ -32,7 +32,6 @@ use sinex_store::replay::{self, Change, Diff, Stored};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
-pub(crate) mod activitywatch;
 pub(crate) mod prepared;
 
 pub(crate) fn build_identity() -> Result<Value> {
@@ -292,7 +291,6 @@ pub(crate) async fn run(
                 "replay_build_changed: running build or declarations differ",
             ));
         }
-        activitywatch::refuse_partial_legacy(read_conn, &sequence, &in_scope, &scope).await?;
         if sequence.iter().any(|stored| {
             u64::try_from(stored.length).is_ok_and(|length| {
                 drivers::sqlite_rows::records_removals(&stored.manifest, length)
