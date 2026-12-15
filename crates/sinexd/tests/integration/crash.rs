@@ -378,8 +378,9 @@ async fn state(conn: &mut PgConnection) -> State {
     }
 }
 
-/// Acquisition instants, their reading-order base and generated material IDs differ across runs.
-/// The offsets, sequence, row IDs, framing carry and other admitted progress must agree.
+/// Acquisition instants, their reading-order base, generated material IDs and the
+/// minted database generation differ across runs. The offsets, sequence, row IDs,
+/// framing carry and other admitted progress must agree.
 fn stable_progress(value: serde_json::Value) -> serde_json::Value {
     use serde_json::Value;
     match value {
@@ -392,7 +393,12 @@ fn stable_progress(value: serde_json::Value) -> serde_json::Value {
                         "looked_ns" | "last_full_pass_ns" | "last_order"
                     )
                 })
-                .map(|(key, value)| (key, stable_progress(value)))
+                .map(|(key, value)| match key.as_str() {
+                    "database_generation" if value.is_string() => {
+                        (key, Value::String("<generation>".into()))
+                    }
+                    _ => (key, stable_progress(value)),
+                })
                 .collect(),
         ),
         Value::Array(values) => Value::Array(values.into_iter().map(stable_progress).collect()),

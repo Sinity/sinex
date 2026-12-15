@@ -69,7 +69,7 @@ fn presence(secs: i64, end: i64, status: &str) -> Event {
     input(
         "presence.span",
         secs,
-        json!({"bucket": "aw-watcher-afk_box", "row": secs, "started_at": at(secs),
+        json!({"database_generation": "g", "bucket": "aw-watcher-afk_box", "row": secs, "started_at": at(secs),
                "ended_at": at(end), "status": status}),
     )
 }

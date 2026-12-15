@@ -51,7 +51,7 @@ fn intervals(inputs: &[Event]) -> Vec<PresenceInterval> {
 fn physical_bouts_override_afk_and_keep_the_contradiction() {
     let mut report = record(
         "presence.span",
-        json!({"bucket":"test","row":1,"started_at":at(0),"ended_at":at(60),"status":"afk"}),
+        json!({"database_generation":"g","bucket":"test","row":1,"started_at":at(0),"ended_at":at(60),"status":"afk"}),
         100,
     );
     report.payload["scope"] = json!("seat");
@@ -74,7 +74,7 @@ fn physical_bouts_override_afk_and_keep_the_contradiction() {
 fn not_afk_report_without_operator_input_is_unknown() {
     let report = record(
         "presence.span",
-        json!({"bucket":"test","row":1,"started_at":at(0),"ended_at":at(7200),"status":"not-afk"}),
+        json!({"database_generation":"g","bucket":"test","row":1,"started_at":at(0),"ended_at":at(7200),"status":"not-afk"}),
         100,
     );
     let output = intervals(&[report]);
