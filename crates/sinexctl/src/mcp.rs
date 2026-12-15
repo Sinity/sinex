@@ -19,6 +19,29 @@ const PREFIX: &str = "sinex_";
 
 pub(crate) struct Sinex {
     client: Client,
+    /// This process relaunched as the installed program: a daemon that
+    /// still refuses its protocol is not the installed build.
+    relaunched: bool,
+}
+
+/// The daemon refused this build's protocol (`sinexd`'s `same_protocol`, or
+/// an answer this build cannot read).
+fn refused_by_protocol(failure: &Failure) -> bool {
+    failure.code.as_deref() == Some("daemon_protocol_mismatch")
+}
+
+/// What a relaunched server, which is the installed program, says when the
+/// daemon still refuses its protocol.
+fn daemon_not_installed(refusal: &Failure) -> Failure {
+    Failure::new(
+        FailureKind::NotRunning,
+        format!(
+            "the running daemon is not the installed build: the installed sinexctl \
+             is refused too ({}); restart sinexd",
+            refusal.message
+        ),
+    )
+    .with_code("daemon_not_installed")
 }
 
 /// The JSON Schema of a command's arguments.
@@ -168,6 +191,19 @@ impl Sinex {
             },
             _ = cancellation.cancelled() => (Answer::error(Failure::new(FailureKind::Cancelled, "the caller stopped waiting for this request")), true),
         };
+        if let Some(refusal) = answer
+            .failure()
+            .filter(|failure| refused_by_protocol(failure))
+        {
+            if self.relaunched {
+                return transport(
+                    declarations.mcp_refusal(&arguments, daemon_not_installed(refusal)),
+                );
+            }
+            let mut result = transport(declarations.mcp_result(Some(&request), answer));
+            mcp_relaunch::mark_refused(&mut result);
+            return result;
+        }
         let mut result = declarations.mcp_result(Some(&request), answer);
         // A rows reply can carry a failure of its own inside an answer that
         // completed.
@@ -268,24 +304,58 @@ impl ServerHandler for Sinex {
                 return Ok(failure_result(&failure, None).into());
             }
         };
-        Ok(match outcome {
-            Ok((_, Reply::Ok { result })) => success_result(result),
-            Ok((_, Reply::Failed { failure })) => failure_result(&failure, None),
-            Ok((_, Reply::StoppedEarly { failure, result })) => {
-                failure_result(&failure, Some(result))
-            }
-            Err(e) => failure_result(&e.failure(name), None),
+        let (failure, moved) = match outcome {
+            Ok((_, Reply::Ok { result })) => return Ok(success_result(result).into()),
+            Ok((_, Reply::Failed { failure })) => (failure, None),
+            Ok((_, Reply::StoppedEarly { failure, result })) => (failure, Some(result)),
+            Err(e) => (e.failure(name), None),
+        };
+        if !refused_by_protocol(&failure) {
+            return Ok(failure_result(&failure, moved).into());
         }
-        .into())
+        if self.relaunched {
+            return Ok(failure_result(&daemon_not_installed(&failure), None).into());
+        }
+        let mut result = failure_result(&failure, moved);
+        mcp_relaunch::mark_refused(&mut result);
+        Ok(result.into())
     }
 }
 
 /// Serve MCP on stdin and stdout until the client closes them.
+/// Serves the tools on standard input and output. A server the daemon
+/// refuses by protocol (one an agent session started before an
+/// activation) relaunches as the installed `sinexctl`, or
+/// `SINEX_MCP_COMMAND`, inside its client's session ([`mcp_relaunch`]),
+/// against the same endpoint.
 pub(crate) async fn serve(client: Client) -> Result<(), String> {
-    let service = Sinex { client }
-        .serve(rmcp::transport::stdio())
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut relaunch = mcp_relaunch::Relaunch::from_environment(
+        mcp_relaunch::Names {
+            program: "sinexctl",
+            command: "SINEX_MCP_COMMAND",
+            handover: "SINEX_MCP_HANDOVER",
+            relaunched: "SINEX_MCP_RELAUNCHED",
+        },
+        |name| std::env::var_os(name),
+    );
+    // A launcher command starts the server as it is configured to;
+    // otherwise the installed program runs with this process's arguments.
+    if relaunch.command.is_none() {
+        relaunch.arguments = std::env::args_os().skip(1).collect();
+    }
+    let (input, relaunching) = mcp_relaunch::open(relaunch, client.endpoint.to_string().into())
+        .map_err(|error| error.to_string())?;
+    let server = Sinex {
+        client,
+        relaunched: relaunching
+            .as_ref()
+            .is_some_and(mcp_relaunch::Relaunching::relaunched),
+    };
+    let transport = mcp_relaunch::Transport::new(
+        rmcp::transport::async_rw::AsyncRwTransport::new_server(input, tokio::io::stdout()),
+        relaunching,
+    );
+    let service = server.serve(transport).await.map_err(|e| e.to_string())?;
     service.waiting().await.map_err(|e| e.to_string())?;
     Ok(())
 }

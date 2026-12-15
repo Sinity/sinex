@@ -127,7 +127,13 @@ is the shared kind for an operation that did not finish.
   endpoint or argument it cannot use `bad_request`, a daemon it cannot reach
   `not_running` (`daemon_unreachable`), and an answer it cannot decode
   `not_running` (`daemon_protocol_mismatch`: the daemon was built from other
-  sources). Failed offline diagnostics are `io`. With `--json` a failure is
+  sources). `sinexctl` names its protocol in each request (the
+  `sinex-protocol` header: a hash of the declared HTTP operations' argument and
+  reply schemas, the request envelope and the command table's arguments,
+  descriptions left out) and its build (`sinex-build`); the daemon refuses
+  another protocol before decoding the request, with the same
+  `daemon_protocol_mismatch` naming both builds. A request that names no
+  protocol is served. Failed offline diagnostics are `io`. With `--json` a failure is
   `{"error": {…}}` on standard output and nothing on standard error; without
   it, standard error carries the message, the caret, the hint, a runnable
   correction and the candidates. `sinexd` exits with the same codes.
@@ -137,8 +143,21 @@ is the shared kind for an operation that did not finish.
   A missing writer names `sinexd run`; a replay requiring the operator's key names
   `sinexctl unlock IDENTITY_FILE`.
 - **MCP** answers a failure as a tool error (`isError`) whose text is the
-  message with its caret and correction, and whose structured content is
-  `{"error": failure}`; never a success with empty rows.
+  message with its caret and correction; never a success with empty rows. In
+  the default text format a result is text alone, since a host that finds
+  `structuredContent` shows the model that instead of the text; with
+  `format: "json"` the answer is the structured content and its JSON the text.
+- **An MCP server older than the daemon** (one an agent session started
+  before an activation) is refused by protocol. Instead of answering, it
+  finishes the replies it has begun and executes the installed program
+  (`sinexctl` on its `PATH` with its original arguments, or
+  `SINEX_MCP_COMMAND`, a launcher that starts the server as configured),
+  keeping standard input and output and handing over the unanswered requests
+  and the client's handshake; the client is told the tool list may have
+  changed. It relaunches at most once: a relaunched server the daemon still
+  refuses answers `daemon_not_installed` (restart `sinexd`). A relaunched
+  server given another endpoint than its predecessor's stops before replay.
+  The mechanism is common's `mcp-relaunch`.
 
 ### Target line failures
 

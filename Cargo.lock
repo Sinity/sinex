@@ -2970,6 +2970,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47e1ffaa40ddd1f3ed91f717a33c8c0ee23fff369e3aa8772b9605cc1d22f4c3"
 
 [[package]]
+name = "mcp-relaunch"
+version = "0.1.0"
+source = "git+https://github.com/Sinity/polylogue-sinex-common?branch=master#3662581def09646a5e94a36894cd5f9133cfdee4"
+dependencies = [
+ "rmcp",
+ "rustix",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "md-5"
 version = "0.10.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4653,6 +4665,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "jiff",
+ "mcp-relaunch",
  "rmcp",
  "serde",
  "serde_json",
