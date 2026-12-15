@@ -155,7 +155,7 @@ fn each_failure_kind_reaches_cli_and_mcp() {
                 &endpoint,
                 "sinex_read",
                 json!({
-                    "arguments":{"references":["sinex:ev/0190a0b0"], "steps":[{"verb":"read"}]},
+                    "format":"json","arguments":{"references":["sinex:ev/0190a0b0"], "steps":[{"verb":"read"}]},
                 }),
             )
         };
@@ -190,8 +190,10 @@ fn each_failure_kind_reaches_cli_and_mcp() {
                 }),
             );
             assert_eq!(text_reply["result"]["isError"], true, "{text_reply}");
-            assert_eq!(
-                text_reply["result"]["structuredContent"]["value_in_text"], true,
+            // A text answer is the text alone: a host shows a structured
+            // part instead of the text.
+            assert!(
+                text_reply["result"].get("structuredContent").is_none(),
                 "{text_reply}"
             );
             let text = text_reply["result"]["content"][0]["text"].as_str().unwrap();

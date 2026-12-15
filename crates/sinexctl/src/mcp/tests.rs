@@ -135,31 +135,21 @@ fn tool_effects_match_backend_command_access() {
 }
 
 #[devkit::test]
-fn status_data_is_structured_without_losing_the_data_notice() {
-    let data = json!({"commit_seq": 42, "verdict":{"state":"healthy"}, "consumers": [{"name":"search index","position":40,"behind":2}]});
-    let reply = success_result(data.clone());
-    assert_eq!(reply.structured_content, Some(data));
-    let encoded = serde_json::to_value(reply).unwrap();
-    assert!(
-        encoded["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .starts_with(DATA_NOTICE)
-    );
-    assert_eq!(encoded["isError"], false);
-}
-
-#[devkit::test]
-fn array_results_keep_their_text_without_invalid_structured_content() {
-    let data = json!([{ "n": 2 }]);
-    let reply = success_result(data.clone());
-    assert!(reply.structured_content.is_none());
-    let encoded = serde_json::to_value(reply).unwrap();
-    let text = encoded["content"][0]["text"].as_str().unwrap();
-    assert_eq!(
-        text.strip_prefix(DATA_NOTICE).unwrap().trim(),
-        serde_json::to_string_pretty(&data).unwrap()
-    );
+fn domain_results_are_text_with_the_data_notice() {
+    for data in [
+        json!({"commit_seq": 42, "verdict":{"state":"healthy"}}),
+        json!([{ "n": 2 }]),
+    ] {
+        let reply = success_result(data.clone());
+        assert!(reply.structured_content.is_none());
+        let encoded = serde_json::to_value(reply).unwrap();
+        assert_eq!(encoded["isError"], false);
+        let text = encoded["content"][0]["text"].as_str().unwrap();
+        assert_eq!(
+            text.strip_prefix(DATA_NOTICE).unwrap().trim(),
+            serde_json::to_string_pretty(&data).unwrap()
+        );
+    }
 }
 
 #[test]

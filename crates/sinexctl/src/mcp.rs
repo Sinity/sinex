@@ -81,29 +81,23 @@ pub(crate) fn tools() -> Vec<Tool> {
     tools
 }
 
-/// A failure as a tool error: the text a model reads, and the failure itself
-/// under `error`.
+// Results are text alone: a host that finds `structuredContent` gives the
+// model that instead of the text, which would drop the data notice and
+// the rendering ([`command_surface::mcp_tool_result`]).
+
+/// A failure as a tool error: the text a model reads, then any result
+/// that completed before it.
 fn failure_result(failure: &Failure, moved: Option<Value>) -> CallToolResult {
     let mut content = vec![ContentBlock::text(crate::describe(failure))];
-    let mut structured = json!({ "error": failure });
     if let Some(moved) = moved {
         content.push(ContentBlock::text(moved.to_string()));
-        structured["result"] = moved;
     }
-    let mut reply = CallToolResult::error(content);
-    reply.structured_content = Some(structured);
-    reply
+    CallToolResult::error(content)
 }
 
 fn success_result(result: Value) -> CallToolResult {
     let text = serde_json::to_string_pretty(&result).unwrap_or_default();
-    let mut reply =
-        CallToolResult::success(vec![ContentBlock::text(format!("{DATA_NOTICE}\n{text}"))]);
-    // MCP structuredContent is an object; array/scalar answers keep their text form.
-    if result.is_object() {
-        reply.structured_content = Some(result);
-    }
-    reply
+    CallToolResult::success(vec![ContentBlock::text(format!("{DATA_NOTICE}\n{text}"))])
 }
 
 impl Sinex {
@@ -113,20 +107,21 @@ impl Sinex {
         mut arguments: Map<String, Value>,
         cancellation: command_surface::CancellationToken,
     ) -> CallToolResult {
-        use command_surface::{Answer, Author, Format, TextStyle, Via};
+        use command_surface::{Answer, Author};
         let declarations = sinex_commands::declarations();
         if self.client.deadline != command_surface::Deadline::Default {
             arguments.entry("deadline").or_insert_with(|| {
                 serde_json::to_value(self.client.deadline).expect("deadline serializes")
             });
         }
+        let arguments = Value::Object(arguments);
         let request = match declarations.parse_mcp_call_as(
             tool,
-            Value::Object(arguments),
+            arguments.clone(),
             &Author::UnidentifiedAgent,
         ) {
             Ok(request) => request,
-            Err(failure) => return failure_result(&failure, None),
+            Err(failure) => return transport(declarations.mcp_refusal(&arguments, failure)),
         };
         let operation = request.operation.clone();
         let call = async {
@@ -173,28 +168,28 @@ impl Sinex {
             },
             _ = cancellation.cancelled() => (Answer::error(Failure::new(FailureKind::Cancelled, "the caller stopped waiting for this request")), true),
         };
-        let rendered =
-            declarations.render_answer(Via::Mcp, Some(&request), answer, TextStyle::Plain);
-        let mut answer = rendered.answer;
-        if request.format == Format::Text && !answer.is_error() {
-            answer.envelope.value_in_text = true;
+        let mut result = declarations.mcp_result(Some(&request), answer);
+        // A rows reply can carry a failure of its own inside an answer that
+        // completed.
+        if failed {
+            result["isError"] = true.into();
         }
-        let mut structured = serde_json::to_value(&answer).expect("answer serializes");
-        if answer.envelope.value_in_text {
-            structured
-                .as_object_mut()
-                .expect("answer is an object")
-                .remove("value");
-        }
-        let text = format!("{}{}", rendered.value_text, rendered.footer);
-        let mut result = if failed {
-            CallToolResult::error(vec![ContentBlock::text(text)])
-        } else {
-            CallToolResult::success(vec![ContentBlock::text(text)])
-        };
-        result.structured_content = Some(structured);
-        result
+        transport(result)
     }
+}
+
+/// A shared MCP result as the transport's type.
+fn transport(result: Value) -> CallToolResult {
+    let content = serde_json::from_value(result["content"].clone())
+        .expect("the shared MCP result's content matches the transport schema");
+    // The constructors mark the result complete for peers of newer protocols.
+    let mut reply = if result["isError"] == true {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    };
+    reply.structured_content = result.get("structuredContent").cloned();
+    reply
 }
 
 impl ServerHandler for Sinex {
