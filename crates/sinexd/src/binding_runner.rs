@@ -1,6 +1,12 @@
 //! Discover source inputs every minute, reuse persisted bindings and read them
 //! continuously through the writer. An unavailable input is retried independently;
 //! each input is read independently.
+//!
+//! A read round completes one driver poll per polled binding, every
+//! admission reply and the driver acknowledgment included, before the next
+//! binding. Live-stream inputs submit on the live lane, other polls and all
+//! staging and replay on the bulk lane. Startup copies configured exclusions
+//! to `registry.sources.exclusion` and clears those no longer excluded.
 use crate::binding_reader::{self, BindingReader};
 use crate::material_access::Sink;
 use crate::writer::WriterHandle;

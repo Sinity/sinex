@@ -36,6 +36,11 @@
 //! `journal-json` reads unwrapped `journalctl -o json --all` exports through
 //! the export driver. Both formats use the same entry and state readings;
 //! export bytes remain unchanged and need no capture envelope.
+//!
+//! `machine.journald-export` reads finite `journalctl -o json --all` exports,
+//! staged with `--parser journal-json` or found under an input root's
+//! `journal-json` directory: one complete entry per line, a final unterminated
+//! line read at EOF, producing the same readings as live capture.
 use serde_json::{Map, Value};
 use sinex_model::event_types::machine::JournalEntry;
 use sinex_model::event_types::system::{

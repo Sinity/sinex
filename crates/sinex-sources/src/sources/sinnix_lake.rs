@@ -5,6 +5,14 @@
 //! lanes produce domain events, one per observed record or listed device.
 //! A binding can retain records as material only; envelope validation and
 //! sequence-gap reporting still cover every record.
+//!
+//! From parser version 5, `network.netflow` emits `lake.observed` only for a
+//! flow with a remote endpoint: both endpoints loopback (`127.0.0.0/8`, `::1`)
+//! or the same unicast address stay material-only, with IPv4-mapped IPv6
+//! compared as IPv4. Missing or invalid addresses keep their reading; every
+//! record's sequence is still tracked. `material_only = true` on any lake
+//! binding keeps the JSONL without ordinary readings, `lake.observed`
+//! included, defaults to false and is stored in binding settings for replay.
 use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};

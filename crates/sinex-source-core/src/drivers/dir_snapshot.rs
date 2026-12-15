@@ -22,6 +22,15 @@
 //! the facts from that saved memory and the bundles after it, so an unchanged
 //! file is not read or stored again and a file removed while Sinex was down is
 //! still recorded as removed.
+//!
+//! Older framed-directory materials are still read by their manifest format,
+//! keeping IDs, bytes and offsets. An unchanged older-format file is trusted
+//! as current only after a stable observation hashes equal; its facts are
+//! saved again with change times through admission, pending until the
+//! checkpoint's cursor is acknowledged. Traversal may continue behind an
+//! older snapshot to recover removal locations, each part bounded by the
+//! cursor or the newer part's `previous_through`. History pages stop at the
+//! part holding saved memory unless older locations are still needed.
 use super::{Acquired, DriverError, NewMaterial, StoredBytes, file_facts};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

@@ -8,6 +8,9 @@
 //! identity. Exports from 2019 and 2020 write that time in UTC; one from 2022
 //! wrote the same notes an hour later, in the operator's zone, so its
 //! readings are separate notes. The time is read as UTC.
+//!
+//! Recording names carry local clock values with no zone, so their readings
+//! carry `extra.time_note`.
 use serde_json::{Map, Value};
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::{NoteItem, NoteObserved};

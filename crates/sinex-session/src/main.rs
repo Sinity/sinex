@@ -9,6 +9,14 @@
 //! capture writes what arrives to disk first, so nothing is lost while the
 //! daemon or the bus is away, and publishing drains the spool through the
 //! same drivers and parsers `sinexd` uses.
+//!
+//! The runtime has one async worker, independent of the CPU count, so
+//! transport keeps running while the main loop reads spools synchronously;
+//! captures run on their own threads and startup and health snapshots on the
+//! blocking pool. Shell integration reports the socket cannot receive are
+//! written whole to a queue beside the socket, appended to the spool and
+//! synced when capture starts, then removed; the queue lives as long as the
+//! socket directory.
 use clap::{Parser, Subcommand};
 use sinex_sources::live;
 use std::path::PathBuf;

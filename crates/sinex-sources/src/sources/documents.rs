@@ -1,4 +1,11 @@
 //! Additional document roots store file bytes independently of text extraction.
+//!
+//! A declared Downloads root sets `locate_media` and uses a separate
+//! `#located` binding, so its first scan establishes file facts independently
+//! of an older `#directory` binding. Video and audio are identified from
+//! their first 4,096 bytes and hashed as a stream; their listing members keep
+//! metadata and media type with zero data bytes. Unchanged files reuse
+//! admitted facts after restart.
 use serde::{Deserialize, Serialize};
 use sinex_model::event_types::documents::DocumentCaptured;
 use sinex_model::json::JsonExt;
