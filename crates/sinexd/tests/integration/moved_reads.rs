@@ -385,7 +385,10 @@ async fn every_moved_read_command_has_a_line() {
     world.stage("later", &[(180, "synthetic later")]);
     let row: Value =
         serde_json::from_str(&received.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
-    assert!(row.to_string().contains("synthetic later"), "{row}");
+    // Shell history is guarded, so a read credential sees the row without its
+    // command; the later command is the one recorded at its own instant.
+    let when: jiff::Timestamp = row["when"].as_str().unwrap().parse().unwrap();
+    assert_eq!(when.as_second(), FIRST + 180, "{row}");
     follow.kill().unwrap();
     follow.wait().unwrap();
 }
