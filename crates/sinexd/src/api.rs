@@ -53,19 +53,6 @@ impl Tokens {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn new(
-        read: Option<String>,
-        agent: Option<String>,
-        operator: Option<String>,
-    ) -> Self {
-        Self {
-            read,
-            agent,
-            operator,
-        }
-    }
-
     /// The access a presented token grants, the highest first.
     fn grant(&self, presented: &str) -> Option<Access> {
         let matches = |t: &Option<String>| {
@@ -122,6 +109,8 @@ pub(crate) struct Config {
     pub socket: PathBuf,
     pub listen: Option<SocketAddr>,
     pub tokens: Tokens,
+    /// Told once both listeners accept connections.
+    pub readiness: crate::readiness::Readiness,
 }
 
 #[derive(Clone)]
@@ -728,6 +717,7 @@ pub(crate) async fn serve(
         }
         None => None,
     };
+    config.readiness.ready();
     shutdown.await;
     let _ = stop.send(true);
     // No detached copy can keep policy or snapshot ownership past API shutdown.

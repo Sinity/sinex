@@ -51,7 +51,7 @@ async fn fixture(conn: &mut AdmissionContext) -> Vec<EventId> {
         .unwrap();
         tx.commit().await.unwrap();
     }
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         conn,
         sinex_model::lifecycle::Act::Archive,
         vec![ids[2]],
@@ -207,7 +207,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         ids_in_range.push(last.event.id);
     }
     assert_eq!(ids_in_range, [ids[3], ids[4]]);
-    let page = crate::commit_log::after(&mut conn, 0, 100, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 100, i64::MAX)
         .await
         .unwrap();
     assert_eq!(
@@ -217,7 +217,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
             .collect::<Vec<_>>(),
         ids
     );
-    let marker = crate::commit_log::after(&mut conn, 6, 1, i64::MAX)
+    let marker = crate::commit_log::tests::after(&mut conn, 6, 1, i64::MAX)
         .await
         .unwrap();
     assert!(marker.events.is_empty());
@@ -272,7 +272,7 @@ async fn bounded_payload_fetches_return_selected_rows_beside_many_compressed_row
         listed_rows.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[4], ids[5]]
     );
-    let page = crate::commit_log::after(&mut conn, 4, 2, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 4, 2, i64::MAX)
         .await
         .unwrap();
     assert_eq!(

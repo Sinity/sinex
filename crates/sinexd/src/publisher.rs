@@ -162,11 +162,11 @@ pub(crate) async fn run(
     subjects: Subjects,
     mut commits: watch::Receiver<u64>,
     mut stop: watch::Receiver<bool>,
+    report_timings: bool,
 ) -> Result<bool> {
     // Opening the session is part of the retried pass: a broker or database
     // that is briefly unavailable at startup delays publishing, not the daemon.
     let mut session: Option<Session> = None;
-    let timing_enabled = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
     loop {
         if *stop.borrow() {
             return Ok(false);
@@ -184,7 +184,7 @@ pub(crate) async fn run(
                 };
                 current
                     .publish(&mut conn, &js, &subjects, |page| {
-                        if timing_enabled {
+                        if report_timings {
                             report_page_timing(page);
                         }
                     })
@@ -213,30 +213,21 @@ pub(crate) async fn run(
 
 /// Publish everything committed after the saved position, page by page, and
 /// return what was published. Each page's position is saved once JetStream
-/// has acknowledged it.
+/// has acknowledged it. With `report_timings`, each page's timings are also
+/// printed as one JSON line on standard error.
 pub(crate) async fn publish_pending(
     conn: &mut PgConnection,
     js: &jetstream::Context,
     subjects: &Subjects,
-) -> Result<Published> {
-    let timing_enabled = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
-    publish_pending_measured(conn, js, subjects, |page| {
-        if timing_enabled {
-            report_page_timing(page);
-        }
-    })
-    .await
-}
-
-pub(crate) async fn publish_pending_measured(
-    conn: &mut PgConnection,
-    js: &jetstream::Context,
-    subjects: &Subjects,
-    page_done: impl FnMut(PageTiming),
+    report_timings: bool,
 ) -> Result<Published> {
     Session::open(conn, js, subjects)
         .await?
-        .publish(conn, js, subjects, page_done)
+        .publish(conn, js, subjects, |page| {
+            if report_timings {
+                report_page_timing(page);
+            }
+        })
         .await
 }
 
@@ -626,15 +617,17 @@ fn archived_message(n: &ArchiveChange) -> Result<Archived> {
 }
 
 /// Publish everything pending once and report the rate: for `sinexd publish`
-/// and measurement.
+/// and measurement. With `report_timings`, each page's timings are also
+/// printed as one JSON line on standard error.
 pub(crate) async fn publish_all(
     conn: &mut PgConnection,
     js: &jetstream::Context,
     subjects: &Subjects,
+    report_timings: bool,
 ) -> Result<String> {
     ensure_stream(conn, js, subjects).await?;
     let started = Instant::now();
-    let done = publish_pending(conn, js, subjects).await?;
+    let done = publish_pending(conn, js, subjects, report_timings).await?;
     let wall = started.elapsed();
     let rate = if wall.is_zero() {
         0.0

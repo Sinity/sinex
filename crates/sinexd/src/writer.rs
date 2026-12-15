@@ -728,15 +728,6 @@ impl WriterHandle {
         .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn lifecycle_step(
-        &self,
-        operation: &lifecycle::Operation,
-        roots: lifecycle::Roots,
-    ) -> Result<LifecycleStep, WriteError> {
-        self.lifecycle_batch(operation, roots, None).await
-    }
-
     pub(crate) async fn lifecycle_batch(
         &self,
         operation: &lifecycle::Operation,
@@ -837,6 +828,16 @@ pub(crate) struct Queues {
     live: mpsc::Receiver<Job>,
     derived: mpsc::Receiver<Job>,
     bulk: mpsc::Receiver<Job>,
+    report_timings: bool,
+}
+
+impl Queues {
+    /// Print each admission batch's counts and stage timings as one JSON line
+    /// on standard error, for `cargo xtask bench`.
+    pub(crate) fn reporting_timings(mut self, report: bool) -> Self {
+        self.report_timings = report;
+        self
+    }
 }
 
 /// Channel depth per priority. A full channel makes producers wait, which is
@@ -865,6 +866,7 @@ pub(crate) fn channels() -> (WriterHandle, Queues) {
             live: live_rx,
             derived: derived_rx,
             bulk: bulk_rx,
+            report_timings: false,
         },
     )
 }
@@ -1009,7 +1011,7 @@ pub(crate) async fn run_notifying(
                 let result = result.map(|mut admitted| {
                     batch_timings(
                         &mut admitted.outcome,
-                        events,
+                        events.filter(|_| queues.report_timings),
                         queue_time,
                         service_started.elapsed(),
                     );
@@ -1162,12 +1164,17 @@ async fn answer<R>(
     }
 }
 
-fn batch_timings(outcome: &mut Outcome, events: Option<usize>, queue: Duration, service: Duration) {
+/// Record the queue and service times in the outcome; with `reported`, the
+/// batch's event count, also print the outcome as one JSON line.
+fn batch_timings(
+    outcome: &mut Outcome,
+    reported: Option<usize>,
+    queue: Duration,
+    service: Duration,
+) {
     outcome.timings.insert("queue", queue);
     outcome.timings.insert("service", service);
-    if let Some(events) = events
-        && std::env::var_os("SINEX_BENCH_TIMINGS").is_some()
-    {
+    if let Some(events) = reported {
         let timings: std::collections::BTreeMap<_, _> = outcome
             .timings
             .iter()

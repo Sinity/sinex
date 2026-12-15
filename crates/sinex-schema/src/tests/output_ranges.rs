@@ -65,13 +65,9 @@ async fn version_62_memberships_keep_live_and_archived_readings(db: devkit::pg::
     )
     .await
     .unwrap();
-    conn.execute(
-        crate::output_ranges::OUTPUTS
-            .replace("  selected boolean,\n", "")
-            .as_str(),
-    )
-    .await
-    .unwrap();
+    conn.execute(OUTPUTS.replace("  selected boolean,\n", "").as_str())
+        .await
+        .unwrap();
     conn.execute("CREATE INDEX outputs_event ON derivation.outputs (event_id)")
         .await
         .unwrap();
@@ -227,3 +223,18 @@ async fn recorded_reads_replace_coverage_and_owe_each_keyed_derivation_a_recompu
         .unwrap();
     assert_eq!(waiting, 1);
 }
+
+/// `derivation.outputs` before output ranges were selected.
+const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
+  derivation text NOT NULL,
+  key jsonb NOT NULL,
+  event_id uuid NOT NULL,
+  coverage_type text,
+  coverage_start timestamptz,
+  coverage_end timestamptz,
+  selected boolean,
+  PRIMARY KEY (derivation, key, event_id),
+  CONSTRAINT outputs_coverage_check CHECK (
+    (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
+    OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL))
+)";

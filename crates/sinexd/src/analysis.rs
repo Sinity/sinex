@@ -31,12 +31,6 @@ impl Settings {
         self.time_settings.label()
     }
 
-    #[cfg(test)]
-    pub(crate) fn operator_default() -> Self {
-        let time_settings = TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting");
-        Self { time_settings }
-    }
-
     pub(crate) fn day_span(
         &self,
         from: jiff::civil::Date,
@@ -68,7 +62,7 @@ fn rfc3339(us: i64) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// The daemon's complete keyed catalog, including analyses over derived figures.
 pub(crate) fn keyed_with(
@@ -77,9 +71,4 @@ pub(crate) fn keyed_with(
     let mut all = sinex_derivations::keyed_with(configuration);
     all.push(Box::new(stored::StoredProducts));
     all
-}
-
-#[cfg(test)]
-pub(crate) fn keyed() -> Vec<Box<dyn sinex_derivations::AnyKeyed>> {
-    keyed_with(&sinex_derivations::Configuration::default())
 }

@@ -124,7 +124,7 @@ impl super::super::MaterialSink for Refuse {
 fn failed_storage_retries_the_same_unnamed_capture_before_new_source_changes() {
     use super::super::prepare;
     use crate::Limits;
-    use crate::test_parser as notes;
+    use crate::test_support::notes;
     use sinex_model::{BatchKind, RunId};
     use std::os::unix::fs::MetadataExt;
     let root = vault();
@@ -196,7 +196,7 @@ fn failed_storage_retries_the_same_unnamed_capture_before_new_source_changes() {
 fn partial_admission_resumes_original_member_offsets_and_only_final_cursor_updates_cache() {
     use super::super::prepare;
     use crate::Limits;
-    use crate::test_parser as notes;
+    use crate::test_support::notes;
     use sinex_model::{BatchKind, RecordOutcome, RunId};
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
@@ -281,7 +281,7 @@ fn missing_directory_is_unavailable_and_accessible_empty_is_not() {
 
 #[devkit::test]
 fn empty_and_nonempty_members_keep_body_ranges_in_every_order() {
-    use crate::test_parser as notes;
+    use crate::test_support::notes;
     use crate::{Limits, drain::drain};
     use sinex_model::{Class, ReadingOrder, RecordOutcome};
     for bodies in [
@@ -422,7 +422,7 @@ fn a_newer_bundle_decides_a_path_before_an_older_one() {
 fn failed_disappearance_is_retried_before_a_reappeared_file() {
     use super::super::prepare;
     use crate::Limits;
-    use crate::test_parser as notes;
+    use crate::test_support::notes;
     use sinex_model::{BatchKind, RunId};
     let root = vault();
     let d = driver(root.clone(), 1 << 20);
@@ -611,7 +611,7 @@ fn raw_names_survive_restart_changes_and_removal() {
 
 #[devkit::test]
 fn an_unreadable_entry_fails_only_its_record_and_is_retried() {
-    use crate::{Limits, drain::drain, test_parser::NotesParser};
+    use crate::{Limits, drain::drain, test_support::notes::NotesParser};
     use sinex_model::{Class, ReadingOrder, RecordOutcome};
     use std::sync::Mutex;
     static REMOVED: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -1014,5 +1014,18 @@ fn known(size: u64, changed_ns: i128, hash: [u8; 32]) -> FileFacts {
         hash,
         modified_ns: None,
         changed_ns: Some(changed_ns),
+    }
+}
+
+impl DirSnapshot {
+    fn poll_entries(
+        &self,
+        cursor: &Value,
+        state: &mut DirState,
+        previous: Cursor,
+        facts: ObservationFacts,
+        found: BTreeMap<PathBuf, EntryFacts>,
+    ) -> Result<Acquired, DriverError> {
+        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
     }
 }

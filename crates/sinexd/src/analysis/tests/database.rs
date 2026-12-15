@@ -141,7 +141,7 @@ impl World {
         let mut runner = DerivationRunner::start_for_test(
             read,
             self.handle.clone(),
-            crate::analysis::keyed()
+            crate::analysis::tests::keyed()
                 .into_iter()
                 .map(Arc::from)
                 .collect(),

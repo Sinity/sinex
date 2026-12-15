@@ -537,7 +537,7 @@ async fn player_reports_last_until_the_same_players_next_report(db: devkit::pg::
     assert_eq!(ask(&mut conn, &as_of).await.rows, at_head);
     let middle = current_seq(&mut conn).await.unwrap();
     let with_next = ask(&mut conn, ends).await.rows;
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         later,
@@ -553,7 +553,7 @@ async fn player_reports_last_until_the_same_players_next_report(db: devkit::pg::
     );
     // Archiving a report hands the report it ended its next end; restoring
     // it ends that report again.
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![ids[3]],
@@ -565,7 +565,7 @@ async fn player_reports_last_until_the_same_players_next_report(db: devkit::pg::
         reached.contains(&("skipped".into(), Some(300))),
         "{reached:?}"
     );
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Restore,
         vec![ids[3]],

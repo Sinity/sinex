@@ -18,23 +18,11 @@ pub(crate) struct ReaderContext {
 }
 
 impl ReaderContext {
-    #[cfg(test)]
-    pub(crate) async fn open(
-        database: &str,
-        store: &Path,
-        time_settings: sinex_model::time_settings::TimeSettings,
-    ) -> Result<Self> {
-        let keyed: Vec<_> = crate::analysis::keyed()
-            .into_iter()
-            .map(Arc::from)
-            .collect();
-        Self::open_with_keys(database, store, Registered::new(&keyed, time_settings)).await
-    }
-
     pub(crate) async fn open_with_keys(
         database: &str,
         store: &Path,
         keys: Registered,
+        report_timings: bool,
     ) -> Result<Self> {
         let mut read_conn = PgConnection::connect(database).await?;
         sinex_schema::require_current(&mut read_conn).await?;
@@ -48,7 +36,7 @@ impl ReaderContext {
         let task = tokio::spawn(writer::run(
             database.to_owned(),
             writer_conn,
-            queues,
+            queues.reporting_timings(report_timings),
             Arc::new(keys),
             Some(blobs.clone()),
         ));

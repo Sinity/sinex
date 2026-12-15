@@ -194,7 +194,7 @@ async fn indexed_words_keep_boolean_stage_and_historical_visibility(db: devkit::
         assert_eq!(answer.total as usize, expected.len(), "{text}");
     }
     let before = current_seq(&mut conn).await.unwrap();
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![EventId(ids[0].1)],
@@ -208,7 +208,7 @@ async fn indexed_words_keep_boolean_stage_and_historical_visibility(db: devkit::
     )
     .await;
     assert_eq!(old.total, 2);
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Restore,
         vec![EventId(ids[0].1)],

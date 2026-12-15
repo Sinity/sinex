@@ -349,10 +349,7 @@ impl AppendFile {
         let mut offset = 0u64;
         let mut pending = Vec::new();
         loop {
-            let read = (&mut file)
-                .take(PART)
-                .read_to_end(&mut pending)
-                .map_err(DriverError::from)?;
+            let read = (&mut file).take(PART).read_to_end(&mut pending)?;
             let (records, consumed) = self.framer.frame(&pending);
             // Until the end of the file is reached the last record may be
             // cut: it is decided with the bytes that follow.
@@ -533,8 +530,7 @@ impl AppendFile {
         } else {
             (0, RevisionChange::Rewritten)
         };
-        file.seek(SeekFrom::Start(start))
-            .map_err(DriverError::from)?;
+        file.seek(SeekFrom::Start(start))?;
         // Read in parts of at most PART bytes, ending on a record boundary,
         // so a file of any size is read in bounded state. A record longer
         // than a part grows the read until it completes; no record is
@@ -553,12 +549,8 @@ impl AppendFile {
             // Exactly the bytes asked for: growing by doubling would hold
             // up to twice a part.
             data.reserve_exact(usize::try_from(want).unwrap_or(usize::MAX));
-            file.seek(SeekFrom::Start(start))
-                .map_err(DriverError::from)?;
-            (&mut file)
-                .take(want)
-                .read_to_end(&mut data)
-                .map_err(DriverError::from)?;
+            file.seek(SeekFrom::Start(start))?;
+            (&mut file).take(want).read_to_end(&mut data)?;
             let mut framed = self.framer.frame(&data);
             if want >= available {
                 break framed;

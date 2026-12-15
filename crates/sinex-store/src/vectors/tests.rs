@@ -436,7 +436,7 @@ async fn continuation_tracks_supplied_vector_progress(db: devkit::pg::TestDataba
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
-    let page = crate::commit_log::after(&mut tx, indexed, 100, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut tx, indexed, 100, i64::MAX)
         .await
         .unwrap();
     assert_eq!(page.up_to, Some(head));

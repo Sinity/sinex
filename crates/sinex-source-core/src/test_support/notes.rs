@@ -6,7 +6,7 @@ use crate::{
 use crate::{Stateless, StatelessParser};
 use sinex_model::json::JsonExt;
 use sinex_model::{Class, Timestamp, event_types::media::NoteDocument};
-pub(crate) struct NotesParser;
+pub struct NotesParser;
 impl StatelessParser for NotesParser {
     type Record<'a> = &'a [u8];
     type Payload = NoteDocument;
@@ -49,7 +49,7 @@ impl StatelessParser for NotesParser {
         }])
     }
 }
-pub(crate) fn source() -> DeclaredSource<Stateless<NotesParser>> {
+pub fn source() -> DeclaredSource<Stateless<NotesParser>> {
     DeclaredSource {
         parser: Stateless(NotesParser),
         spec: SourceSpec {

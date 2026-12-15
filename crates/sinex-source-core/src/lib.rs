@@ -193,8 +193,5 @@ impl<P: StatelessParser> Parser for Stateless<P> {
     }
 }
 
-#[cfg(test)]
-mod test_parser;
-
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;

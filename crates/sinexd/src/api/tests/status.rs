@@ -48,69 +48,57 @@ fn search(status: &Value) -> &Value {
         .unwrap()
 }
 
+#[path = "../../../../sinex-store/tests/support/relation_reads.rs"]
+mod relation_reads;
+
+/// Status reads its figures from maintained counts, never by counting events:
+/// the blocks it reads from the event store do not grow with their number.
 #[devkit::test]
 async fn status_runs_no_count_over_events(db: devkit::pg::TestDatabase) {
-    use sqlx::Connection as _;
-
-    async fn observed_statements(world: &World) -> Vec<String> {
-        world
-            .reads
-            .acquire()
-            .await
-            .unwrap()
-            .clear_cached_statements()
-            .await
-            .unwrap();
+    const EVENTS: &[&str] = &["core.events"];
+    async fn add_events(world: &World, from: i64, count: i64) {
+        sqlx::query(
+            "WITH added AS (
+                 INSERT INTO core.events
+                 (id,event_type,source,run_id,material_id,record_offset,ts_quality,
+                  commit_seq,payload,reading_order,record_hash,class)
+                 SELECT uuidv7(),'fixture.unrelated','fixture.history',uuidv7(),uuidv7(),
+                        0,'unknown',n,'{}'::jsonb,1,decode(repeat('01',32),'hex'),'open'
+                 FROM generate_series($1::bigint, $1::bigint + $2::bigint - 1) AS n
+                 RETURNING commit_seq
+             )
+             UPDATE core.counters SET value=(SELECT max(commit_seq) FROM added)
+             WHERE name='commit_seq'",
+        )
+        .bind(from)
+        .bind(count)
+        .execute(&world.reads)
+        .await
+        .unwrap();
+        relation_reads::settle(&mut world.reads.acquire().await.unwrap(), EVENTS).await;
+    }
+    // The pool's one connection is the one status reads with.
+    async fn status_cost(world: &World) -> i64 {
+        let before =
+            relation_reads::blocks(&mut world.reads.acquire().await.unwrap(), EVENTS).await;
         status(world).await;
-        sqlx::query_scalar("SELECT lower(statement) FROM pg_prepared_statements ORDER BY statement")
-            .persistent(false)
-            .fetch_all(&mut *world.reads.acquire().await.unwrap())
-            .await
-            .unwrap()
+        relation_reads::blocks(&mut world.reads.acquire().await.unwrap(), EVENTS).await - before
     }
 
-    // Observe the prepared statements on the same connection the API uses.
     let world = world_with_reads(
         db,
         Default::default(),
         PgPoolOptions::new().max_connections(1),
     )
     .await;
-    let empty = observed_statements(&world).await;
-    sqlx::query(
-        "WITH added AS (
-             INSERT INTO core.events
-             (id,event_type,source,run_id,material_id,record_offset,ts_quality,
-              commit_seq,payload,reading_order,record_hash,class)
-             SELECT uuidv7(),'fixture.unrelated','fixture.history',uuidv7(),uuidv7(),
-                    0,'unknown',n,'{}'::jsonb,1,decode(repeat('01',32),'hex'),'open'
-             FROM generate_series(1,4096) AS n
-             RETURNING commit_seq
-         )
-         UPDATE core.counters SET value=(SELECT max(commit_seq) FROM added)
-         WHERE name='commit_seq'",
-    )
-    .execute(&world.reads)
-    .await
-    .unwrap();
-    let populated = observed_statements(&world).await;
-    assert_eq!(populated, empty);
-    for relation in [
-        "core.visible_coverage_readings",
-        "core.visible_fusion_counts",
-    ] {
-        assert!(
-            populated.iter().any(|sql| sql.contains(relation)),
-            "{relation}"
-        );
-    }
-    for sql in populated {
-        let counts = ["count(", "count ("].iter().any(|term| sql.contains(term));
-        let reads_events = ["core.events", "core.visible_events"]
-            .iter()
-            .any(|relation| sql.contains(relation));
-        assert!(!(counts && reads_events), "{sql}");
-    }
+    add_events(&world, 1, 4096).await;
+    let small = status_cost(&world).await;
+    add_events(&world, 4097, 4 * 4096).await;
+    assert_eq!(
+        status_cost(&world).await,
+        small,
+        "blocks status read with 4096 and 20480 events"
+    );
 }
 
 #[devkit::test]

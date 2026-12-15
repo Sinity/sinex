@@ -8,21 +8,6 @@
 
 /// Key membership with output coverage, before keys recorded their reads;
 /// for historical upgrades. A covered output with no end is open.
-#[cfg(test)]
-pub(crate) const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
-  derivation text NOT NULL,
-  key jsonb NOT NULL,
-  event_id uuid NOT NULL,
-  coverage_type text,
-  coverage_start timestamptz,
-  coverage_end timestamptz,
-  selected boolean,
-  PRIMARY KEY (derivation, key, event_id),
-  CONSTRAINT outputs_coverage_check CHECK (
-    (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
-    OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL))
-)";
-
 pub(crate) fn select_output_memberships() -> Vec<String> {
     // No selection history was recorded before this change. A retained
     // link without that evidence contributes only while its reading is live.

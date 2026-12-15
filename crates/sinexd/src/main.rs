@@ -31,6 +31,7 @@ mod material_access;
 mod public_context;
 mod publisher;
 mod reader_context;
+mod readiness;
 mod recall;
 mod replay;
 mod request_deadline;
@@ -59,6 +60,10 @@ struct Cli {
     /// Public recipient file for encrypted captured materials.
     #[arg(long, env = "SINEX_CLASS_KEY_FILE", global = true)]
     class_key_file: Option<PathBuf>,
+    /// Print each admission batch's, read-model page's and published page's
+    /// timings as JSON lines on standard error (`cargo xtask bench` reads them).
+    #[arg(long, global = true)]
+    report_timings: bool,
     #[command(subcommand)]
     command: Command,
 }
@@ -111,6 +116,10 @@ enum Command {
         /// back; `<store>/telemetry` when unset.
         #[arg(long)]
         telemetry_spool: Option<PathBuf>,
+        /// Where startup phases and readiness are announced, in the service
+        /// manager's notification protocol.
+        #[arg(long, env = "NOTIFY_SOCKET", hide = true)]
+        notify_socket: Option<PathBuf>,
     },
     /// Publish every committed event not yet on the confirmed stream, then stop
     /// and report the rate. For a first run and measurement; the running daemon
@@ -164,6 +173,7 @@ async fn local_runner(
     store: Option<&std::path::Path>,
     catalog: derivation_runner::Catalog,
     time_settings: sinex_model::time_settings::TimeSettings,
+    report_timings: bool,
 ) -> Result<(
     derivation_runner::DerivationRunner,
     tokio::task::JoinHandle<Result<()>>,
@@ -180,7 +190,7 @@ async fn local_runner(
     let task = tokio::spawn(writer::run(
         database.to_owned(),
         writer_conn,
-        queues,
+        queues.reporting_timings(report_timings),
         std::sync::Arc::new(dirty_keys::Registered::new(
             &catalog.keyed,
             time_settings.clone(),
@@ -212,6 +222,7 @@ async fn run_derive(
     sources: Option<PathBuf>,
     zone: Option<String>,
     day_start: String,
+    report_timings: bool,
 ) -> Result<()> {
     let config = sources
         .as_deref()
@@ -230,6 +241,7 @@ async fn run_derive(
         store.as_deref(),
         catalog,
         effective_time_settings(zone.as_deref(), &day_start)?,
+        report_timings,
     )
     .await?;
     let started = std::time::Instant::now();
@@ -261,7 +273,7 @@ async fn run_derive(
     }
     runner.end_runs().await?;
     drop(runner);
-    writer_task.await.map_err(Error::from)?
+    writer_task.await?
 }
 
 /// This process's peak resident memory (VmHWM), in MB.
@@ -279,6 +291,7 @@ async fn publish(
     nats: &str,
     nats_password_file: Option<&std::path::Path>,
     subject_root: &str,
+    report_timings: bool,
 ) -> Result<()> {
     use sqlx::Connection;
     let mut conn = sqlx::PgConnection::connect(database)
@@ -288,9 +301,13 @@ async fn publish(
         .await
         .map_err(Error::Nats)?;
     let js = publisher::context(client);
-    let report =
-        publisher::publish_all(&mut conn, &js, &sinex_protocol::Subjects::new(subject_root))
-            .await?;
+    let report = publisher::publish_all(
+        &mut conn,
+        &js,
+        &sinex_protocol::Subjects::new(subject_root),
+        report_timings,
+    )
+    .await?;
     println!("{report}");
     Ok(())
 }
@@ -388,6 +405,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             return std::process::ExitCode::from(error.failure().kind.exit_code());
         }
     };
+    let report_timings = cli.report_timings;
     let result = match cli.command {
         Command::Run {
             producer_grants,
@@ -404,13 +422,17 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             day_start,
             sources,
             telemetry_spool,
+            notify_socket,
         } => match api_options(socket, listen, tokens, zone, &day_start) {
             Ok(api) => {
                 async {
                     let telemetry_spool =
                         telemetry_spool.unwrap_or_else(|| telemetry::spool(&store));
                     let producer_grants = ingress::fetch::load(producer_grants.as_deref())?;
+                    let readiness = readiness::Readiness::to(notify_socket)
+                        .map_err(|error| Error::from(error).within("NOTIFY_SOCKET"))?;
                     daemon::run(daemon::Options {
+                        readiness,
                         class_recipient,
                         library_cache,
                         producer_grants,
@@ -423,6 +445,7 @@ async fn run(cli: Cli) -> std::process::ExitCode {
                         api,
                         sources,
                         telemetry_spool,
+                        report_timings,
                     })
                     .await
                 }
@@ -441,10 +464,13 @@ async fn run(cli: Cli) -> std::process::ExitCode {
                 &nats,
                 nats_password_file.as_deref(),
                 &subject_root,
+                report_timings,
             )
             .await
         }
-        Command::Admin { command } => admin::run(command, class_recipient, library_cache).await,
+        Command::Admin { command } => {
+            admin::run(command, class_recipient, library_cache, report_timings).await
+        }
         Command::Derive {
             database,
             store,
@@ -453,7 +479,19 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             sources,
             zone,
             day_start,
-        } => run_derive(database, store, host, json, sources, zone, day_start).await,
+        } => {
+            run_derive(
+                database,
+                store,
+                host,
+                json,
+                sources,
+                zone,
+                day_start,
+                report_timings,
+            )
+            .await
+        }
     };
     match result {
         Ok(()) => std::process::ExitCode::SUCCESS,

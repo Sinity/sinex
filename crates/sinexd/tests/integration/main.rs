@@ -7,6 +7,7 @@ mod deadlines;
 mod diagnostics;
 mod documents;
 mod end_to_end;
+mod fixture;
 mod output_ordinals;
 mod paused_derivation;
 mod shutdown;

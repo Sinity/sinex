@@ -1,16 +1,26 @@
 use super::*;
 use sqlx::{Connection, Executor};
 
-#[devkit::test]
-async fn copy_fields_bound_compressed_lookup_to_matching_candidates(db: devkit::pg::TestDatabase) {
-    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    let kind = sinex_schema::COPY_FIELDS_EVENT_TYPE;
+#[path = "../../tests/support/relation_reads.rs"]
+mod relation_reads;
+
+/// The relations a copy lookup reads: the copy fields, the live readings and
+/// the events.
+const COPY_LOOKUP: &[&str] = &[
+    "core.library_copy_fields",
+    "core.live_equivalence",
+    "core.events",
+];
+
+/// Add `count` compressed copy readings from position `from`; reading 2 shares
+/// reading 1's content hash although its payload names other bytes.
+async fn add_copies(conn: &mut PgConnection, from: i64, count: i64) {
     sqlx::query(
         "WITH readings AS (
            INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash)
            SELECT uuidv7(),$1,'fixture.copy',uuidv7(),uuidv7(),0,'unknown',n,
              jsonb_build_object('content','bytes-'||n,'path','/fixture/'||n),1,decode(repeat('01',32),'hex')
-           FROM generate_series(1,4097)n RETURNING id,payload,commit_seq
+           FROM generate_series($2::bigint,$2::bigint+$3::bigint-1)n RETURNING id,payload,commit_seq
          ), lookup AS (
            INSERT INTO core.library_copy_fields (event_id,content_hash,path_hash)
            SELECT id,sha256(convert_to(CASE WHEN commit_seq=2 THEN 'bytes-1' ELSE payload->>'content' END,'UTF8')),
@@ -18,29 +28,49 @@ async fn copy_fields_bound_compressed_lookup_to_matching_candidates(db: devkit::
          ) INSERT INTO core.live_equivalence (source,event_type,equivalence_key,event_id,reading_order,record_hash)
          SELECT 'fixture.copy',$1,core.encode_equivalence_key(id::text),id,1,decode(repeat('01',32),'hex') FROM readings",
     )
-    .bind(kind)
-    .execute(&mut conn)
+    .bind(sinex_schema::COPY_FIELDS_EVENT_TYPE)
+    .bind(from)
+    .bind(count)
+    .execute(&mut *conn)
     .await
     .unwrap();
-    conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c; ANALYZE core.library_copy_fields")
-        .await.unwrap();
+    conn.execute(
+        "SELECT compress_chunk(c, if_not_compressed => true) FROM show_chunks('core.events') c",
+    )
+    .await
+    .unwrap();
+    relation_reads::settle(conn, COPY_LOOKUP).await;
+}
 
-    for (field, selector, input, index, candidates) in [
-        (
-            CopyField::Content,
-            "content",
-            "bytes-1",
-            "library_copy_fields_content",
-            2.0,
-        ),
-        (
-            CopyField::Path,
-            "path",
-            "/fixture/1",
-            "library_copy_fields_path",
-            1.0,
-        ),
-    ] {
+/// Blocks a copy lookup reads, with the payloads it returns.
+async fn lookup_cost(
+    conn: &mut PgConnection,
+    field: CopyField,
+    values: &[String],
+) -> (Vec<Value>, i64) {
+    let before = relation_reads::blocks(conn, COPY_LOOKUP).await;
+    let found = live_copies(conn, field, values).await.unwrap();
+    (
+        found,
+        relation_reads::blocks(conn, COPY_LOOKUP).await - before,
+    )
+}
+
+/// A copy lookup reads only the candidates its hashes select: what it reads
+/// does not grow when other copies are added.
+#[devkit::test]
+async fn copy_fields_bound_compressed_lookup_to_matching_candidates(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let kind = sinex_schema::COPY_FIELDS_EVENT_TYPE;
+    add_copies(&mut conn, 1, 4097).await;
+    let lookups = || {
+        [
+            (CopyField::Content, "content", "bytes-1"),
+            (CopyField::Path, "path", "/fixture/1"),
+        ]
+    };
+    let mut costs = Vec::new();
+    for (field, selector, input) in lookups() {
         let values = [input.to_owned()];
         let old = live_where(&mut conn, kind, &[selector], &values, RecordStates::Any)
             .await
@@ -49,34 +79,22 @@ async fn copy_fields_bound_compressed_lookup_to_matching_candidates(db: devkit::
             old,
             [serde_json::json!({"content":"bytes-1","path":"/fixture/1"})]
         );
-        assert_eq!(live_copies(&mut conn, field, &values).await.unwrap(), old);
-
-        let sql = include_str!("live_copies.sql");
-        let plan: Value =
-            sqlx::query_scalar(&format!("EXPLAIN (ANALYZE, FORMAT JSON, TIMING OFF) {sql}"))
-                .bind(selector)
-                .bind(&values[..])
-                .bind(kind)
-                .fetch_one(&mut conn)
-                .await
-                .unwrap();
-        assert_eq!(plan[0]["Plan"]["Actual Rows"].as_f64(), Some(1.0));
-        assert_eq!(index_visits(&plan[0]["Plan"], index), candidates);
+        let (found, cost) = lookup_cost(&mut conn, field, &values).await;
+        assert_eq!(found, old);
+        costs.push(cost);
     }
-}
-
-fn index_visits(node: &Value, index: &str) -> f64 {
-    let own = if node["Index Name"] == index {
-        node["Actual Rows"].as_f64().unwrap() * node["Actual Loops"].as_f64().unwrap()
-    } else {
-        0.0
-    };
-    own + node["Plans"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .map(|child| index_visits(child, index))
-        .sum::<f64>()
+    add_copies(&mut conn, 4098, 4 * 4096).await;
+    for ((field, _, input), small) in lookups().into_iter().zip(costs) {
+        let (found, cost) = lookup_cost(&mut conn, field, &[input.to_owned()]).await;
+        assert_eq!(
+            found,
+            [serde_json::json!({"content":"bytes-1","path":"/fixture/1"})]
+        );
+        assert_eq!(
+            cost, small,
+            "{input}: blocks read with 4097 and 20481 copies"
+        );
+    }
 }
 
 /// A planned read reports exactly the readings of its scopes admitted, archived or

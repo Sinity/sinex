@@ -317,7 +317,7 @@ async fn admitted_archived_and_restored_inputs_mark_the_keys_that_read_them(
     assert_eq!(dirty(&mut probe).await, labels(&["day"]));
     for act in [Act::Archive, Act::Restore] {
         assert!(matches!(
-            crate::lifecycle::move_events(&mut conn, act, vec![inside.id], &Reads).await,
+            crate::lifecycle::tests::move_events(&mut conn, act, vec![inside.id], &Reads).await,
             crate::lifecycle::Ended::Ok { .. }
         ));
         assert_eq!(dirty(&mut probe).await, labels(&["day"]), "{act:?}");
@@ -384,7 +384,8 @@ async fn a_concurrent_tombstone_cannot_hide_a_read(db: devkit::pg::TestDatabase)
         .1;
     for act in [Act::Archive, Act::Tombstone] {
         assert!(matches!(
-            crate::lifecycle::move_events(&mut conn, act, vec![input.id], &NoDerivations).await,
+            crate::lifecycle::tests::move_events(&mut conn, act, vec![input.id], &NoDerivations)
+                .await,
             crate::lifecycle::Ended::Ok { .. }
         ));
     }

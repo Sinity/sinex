@@ -626,6 +626,7 @@ pub(super) fn with_consumers(
             ])
             .arg(binary)
             .args([
+                "--report-timings",
                 "run",
                 "--database",
                 &cluster.url(),
@@ -644,7 +645,6 @@ pub(super) fn with_consumers(
             .arg(runtime.path())
             .arg("--sources")
             .arg(out.join("sources.json"))
-            .env("SINEX_BENCH_TIMINGS", "1")
             .stdout(daemon_log.try_clone().map_err(|e| e.to_string())?)
             .stderr(daemon_log)
             .spawn()

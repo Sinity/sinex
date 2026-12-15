@@ -306,7 +306,7 @@ fn invalid_staged_ranges_are_refused_before_record_allocation() {
 
 #[devkit::test]
 fn directory_tar_members_keep_distinct_record_offsets_and_reject_overlaps() {
-    use crate::test_parser::NotesParser;
+    use crate::test_support::notes::NotesParser;
     let mut archive = tar::Builder::new(Vec::new());
     let mut records = Vec::new();
     let mut members = Vec::new();

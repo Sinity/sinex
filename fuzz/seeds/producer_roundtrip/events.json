@@ -1,1 +1,1 @@
-{"kind":"events","frame":"synthetic","events":[{"event_type":"note.document","payload":{"text":"synthetic"},"class":"open"}]}
+{"kind":"events","frame":"synthetic","events":[{"kind":{"name":"note.document","version":1},"payload":{"text":"synthetic"},"class":"open"}]}

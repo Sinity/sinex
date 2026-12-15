@@ -15,8 +15,11 @@ impl StatelessParser for FileHashParser {
         bytes: &&[u8],
         context: &crate::RecordContext<'_>,
     ) -> Result<Vec<Self::Payload>, crate::RecordError> {
-        let mut notes =
-            crate::StatelessParser::parse(&crate::test_parser::NotesParser, bytes, context)?;
+        let mut notes = crate::StatelessParser::parse(
+            &crate::test_support::notes::NotesParser,
+            bytes,
+            context,
+        )?;
         for note in &mut notes {
             note.text = Some(blake3::hash(bytes).to_hex().to_string());
         }
@@ -181,7 +184,7 @@ fn gnu_tar_restores_raw_names_sparse_data_attributes_and_access_acl() {
     assert_eq!(&attribute[..count], acl);
     // The same recorded member expands through the normal drain during replay.
     let source = crate::DeclaredSource {
-        spec: crate::test_parser::source().spec,
+        spec: crate::test_support::notes::source().spec,
         parser: Stateless(FileHashParser),
     };
     use crate::Source;

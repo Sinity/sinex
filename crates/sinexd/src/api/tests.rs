@@ -1293,3 +1293,17 @@ async fn a_socket_path_at_the_length_limit_binds_privately() {
     accepted.unwrap();
     connected.unwrap();
 }
+
+impl Tokens {
+    pub(crate) fn new(
+        read: Option<String>,
+        agent: Option<String>,
+        operator: Option<String>,
+    ) -> Self {
+        Self {
+            read,
+            agent,
+            operator,
+        }
+    }
+}

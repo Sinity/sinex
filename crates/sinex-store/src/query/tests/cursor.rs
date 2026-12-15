@@ -486,7 +486,7 @@ async fn cursor_secret_is_not_public_sql_and_open_paging_needs_no_unlock(
         .unwrap();
     world(&mut conn).await;
     assert!(
-        read_sql::run(&mut conn, "SELECT secret FROM core.query_cursor_key")
+        super::read_all_sql(&mut conn, "SELECT secret FROM core.query_cursor_key")
             .await
             .is_err()
     );
@@ -593,7 +593,7 @@ async fn continuation_tracks_search_only_where_read(db: devkit::pg::TestDatabase
     .await;
     // The three observations precede the three fused commands in the log.
     let mut tx = conn.begin().await.unwrap();
-    let prefix = crate::commit_log::after(&mut tx, 0, 5, i64::MAX)
+    let prefix = crate::commit_log::tests::after(&mut tx, 0, 5, i64::MAX)
         .await
         .unwrap();
     crate::read_models::apply_search_text(&mut tx, &prefix.events)

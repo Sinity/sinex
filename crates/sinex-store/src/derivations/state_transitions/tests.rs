@@ -90,6 +90,23 @@ fn rule(kinds: Vec<Kind>) -> Transitions {
     }
 }
 
+#[path = "../../../tests/support/relation_reads.rs"]
+mod relation_reads;
+
+/// Resolve the `day`th day and count the blocks that read from the events.
+async fn resolve_cost(conn: &mut PgConnection, rule: &Transitions, day: i64) -> (Selection, i64) {
+    const EVENTS: &[&str] = &["core.events"];
+    relation_reads::settle(conn, EVENTS).await;
+    let before = relation_reads::blocks(conn, EVENTS).await;
+    let selection = resolve(conn, rule, at(day * DAY), at((day + 1) * DAY))
+        .await
+        .unwrap();
+    (
+        selection,
+        relation_reads::blocks(conn, EVENTS).await - before,
+    )
+}
+
 async fn times(conn: &mut PgConnection, rule: Transitions, day: i64) -> Vec<i64> {
     let window = InputQuery::new(
         rule.inputs(),
@@ -138,7 +155,7 @@ async fn only_day_openings_need_refreshes_and_live_closers(db: devkit::pg::TestD
     ];
     events.extend((1..=130).map(|n| focus(DAY + n, Some("alpha"), Some("a"), None)));
     admit(&mut conn, events).await;
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         archived_ids,
@@ -268,15 +285,28 @@ async fn many_refresh_only_scopes_need_no_future_read(db: devkit::pg::TestDataba
     }
     admit(&mut conn, events).await;
     let rule = rule(kinds(None));
-    let only_refreshes = resolve(&mut conn, &rule, at(0), at(DAY)).await.unwrap();
-    assert!(only_refreshes.ids.is_empty());
-    assert_eq!(
-        only_refreshes.visited,
-        128 * 3,
-        "only day and predecessor rows"
-    );
     assert_eq!(times(&mut conn, rule.clone(), 1).await, vec![DAY + 1; 128]);
-    assert!(times(&mut conn, rule, 2).await.is_empty());
+    assert!(times(&mut conn, rule.clone(), 2).await.is_empty());
+    let (only_refreshes, cost) = resolve_cost(&mut conn, &rule, 0).await;
+    assert!(only_refreshes.ids.is_empty());
+    // Nothing opens on the day, so nothing after it is read: more future
+    // observations of every scope cost nothing.
+    admit(
+        &mut conn,
+        (0..128)
+            .flat_map(|n| {
+                (1..=32)
+                    .map(move |k| focus(3 * DAY + k, Some(&format!("scope-{n}")), Some("c"), None))
+            })
+            .collect(),
+    )
+    .await;
+    let (again, more_future) = resolve_cost(&mut conn, &rule, 0).await;
+    assert!(again.ids.is_empty());
+    assert_eq!(
+        more_future, cost,
+        "blocks read before and after 4096 future records"
+    );
 }
 
 #[devkit::test]
@@ -349,13 +379,21 @@ async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::Tes
     events.push(focus(DAY + 1, Some("hot"), Some("b"), None));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
-        .await
-        .unwrap();
-    assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
-    // Actual SQL results, including any read-ahead.
-    assert_eq!(actual.visited, 3, "day, predecessor, closer");
+    let (actual, cost) = resolve_cost(&mut conn, &rule(kinds(None)), 0).await;
+    assert_eq!(actual.ids.len(), 2);
+    // Twice the history before the predecessor and after the closer is not read.
+    let mut more: Vec<_> = (4097..=8192)
+        .map(|n| focus(-n, Some("hot"), Some("prior"), None))
+        .collect();
+    more.extend((4097..=8192).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
+    admit(&mut conn, more).await;
+    let (again, more_history) = resolve_cost(&mut conn, &rule(kinds(None)), 0).await;
+    assert_eq!(again.ids, actual.ids);
+    assert_eq!(
+        more_history, cost,
+        "blocks read with 8194 and 16386 records"
+    );
 }
 
 #[devkit::test]
@@ -375,18 +413,28 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     events.extend((1..=10).map(|n| focus(-3 * DAY + n, None, Some("unnamed"), None)));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
-        .await
-        .unwrap();
-    assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
-    assert_eq!(actual.visited, 303, "one day pass, predecessor, closer");
+    let (actual, cost) = resolve_cost(&mut conn, &rule(kinds(None)), 0).await;
+    assert_eq!(actual.ids.len(), 2);
     // A day holding only such records selects no scope and reads no further.
-    let unnamed_day = resolve(&mut conn, &rule(kinds(None)), at(-3 * DAY), at(-2 * DAY))
-        .await
-        .unwrap();
-    assert_eq!(unnamed_day.visited, 10, "the day's own records, once");
+    let (unnamed_day, unnamed_cost) = resolve_cost(&mut conn, &rule(kinds(None)), -3).await;
     assert!(unnamed_day.ids.is_empty());
+    // Twice the evidence after the closers is not read by either day.
+    admit(
+        &mut conn,
+        (4097..=8192)
+            .map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None))
+            .collect(),
+    )
+    .await;
+    let (again, more_tail) = resolve_cost(&mut conn, &rule(kinds(None)), 0).await;
+    assert_eq!(again.ids, actual.ids);
+    assert_eq!(
+        more_tail, cost,
+        "blocks read with 4096 and 8192 later records"
+    );
+    let (_, unnamed_more_tail) = resolve_cost(&mut conn, &rule(kinds(None)), -3).await;
+    assert_eq!(unnamed_more_tail, unnamed_cost);
 }
 
 /// Independent full-history comparison for focus records with plain window
@@ -513,7 +561,7 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
     }
     // Focus is repeat-only. Withdraw the original before reading the corrected
     // time at the same location, changing an earlier closer and a later prior.
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![changed_id],
@@ -534,7 +582,8 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
         sinex_model::lifecycle::Act::Restore,
     ] {
         let result =
-            crate::lifecycle::move_events(&mut conn, act, vec![later_id], &NoDerivations).await;
+            crate::lifecycle::tests::move_events(&mut conn, act, vec![later_id], &NoDerivations)
+                .await;
         assert!(
             matches!(result, crate::lifecycle::Ended::Ok { .. }),
             "{result:?}"

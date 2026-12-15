@@ -117,3 +117,23 @@ async fn directory_resumes_from_admitted_cursor_with_original_bytes(db: devkit::
 mod sqlite_rows;
 
 mod startup;
+
+impl ReaderContext {
+    pub(crate) async fn open(
+        database: &str,
+        store: &Path,
+        time_settings: sinex_model::time_settings::TimeSettings,
+    ) -> Result<Self> {
+        let keyed: Vec<_> = crate::analysis::tests::keyed()
+            .into_iter()
+            .map(Arc::from)
+            .collect();
+        Self::open_with_keys(
+            database,
+            store,
+            Registered::new(&keyed, time_settings),
+            false,
+        )
+        .await
+    }
+}

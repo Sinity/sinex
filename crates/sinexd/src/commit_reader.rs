@@ -27,6 +27,7 @@ const RETRY: Duration = Duration::from_secs(1);
 pub(crate) struct Reader {
     conn: PgConnection,
     models: Vec<Model>,
+    report_timings: bool,
 }
 
 struct Model {
@@ -59,7 +60,18 @@ impl Reader {
                 retry_at: None,
             });
         }
-        Ok(Self { conn, models })
+        Ok(Self {
+            conn,
+            models,
+            report_timings: false,
+        })
+    }
+
+    /// Print each applied page's read and apply times as one JSON line on
+    /// standard error, for `cargo xtask bench`.
+    pub(crate) fn reporting_timings(mut self, report: bool) -> Self {
+        self.report_timings = report;
+        self
     }
 
     /// Run until `stop` is set. The writer signals `commits` after each batch.
@@ -83,12 +95,12 @@ impl Reader {
         let Self {
             mut conn,
             mut models,
+            report_timings: measure,
         } = self;
         if models.is_empty() {
             let _ = stop.wait_for(|s| *s).await;
             return Ok(());
         }
-        let measure = std::env::var_os("SINEX_BENCH_TIMINGS").is_some();
         loop {
             if *stop.borrow() {
                 return Ok(());

@@ -293,17 +293,11 @@ pub struct ScanState {
     walk_pending: bool,
     walk_changed: bool,
     completed: bool,
-    #[cfg(test)]
-    files_hashed: usize,
     /// Paths a restart has already decided from a newer part.
     remembered: std::collections::HashSet<String>,
 }
 
 impl ScanState {
-    #[cfg(test)]
-    pub(super) fn files_hashed(&self) -> usize {
-        self.files_hashed
-    }
     /// What the scan knows, as saved with the cursor.
     fn memory(&self) -> std::sync::Arc<[u8]> {
         let mut files: Vec<(&String, &Known)> = self.files.iter().collect();
@@ -321,16 +315,13 @@ impl ScanState {
         bytes: &dyn sinex_source_core::drain::RecordRead,
         admitted: u64,
     ) -> Result<(), DriverError> {
-        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)
-            .map_err(DriverError::from)?;
+        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)?;
         for (start, end) in ranges.into_iter().rev() {
             if end as u64 > admitted {
                 continue;
             }
             let mut line = vec![0; end - start];
-            bytes
-                .read_exact_at(start as u64, &mut line)
-                .map_err(DriverError::from)?;
+            bytes.read_exact_at(start as u64, &mut line)?;
             let line: ScanLine = serde_json::from_slice(&line)
                 .map_err(|e| DriverError::Cursor(format!("stored scan line: {e}")))?;
             let d = match line {
@@ -410,10 +401,6 @@ pub struct LibraryReader {
 }
 
 impl LibraryReader {
-    #[cfg(test)]
-    pub(super) fn files_hashed(&self) -> usize {
-        self.state.files_hashed
-    }
     pub fn new(scan: LibraryScan) -> Self {
         Self {
             scan,
@@ -690,10 +677,6 @@ impl LibraryScan {
             }
             match self.prepare(&self.root.join(path)) {
                 Ok(prepared) => {
-                    #[cfg(test)]
-                    {
-                        state.files_hashed += 1;
-                    }
                     state.prepared.insert(path.clone(), prepared);
                 }
                 Err(error) => {
@@ -931,13 +914,7 @@ impl LibraryScan {
             let prepared = match state.prepared.remove(&relative) {
                 Some(prepared) => prepared,
                 None => match self.prepare(&full) {
-                    Ok(prepared) => {
-                        #[cfg(test)]
-                        {
-                            state.files_hashed += 1;
-                        }
-                        prepared
-                    }
+                    Ok(prepared) => prepared,
                     Err(error) => {
                         let reason = error.to_string();
                         if state.unreadable.get(&relative) != Some(&reason) {

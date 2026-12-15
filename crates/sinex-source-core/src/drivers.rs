@@ -283,7 +283,7 @@ pub fn prepare<'s>(
             let (blob, length) = match &m.stored {
                 Some(StoredBytes::FramedFile(file)) => {
                     use std::os::fd::AsRawFd;
-                    let length = file.metadata().map_err(DriverError::from)?.len();
+                    let length = file.metadata()?.len();
                     // Linux exposes the live unnamed file without giving it a crash-leaking
                     // directory entry. The Arc keeps it open through storage and draining.
                     let path =

@@ -67,7 +67,8 @@ async fn archive_history_preserves_archive_restore_archive_intervals_without_new
     let mut moved_at = vec![];
     for (act, total) in [(Act::Archive, 2), (Act::Restore, 3), (Act::Archive, 2)] {
         let start = commit_log::latest(&mut conn).await.unwrap();
-        let ended = lifecycle::move_events(&mut conn, act, vec![target], &NoDerivations).await;
+        let ended =
+            lifecycle::tests::move_events(&mut conn, act, vec![target], &NoDerivations).await;
         assert!(matches!(ended, lifecycle::Ended::Ok { .. }), "{ended:?}");
         let latest = commit_log::latest(&mut conn).await.unwrap();
         assert_eq!(
@@ -86,7 +87,7 @@ async fn archive_history_preserves_archive_restore_archive_intervals_without_new
             assert_eq!(visible(&mut conn, restored).await, 3);
         }
         assert_eq!(visible(&mut conn, latest).await, total);
-        let page = commit_log::after(&mut conn, start, 10, i64::MAX)
+        let page = commit_log::tests::after(&mut conn, start, 10, i64::MAX)
             .await
             .unwrap();
         assert!(
@@ -156,7 +157,7 @@ async fn archive_changes_and_positions_roll_back_together(db: devkit::pg::TestDa
             changes_after(&mut conn, 0, 10).await.unwrap().len(),
             changes_before
         );
-        let page = commit_log::after(&mut conn, before, 10, i64::MAX)
+        let page = commit_log::tests::after(&mut conn, before, 10, i64::MAX)
             .await
             .unwrap();
         assert!(page.up_to.is_none());
@@ -166,7 +167,8 @@ async fn archive_changes_and_positions_roll_back_together(db: devkit::pg::TestDa
             "a rolled-back batch records no operation"
         );
         if act == Act::Archive {
-            lifecycle::move_events(&mut conn, Act::Archive, vec![event.id], &NoDerivations).await;
+            lifecycle::tests::move_events(&mut conn, Act::Archive, vec![event.id], &NoDerivations)
+                .await;
         }
     }
 }
@@ -221,7 +223,11 @@ async fn commit_pages_cover_deleted_tail_gaps_and_refuse_zero_limits(db: devkit:
         &batch((0..3).map(|key| keyed("gaps", key, 1, 1)).collect()),
     )
     .await;
-    assert!(commit_log::after(&mut conn, 0, 0, i64::MAX).await.is_err());
+    assert!(
+        commit_log::tests::after(&mut conn, 0, 0, i64::MAX)
+            .await
+            .is_err()
+    );
     // Positions whose events are gone (tombstoned) are covered without events
     // by the page that reads the tombstone's own later position.
     sqlx::raw_sql(
@@ -233,14 +239,18 @@ async fn commit_pages_cover_deleted_tail_gaps_and_refuse_zero_limits(db: devkit:
     .execute(&mut *conn)
     .await
     .unwrap();
-    let first = commit_log::after(&mut conn, 0, 1, i64::MAX).await.unwrap();
+    let first = commit_log::tests::after(&mut conn, 0, 1, i64::MAX)
+        .await
+        .unwrap();
     assert_eq!(first.up_to, Some(1));
     assert_eq!(first.events.len(), 1);
-    let gap = commit_log::after(&mut conn, 1, 1, i64::MAX).await.unwrap();
+    let gap = commit_log::tests::after(&mut conn, 1, 1, i64::MAX)
+        .await
+        .unwrap();
     assert_eq!(gap.up_to, Some(4));
     assert!(gap.events.is_empty());
     assert!(
-        commit_log::after(&mut conn, 4, 1, i64::MAX)
+        commit_log::tests::after(&mut conn, 4, 1, i64::MAX)
             .await
             .unwrap()
             .up_to
@@ -259,15 +269,15 @@ async fn a_commit_page_ends_once_its_payloads_pass_the_byte_bound(db: devkit::pg
     )
     .await;
     // Any payload passes one byte: each page holds just its first event.
-    let first = commit_log::after(&mut conn, 0, 10, 1).await.unwrap();
+    let first = commit_log::tests::after(&mut conn, 0, 10, 1).await.unwrap();
     assert_eq!(first.events.len(), 1);
     assert_eq!(first.up_to, Some(first.events[0].row.commit_seq));
-    let second = commit_log::after(&mut conn, first.up_to.unwrap(), 10, 1)
+    let second = commit_log::tests::after(&mut conn, first.up_to.unwrap(), 10, 1)
         .await
         .unwrap();
     assert_eq!(second.events.len(), 1);
     assert!(second.events[0].row.commit_seq > first.events[0].row.commit_seq);
-    let all = commit_log::after(&mut conn, 0, 10, crate::PAGE_BYTES)
+    let all = commit_log::tests::after(&mut conn, 0, 10, crate::PAGE_BYTES)
         .await
         .unwrap();
     assert_eq!(all.events.len(), 3);

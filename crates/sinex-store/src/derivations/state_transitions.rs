@@ -63,16 +63,10 @@ pub(super) struct Selection {
     pub ids: Vec<Uuid>,
     /// The spans the day, its predecessors and its closers were read from.
     pub reads: Vec<Read>,
-    #[cfg(test)]
-    pub visited: usize,
 }
 
 impl Selection {
     fn candidate(&mut self, rule: &Transitions, row: &Row) -> Result<Option<Step<Uuid>>> {
-        #[cfg(test)]
-        {
-            self.visited += 1;
-        }
         Ok(rule.step(row.order()?, row.id, &row.event_type, &row.payload))
     }
 }

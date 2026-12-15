@@ -564,15 +564,12 @@ impl SqliteRows {
         };
 
         let columns: Vec<String> = {
-            let mut stmt = connection
-                .prepare(&format!(
-                    "SELECT name FROM pragma_table_info('{}')",
-                    self.table
-                ))
-                .map_err(DriverError::from)?;
+            let mut stmt = connection.prepare(&format!(
+                "SELECT name FROM pragma_table_info('{}')",
+                self.table
+            ))?;
             stmt.query_map([], |r| r.get::<_, String>(0))
-                .and_then(|rows| rows.collect::<Result<_, _>>())
-                .map_err(DriverError::from)?
+                .and_then(|rows| rows.collect::<Result<_, _>>())?
         };
         if let Some(missing) = self
             .required
@@ -607,9 +604,9 @@ impl SqliteRows {
             "SELECT {open_column} AS _open, rowid AS _rowid, * FROM {} WHERE ({filter}) AND ?1 IS NOT NULL AND ?2 IS NOT NULL ORDER BY rowid{page}",
             self.from.unwrap_or(self.table)
         );
-        let mut stmt = connection.prepare(&sql).map_err(DriverError::from)?;
+        let mut stmt = connection.prepare(&sql)?;
         let names: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
-        let mut staged = tempfile::tempfile().map_err(DriverError::from)?;
+        let mut staged = tempfile::tempfile()?;
         let mut length = 0usize;
         let mut hashes = Vec::new();
         let mut records = Vec::new();
@@ -624,18 +621,16 @@ impl SqliteRows {
             open.clear();
         }
         {
-            let mut rows = stmt
-                .query(rusqlite::params![
-                    now_ns - 86_400_000_000_000,
-                    previous.max_rowid
-                ])
-                .map_err(DriverError::from)?;
-            while let Some(row) = rows.next().map_err(DriverError::from)? {
+            let mut rows = stmt.query(rusqlite::params![
+                now_ns - 86_400_000_000_000,
+                previous.max_rowid
+            ])?;
+            while let Some(row) = rows.next()? {
                 let mut object = Map::new();
                 let is_open: i64 = row.get(0).unwrap_or(0);
-                let rowid: i64 = row.get(1).map_err(DriverError::from)?;
+                let rowid: i64 = row.get(1)?;
                 for (i, name) in names.iter().enumerate().skip(1) {
-                    let value = match row.get_ref(i).map_err(DriverError::from)? {
+                    let value = match row.get_ref(i)? {
                         ValueRef::Null => Value::Null,
                         ValueRef::Integer(n) => json!(n),
                         ValueRef::Real(f) if f.is_finite() => json!(f),
@@ -674,8 +669,7 @@ impl SqliteRows {
                 let start = length;
                 staged
                     .write_all(line.as_bytes())
-                    .and_then(|_| staged.write_all(b"\n"))
-                    .map_err(DriverError::from)?;
+                    .and_then(|_| staged.write_all(b"\n"))?;
                 length = length.checked_add(line.len() + 1).ok_or_else(|| {
                     DriverError::Read("row material exceeds addressable size".into())
                 })?;
@@ -734,8 +728,7 @@ impl SqliteRows {
             .to_string();
             staged
                 .write_all(line.as_bytes())
-                .and_then(|_| staged.write_all(b"\n"))
-                .map_err(DriverError::from)?;
+                .and_then(|_| staged.write_all(b"\n"))?;
             length = length
                 .checked_add(line.len() + 1)
                 .ok_or_else(|| DriverError::Read("row material exceeds addressable size".into()))?;
