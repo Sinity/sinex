@@ -39,7 +39,7 @@ use sinex_store::{
     ComputedKey, DerivedScope, ReadMark, RefusedInput, RefusedWork, material_bytes, runs,
 };
 use sqlx::{Connection, PgConnection};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::Notify;
@@ -725,13 +725,20 @@ impl DerivationRunner {
                         && names.iter().any(|name| name == self.keyed[*index].name())
                 })
                 .collect();
+            let mut waiting_by_name: HashMap<String, Vec<derivations::Waiting>> = HashMap::new();
+            for waiting in
+                derivations::waiting(&mut self.read, &names, self.writer.held_keys(), env.now.0)
+                    .await?
+            {
+                waiting_by_name
+                    .entry(waiting.derivation.clone())
+                    .or_default()
+                    .push(waiting);
+            }
             for index in indices {
                 let name = self.keyed[index].name();
                 let (done, mut keys) = touched.remove(&index).unwrap_or_default();
-                for waiting in
-                    derivations::waiting(&mut self.read, name, self.writer.held_keys(), env.now.0)
-                        .await?
-                {
+                for waiting in waiting_by_name.remove(name).unwrap_or_default() {
                     if done.contains(&waiting.key.to_string()) {
                         continue;
                     }

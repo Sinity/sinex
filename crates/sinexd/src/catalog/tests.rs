@@ -58,6 +58,20 @@ fn every_source_has_discovery_and_shared_formats_keep_their_descriptions() {
 /// build, so this list is what shows such a change before deployment. A doc
 /// comment on a payload type is part of its kind's schema: rewording one, or
 /// renaming a type its schema names, needs a new kind version.
+///
+/// Add newly deployed versions (lines are never removed or changed) with:
+///
+/// ```sql
+/// SELECT line FROM (
+///   SELECT 'kind' AS what, name, version, definition_hash AS hash
+///     FROM registry.event_types WHERE declaring_producer = 'sinex'
+///   UNION ALL
+///   SELECT 'source', name, version, fingerprint FROM registry.source_declarations
+/// ) r, LATERAL (SELECT what || ' ' || name || ' ' || version || ' ' || hash) l(line)
+/// ORDER BY what COLLATE "C", name COLLATE "C", version;
+/// ```
+///
+/// merged into this file with `LC_ALL=C sort -u -k1,1 -k2,2 -k3,3n`.
 #[devkit::test]
 fn built_in_kinds_and_sources_match_their_registered_versions() {
     let kinds: std::collections::BTreeMap<(String, u64), String> =
