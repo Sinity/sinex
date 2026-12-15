@@ -11,7 +11,7 @@ use sinex_sources::sources;
 use sinex_store::Blobs;
 use sinex_store::waiting_histories::FirstSight;
 use sqlx::{Connection, PgConnection};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -347,6 +347,21 @@ async fn saved(conn: &mut PgConnection, database: &str, host: &str) -> Result<Ve
     Ok(out)
 }
 
+/// The coverage key of a discovered input's availability.
+fn input_key(input: &DiscoveredInput) -> String {
+    format!(
+        "input {} {} {} {}",
+        input.source,
+        input.format,
+        if input.capture { "capture" } else { "read" },
+        input
+            .input
+            .as_ref()
+            .map(|path| path.display().to_string())
+            .unwrap_or_default()
+    )
+}
+
 /// The bindings being read, and what was last said about each path and
 /// binding, so a path that stays empty or a binding that cannot start is
 /// reported once, not every round.
@@ -386,17 +401,7 @@ impl Bindings {
         self.status.lock().unwrap().discovery = Some(inputs.clone());
         let mut proposed = Vec::new();
         for input in inputs.iter() {
-            let key = format!(
-                "input {} {} {} {}",
-                input.source,
-                input.format,
-                if input.capture { "capture" } else { "read" },
-                input
-                    .input
-                    .as_ref()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default()
-            );
+            let key = input_key(input);
             // An input that exists but cannot be read is missing coverage; one
             // that is absent or inapplicable on this host is not.
             let unavailable = matches!(
@@ -464,6 +469,19 @@ impl Bindings {
             }
         }
         let planned = discovery::reconcile(proposed, saved);
+        // A binding the plan no longer names (its input was moved or removed)
+        // is not read again, and its missing coverage is no current failure.
+        let keys: Vec<String> = inputs.iter().map(input_key).collect();
+        let named: BTreeSet<&str> = keys
+            .iter()
+            .map(String::as_str)
+            .chain(planned.bindings.iter().map(|(_, b)| b.name.as_str()))
+            .chain(planned.unavailable.iter().map(|(b, _)| b.name.as_str()))
+            .collect();
+        let sources: BTreeSet<&str> = inputs.iter().map(|input| input.source.as_str()).collect();
+        coverage.retire_unplanned(host, &sources, &named);
+        self.readers
+            .retain(|reader| named.contains(reader.binding.name.as_str()));
         for (binding, error) in planned.unavailable {
             self.readers
                 .retain(|reader| reader.binding.name != binding.name);
