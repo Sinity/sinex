@@ -62,14 +62,23 @@ pub(super) fn outcome(
 type Key = (String, String);
 
 struct Reading {
+    source: String,
+    class: Option<Class>,
     state: CoverageState,
     reason: Option<String>,
     ended_at: Timestamp,
 }
 
+/// Why a binding's missing reading was replaced without a read: discovery on
+/// its host no longer plans it, so its failure is not a current one.
+pub(crate) const NOT_PLANNED: &str =
+    "binding is no longer planned on this host; its input was moved or removed";
+
 impl From<&SourceCoverage> for Reading {
     fn from(row: &SourceCoverage) -> Self {
         Self {
+            source: row.observed_source.clone(),
+            class: row.observed_class,
             state: row.state,
             reason: row.reason.clone(),
             ended_at: row.ended_at,
@@ -137,6 +146,48 @@ impl Coverage {
     pub(crate) fn has_reading(&self, binding: &str, host: &str) -> bool {
         self.current
             .contains_key(&(binding.to_owned(), host.to_owned()))
+    }
+
+    /// Replace the missing reading of each binding on `host` of a source in
+    /// `sources` that `planned` no longer names. Such a binding is never read
+    /// again, so without a newer reading its old failure would keep its source
+    /// stalled. The missing reading stays in history; only bindings of sources
+    /// this plan covers are retired, so failures of other inputs remain.
+    pub(crate) fn retire_unplanned(
+        &mut self,
+        host: &str,
+        sources: &std::collections::BTreeSet<&str>,
+        planned: &std::collections::BTreeSet<&str>,
+    ) {
+        let at = Timestamp::now();
+        let retired: Vec<_> = self
+            .current
+            .iter()
+            .filter(|((binding, on), reading)| {
+                on == host
+                    && reading.state == CoverageState::Missing
+                    && sources.contains(reading.source.as_str())
+                    && !planned.contains(binding.as_str())
+            })
+            .map(|((binding, _), reading)| SourceCoverage {
+                observed_run: None,
+                observed_class: reading.class,
+                observed_source: reading.source.clone(),
+                binding: binding.clone(),
+                host: host.into(),
+                started_at: at,
+                ended_at: at,
+                state: CoverageState::RecordedUnknownCoverage,
+                reason: Some(NOT_PLANNED.into()),
+                completeness: CoverageCompleteness::Unknown,
+                bounded_by: "discovery; no read attempt".into(),
+                events: 0,
+                failures: 0,
+            })
+            .collect();
+        for observation in retired {
+            self.observe(observation, None);
+        }
     }
 
     /// Admit every waiting observation. One that fails is reported in

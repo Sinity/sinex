@@ -121,6 +121,11 @@ receipt and an offset through the decoded length, inclusive, qualify.
 | malformed frame | a code defect: refused and reported as an error |
 
 - A fixed parser or kind version can replay the materials that carry record failures.
+  A material whose parser is built into the daemon (the session and capture
+  producers use the daemon's parsers) replays locally; any other needs its
+  producer's [replay](#producer-replay).
+- A failure's source is the source its material's ingress frame named, so it
+  counts in that source's failure figures like a failure of a daemon binding.
 - The refusal rate per source and kind is a status figure ([status](interfaces.md#status)).
 - **There is no dead-letter store.** Attributable failures point to retained bytes. The producer keeps an unresolved malformed frame in its own journal.
 
@@ -255,7 +260,10 @@ or clear after that position conflicts with a later submission prepared from
 the same snapshot, even with no payload scopes. Changes to archived members
 are checked through their retained membership and visibility history. A
 tombstoned member that left the live set after the plan counts conservatively
-under its retained kind and class. The writer gives the membership check its
+under its retained kind and class. A tombstone removes the key's membership
+rows, which hold the key itself; Sinex keeps only a digest of the key and the
+erasure's position, and a plan from before that position is stale whatever
+became of the cited inputs. The writer gives the membership check its
 own 250 ms statement budget. A cited parent archived after the planned read,
 inside or outside the scopes, also makes the plan stale.
 

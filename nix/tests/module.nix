@@ -132,6 +132,8 @@ let
     (sessionPlan.discovery.spool == "/realm/state/sinex-session/alice/spool")
     (sessionPlan.discovery.inputs == plan.discovery.inputs)
     (lib.hasInfix "--sources /etc/sinex/session-sources.json" config.systemd.user.services.sinex-session.script)
+    (builtins.elem config.environment.etc."sinex/session-sources.json".source
+      config.systemd.user.services.sinex-session.restartTriggers)
     (lib.hasInfix "--sources /etc/sinex/sources.json" config.systemd.services.sinexd.script)
     (builtins.elem config.environment.etc."sinex/sources.json".source
       config.systemd.services.sinexd.restartTriggers
@@ -139,6 +141,9 @@ let
     (builtins.attrNames capturePlan == [ "discovery" "exclude" "sources" ])
     (capturePlan.discovery.watch == [ "/watch/capture" ])
     (capturePlan.discovery.spool == "/var/lib/sinex-capture/spool")
+    (lib.hasInfix "--sources /etc/sinex/capture-sources.json" capture.systemd.services.sinex-capture.script)
+    (builtins.elem capture.environment.etc."sinex/capture-sources.json".source
+      capture.systemd.services.sinex-capture.restartTriggers)
     (plan.exclude."desktop.clipboard".reason == "Synthetic operator exclusion")
     (plan.exclude."terminal.atuin-history" == null)
     (plan.discovery.inputs.spotify == [ "/exports/current" ])

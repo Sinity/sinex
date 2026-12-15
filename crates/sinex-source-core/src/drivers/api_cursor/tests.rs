@@ -46,3 +46,32 @@ fn each_answer_is_one_material_and_the_cursor_moves_only_at_its_end() {
     assert_eq!(n.records.len(), 1);
     assert!((n.reading_order)(0) > (m.reading_order)(m.records[1].0));
 }
+
+#[devkit::test]
+fn a_later_part_records_its_cursor_as_a_change_from_the_previous_part() {
+    let mut d = ApiCursor {
+        api: List(RefCell::new(vec!["a"])),
+    };
+    let mut cursor = Value::Null;
+    let mut manifests = Vec::new();
+    for item in ["b", "c"] {
+        let acquired = d.poll(&cursor).unwrap();
+        let m = acquired.material.as_ref().unwrap();
+        cursor = (m.cursor_at)(m.bytes.len()).unwrap();
+        manifests.push(m.manifest.clone());
+        d.api.0.borrow_mut().push(item);
+    }
+    let last = d.poll(&cursor).unwrap();
+    manifests.push(last.material.as_ref().unwrap().manifest.clone());
+
+    // A null cursor gives the next part no base, so the first two are whole.
+    assert_eq!(manifests[1].detail("asked_with"), &json!(1));
+    let third = &manifests[2];
+    assert!(!third.details.contains_key("asked_with"));
+    let asked = cursor_delta::apply(&json!(1), third.detail("asked_with_change")).unwrap();
+    assert_eq!(asked, json!(2));
+    assert_eq!(
+        third.detail("asked_with_blake3"),
+        &json!(cursor_delta::digest(&asked))
+    );
+}

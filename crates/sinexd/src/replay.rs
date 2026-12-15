@@ -197,6 +197,11 @@ pub(crate) async fn run(
                 .await?
                 .into_iter()
                 .collect();
+            if stored["sealed"] == Value::Bool(true) && o.unlock.is_none() {
+                return Err(Error::refused(
+                    "this replay read sealed materials; resuming it needs the operator unlock and --sealed",
+                ));
+            }
             (op, Scope::from_json(&stored)?, done, Some(stored))
         }
         None => (OperationId::new(), o.scope, BTreeSet::new(), None),
@@ -276,7 +281,19 @@ pub(crate) async fn run(
         operation,
         ..Report::default()
     };
-    for sequence in sequences(&stored) {
+    let sequences = sequences(&stored);
+    let accounted: BTreeSet<Uuid> = sequences.iter().flatten().map(|m| m.id).collect();
+    if let Some(missing) = stored
+        .iter()
+        .map(|m| m.id)
+        .find(|id| in_scope.contains(id) && !accounted.contains(id))
+    {
+        // A cycle of predecessors has no first part; nothing reads it.
+        return Err(Error::internal(format!(
+            "material {missing} is in no replay sequence"
+        )));
+    }
+    for sequence in sequences {
         let mut last = match sequence.iter().rposition(|m| in_scope.contains(&m.id)) {
             Some(i) => i,
             None => continue,
@@ -312,7 +329,7 @@ pub(crate) async fn run(
             Err(reason) => {
                 let refusals: Vec<_> = sequence.iter().filter(|m| in_scope.contains(&m.id)).map(|m| {
                     json!({"material":m.id, "parser":m.parser, "parser_version":m.parser_version,
-                        "reason": if m.binding.as_deref().is_some_and(|b| b.starts_with("ingress:")) { "producer_required" } else { "parser_unavailable" },
+                        "reason": if m.sent.is_some() { "producer_required" } else { "parser_unavailable" },
                         "detail":reason.to_string()})
                 }).collect();
                 if !o.compare {
@@ -372,9 +389,11 @@ pub(crate) async fn run(
     Ok(report)
 }
 
-/// Daemon replay uses the saved local binding or its named parser. An `ingress:`
-/// binding belongs to its producer, which supplies replacement readings through
-/// ReplayScopeQuery and ReplaySequence.
+/// Daemon replay uses the saved local binding or its named parser. A material
+/// an outside producer sent is read here when its parser is built in (the
+/// session and capture producers use the daemon's parsers); otherwise only its
+/// producer can supply replacement readings, through ReplayScopeQuery and
+/// ReplaySequence.
 struct LocalReplaySource {
     source: Box<dyn Source>,
     host: Option<String>,
@@ -384,13 +403,6 @@ async fn sources_of(
     read_conn: &mut sqlx::PgConnection,
     sequence: &[Stored],
 ) -> Result<Vec<LocalReplaySource>> {
-    if sequence.iter().any(|m| {
-        m.binding
-            .as_deref()
-            .is_some_and(|b| b.starts_with("ingress:"))
-    }) {
-        return Err(Error::bad_request("producer_required"));
-    }
     let mut out = Vec::with_capacity(sequence.len());
     let mut bound: HashMap<String, sinex_source_core::Binding> = HashMap::new();
     for m in sequence {
@@ -429,10 +441,32 @@ async fn sources_of(
                 parser: parser.to_owned(),
                 ..b
             },
-            None => sources::binding_for_parser(parser, m.host.as_deref().unwrap_or_default())
-                .ok_or_else(|| {
-                    Error::bad_request(format!("material {}: no source has parser {parser}", m.id))
-                })?,
+            // A producer's material is read here only as the built-in source
+            // its frame named, with that source's own parser.
+            None => match &m.sent {
+                Some(sent) => sources::specs()
+                    .into_iter()
+                    .find(|spec| spec.name == sent.source && spec.parser == parser)
+                    .map(|spec| sinex_source_core::Binding {
+                        name: String::new(),
+                        source: spec.name.to_owned(),
+                        parser: spec.parser.to_owned(),
+                        input: Default::default(),
+                        key_input: Default::default(),
+                        part: None,
+                        settings: sinex_source_core::Settings::new(
+                            m.host.as_deref().unwrap_or_default(),
+                        ),
+                    })
+                    .ok_or_else(|| Error::bad_request("producer_required"))?,
+                None => sources::binding_for_parser(parser, m.host.as_deref().unwrap_or_default())
+                    .ok_or_else(|| {
+                        Error::bad_request(format!(
+                            "material {}: no source has parser {parser}",
+                            m.id
+                        ))
+                    })?,
+            },
         };
         out.push(LocalReplaySource {
             source: sources::source_for(&binding)
@@ -443,32 +477,35 @@ async fn sources_of(
     Ok(out)
 }
 
+/// Stored parts as lines from a first part through its successors. Parts
+/// normally form one line; where a part has several successors, the earliest
+/// continues the line and each other starts a line of its own, so every
+/// stored part is in exactly one sequence.
 fn sequences(stored: &[Stored]) -> Vec<Vec<&Stored>> {
     let by_id: HashMap<Uuid, &Stored> = stored.iter().map(|m| (m.id, m)).collect();
     let mut next: HashMap<Uuid, Vec<&Stored>> = HashMap::new();
-    let mut roots = Vec::new();
+    let mut roots = std::collections::VecDeque::new();
     for m in stored {
         match m.previous.filter(|p| by_id.contains_key(p)) {
             Some(p) => next.entry(p).or_default().push(m),
-            None => roots.push(m),
+            None => roots.push_back(m),
         }
     }
-    roots
-        .into_iter()
-        .map(|root| {
-            let mut sequence = vec![root];
-            let mut at = root.id;
-            while let Some(after) = next.get(&at) {
-                // Parts form a line; were there ever two successors, the
-                // earlier one continues the sequence and the other starts its own.
-                let mut after: Vec<&Stored> = after.clone();
-                after.sort_by_key(|m| (m.part_index, m.id));
-                sequence.push(after[0]);
-                at = after[0].id;
-            }
-            sequence
-        })
-        .collect()
+    for after in next.values_mut() {
+        after.sort_by_key(|m| (m.part_index, m.id));
+    }
+    let mut out = Vec::new();
+    while let Some(root) = roots.pop_front() {
+        let mut sequence = vec![root];
+        let mut at = root.id;
+        while let Some(after) = next.get(&at) {
+            roots.extend(after[1..].iter().copied());
+            sequence.push(after[0]);
+            at = after[0].id;
+        }
+        out.push(sequence);
+    }
+    out
 }
 
 /// What reading one sequence counted.

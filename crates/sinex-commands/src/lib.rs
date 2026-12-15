@@ -253,3 +253,58 @@ fn render_page(page: &RowsReply, _: TextStyle) -> String {
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {
     serde_json::to_string_pretty(status).expect("status serializes")
 }
+
+/// The HTTP header in which a client sends [`protocol_identity`]; the daemon
+/// refuses a request whose identity is not its own before decoding it
+/// (`daemon_protocol_mismatch`). A client that sends none (a browser, a
+/// script) is served as before.
+pub const PROTOCOL_HEADER: &str = "sinex-protocol";
+/// The HTTP header in which a client names its build, so a refusal names
+/// both builds.
+pub const BUILD_HEADER: &str = "sinex-build";
+
+/// The identity of the protocol between `sinexctl` and `sinexd`: the
+/// declared operations served over HTTP, the request envelope and the
+/// older command table's arguments
+/// ([`command_surface::OperationDeclarations::protocol_identity`]).
+pub fn protocol_identity() -> &'static str {
+    static IDENTITY: LazyLock<String> = LazyLock::new(|| {
+        let declarations = declarations();
+        let commands: Vec<_> = sinex_protocol::COMMANDS
+            .iter()
+            .map(|command| {
+                let arguments: Vec<_> = command
+                    .args
+                    .iter()
+                    .map(|argument| {
+                        serde_json::json!({
+                            "name": argument.name,
+                            "kind": format!("{:?}", argument.kind),
+                            "required": argument.required,
+                        })
+                    })
+                    .collect();
+                serde_json::json!({
+                    "name": command.name,
+                    "access": command.access,
+                    "arguments": arguments,
+                })
+            })
+            .collect();
+        declarations.protocol_identity(
+            "sinex-api",
+            declarations
+                .descriptions()
+                .iter()
+                .filter(|description| description.spec.http_route.is_some()),
+            schemars::schema_for!(command_surface::RunnableRequest).to_value(),
+            serde_json::json!({ "commands": commands }),
+        )
+    });
+    &IDENTITY
+}
+
+/// This build's source revision, as the build recorded it.
+pub fn build() -> Option<&'static str> {
+    option_env!("SINEX_BUILD")
+}

@@ -64,13 +64,8 @@ fn main() -> ExitCode {
         );
         return ExitCode::FAILURE;
     }
-    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
-        &cli.host,
-        cli.state.join("spool"),
-        std::env::vars().collect(),
-    );
     let runtime = tokio::runtime::Runtime::new().expect("tokio runtime");
-    match runtime.block_on(run(cli, context)) {
+    match runtime.block_on(run(cli, std::env::vars().collect())) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("sinex-capture: {e}");
@@ -81,7 +76,7 @@ fn main() -> ExitCode {
 
 async fn run(
     cli: Cli,
-    mut context: sinex_source_core::discovery::DiscoveryContext,
+    environment: std::collections::BTreeMap<String, String>,
 ) -> Result<(), String> {
     let positions = cli.state.join("positions");
     let store = Store::open(&cli.store).map_err(|e| format!("content store: {e}"))?;
@@ -100,10 +95,9 @@ async fn run(
         .map(Configuration::load)
         .transpose()?
         .unwrap_or_default();
-    context.sources = configuration.sources;
-    context.exclude = configuration.exclude;
-    context.watch = cli.watch;
-    context.watch.extend(configuration.discovery.watch);
+    // Resolved once: the unit restarts when its rendered file changes.
+    let context =
+        configuration.resolve(&cli.host, cli.state.join("spool"), environment, &cli.watch);
     live::run(
         connection,
         &store,

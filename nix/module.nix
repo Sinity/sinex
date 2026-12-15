@@ -213,6 +213,19 @@ in
         default = postgresDefaults.jit;
         description = "Enable PostgreSQL just-in-time query compilation.";
       };
+      statementStatistics = {
+        enable = mkEnableOption ''
+          per-statement counters: pg_stat_statements is preloaded (changing it
+          restarts PostgreSQL) and its view is created in the sinex database'';
+        queryTextSize = mkOption {
+          type = types.str;
+          default = "16kB";
+          description = ''
+            track_activity_query_size: how much of a statement's text
+            pg_stat_activity and pg_stat_statements keep. Sinex's generated
+            queries are longer than PostgreSQL's 1kB default.'';
+        };
+      };
     };
 
     signals = mkOption {
@@ -566,7 +579,8 @@ in
           max_wal_size = cfg.database.maxWalSize;
           checkpoint_timeout = cfg.database.checkpointTimeout;
           checkpoint_completion_target = cfg.database.checkpointCompletionTarget;
-          shared_preload_libraries = "timescaledb";
+          shared_preload_libraries = "timescaledb"
+            + optionalString cfg.database.statementStatistics.enable ",pg_stat_statements";
           "timescaledb.telemetry_level" = "off";
           "timescaledb.enable_chunk_skipping" = "on";
           # Closes a compressed batch by its bytes as well as its rows
@@ -579,6 +593,8 @@ in
           # Connection logs would feed back into the journald source.
           log_connections = false;
           log_disconnections = false;
+        } // lib.optionalAttrs cfg.database.statementStatistics.enable {
+          track_activity_query_size = cfg.database.statementStatistics.queryTextSize;
         });
         authentication = lib.mkBefore ''
           local sinex ${cfg.user} peer
@@ -606,6 +622,12 @@ in
         script = ''
           exec ${cfg.package}/bin/sinexd admin prepare-database \
             --database ${escapeShellArg dbUrl} --owner ${escapeShellArg cfg.user}
+        '';
+        # The counters are cluster-wide; the view sits beside the data it
+        # explains. It reads nothing from Sinex's schemas.
+        postStart = optionalString cfg.database.statementStatistics.enable ''
+          ${postgres}/bin/psql -X -w -d sinex -v ON_ERROR_STOP=1 \
+            -c 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements'
         '';
       };
 
@@ -785,6 +807,8 @@ in
         source ${self}/integrations/shell/sinex.fish
       '';
       systemd.user.services.sinex-session = mkIf (cfg.session.user != "") {
+        # The session resolves its rendered source plan once at start.
+        restartTriggers = [ config.environment.etc."sinex/session-sources.json".source ];
         description = "Sinex session sources";
         wantedBy = cfg.session.wantedBy;
         partOf = cfg.session.wantedBy;
@@ -827,6 +851,8 @@ in
       };
       users.groups.${node.group} = { };
       systemd.services.sinex-capture = {
+        # The node resolves its rendered source plan once at start.
+        restartTriggers = [ config.environment.etc."sinex/capture-sources.json".source ];
         description = "Sinex capture-only node";
         after = [ "network-online.target" "remote-fs.target" ];
         wants = [ "network-online.target" ];

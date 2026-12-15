@@ -164,9 +164,10 @@ table!(RUNS, RunField, Run, [] {
     Failed = ("failed", FieldType::Integer, "records that failed"),
 });
 table!(SOURCES, SourceField, Source, [] {
-    State = ("state", FieldType::Enum(&["excluded", "stalled", "unavailable", "capturing", "quiet"]), "input state"),
+    State = ("state", FieldType::Enum(&["excluded", "stalled", "waiting", "unavailable", "capturing", "quiet"]), "input state"),
     Reason = ("reason", FieldType::Text, "reason for the input state"),
     LastError = ("last_error", FieldType::Text, "the current missing input's error"),
+    WaitingBytes = ("waiting_bytes", FieldType::Integer, "existing bytes of found inputs waiting for acceptance"),
     Exclusion = ("exclusion", FieldType::Text, "configured exclusion reason"),
     Gaps = ("gaps", FieldType::Integer, "recorded capture gaps"),
     Drift = ("drift", FieldType::Json, "recorded payload schema changes"),

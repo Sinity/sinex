@@ -1658,6 +1658,15 @@ async fn replay_sequence(
         &sequence.scope,
     )
     .await?;
+    if matches!(sequence.mode, ReplayMode::Apply)
+        && !replay::claim_sequence(&mut tx, sequence.operation, sequence.root).await?
+    {
+        // Another run of this operation replaced the sequence after this run
+        // read its progress; replacing again would archive that run's readings.
+        tx.rollback().await?;
+        return Ok((Vec::new(), Diff::default()));
+    }
+    let archived_after = replay::last_archive_change(&mut tx).await?;
     let mut outcomes = Vec::new();
     while let Some(batch) = sequence.batches.next() {
         (sequence.check)().map_err(|e| refuse(&e))?;
@@ -1679,7 +1688,7 @@ async fn replay_sequence(
             .iter()
             .flat_map(|o| o.admitted_ids.iter().map(|id| id.0))
             .collect();
-        replay::diff(&mut tx, sequence.operation, &admitted).await?
+        replay::diff(&mut tx, sequence.operation, archived_after, &admitted).await?
     };
     if let ReplayMode::Producer(ingress) = &sequence.mode {
         crate::ingress::replay::finish(
@@ -1695,7 +1704,9 @@ async fn replay_sequence(
         tx.rollback().await?;
     } else {
         (sequence.check)().map_err(|e| refuse(&e))?;
-        replay::sequence_done(&mut tx, sequence.operation, sequence.root).await?;
+        if !matches!(sequence.mode, ReplayMode::Apply) {
+            replay::claim_sequence(&mut tx, sequence.operation, sequence.root).await?;
+        }
         tx.commit().await?;
     }
     Ok((outcomes, diff))

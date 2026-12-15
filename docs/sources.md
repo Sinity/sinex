@@ -213,7 +213,7 @@ One driver per shape, shared by every source of that shape:
 | journal | the journal cursor | journal export-format bytes in rotating parts |
 | live IPC stream | the stream itself | captured bytes with capture timestamps in the stream's spool ([streams](streams.md)) |
 | live media | the capture process | encoded segments in the media spool; a segment and its sidecar are synced before they get their final names, so a listed segment is always whole |
-| API cursor | the provider's cursor or page token | each response body as received, with its request metadata |
+| API cursor | the provider's cursor or page token | each response body as received, with its request metadata; the cursor it was asked with is recorded whole in an input's first part and every 256th, and otherwise as an exact change from the previous part's cursor with the BLAKE3 digest of the whole |
 | export archive | the archive's hash | the archive stored as received; records located in its member stream; one forward pass serves every binding that reads the archive, each with its own parts and cursor |
 | file drop | new files | each file as received |
 
@@ -337,6 +337,13 @@ A registered command or a live process does not establish capture; only admitted
 
 - **Read outcomes are one current coverage reading per binding.** Each binding on each host, and each input discovery finds unreadable, has one live `source.coverage` reading: in the current build observed, partial, recorded with unknown coverage, or missing with the error; as decided target, a coverage state of the shared vocabulary. A read admits a newer reading when its state or reason changes. A scheduled source also refreshes its successful read time after half its expected interval, so an input with no changes stays healthy. Reads between these updates write nothing. A read in which the reader held off (a provider's backoff after a refusal, its own interval between requests) looked at nothing and records no outcome, so a failed request stays the binding's current outcome until a request succeeds. Earlier readings stay in history as archived readings. A restarted daemon continues from stored readings of the current `source.coverage` kind version; client output masking does not hide its own binding state from the reader. Older kind versions remain historical evidence and do not supply the current binding state; a malformed reading of the current version is reported as an error. An explicit one-time read (`backfill`, `stage`) records its own outcome. These readings are inputs of the [coverage read model](#completeness), which states coverage in the shared vocabulary.
 - **Not present yet is not missing.** An input that does not exist yet (an export never staged, a device never attached) is `unavailable(not_present)`, waiting for input: status shows it as such, and it writes no coverage reading. An input that exists but cannot be read is missing, with the reason; once it can be looked at again, a newer reading replaces the missing one.
+- **A binding the plan no longer names is not failing.** When discovery on a host
+  still plans a source but no longer names one of its bindings or inputs (the
+  input was moved or removed from the configuration), the daemon stops reading
+  that binding and replaces its missing reading with one that says it is no
+  longer planned. The missing reading stays in history, so status at an earlier
+  position still shows it; a different input of the source that still fails keeps
+  the source stalled.
 - **A stream that cannot run says so.** A producer lists every capture stream it owns and cannot run (a missing program, socket or capability, or a source that refuses the connection) in its local health report (`unable_to_run`: spool, reason and since when), logs each when it becomes unavailable, when its reason changes and when it runs again, and shows a planned binding's state as `unable to run` until its capture delivers a record. `sinexctl status` includes that report. A stream's capture that records gaps (Hyprland) writes the interval as a `capture.gap` when it resumes.
 - **A capture stream belongs to the producer that runs it.** The daemon runs no capture stream: a capture unit (`sinex-capture`, for the journal and udev) or the session producer runs each in its own environment and checks the programs and capabilities the stream declares there. The daemon's discovery reports every capture stream as `producer_reported` and checks only the spool it reads, so a program absent from the daemon's own `PATH` never makes a captured source unavailable.
 - **One run per source while it is read.** The daemon holds one source run per source, parser version and host for as long as it reads that source, and one run for the coverage readings, ending them when it stops; a read round starts no runs.
@@ -354,8 +361,11 @@ from stored facts, in this order:
    with its reason also in `last_error`. A continuous source with a prior source event
    is also stalled after `silent_after` without another source event; a cadence
    source is stalled when its newest coverage interval ended more than `every` ago.
-3. A source with neither events nor a coverage reading is `unavailable`, with
-   `reason: not_present`. An export never staged is waiting for input.
+3. A source with neither events nor a coverage reading, but with a found input
+   whose existing history waits for acceptance, is `waiting`; `waiting_bytes`
+   carries the bytes those histories hold. Without such a history it is
+   `unavailable`, with `reason: not_present`. An export never staged is waiting
+   for input.
 4. A source event or associated current coverage reading seen within the last hour
    produces `capturing`.
 5. Every other input is `quiet`. Export and on-demand sources do not become stalled
@@ -392,6 +402,7 @@ not stored yet:
 | State | Meaning |
 |---|---|
 | `capturing` | a source event or associated current coverage reading seen within the last hour |
+| `waiting` | found, with existing history not taken in until it is accepted |
 | `backlogged` | reading, with records waiting behind the cursor |
 | `quiet` | nothing new, within its expectation |
 | `stalled` | a current coverage reading marked `missing`, a continuous source silent past `silent_after`, or a missed cadence |

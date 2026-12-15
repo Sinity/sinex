@@ -77,6 +77,7 @@ canonical-json = { git = "https://github.com/Sinity/polylogue-sinex-common", bra
 query-language = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 git-identity = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 command-surface = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master", default-features = false }
+mcp-relaunch = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 signals = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 ranking = { git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }
 delivery = { package = "signal-delivery", git = "https://github.com/Sinity/polylogue-sinex-common", branch = "master" }

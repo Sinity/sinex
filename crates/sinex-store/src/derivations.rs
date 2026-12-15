@@ -1295,66 +1295,78 @@ pub(crate) async fn settle_recompute(
 /// A pending key whose deadline has passed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waiting {
+    pub derivation: String,
     pub key: Value,
     pub since: Timestamp,
 }
 
-/// The pending keys of `derivation` whose deadline is at or before `now`,
-/// oldest first. Inputs that change a pending key mark it through its reads.
+/// The pending keys of `derivations` whose deadline is at or before `now`,
+/// by derivation and oldest first, in one query for every derivation of a
+/// pass. Inputs that change a pending key mark it through its reads.
 /// A deadline does not override a hold: a key dirtied at a position a running
 /// operation holds, and every key of a derivation whose version switch is
 /// unfinished, wait as [`dirty`] keys do.
 pub async fn waiting(
     conn: &mut PgConnection,
-    derivation: &str,
+    derivations: &[String],
     held: &crate::HeldKeys,
     now: time::OffsetDateTime,
 ) -> Result<Vec<Waiting>> {
+    if derivations.is_empty() {
+        return Ok(Vec::new());
+    }
     let holds = held.now();
     let rows = sqlx::query!(
-        r#"SELECT w.key, w.since FROM derivation.waiting w
-           WHERE w.derivation = $1 AND w.refresh_at <= $2
+        r#"SELECT w.derivation, w.key, w.since FROM derivation.waiting w
+           WHERE w.derivation = ANY($1::text[]) AND w.refresh_at <= $2
              AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
-               WHERE f.derivation = $1 AND f.input = jsonb_build_object('key', w.key))
+               WHERE f.derivation = w.derivation AND f.input = jsonb_build_object('key', w.key))
              AND NOT EXISTS (SELECT 1 FROM derivation.dirty d
-               WHERE d.derivation = $1 AND d.key = w.key
+               WHERE d.derivation = w.derivation AND d.key = w.key
                  AND d.last_dirty_seq = ANY($3::bigint[]))
              AND NOT EXISTS (SELECT 1 FROM core.operations o
                WHERE o.kind = 'producer_switch' AND o.result IS NULL
-                 AND o.start_seq IS NOT NULL AND o.scope->>'derivation' = $1)
-           ORDER BY w.since, w.key"#,
-        derivation,
+                 AND o.start_seq IS NOT NULL AND o.scope->>'derivation' = w.derivation)
+           ORDER BY w.derivation, w.since, w.key"#,
+        derivations,
         now,
         &holds.positions,
     )
     .fetch_all(&mut *conn)
     .await?;
-    // As in [`dirty`]: a hold committed while the query ran was visible first.
-    let holds = held.now();
-    let mut kept = Vec::with_capacity(rows.len());
-    for row in rows {
-        if !holds.positions.is_empty()
-            && sqlx::query_scalar!(
-                r#"SELECT EXISTS (SELECT 1 FROM derivation.dirty
-                     WHERE derivation = $1 AND key = $2 AND last_dirty_seq = ANY($3::bigint[])) AS "held!""#,
-                derivation,
-                row.key,
-                &holds.positions,
-            )
-            .fetch_one(&mut *conn)
-            .await?
-        {
-            continue;
-        }
-        kept.push(row);
-    }
-    Ok(kept
+    let mut rows: Vec<Waiting> = rows
         .into_iter()
         .map(|r| Waiting {
+            derivation: r.derivation,
             key: r.key,
             since: Timestamp(r.since),
         })
-        .collect())
+        .collect();
+    // As in [`dirty`]: a hold committed while the query ran was visible first.
+    let holds = held.now();
+    if !holds.positions.is_empty() && !rows.is_empty() {
+        let (names, keys): (Vec<String>, Vec<Value>) = rows
+            .iter()
+            .map(|w| (w.derivation.clone(), w.key.clone()))
+            .unzip();
+        let held_now: HashSet<(String, String)> = sqlx::query!(
+            r#"SELECT p.derivation AS "derivation!", p.key AS "key!"
+               FROM unnest($1::text[], $2::jsonb[]) AS p(derivation, key)
+               WHERE EXISTS (SELECT 1 FROM derivation.dirty d
+                 WHERE d.derivation = p.derivation AND d.key = p.key
+                   AND d.last_dirty_seq = ANY($3::bigint[]))"#,
+            &names,
+            &keys,
+            &holds.positions,
+        )
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| (r.derivation, r.key.to_string()))
+        .collect();
+        rows.retain(|w| !held_now.contains(&(w.derivation.clone(), w.key.to_string())));
+    }
+    Ok(rows)
 }
 
 /// The events stored as inputs of `keys`: for each, the events its key

@@ -214,6 +214,7 @@ pub(crate) fn router(
         .route("/v1/commands", get(commands))
         .route("/v1/follow", get(follow))
         .route("/v1/backup/prepare", get(backup_prepare))
+        .layer(axum::middleware::from_fn(same_protocol))
         .with_state(AppState {
             api,
             operations,
@@ -221,6 +222,65 @@ pub(crate) fn router(
             commits,
             read_models,
         })
+}
+
+/// Refuses a request from a client that names another protocol than this
+/// daemon's, before its body is decoded: the request of another build may
+/// not decode, or decode to something else. The refusal names both builds;
+/// an MCP server older than the daemon relaunches as the installed program
+/// on it. A request that names no protocol is served.
+async fn same_protocol(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let Some(refusal) = other_protocol(&request) else {
+        return next.run(request).await;
+    };
+    let status = refusal
+        .kind
+        .http_status()
+        .and_then(|code| StatusCode::from_u16(code).ok())
+        .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    // Each route refuses in the shape its client reads.
+    if matches!(request.uri().path(), "/v1/status" | "/v1/rows" | "/v1/sql") {
+        (
+            status,
+            Json(command_surface::Answer::<Value>::error(refusal)),
+        )
+            .into_response()
+    } else {
+        (status, Json(Reply::failed(refusal))).into_response()
+    }
+}
+
+/// The refusal of `request` when it names another protocol than this
+/// daemon's.
+fn other_protocol(request: &axum::extract::Request) -> Option<command_surface::Failure> {
+    let named = |header: &str| {
+        request
+            .headers()
+            .get(header)
+            .and_then(|value| value.to_str().ok())
+    };
+    let protocol = named(sinex_commands::PROTOCOL_HEADER)?;
+    (protocol != sinex_commands::protocol_identity())
+        .then(|| protocol_mismatch(named(sinex_commands::BUILD_HEADER), sinex_commands::build()))
+}
+
+/// The refusal of a client that speaks another protocol.
+pub(crate) fn protocol_mismatch(
+    client: Option<&str>,
+    daemon: Option<&str>,
+) -> command_surface::Failure {
+    let named = |build: Option<&str>| build.unwrap_or("not recorded").to_owned();
+    command_surface::Failure::new(
+        command_surface::FailureKind::NotRunning,
+        format!(
+            "this client (build {}) speaks another protocol than the daemon (build {}); \
+             start the client again from the installed build: reconnect the MCP server \
+             (in Claude Code, /mcp), or run the command again",
+            named(client),
+            named(daemon),
+        ),
+    )
+    .with_code("daemon_protocol_mismatch")
 }
 
 async fn call(

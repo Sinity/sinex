@@ -19,6 +19,29 @@ const PREFIX: &str = "sinex_";
 
 pub(crate) struct Sinex {
     client: Client,
+    /// This process relaunched as the installed program: a daemon that
+    /// still refuses its protocol is not the installed build.
+    relaunched: bool,
+}
+
+/// The daemon refused this build's protocol (`sinexd`'s `same_protocol`, or
+/// an answer this build cannot read).
+fn refused_by_protocol(failure: &Failure) -> bool {
+    failure.code.as_deref() == Some("daemon_protocol_mismatch")
+}
+
+/// What a relaunched server, which is the installed program, says when the
+/// daemon still refuses its protocol.
+fn daemon_not_installed(refusal: &Failure) -> Failure {
+    Failure::new(
+        FailureKind::NotRunning,
+        format!(
+            "the running daemon is not the installed build: the installed sinexctl \
+             is refused too ({}); restart sinexd",
+            refusal.message
+        ),
+    )
+    .with_code("daemon_not_installed")
 }
 
 /// The JSON Schema of a command's arguments.
@@ -81,29 +104,23 @@ pub(crate) fn tools() -> Vec<Tool> {
     tools
 }
 
-/// A failure as a tool error: the text a model reads, and the failure itself
-/// under `error`.
+// Results are text alone: a host that finds `structuredContent` gives the
+// model that instead of the text, which would drop the data notice and
+// the rendering ([`command_surface::mcp_tool_result`]).
+
+/// A failure as a tool error: the text a model reads, then any result
+/// that completed before it.
 fn failure_result(failure: &Failure, moved: Option<Value>) -> CallToolResult {
     let mut content = vec![ContentBlock::text(crate::describe(failure))];
-    let mut structured = json!({ "error": failure });
     if let Some(moved) = moved {
         content.push(ContentBlock::text(moved.to_string()));
-        structured["result"] = moved;
     }
-    let mut reply = CallToolResult::error(content);
-    reply.structured_content = Some(structured);
-    reply
+    CallToolResult::error(content)
 }
 
 fn success_result(result: Value) -> CallToolResult {
     let text = serde_json::to_string_pretty(&result).unwrap_or_default();
-    let mut reply =
-        CallToolResult::success(vec![ContentBlock::text(format!("{DATA_NOTICE}\n{text}"))]);
-    // MCP structuredContent is an object; array/scalar answers keep their text form.
-    if result.is_object() {
-        reply.structured_content = Some(result);
-    }
-    reply
+    CallToolResult::success(vec![ContentBlock::text(format!("{DATA_NOTICE}\n{text}"))])
 }
 
 impl Sinex {
@@ -113,20 +130,21 @@ impl Sinex {
         mut arguments: Map<String, Value>,
         cancellation: command_surface::CancellationToken,
     ) -> CallToolResult {
-        use command_surface::{Answer, Author, Format, TextStyle, Via};
+        use command_surface::{Answer, Author};
         let declarations = sinex_commands::declarations();
         if self.client.deadline != command_surface::Deadline::Default {
             arguments.entry("deadline").or_insert_with(|| {
                 serde_json::to_value(self.client.deadline).expect("deadline serializes")
             });
         }
+        let arguments = Value::Object(arguments);
         let request = match declarations.parse_mcp_call_as(
             tool,
-            Value::Object(arguments),
+            arguments.clone(),
             &Author::UnidentifiedAgent,
         ) {
             Ok(request) => request,
-            Err(failure) => return failure_result(&failure, None),
+            Err(failure) => return transport(declarations.mcp_refusal(&arguments, failure)),
         };
         let operation = request.operation.clone();
         let call = async {
@@ -173,28 +191,41 @@ impl Sinex {
             },
             _ = cancellation.cancelled() => (Answer::error(Failure::new(FailureKind::Cancelled, "the caller stopped waiting for this request")), true),
         };
-        let rendered =
-            declarations.render_answer(Via::Mcp, Some(&request), answer, TextStyle::Plain);
-        let mut answer = rendered.answer;
-        if request.format == Format::Text && !answer.is_error() {
-            answer.envelope.value_in_text = true;
+        if let Some(refusal) = answer
+            .failure()
+            .filter(|failure| refused_by_protocol(failure))
+        {
+            if self.relaunched {
+                return transport(
+                    declarations.mcp_refusal(&arguments, daemon_not_installed(refusal)),
+                );
+            }
+            let mut result = transport(declarations.mcp_result(Some(&request), answer));
+            mcp_relaunch::mark_refused(&mut result);
+            return result;
         }
-        let mut structured = serde_json::to_value(&answer).expect("answer serializes");
-        if answer.envelope.value_in_text {
-            structured
-                .as_object_mut()
-                .expect("answer is an object")
-                .remove("value");
+        let mut result = declarations.mcp_result(Some(&request), answer);
+        // A rows reply can carry a failure of its own inside an answer that
+        // completed.
+        if failed {
+            result["isError"] = true.into();
         }
-        let text = format!("{}{}", rendered.value_text, rendered.footer);
-        let mut result = if failed {
-            CallToolResult::error(vec![ContentBlock::text(text)])
-        } else {
-            CallToolResult::success(vec![ContentBlock::text(text)])
-        };
-        result.structured_content = Some(structured);
-        result
+        transport(result)
     }
+}
+
+/// A shared MCP result as the transport's type.
+fn transport(result: Value) -> CallToolResult {
+    let content = serde_json::from_value(result["content"].clone())
+        .expect("the shared MCP result's content matches the transport schema");
+    // The constructors mark the result complete for peers of newer protocols.
+    let mut reply = if result["isError"] == true {
+        CallToolResult::error(content)
+    } else {
+        CallToolResult::success(content)
+    };
+    reply.structured_content = result.get("structuredContent").cloned();
+    reply
 }
 
 impl ServerHandler for Sinex {
@@ -273,24 +304,58 @@ impl ServerHandler for Sinex {
                 return Ok(failure_result(&failure, None).into());
             }
         };
-        Ok(match outcome {
-            Ok((_, Reply::Ok { result })) => success_result(result),
-            Ok((_, Reply::Failed { failure })) => failure_result(&failure, None),
-            Ok((_, Reply::StoppedEarly { failure, result })) => {
-                failure_result(&failure, Some(result))
-            }
-            Err(e) => failure_result(&e.failure(name), None),
+        let (failure, moved) = match outcome {
+            Ok((_, Reply::Ok { result })) => return Ok(success_result(result).into()),
+            Ok((_, Reply::Failed { failure })) => (failure, None),
+            Ok((_, Reply::StoppedEarly { failure, result })) => (failure, Some(result)),
+            Err(e) => (e.failure(name), None),
+        };
+        if !refused_by_protocol(&failure) {
+            return Ok(failure_result(&failure, moved).into());
         }
-        .into())
+        if self.relaunched {
+            return Ok(failure_result(&daemon_not_installed(&failure), None).into());
+        }
+        let mut result = failure_result(&failure, moved);
+        mcp_relaunch::mark_refused(&mut result);
+        Ok(result.into())
     }
 }
 
 /// Serve MCP on stdin and stdout until the client closes them.
+/// Serves the tools on standard input and output. A server the daemon
+/// refuses by protocol (one an agent session started before an
+/// activation) relaunches as the installed `sinexctl`, or
+/// `SINEX_MCP_COMMAND`, inside its client's session ([`mcp_relaunch`]),
+/// against the same endpoint.
 pub(crate) async fn serve(client: Client) -> Result<(), String> {
-    let service = Sinex { client }
-        .serve(rmcp::transport::stdio())
-        .await
-        .map_err(|e| e.to_string())?;
+    let mut relaunch = mcp_relaunch::Relaunch::from_environment(
+        mcp_relaunch::Names {
+            program: "sinexctl",
+            command: "SINEX_MCP_COMMAND",
+            handover: "SINEX_MCP_HANDOVER",
+            relaunched: "SINEX_MCP_RELAUNCHED",
+        },
+        |name| std::env::var_os(name),
+    );
+    // A launcher command starts the server as it is configured to;
+    // otherwise the installed program runs with this process's arguments.
+    if relaunch.command.is_none() {
+        relaunch.arguments = std::env::args_os().skip(1).collect();
+    }
+    let (input, relaunching) = mcp_relaunch::open(relaunch, client.endpoint.to_string().into())
+        .map_err(|error| error.to_string())?;
+    let server = Sinex {
+        client,
+        relaunched: relaunching
+            .as_ref()
+            .is_some_and(mcp_relaunch::Relaunching::relaunched),
+    };
+    let transport = mcp_relaunch::Transport::new(
+        rmcp::transport::async_rw::AsyncRwTransport::new_server(input, tokio::io::stdout()),
+        relaunching,
+    );
+    let service = server.serve(transport).await.map_err(|e| e.to_string())?;
     service.waiting().await.map_err(|e| e.to_string())?;
     Ok(())
 }

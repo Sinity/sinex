@@ -1140,3 +1140,148 @@ async fn undo_after_a_partly_failed_replay_restores_the_prior_readings(
         vec!["first", "second"]
     );
 }
+
+/// Two runs resuming one operation can both read a sequence as unfinished;
+/// the writer replaces it once, and the later run leaves the earlier run's
+/// readings live.
+#[devkit::test]
+async fn two_runs_of_one_operation_replace_a_sequence_once(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;first\n: 2:0;second\n");
+    ingest(&mut f.ctx, &path, &mut AppendState::default()).await;
+    let (first, scope) = preparation::reader(&mut f.ctx).await;
+    let operation = first.operation;
+    let (mut second, _) = preparation::reader(&mut f.ctx).await;
+    second.operation = operation;
+    let (_, outcomes, _) = first
+        .replace(&f.ctx.writer, "t".into(), scope.clone(), false)
+        .await
+        .unwrap();
+    assert_eq!(outcomes.iter().map(|o| o.replay_archived).sum::<usize>(), 2);
+    let live = live_ids(&mut f.ctx.read_conn).await;
+    let (_, outcomes, _) = second
+        .replace(&f.ctx.writer, "t".into(), scope, false)
+        .await
+        .unwrap();
+    assert_eq!(
+        outcomes.iter().map(|o| o.replay_archived).sum::<usize>(),
+        0,
+        "the second run replaced the sequence again"
+    );
+    assert_eq!(live_ids(&mut f.ctx.read_conn).await, live);
+}
+
+/// Detach the parts after the first from their predecessors, or point them
+/// all at the first part, past the immutable-row guards a fixture skips.
+async fn relink(conn: &mut PgConnection, to_first: bool) {
+    sqlx::raw_sql(&format!(
+        "SET session_replication_role = replica;
+         UPDATE raw.materials m SET previous_part_id = {}
+           WHERE m.previous_part_id IS NOT NULL;
+         SET session_replication_role = origin;",
+        if to_first {
+            "(SELECT id FROM raw.materials WHERE previous_part_id IS NULL ORDER BY id LIMIT 1)"
+        } else {
+            "NULL"
+        }
+    ))
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+/// A replay of several sequences reports each sequence's changes: the
+/// readings an earlier sequence archived are not the later one's removals.
+#[devkit::test]
+async fn a_replay_of_two_sequences_reports_no_spurious_removals(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;ls\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    std::fs::write(&path, ": 1:0;ls\n: 2:0;make\n").unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    relink(&mut f.ctx.read_conn, false).await;
+    let applied = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(applied.sequences, 2);
+    assert_eq!(applied.diff.unchanged, 2);
+    assert!(
+        applied.diff.removed.is_empty(),
+        "{:?}",
+        applied.diff.removed
+    );
+}
+
+/// Where a part has two successors, each branch is replayed; none is
+/// silently left with its old readings.
+#[devkit::test]
+async fn a_replay_reads_every_branch_of_a_forked_lineage(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;ls\n");
+    let mut state = AppendState::default();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    std::fs::write(&path, ": 1:0;ls\n: 2:0;make\n").unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    std::fs::write(&path, ": 1:0;ls\n: 2:0;make\n: 3:0;pwd\n").unwrap();
+    ingest(&mut f.ctx, &path, &mut state).await;
+    relink(&mut f.ctx.read_conn, true).await;
+    let compared = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), true),
+    )
+    .await
+    .unwrap();
+    assert_eq!((compared.materials, compared.archived), (3, 3));
+}
+
+/// A producer's material replays here as the built-in source its frame named;
+/// one sent as a source the daemon cannot read needs its producer.
+#[devkit::test]
+async fn a_producer_material_of_a_built_in_source_replays_locally(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;ls\n: 2:0;make\n");
+    ingest(&mut f.ctx, &path, &mut AppendState::default()).await;
+    sqlx::query(
+        "INSERT INTO core.ingress_frames (producer, frame, material_id, outcome, source_name)
+         SELECT 'session', 'material-' || id, id, '{}', 'outside.history' FROM raw.materials",
+    )
+    .execute(&mut f.ctx.read_conn)
+    .await
+    .unwrap();
+    let refused = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused.admitted, 0);
+    assert_eq!(refused.refused.len(), 1);
+    assert_eq!(refused.refused[0]["reason"], "producer_required");
+
+    sqlx::query("UPDATE core.ingress_frames SET source_name = $1")
+        .bind(zsh::SPEC.name)
+        .execute(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!((report.archived, report.admitted), (2, 2));
+    assert_eq!(live_commands(&mut f.ctx.read_conn).await, ["ls", "make"]);
+}

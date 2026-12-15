@@ -263,6 +263,14 @@ impl Client {
             .header("host", self.endpoint.host())
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {}", self.token))
+            .header(
+                sinex_commands::PROTOCOL_HEADER,
+                sinex_commands::protocol_identity(),
+            )
+            .header(
+                sinex_commands::BUILD_HEADER,
+                sinex_commands::build().unwrap_or("not recorded"),
+            )
             .body(Full::new(Bytes::from(body)))
             .map_err(|error| ClientError::Protocol(error.to_string()))?;
         let response = sender
@@ -304,6 +312,14 @@ impl Client {
         ))
         .header("host", self.endpoint.host())
         .header("authorization", format!("Bearer {}", self.token))
+        .header(
+            sinex_commands::PROTOCOL_HEADER,
+            sinex_commands::protocol_identity(),
+        )
+        .header(
+            sinex_commands::BUILD_HEADER,
+            sinex_commands::build().unwrap_or("not recorded"),
+        )
         .body(Full::new(Bytes::new()))
         .map_err(|e| ClientError::Protocol(e.to_string()))?;
         let resp = sender
@@ -340,6 +356,14 @@ impl Client {
         let req = HttpRequest::get(format!("/v1/backup/prepare?to={}", percent_encode(output)))
             .header("host", self.endpoint.host())
             .header("authorization", format!("Bearer {}", self.token))
+            .header(
+                sinex_commands::PROTOCOL_HEADER,
+                sinex_commands::protocol_identity(),
+            )
+            .header(
+                sinex_commands::BUILD_HEADER,
+                sinex_commands::build().unwrap_or("not recorded"),
+            )
             .body(Full::new(Bytes::new()))
             .map_err(|e| ClientError::Protocol(e.to_string()))?;
         let resp = connection

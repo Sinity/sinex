@@ -181,6 +181,47 @@ async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::
     assert_eq!(ended, ["steady", "switching"]);
 }
 
+/// One call answers for every derivation of a pass, each key under its own
+/// derivation, and leaves out keys that are not yet due or are refused.
+#[devkit::test]
+async fn due_waiting_keys_of_several_derivations_come_in_one_answer(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    sqlx::raw_sql(
+        r#"INSERT INTO derivation.waiting (derivation, key, since, refresh_at) VALUES
+             ('first', '"later"', now() - interval '3 hours', now() + interval '1 hour'),
+             ('first', '"due"', now() - interval '2 hours', now() - interval '1 hour'),
+             ('second', '"older"', now() - interval '4 hours', now() - interval '1 hour'),
+             ('second', '"newer"', now() - interval '1 hours', now() - interval '1 minute'),
+             ('second', '"refused"', now() - interval '1 hours', now() - interval '1 minute'),
+             ('third', '"other"', now() - interval '1 hours', now() - interval '1 minute');
+           WITH r AS (INSERT INTO core.runs (id, name, host) VALUES (uuidv7(), 'earlier', 'h') RETURNING id)
+           INSERT INTO derivation.refusals (derivation, input, input_seq, reason, run_id)
+             SELECT 'second', '{"key": "refused"}', 1, 'fixture', id FROM r"#,
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let names = ["first".to_owned(), "second".to_owned()];
+    let found: Vec<(String, Value)> = waiting(
+        &mut conn,
+        &names,
+        &Default::default(),
+        OffsetDateTime::now_utc(),
+    )
+    .await
+    .unwrap()
+    .into_iter()
+    .map(|w| (w.derivation, w.key))
+    .collect();
+    let expected: Vec<(String, Value)> =
+        [("first", "due"), ("second", "older"), ("second", "newer")]
+            .into_iter()
+            .map(|(d, k)| (d.to_owned(), serde_json::json!(k)))
+            .collect();
+    assert_eq!(found, expected);
+}
+
 /// A pending key whose deadline passed is computed like a dirty key, so it
 /// waits for the same holds: a running operation's position and an
 /// unfinished version switch.
@@ -206,7 +247,11 @@ async fn a_due_waiting_key_waits_for_holds(db: devkit::pg::TestDatabase) {
     let now = OffsetDateTime::now_utc();
     let keys = |rows: Vec<Waiting>| rows.into_iter().map(|w| w.key).collect::<Vec<_>>();
     assert_eq!(
-        keys(waiting(&mut conn, "fixture", &held, now).await.unwrap()),
+        keys(
+            waiting(&mut conn, &["fixture".to_owned()], &held, now)
+                .await
+                .unwrap()
+        ),
         [serde_json::json!("free")]
     );
     sqlx::query(
@@ -217,7 +262,7 @@ async fn a_due_waiting_key_waits_for_holds(db: devkit::pg::TestDatabase) {
     .await
     .unwrap();
     assert!(
-        waiting(&mut conn, "fixture", &Default::default(), now)
+        waiting(&mut conn, &["fixture".to_owned()], &Default::default(), now)
             .await
             .unwrap()
             .is_empty()

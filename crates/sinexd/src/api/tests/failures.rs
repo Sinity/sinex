@@ -144,3 +144,37 @@ async fn writer_down_and_sealed_replay_messages_name_the_command(db: devkit::pg:
         "{body}"
     );
 }
+
+/// A replay started with the unlock read sealed materials; resuming it asks
+/// for the same authority again instead of continuing without the unlock.
+#[devkit::test]
+async fn resuming_a_sealed_replay_needs_the_unlock_again(db: devkit::pg::TestDatabase) {
+    let world = world(db).await;
+    let operation = uuid::Uuid::now_v7();
+    sqlx::query(
+        r#"INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+           VALUES ($1, 'replay', 'operator', $2, 0)"#,
+    )
+    .bind(operation)
+    .bind(json!({
+        "materials": [], "binding": "synthetic", "event_types": null, "from": null,
+        "until": null, "batch_events": null, "sealed": true, "selected_materials": [],
+    }))
+    .execute(&world.reads)
+    .await
+    .unwrap();
+    let (_, body) = call_unbounded(
+        &world,
+        Some(OPERATOR),
+        json!({"method": "resume", "operation": operation.to_string()}),
+    )
+    .await;
+    assert_eq!(body["failure"]["kind"], "refused", "{body}");
+    assert!(
+        body["failure"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("unlock"),
+        "{body}"
+    );
+}

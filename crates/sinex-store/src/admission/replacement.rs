@@ -63,6 +63,22 @@ pub async fn members(conn: &mut PgConnection, replace: &FrameReplacement) -> Res
     .await?)
 }
 
+/// Whether a tombstone erased an output of the replacement's key after its
+/// planned read. The erasure removed the key's memberships, so [`members`]
+/// no longer sees the change.
+pub async fn erased_since(conn: &mut PgConnection, replace: &FrameReplacement) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM derivation.erased_keys
+             WHERE derivation = $1 AND key_hash = md5($2::jsonb::text)::uuid
+               AND erased_seq > $3) AS "erased!""#,
+        replace.derivation,
+        replace.key,
+        replace.position,
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
 /// Classification precedes any archive or insert. Check both outcomes that
 /// reuse a live ID and those that would supersede one with a new ID.
 pub(super) async fn check_classified(

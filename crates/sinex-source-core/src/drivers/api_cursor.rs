@@ -3,6 +3,14 @@
 //! stored as one material: its records as JSON lines, exactly as the parser
 //! reads them, with the cursor that asked for them in the manifest.
 //!
+//! A cursor can be large (every ref of a repository) and changes little
+//! between answers, so a part's manifest records it as an exact change from
+//! the cursor recorded for the previous part (`asked_with_change`), with
+//! the BLAKE3 digest of its canonical JSON (`asked_with_blake3`). The first
+//! part of an input, and every `cursor_delta::FULL_CURSOR_EVERY`-th part,
+//! records it whole (`asked_with`), which bounds how far back a reader walks
+//! `previous_part`.
+//!
 //! The cursor advances only when the whole answer is stored: a crash between
 //! batches of one answer asks again from the old cursor, and what was already
 //! stored comes back as repeats.
@@ -10,6 +18,7 @@ use super::{Acquired, DriverError, NewMaterial};
 use crate::binding::Reader;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::cursor_delta;
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
 
 /// One answer: its records, and the cursor to ask from next time.
@@ -37,6 +46,9 @@ pub struct Cursor {
     pub part_index: u32,
     #[serde(default)]
     pub last_order: i64,
+    /// The cursor recorded for `material`, the base of the next part's change.
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub material_asked_with: Value,
 }
 
 pub struct ApiCursor<A> {
@@ -94,15 +106,26 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
         };
         let now_ns = i64::try_from(asked_at.unix_ns()).unwrap_or(i64::MAX);
         let base = now_ns.max(previous.last_order.saturating_add(1));
-        let manifest = sinex_model::Manifest::from_json(json!({
+        let mut manifest = json!({
             "media_type": "application/x-ndjson",
-            "asked_with": previous.api,
             "asked_at_ns": now_ns,
             "order_base": base,
-        }));
+        });
+        let base_cursor = &previous.material_asked_with;
+        if previous.material.is_some()
+            && !base_cursor.is_null()
+            && cursor_delta::records_change(part_index)
+        {
+            manifest["asked_with_change"] = cursor_delta::diff(base_cursor, &previous.api);
+            manifest["asked_with_blake3"] = json!(cursor_delta::digest(&previous.api));
+        } else {
+            manifest["asked_with"] = previous.api.clone();
+        }
+        let manifest = sinex_model::Manifest::from_json(manifest);
         let length = bytes.len();
         let next = page.next;
         let old = previous.api.clone();
+        let asked_with = previous.api;
         let cursor_at = move |end: usize| -> Value {
             let complete = end >= length;
             serde_json::to_value(Cursor {
@@ -111,6 +134,7 @@ impl<A: Api + Send> Reader for ApiCursor<A> {
                 material: Some(id),
                 part_index,
                 last_order: base.saturating_add(end as i64),
+                material_asked_with: asked_with.clone(),
             })
             .expect("cursor serializes")
         };

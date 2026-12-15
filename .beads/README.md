@@ -10,7 +10,5 @@ Use the installed host `bd` with an explicit actor, for example:
 bd --actor <name> -C /mnt/nvme-1tb/state/tasks/sinex-next ready
 ```
 
-Preserved `sinex-*` tasks remain owned by `/mnt/nvme-1tb/state/tasks/sinex`. Use that
-entrance when reading or updating those legacy IDs. Do not initialize another
-database or export task records into this repository. Git commits do not sync
-task state.
+Do not initialize another database or export task records into this
+repository. Git commits do not sync task state.

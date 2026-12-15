@@ -177,6 +177,12 @@ reset, including the receiver's function cache. Run
 text and integer roundtrips with NULLs and an allocated-memory comparison
 against the unpatched receiver. This check uses separate disposable clusters.
 
+`services.sinex.database.statementStatistics.enable` preloads
+`pg_stat_statements`, creates its view in the sinex database and raises
+`track_activity_query_size` (`queryTextSize`, 16 kB) so the daemon's long
+generated statements are kept whole. Turning it on or off restarts
+PostgreSQL.
+
 Compression frees each detoasted value once the compressor holds its bytes,
 and with `timescaledb.enable_compressor_batch_limit`, which the module turns
 on, a batch closes before one column's values pass 64 MiB. Without both, a

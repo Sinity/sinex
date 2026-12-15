@@ -858,6 +858,87 @@ async fn an_input_not_present_yet_is_not_missing_coverage(db: devkit::pg::TestDa
 }
 
 #[devkit::test]
+async fn a_moved_input_no_longer_keeps_its_source_stalled_after_a_restart(
+    db: devkit::pg::TestDatabase,
+) {
+    let root = tempfile::tempdir().unwrap();
+    // A path under a regular file cannot be read: the input is unavailable.
+    let blocker = root.path().join("blocker");
+    std::fs::write(&blocker, b"").unwrap();
+    let moved = blocker.join("moved.zip");
+    let failing = blocker.join("failing.zip");
+    let mut context = crate::reader_context::ReaderContext::open(
+        &db.url(None),
+        &root.path().join("store"),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    )
+    .await
+    .unwrap();
+    let key = |path: &std::path::Path| {
+        format!(
+            "input media.spotify-history spotify read {}",
+            path.display()
+        )
+    };
+    let before =
+        config(json!({"discovery":{"inputs":{"spotify":[moved.clone(), failing.clone()]}}}));
+    let mut coverage = binding_reader::coverage::Coverage::default();
+    let live = admit(
+        &mut context,
+        &mut Bindings::default(),
+        &mut coverage,
+        &before,
+    )
+    .await;
+    assert_eq!(
+        live,
+        [
+            (key(&failing), "missing".to_owned()),
+            (key(&moved), "missing".to_owned())
+        ]
+    );
+    coverage.end(&mut context.read_conn).await.unwrap();
+
+    // The daemon restarts with the input moved to a readable place; the
+    // other configured input still fails.
+    let replacement = root.path().join("replacement");
+    std::fs::create_dir(&replacement).unwrap();
+    let after =
+        config(json!({"discovery":{"inputs":{"spotify":[replacement.clone(), failing.clone()]}}}));
+    let mut coverage = binding_reader::coverage::Coverage::stored(&mut context.read_conn, "h")
+        .await
+        .unwrap();
+    let live = admit(
+        &mut context,
+        &mut Bindings::default(),
+        &mut coverage,
+        &after,
+    )
+    .await;
+    assert_eq!(
+        live,
+        [
+            (key(&failing), "missing".to_owned()),
+            (key(&moved), "recorded_unknown_coverage".to_owned())
+        ]
+    );
+    let (retired, history): (String, i64) = sqlx::query_as(
+        "SELECT (array_agg(payload->>'reason' ORDER BY commit_seq DESC))[1], count(*)
+         FROM core.events WHERE event_type='source.coverage' AND payload->>'binding'=$1",
+    )
+    .bind(key(&moved))
+    .fetch_one(&mut context.read_conn)
+    .await
+    .unwrap();
+    assert_eq!(retired, binding_reader::coverage::NOT_PLANNED);
+    // The earlier missing reading is kept as history, not erased.
+    assert_eq!(history, 2);
+    coverage.end(&mut context.read_conn).await.unwrap();
+    context.close().await.unwrap();
+}
+
+#[devkit::test]
 fn a_configuration_names_every_built_derivation() {
     let catalog = crate::derivation_runner::Catalog::new(&Default::default()).unwrap();
     let names = crate::derivation_runner::Catalog::declared().built_names();

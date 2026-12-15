@@ -566,7 +566,16 @@ pub(crate) async fn step_at(
             }
             let found = select::source_batch(conn, op, phase, ids).await?;
             if !found.is_empty() {
-                let planned = plan(conn, phase, &found, &HashSet::new(), material_only).await?;
+                let planned = plan(
+                    conn,
+                    op,
+                    phase,
+                    &found,
+                    &HashSet::new(),
+                    &HashSet::new(),
+                    material_only,
+                )
+                .await?;
                 if check_grants {
                     planned.check_grants(conn, &found).await?;
                 }
@@ -630,7 +639,16 @@ pub(crate) async fn step_at(
         if applied {
             break;
         }
-        let planned = plan(conn, phase, &found, &HashSet::new(), false).await?;
+        let planned = plan(
+            conn,
+            op,
+            phase,
+            &found,
+            &HashSet::new(),
+            &HashSet::new(),
+            false,
+        )
+        .await?;
         if check_grants {
             planned.check_grants(conn, &found).await?;
         }
@@ -959,6 +977,7 @@ pub async fn compare_with_grants(
     }
     // Members an earlier phase would take out of the live set.
     let mut leaving = HashSet::new();
+    let mut restored = HashSet::new();
     let mut seen = HashSet::new();
     for &phase in phases(op.act) {
         let mut after = None;
@@ -968,7 +987,7 @@ pub async fn compare_with_grants(
                 break;
             };
             after = Some(last);
-            let planned = plan(conn, phase, &found, &leaving, false).await?;
+            let planned = plan(conn, op, phase, &found, &leaving, &restored, false).await?;
             if check_grants {
                 planned.check_grants(conn, &found).await?;
             }
@@ -983,6 +1002,8 @@ pub async fn compare_with_grants(
                     *into.entry(member.event_type.clone()).or_default() += 1;
                     if phase.takes_live() {
                         leaving.insert(member.id);
+                    } else {
+                        restored.insert(member.id);
                     }
                 }
             }
@@ -1045,11 +1066,15 @@ impl Plan {
     }
 }
 
+/// `restoring` names readings an earlier batch of the same comparison would
+/// already have restored; a real batch sees them live.
 async fn plan(
     conn: &mut PgConnection,
+    op: &Operation,
     phase: Phase,
     roots: &[Uuid],
     leaving: &HashSet<Uuid>,
+    restored: &HashSet<Uuid>,
     material_only: bool,
 ) -> Result<Plan> {
     // Recursive cardinality estimates grow independently of the chain's real size.
@@ -1114,16 +1139,29 @@ async fn plan(
             }
             Ok(planned)
         }
-        Phase::Restore => plan_restore(conn, roots, leaving).await,
+        Phase::Restore => {
+            let whole_operation = matches!(op.scope, Scope::Operation { .. });
+            plan_restore(conn, roots, leaving, restored, whole_operation).await
+        }
     }
 }
 
 /// A restore takes each root with the descendants that left in the same move:
 /// the same operation, or for a move without one, the same position.
+///
+/// A restore of a whole operation brings back every reading that left with
+/// it, but takes them in batches of roots. A descendant with another parent
+/// that left in the same operation and is still archived outside this batch
+/// waits, with its own descendants, for the batch that restores that parent;
+/// refusing it would stop the operation at a state its later batches resolve.
+/// Any other restore refuses such a child, since nothing it will run brings
+/// that parent back.
 async fn plan_restore(
     conn: &mut PgConnection,
     roots: &[Uuid],
     leaving: &HashSet<Uuid>,
+    restored: &HashSet<Uuid>,
+    whole_operation: bool,
 ) -> Result<Plan> {
     let rows = sqlx::query!(
         r#"WITH RECURSIVE chain(id, operation, seq) AS (
@@ -1138,8 +1176,11 @@ async fn plan_restore(
                  OR (chain.operation IS NULL AND a.operation_id IS NULL AND a.archived_seq = chain.seq)))
            SELECT m.id AS "id!",
              ARRAY(SELECT parent FROM core.event_parents_of(m.id)) AS "parents!",
+             ARRAY(SELECT p.parent FROM core.event_parents_of(m.id) p
+                   JOIN audit.archived a ON a.event_id = p.parent
+                   WHERE a.operation_id = m.operation) AS "same_move!",
              EXISTS (SELECT 1 FROM derivation.outputs o WHERE o.event_id = m.id) AS "keyed!"
-           FROM (SELECT DISTINCT id FROM chain) m"#,
+           FROM (SELECT DISTINCT ON (id) id, operation FROM chain ORDER BY id) m"#,
         roots
     )
     .fetch_all(&mut *conn)
@@ -1158,9 +1199,32 @@ async fn plan_restore(
             break;
         }
     }
+    let chain: HashSet<Uuid> = rows.iter().map(|r| r.id).collect();
+    let mut waiting: HashSet<Uuid> = HashSet::new();
+    if whole_operation {
+        for r in &rows {
+            if r.same_move
+                .iter()
+                .any(|p| !chain.contains(p) && !restored.contains(p))
+            {
+                waiting.insert(r.id);
+            }
+        }
+        loop {
+            let before = waiting.len();
+            for r in &rows {
+                if r.parents.iter().any(|p| waiting.contains(p)) {
+                    waiting.insert(r.id);
+                }
+            }
+            if waiting.len() == before {
+                break;
+            }
+        }
+    }
     let mut restoring: Vec<Uuid> = rows
         .iter()
-        .filter(|r| !held.contains(&r.id))
+        .filter(|r| !held.contains(&r.id) && !waiting.contains(&r.id))
         .map(|r| r.id)
         .collect();
     restoring.sort_unstable();
@@ -1219,9 +1283,10 @@ async fn plan_restore(
     // again with it. Only parents outside the restore need live head probes.
     let (children, parents): (Vec<_>, Vec<_>) = rows
         .iter()
+        .filter(|r| !waiting.contains(&r.id))
         .filter(|r| !r.parents.iter().any(|p| held.contains(p)))
         .flat_map(|r| r.parents.iter().map(|p| (r.id, *p)))
-        .filter(|(_, p)| restoring.binary_search(p).is_err())
+        .filter(|(_, p)| restoring.binary_search(p).is_err() && !restored.contains(p))
         .unzip();
     if !parents.is_empty() {
         for r in sqlx::query!(

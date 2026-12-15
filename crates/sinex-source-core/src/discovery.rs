@@ -240,6 +240,43 @@ impl Configuration {
         context.exclude.clone_from(&self.exclude);
         context
     }
+
+    /// The discovery context of a producer run with this rendered
+    /// configuration. Configured home, XDG paths, roots, inputs, layout and
+    /// environment values win over the process's own. An XDG path the
+    /// deployment leaves empty derives from its configured home; process facts
+    /// fill only what the deployment says nothing about. The command line's
+    /// host and spool are used as given, and its watch roots, when it names
+    /// any, replace the configured ones.
+    pub fn resolve(
+        &self,
+        host: &str,
+        spool: PathBuf,
+        process_environment: BTreeMap<String, String>,
+        watch: &[PathBuf],
+    ) -> DiscoveryContext {
+        let mut context = self.context(host);
+        let mut environment = process_environment;
+        environment.extend(self.discovery.environment.clone());
+        let process = DiscoveryContext::from_environment(host, spool, environment);
+        let under_home = |suffix: &str| context.home.as_ref().map(|home| home.join(suffix));
+        let data_home = under_home(".local/share");
+        let config_home = under_home(".config");
+        context.data_home = context.data_home.take().or(data_home).or(process.data_home);
+        context.config_home = context
+            .config_home
+            .take()
+            .or(config_home)
+            .or(process.config_home);
+        context.home = context.home.take().or(process.home);
+        context.runtime_dir = context.runtime_dir.take().or(process.runtime_dir);
+        context.environment = process.environment;
+        context.spool = process.spool;
+        if !watch.is_empty() {
+            context.watch = watch.to_vec();
+        }
+        context
+    }
 }
 
 #[cfg(test)]
