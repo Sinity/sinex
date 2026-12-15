@@ -28,6 +28,7 @@ mod ingress;
 mod library;
 mod lifecycle;
 mod material_access;
+mod notify;
 mod public_context;
 mod publisher;
 mod reader_context;
@@ -423,6 +424,9 @@ async fn run(cli: Cli) -> std::process::ExitCode {
                         api,
                         sources,
                         telemetry_spool,
+                        notify: std::env::var_os("NOTIFY_SOCKET")
+                            .as_deref()
+                            .and_then(notify::Notify::parse),
                     })
                     .await
                 }

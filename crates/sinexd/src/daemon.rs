@@ -196,6 +196,9 @@ pub(crate) struct Options {
     pub sources: Option<PathBuf>,
     /// Where the daemon spools its telemetry samples.
     pub telemetry_spool: PathBuf,
+    /// The service manager's notification socket: readiness once the API
+    /// accepts requests, and the startup phase before that.
+    pub notify: Option<crate::notify::Notify>,
 }
 
 pub(crate) struct ApiOptions {
@@ -249,6 +252,7 @@ async fn serve(
     tasks: &mut Tasks,
 ) -> Result<()> {
     let subjects = Subjects::new(o.subject_root.clone());
+    crate::notify::phase(o.notify.as_ref(), "connecting to the broker");
     let tokens = api::Tokens::load(&o.api.tokens).map_err(|e| Error::file(&o.api.tokens, e))?;
     let client = sinex_source_core::nats::connect(&o.nats, o.nats_password_file.as_deref())
         .await
@@ -259,6 +263,7 @@ async fn serve(
     let (read_models_tx, read_models) = watch::channel(());
     let (mut handle, queues) = writer::channels();
     handle.class_recipient = o.class_recipient.clone();
+    crate::notify::phase(o.notify.as_ref(), "claiming and recovering the writer");
     let writer_conn = connect(&o.database, "sinex.writer").await?;
     let mut writer_conn = writer::claim(writer_conn).await?;
     crate::backup::policy::recover(&mut writer_conn).await?;
@@ -476,10 +481,15 @@ async fn serve(
             crate::signals::run(signals_api, settings_identity, c, read_models.clone(), s),
         );
     }
+    crate::notify::phase(
+        o.notify.as_ref(),
+        "waiting for producer request subscriptions",
+    );
     let config = api::Config {
         socket: o.api.socket.clone(),
         listen: o.api.listen,
         tokens,
+        notify: o.notify.clone(),
     };
     let (c, mut s) = (commits.clone(), stop.clone());
     let (producer_requests_ready, ready) = tokio::sync::oneshot::channel();

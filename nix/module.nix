@@ -712,6 +712,12 @@ in
           # help until the operator acts. systemd applies this only to the
           # main process, so preStart lets 78 through for `sinexd run`.
           RestartPreventExitStatus = [ 65 78 ];
+          # sinexd reports ready once its API accepts requests, after the
+          # writer recovered; until then `systemctl status` shows its phase.
+          # Writer recovery after a crash can take long; a start that never
+          # becomes ready is restarted under the policy above.
+          Type = "notify";
+          TimeoutStartSec = "30min";
           User = cfg.user;
           Group = cfg.group;
           RuntimeDirectory = "sinex";

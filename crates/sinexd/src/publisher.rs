@@ -57,7 +57,7 @@ async fn confirmed_stream(
     match js.get_stream(subjects.confirmed_stream()).await {
         Ok(found) => {
             read_stream_start(&found)?.validate(conn).await?;
-            Ok(found)
+            keep_every_delivery(js, found).await
         }
         Err(error) if matches!(error.kind(),jetstream::context::GetStreamErrorKind::JetStream(ref e) if e.error_code()==jetstream::ErrorCode::STREAM_NOT_FOUND) =>
         {
@@ -82,6 +82,38 @@ async fn confirmed_stream(
         Err(error) => Err(Error::from(error).within("confirmed stream")),
     }
 }
+/// The confirmed stream keeps every delivery after its start: no age,
+/// count or size limit removes one. A stream provisioned or edited with such
+/// a limit has it removed, keeping its instance, start and messages.
+async fn keep_every_delivery(
+    js: &jetstream::Context,
+    mut found: stream::Stream,
+) -> Result<stream::Stream> {
+    let config = &found.cached_info().config;
+    if config.max_age.is_zero()
+        && config.max_messages < 0
+        && config.max_bytes < 0
+        && config.max_messages_per_subject < 0
+    {
+        return Ok(found);
+    }
+    let mut config = config.clone();
+    config.max_age = Duration::ZERO;
+    config.max_messages = -1;
+    config.max_bytes = -1;
+    config.max_messages_per_subject = -1;
+    let name = config.name.clone();
+    js.update_stream(config)
+        .await
+        .map_err(|e| Error::from(e).within("confirmed stream limits"))?;
+    eprintln!("sinexd: removed delivery limits from confirmed stream {name}");
+    found = js
+        .get_stream(name)
+        .await
+        .map_err(|e| Error::from(e).within("confirmed stream"))?;
+    Ok(found)
+}
+
 /// Create the stream at a fresh start position, or check the existing stream
 /// instance.
 pub(crate) async fn ensure_stream(

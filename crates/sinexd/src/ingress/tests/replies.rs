@@ -181,3 +181,66 @@ async fn replies_cannot_go_to_another_principal_inbox(db: devkit::pg::TestDataba
             .is_err()
     );
 }
+
+/// Frame names are unique per producer only. Two producers that pick the
+/// same name for different frames each get their own durable
+/// acknowledgment, and a resend returns it without admitting again.
+#[devkit::test]
+async fn producers_sharing_a_frame_name_each_get_their_own_ack(db: devkit::pg::TestDatabase) {
+    let h = Harness::start(db).await;
+    let mut acks = Vec::new();
+    for (producer, bytes) in [
+        ("kitty", &b": 1760788800:0;ls\n"[..]),
+        ("phone", b": 1760788801:0;pwd\n"),
+    ] {
+        let (material, frame) = h.material_for(producer, "shared-name", bytes);
+        let Ingress::Material {
+            material: frame_material,
+            ..
+        } = &frame
+        else {
+            unreachable!()
+        };
+        frame_bytes::write(
+            &h.store_dir,
+            producer,
+            frame.frame(),
+            &frame_material.blob,
+            bytes.len() as u64,
+            bytes,
+        )
+        .unwrap();
+        let mut subscriber = h.client.subscribe(h.subjects.ack(producer)).await.unwrap();
+        h.client.flush().await.unwrap();
+        let submit = async |subscriber: &mut async_nats::Subscriber| {
+            sinex_transport::producer::submit_frame(
+                &h.client,
+                &h.subjects,
+                producer,
+                subscriber,
+                &frame,
+                Duration::from_secs(20),
+            )
+            .await
+        };
+        let ack = submit(&mut subscriber).await.unwrap();
+        assert_eq!(ack.refusal(), None, "{producer}: {ack:?}");
+        assert_eq!(material_of(&ack), Some(material), "{producer}");
+        assert_eq!(
+            submit(&mut subscriber).await.unwrap(),
+            ack,
+            "{producer} resend"
+        );
+        acks.push(ack);
+    }
+    assert_ne!(acks[0], acks[1]);
+    assert_eq!(
+        h.count("SELECT count(*) FROM core.ingress_frames WHERE frame = 'shared-name'")
+            .await,
+        2
+    );
+}
+
+fn material_of(ack: &Acknowledgment) -> Option<MaterialId> {
+    super::material(ack)
+}

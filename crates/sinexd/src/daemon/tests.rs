@@ -418,6 +418,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         socket: socket.clone(),
         listen: None,
         tokens: api::Tokens::new(None, None, Some("operator".into())),
+        notify: None,
     };
     let (_commits, commits) = watch::channel(0);
     let (_models, models) = watch::channel(());

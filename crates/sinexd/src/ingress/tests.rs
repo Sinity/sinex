@@ -118,6 +118,8 @@ struct Harness {
     blobs: Blobs,
     store_dir: std::path::PathBuf,
     stop: watch::Sender<bool>,
+    /// A second broker connection, open before the ingress reports ready.
+    observer: async_nats::Client,
     _db: devkit::pg::TestDatabase,
 }
 
@@ -276,6 +278,7 @@ impl Harness {
             .names();
         let (stop, stopped) = watch::channel(false);
         let observed_requests = requests.clone();
+        let observer = async_nats::connect(nats.url()).await.unwrap();
         let (ready, responders_ready) = tokio::sync::oneshot::channel();
         let task_client = client.clone();
         tokio::spawn(async move {
@@ -297,6 +300,7 @@ impl Harness {
             blobs,
             store_dir,
             stop,
+            observer,
             _db: db,
         };
         // The ingress stream exists once the task has started.
@@ -2726,4 +2730,19 @@ async fn append_integrity_failure_keeps_ingress_unacknowledged_and_spooled(
     drop(ingest);
     drop(writer);
     task.await.unwrap().unwrap();
+}
+
+/// Readiness means the broker has processed every producer request
+/// subscription: a request sent on another connection as soon as the
+/// ingress reports ready finds its responder.
+#[devkit::test]
+async fn a_request_right_after_ready_finds_its_responder(db: devkit::pg::TestDatabase) {
+    let h = Harness::start(db).await;
+    let reply = rpc(
+        &h.observer,
+        h.subjects.public_context("kitty"),
+        serde_json::to_vec(&sinex_protocol::PublicContextRequest {}).unwrap(),
+    )
+    .await;
+    assert!(reply.is_ok(), "{:?}", reply.err());
 }

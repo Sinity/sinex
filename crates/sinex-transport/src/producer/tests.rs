@@ -218,7 +218,7 @@ impl Duplicate {
             declarations: vec![],
         };
         let mut headers = HeaderMap::new();
-        headers.insert("Nats-Msg-Id", frame.frame());
+        headers.insert("Nats-Msg-Id", dedup_id(PRODUCER, frame.frame()).as_str());
         let body = serde_json::to_vec(&frame).unwrap();
         let first = js
             .publish_with_headers(
