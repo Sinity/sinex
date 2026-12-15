@@ -283,7 +283,7 @@ fn maildir_coordinates_distinguish_equal_messages_and_survive_flag_changes() {
 #[devkit::test]
 fn equal_mbox_messages_without_ids_use_their_own_locations() {
     use sinex_model::EventPayload;
-    let message = b"From a@x Mon Jan  1 00:00:00 2024\nSubject: x\n\nbody\n";
+    let message = b"From a@x Mon Jan  1 00:00:00 2024\nSubject: x\n\nbody\n\n";
     let mbox = [message.as_slice(), message.as_slice()].concat();
     let (records, _) = sinex_source_core::drivers::export_archive::frame_mbox(&mbox);
     assert_eq!(records.len(), 2);

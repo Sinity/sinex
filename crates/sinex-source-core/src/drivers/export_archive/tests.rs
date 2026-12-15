@@ -37,8 +37,7 @@ fn csv_keeps_quoted_newlines_in_one_row_and_holds_back_a_cut_row() {
 
 #[devkit::test]
 fn mbox_splits_at_from_lines_only() {
-    let data =
-        b"From a@b Mon\nSubject: one\n\n>From quoted\nbody\nFrom c@d Tue\nSubject: two\n\nx\n";
+    let data = b"From a@b Mon Jan  1 00:00:00 2024\nSubject: one\n\n>From quoted\nbody\n\nFrom c@d Tue Jan  2 00:00:00 2024\nSubject: two\n\nx\n";
     let (r, consumed) = Framing::Mbox.frame(data, false);
     assert_eq!(r.len(), 1);
     assert_eq!(consumed, r[0].1);
@@ -48,12 +47,24 @@ fn mbox_splits_at_from_lines_only() {
 }
 
 #[devkit::test]
+fn mbox_body_lines_starting_with_from_stay_in_their_message() {
+    let data = b"From a@b Mon Jan  1 00:00:00 2024\r\nSubject: one\r\n\r\nFrom here on, we meet weekly.\r\n\r\nFrom the team\r\nlines\r\nFrom x Mon Jan  1 00:00:00 2024\r\n\r\nFrom \"Some One\" Tue Jan  2 09:30:00 2024\r\nSubject: two\r\n\r\nx\r\n";
+    let (r, consumed) = Framing::Mbox.frame(data, true);
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert_eq!(consumed, data.len());
+    assert!(data[r[1].0..].starts_with(b"From \"Some One\""));
+    // A separator line not yet ended is undecided until more bytes arrive.
+    let cut = &data[..r[1].0 + 12];
+    assert_eq!(Framing::Mbox.frame(cut, false), (vec![], 0));
+}
+
+#[devkit::test]
 fn mbox_keeps_a_preamble_and_a_member_without_separators_as_records() {
-    let data = b"stray text\nFrom a@b Mon\nSubject: one\n\nx\n";
+    let data = b"stray text\n\nFrom a@b Mon Jan  1 00:00:00 2024\nSubject: one\n\nx\n";
     for eof in [false, true] {
         let (r, consumed) = Framing::Mbox.frame(data, eof);
-        assert_eq!(r[0], (0, 11), "the preamble is a record of its own");
-        assert_eq!(consumed, if eof { data.len() } else { 11 });
+        assert_eq!(r[0], (0, 12), "the preamble is a record of its own");
+        assert_eq!(consumed, if eof { data.len() } else { 12 });
     }
     let plain = b"Subject: no separator\n\nbody\n";
     assert_eq!(

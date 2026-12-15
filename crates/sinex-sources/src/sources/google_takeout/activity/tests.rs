@@ -101,6 +101,9 @@ fn selects_members() {
     assert!(select_my_activity(
         "Takeout/My Activity/Search/MyActivity.html"
     ));
+    assert!(select_my_activity(
+        "Takeout/Google Pay/My Activity/My Activity.html"
+    ));
     assert!(!select_my_activity("Takeout/My Activity/Assistant/x.mp3"));
     assert!(select_youtube(
         "Takeout/YouTube and YouTube Music/history/watch-history.html"
@@ -194,4 +197,23 @@ fn an_unparsed_time_never_merges_records() {
         a, b,
         "the same moments from an export written in another zone"
     );
+}
+
+#[devkit::test]
+fn youtube_lines_other_than_watches_and_searches() {
+    let parse = |body: &str| {
+        YouTubeParser.parse(
+            &cell("YouTube", body, "Aug 26, 2026, 9:34:44 PM CEST"),
+            &sinex_source_core::RecordContext::none(),
+        )
+    };
+    for known in [
+        r#"Visited <a href="https://music.example.test/">Music home</a>"#,
+        "Viewed an ad",
+        "Used a tool",
+    ] {
+        assert_eq!(parse(known).unwrap(), vec![], "{known}");
+    }
+    let err = parse("Rewatched something new").unwrap_err();
+    assert!(err.to_string().contains("Rewatched"), "{err}");
 }
