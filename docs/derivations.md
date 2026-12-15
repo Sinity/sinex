@@ -17,65 +17,24 @@ Applications may keep rebuildable views of those events.
 
 - A **per-event derivation** maps one admitted input to zero or more outputs.
 - A **keyed derivation** computes the complete output set of one key (a period, a scope, an episode) from the inputs it selects, including intervals that overlap its period.
-- Derivations read only committed events, in commit order. Inside `sinexd` they read PostgreSQL and admit directly; outside, they are subscribers of the [confirmed stream](producers.md#the-confirmed-stream) and send their outputs back through the ingress. Both obey every rule on this page.
-- Paged readers choose event identities and apply their row budget before fetching payloads. The commit page and the per-event feed then read their selected rows in small groups, each payload once, bounded by the group's inclusive ID range, its kinds and its time range, so compressed batches outside them are skipped by their order and segment columns; exact ID membership excludes gaps inside the bounds. Their byte budget is measured on the payloads already read, and the group that passes it ends the page. The commit page ends at the last position it read a row for, never at a later head, and the commit reader reads each page in one repeatable-read snapshot: its statements are planned after the snapshot is taken, so they scan every chunk holding rows the snapshot sees.
-- The daemon does the I/O; the `sinex-derivations` crate computes from supplied values, so every computation is testable without a database.
-- A derivation reads its inputs in a read snapshot that ends before its outputs go to the writer. A snapshot held across a wait on the writer would keep its locks on event chunks; an exclusive chunk lock request queued behind them (TimescaleDB compression asks for one) would then hold back the writer's own chunk locks, a wait cycle PostgreSQL cannot detect because one edge is inside the daemon. Each new snapshot has its own read mark. Complete keys from one snapshot may reach the writer in separate transactions with that mark. Keys still to be computed are read in the next snapshot.
-
-- Outputs reach the writer in batches bounded by key count, output count and payload bytes, whichever fills first. A complete key that would exceed the remaining budget starts a separate writer transaction. A key larger than the whole budget commits alone. The writer can admit queued live work between transactions. A per-event pass submits each batch with the cursor of its last input, so a pass over large outputs (document text) holds one batch in memory, never the whole pass.
-- A batch of keys archives a bounded number of previous outputs. When its keys no longer produce more than that, admission refuses the batch whole and names those outputs; the runner archives them, with their chains, in transactions of their own and submits the batch again. The first such transaction takes a fixed number of outputs and each later one is sized by how long the last held the writer (the [bulk bound](admission.md#one-writer) lifecycle operations use), so a live batch waits behind one bounded transaction however many outputs a key had. The key is dirty from the first of these transactions until its batch commits: a stop in between leaves a key with fewer outputs that is computed again, never a completed key with outputs it no longer produces.
-- Marking the keys that read an archived event reads the event's type from the live tables and its payload only when some derivation reads that type. Those payloads are read once each, in ID order, in groups bounded by their IDs and types, so the read costs about the rows it returns on compressed chunks too.
-- A computation runs off the runtime's worker threads. One key or one input can take minutes to compute; on a worker it would also hold the task that worker would run next, often the writer's or a read model's, and admission would wait for the computation.
-- Admission commits a derivation's outputs, the replacement of the key's previous output set, the derivation's saved position, its read ranges and the downstream dirty marks in one transaction. Previous outputs beyond the bound above are archived in the transactions before it, each with its own downstream dirty marks.
-- Two internal keys can select the same exact output reading. Replacing one key withdraws its own selection. The reading and its downstream evidence stay live while another key selects it. Each bounded transaction checks for a remaining selection before archiving. Replacing a source reading and archiving a provenance chain still follow the [lifecycle](lifecycle.md).
-- Membership history survives withdrawal and archival. Each key computation records its exact selections and withdrawals, and an upgrade retains each existing link with its prior visibility.
-- **A per-event cursor is a commit position and an event ID.** A restore gives every reading it restores one commit position, so a page limit, a byte budget or a writer batch can end inside a position. The feed orders its inputs by position and event ID, and each batch saves the position and ID of its last input with its outputs; a page or a restart resumes after that input, inside the position. The cursor only moves forward. Key discovery and per-event comparison page the same way.
-- A per-event pass that finds no event of its kinds up to the head it read at starts its next pass from that head, so an idle derivation reads only new commits. The saved position moves only with admitted outputs; after a restart, or when a version switch resets it, the next pass starts from the saved position. Compressed chunks wholly before a pass's start are skipped by their commit-position range.
-- Dirty keys are marked in the same transaction as the inputs that dirty them. There is no separate invalidation stream.
-- An input also dirties every key whose recorded reads it touches ([recorded reads](#recorded-reads)). No derivation states separately which keys an input can change.
-- A key's stored outputs are read from its members. The live member IDs come from the key's own index; their rows are then read by ID, inside the members' inclusive ID bounds and under the derivation's name, which every output carries as its source. The read opens that derivation's batches in the chunks that hold members and nothing else, so its cost follows the key's outputs, not the store's history.
-- Recomputing a derivation is idempotent: the same live inputs give the same outputs by key and payload.
-
-Per-event derivations keep their committed input position and largest admitted
-output reading order together. A restart reads those producer rows, rather than
-scanning event history; an absent producer starts at zero. Empty or suppressed output batches advance input progress
-without inventing an output order; a rolled-back batch advances neither. A version
-replay resets only the input position, keeping the previous output order so its
-new interpretations can supersede older readings. The schema upgrade seeds old
-maxima once, including archived and replaced outputs.
-
+- **Derivations read only committed events**, in commit order. Inside `sinexd` they read PostgreSQL and admit directly; outside, they are subscribers of the [confirmed stream](producers.md#the-confirmed-stream) and send their outputs back through the ingress. Both obey every rule on this page.
+- **Computation is pure.** The daemon does the I/O; the `sinex-derivations` crate computes from supplied values, so every computation is testable without a database. A computation that takes minutes never delays admission or the read models.
+- **Outputs commit with everything they change.** Admission commits a key's outputs, the replacement of its previous output set, the derivation's saved position, its recorded reads and the downstream dirty marks in one transaction. A crash therefore leaves a key either computed with all its consequences or still dirty.
+- **No budget caps a key.** Outputs reach the writer in batches bounded by key count, output count and payload bytes; a key larger than the whole budget commits alone. A key whose new result retires many earlier outputs archives them, with their chains, in bounded transactions before its batch, and stays dirty until its batch commits, so a stop in between leaves a key that is computed again, never a completed key with outputs it no longer produces.
+- **A shared output stays while any key selects it.** Two keys may select the same output reading; replacing one key withdraws only its own selection. Each key computation records its exact selections and withdrawals, so membership history survives withdrawal and archival.
+- **A per-event cursor is a commit position and an event ID**, because a restore gives every reading it restores one commit position and a page or batch can end inside it. Each batch saves the position and ID of its last input with its outputs, and the cursor only moves forward. An idle derivation reads only new commits. A per-event derivation also keeps the largest reading order it admitted, so a version replay that resets its position still admits outputs that supersede the older ones.
+- **Dirty keys are marked in the same transaction as the inputs that dirty them**, including every key whose recorded reads an input touches ([recorded reads](#recorded-reads)). There is no separate invalidation stream, and no derivation states separately which keys an input can change.
+- **A key's cost follows its outputs**, not the store's history: its stored outputs are read through its own membership.
+- **Recomputing is idempotent**: the same live inputs give the same outputs by key and payload.
 
 ### When a key recomputes
 
 - A dirty key recomputes at most once per writer group, however many inputs in the group dirtied it.
-- A key whose time window is still open (an hour or day in progress) is **provisional**. Its value is held as one current row per key in the derivation's provisional table, overwritten at each recompute, and readable and citable as provisional. It is admitted as an event only at window close, and again whenever a later input dirties the closed key. Superseded provisional values are not kept (default; open operator question).
+- A key whose time window is still open (an hour or day in progress) is **provisional**. Its current value is readable and citable as provisional and overwritten at each recompute. It is admitted as an event only at window close, and again whenever a later input dirties the closed key. Superseded provisional values are not kept (default; open operator question).
 - Keys dirtied by a lifecycle operation in progress recompute after its last batch.
-- A computation returns its outputs and whether the key is still pending:
-  its result can change without new input. Inputs that change a pending key
-  mark it through its recorded reads, like any other key.
-- A pending computation can supply a deadline. The earliest pending deadline
-  wakes the key even without input. It rounds up to a stored microsecond so
-  a pass cannot wake early and schedule the same deadline again. A provisional
-  daily brief wakes at the configured end of its day.
+- **A result can depend on time.** A computation returns its outputs and whether the key is still pending, because its result can change without new input. A pending computation can supply a deadline, and the earliest deadline wakes the key even without input; a provisional daily brief wakes at the configured end of its day.
 
-The current in-daemon `analysis.products` derivation reads admitted
-`analysis.request` questions,
-selected daily figures and `source.coverage` observations. It stores panels,
-recipe answers, findings and daily context packs. An empty or not-estimable answer
-keeps its request as a parent. Questions reuse their identity and changed
-inputs replace the complete output set. A saved question cites live observations
-whose intervals overlap its period. The daily brief reports failed or partial
-reads overlapping its day. The [sources relation](sources.md#source-health)
-reports the latest binding status independently of saved questions. A running
-process or a successful read without declared temporal bounds does not
-establish observed coverage.
-
-The [analysis application](evidence.md) will own these questions and products.
-It must react to new evidence or coverage whose range overlaps a question,
-including previously missing evidence, and publish a replacement with its
-citations. The [public write contract](producers.md#application-writes) describes
-how it can replace a complete result. Interactive recall reads at one
-commit position ([recall](recall.md)).
+**Questions and their products belong to the analysis application** ([evidence](evidence.md)). It reacts to new evidence or coverage whose range overlaps a question, including previously missing evidence, and publishes a complete replacement with its citations through the [public write contract](producers.md#application-writes). A saved question cites live observations whose intervals overlap its period; an empty or not-estimable answer keeps its request as a parent. A running process or a successful read without declared temporal bounds does not establish observed coverage. Interactive recall reads at one commit position ([recall](recall.md)).
 
 ## Declarations
 
@@ -91,11 +50,9 @@ A supplied daemon configuration names every built derivation explicitly as enabl
 
 A derivation turned off is paused, not absent. Admission marks the keys of every keyed derivation the build has, whether the runner computes it or not, so the keys whose inputs arrive while a derivation is off wait as dirty keys and are computed when it runs again. A per-event derivation resumes from its saved position.
 
-The daemon initializes the derivations once and shares them with admission,
-the runner, comparisons and status. Admission looks up keyed derivations by
-the declared input kind. The background runner takes only enabled derivations.
-
 Registration is validated at start. Unknown types, dependency cycles and unimplemented operations refuse to start the runner, naming the derivation and the reason. Derivations run in dependency order.
+
+**Outputs of removed derivations are archived.** When the daemon starts, every registered derivation the build no longer has has its readings archived by one lifecycle operation (actor `sinex`), before new outputs are computed, and its registration ends with its saved position, dirty keys, refusals, stored inputs and recorded reads. This happens once: `undo` reverses the archive, and a later start leaves it reversed. A derivation turned off by configuration is still in the build and keeps its readings. Nothing is deleted.
 
 ## Reads outside a key's period
 
@@ -138,8 +95,8 @@ An event of an interval kind lasts from its event time to an end its payload rec
 
 - **Interval kinds are declared once**, in the model: the event type, how its payload records the end, the payload field readers narrow the type by, when there is one (`state_kind` for `state.interval`), and the payload field that bounds an end left unknown, when there is one (`fenced_at` for `state.interval`). The end is a time field whose absence leaves the interval open, a time field whose absence makes the event an instant, a duration in nanoseconds, or the next report: a player's report (`player.changed`, narrowed by `player`) lasts until the same player's next report, strictly later, and at most the length it records as a whole number of microseconds from one to 366 days; the latest report of unknown length is open. A window names the interval kinds it reads by overlap; a kind it leaves out is read by its start only.
 - **An interval reaches to its end, or to its bound when its end is unknown.** A bound is a time after which the state cannot have held. A fenced interval keeps its end unknown and reaches no window that starts after its fence: a unit run or a boot does not outlast the next boot of its host.
-- **The store keeps how far every live interval reaches** when that is longer than an instant (`core.live_intervals`): admission and restore add the row, archiving removes it, in the transaction that changes liveness ([liveness](admission.md#liveness)). The end is computed by one database function, at microsecond precision with nanosecond durations rounded up, and the bound is read by the function every payload time is read with, so the rows an upgrade wrote and the rows admission writes agree. A report that becomes live ends the same player's earlier report that still reaches its time and is ended by the first later one; a report that leaves the live set gives the report it ended its next end again. A query at an earlier read position computes the same end from the reports live there, and a derivation that reads reports by overlap also reads each player's first report after its window, so it ends every report the way the store does.
-- **The read is two indexed reads.** Events that start in the window are a range of the kind and time index. Earlier intervals are found by a range index over the intervals that reach a known time (which of this kind contain the window's start) and an index of open ones; their rows are then fetched by ID in groups bounded by ID, kind and time. The read visits the intervals it returns, not the kind's history: neither intervals that ended or were fenced before the window, nor archived readings, nor chunks that hold none of the selected rows. A selected row in a compressed chunk costs the batch that holds it.
+- **The store keeps how far every live interval reaches** when that is longer than an instant, changed in the transaction that changes the interval's liveness ([liveness](admission.md#liveness)), at microsecond precision with nanosecond durations rounded up. A player report that becomes live ends the same player's earlier report that still reaches its time, and one that leaves the live set gives that report its next end again. A query at an earlier read position computes the same ends from the reports live there.
+- **The read visits what it returns.** Events that start in the window, and earlier intervals that reach its start, are found by index; intervals that ended or were fenced before the window, archived readings and history that holds none of them are not read.
 - **A narrowed kind is read by its value.** A window that fixes the narrowing field (focus intervals only) reads only that value's intervals from the index; every other condition of the kind is checked on the fetched row. A reader names the values it uses: a window over the whole type is handed every open interval of every value, the open unit runs of the current boot among them.
 - **An open interval reaches every later window.** An interval with neither a recorded end nor a bound is returned to each window that starts after it, whatever its age. So a derivation leaves an interval open only while stored evidence could still end or bound it; what nothing could ever close is not stored as an interval ([intervals](#intervals)).
 - An event with no known time is never read by overlap.
@@ -155,12 +112,12 @@ end currently suppresses its output; each records the group it read.
 
 Events are reachable by kind and event time, by ID, by commit position and by record location; live intervals also by the time they span. No other payload field is an access path. A key that is a time window reads its inputs as a range of the kind and time index. A key selected by a payload field (one unit in one boot, one episode) would read the whole time range of its kinds and filter, on every recompute.
 
-- A derivation declares, per key shape, that a key's inputs are exactly the events its key function names that key for. Admission computes those keys for every admitted, archived and restored input to mark them dirty; for a declaring key it also stores the pair of key and event ID (`derivation.inputs`, the key by its hash) in the same transaction.
-- The runner reads a declaring key by those IDs and keeps the live readings. Object field order has no effect when matching stored memberships to a key from the derivation. A row outlives its event's archival, so a restore finds it; a replay's new reading gets its own row.
+- A derivation declares, per key shape, that a key's inputs are exactly the events its key function names that key for. Admission computes those keys for every admitted, archived and restored input to mark them dirty, and for a declaring key also stores the key's membership in the same transaction.
+- The runner reads a declaring key by its members and keeps the live readings. Object field order has no effect when matching a key. A membership outlives its event's archival, so a restore finds it; a replay's new reading is a new member.
 - The key's query, when it has one, adds what no event names the key for: a neighbour of a rare kind, such as the boot records of its host. A query can count from the key's stored inputs: its range then runs from the first through the last of them.
 - Recompute, comparison and the version switch add missing list entries for inputs they read. Run a whole-history operation when introducing a stored-input key shape on a database with prior inputs. No SQL repeats a key function.
 - Recompute or comparison with a time range finds the keys named by live inputs that start in the range, including the lower bound and excluding the upper bound. It pages the kind and event time index. A key still reads its stored inputs from outside the range when computed. The recompute reply reports `inputs_read` for key discovery and `keys_marked` for the distinct keys queued.
-- A stored pair is one row and one index entry holding the derivation's name, the MD5 of the key's text and the event ID: about 140 bytes for each input a declaring key reads, before page overhead. The key itself is not stored, because the row exists once per input. The declaration is per key shape because that cost is per input.
+- The declaration is per key shape because storing a key's membership costs storage per input.
 
 ### Recorded reads
 
@@ -171,7 +128,7 @@ span its reads covered, and admission marks the keys whose spans a changed
 input touches. A derivation describes its reads once, as its query; nothing
 restates them in reverse.
 
-- **A read is a kind and a span** (`derivation.reads`): the event type, the
+- **A read is a kind and a span** : the event type, the
   payload fields it was narrowed by, and the inclusive time span it covered,
   or unknown times. A plain window covers its range. A neighbour lookup
   covers the span from the window edge to the farthest neighbour returned,
@@ -224,7 +181,7 @@ retains the comparison as `trial:ID`, queried through `trials`.
 arrived since it was made. Library comparisons keep their separate rating
 meaning.
 
-Configured derivations and their document/OCR reader versions are initialized once at daemon start. Execution, comparisons and status share those same objects, so an available version identifies the reader actually running.
+The derivations, with their document and OCR reader versions, are initialized once at daemon start and shared by execution, comparisons and status, so an available version identifies the reader actually running.
 
 Every event records the producer version of the parser or derivation that made it ([producer versions](events.md#producer-versions-runs-and-manifests)). For derivations that version governs history as follows.
 
@@ -253,9 +210,9 @@ Every event records the producer version of the parser or derivation that made i
 
 The comparison's part in a switch is the trial. A rule that also required unchanged inputs would protect only the comparison's counts, and on a store that captures continuously it would refuse every switch of a derivation whose comparison takes longer than the gap between two of its inputs.
 
-A `recompute` switch archives the live output chains committed before the selection, after the selecting transaction, in transactions bounded like any other bulk work, with live batches admitted between them. Until the last of them the operation has no result, every key of the derivation and the keys the archive dirties are held, and a per-event derivation keeps its read position, so no key is recomputed and no input read again while outputs of the replaced version are live. The transaction that ends the switch releases the keys and resets the position; it runs while no per-event pass is in flight, since a saved position only moves forward. Only the switching derivation is held durably, by its unfinished `producer_switch` operation; the keys of other derivations that the archive dirties are held by position in the writer's memory ([lifecycle](lifecycle.md#as-of-reads)), so after a restart they are ordinary dirty keys. A daemon stopped in between keeps the switching derivation held and finishes the switch when its runner starts, before its first pass. Status lists unfinished switches. A switch that cannot finish holds its derivation until `sinexd admin abandon-switch DERIVATION --database URL`, run with sinexd stopped, closes it as stopped early; the previous outputs it had not archived stay live until their keys are recomputed, and a per-event derivation keeps its read position.
+**A switch never leaves two versions live.** A `recompute` switch archives the output chains committed before the selection in bounded transactions, with live batches admitted between them. Until the last of them the switch has no result, every key of the derivation and the keys the archive dirties are held, and a per-event derivation keeps its read position, so no key is recomputed while outputs of the replaced version are live. A daemon stopped in between finishes the switch when its runner starts, before its first pass. Status lists unfinished switches. A switch that cannot finish holds its derivation until `sinexd admin abandon-switch DERIVATION`, run with the daemon stopped, closes it as stopped early; the previous outputs it had not archived stay live until their keys are recomputed.
 
-The writer records the caller, comparison and build in `producer_switch` and selects the version. Startup records available producers and leaves stored keys and positions unchanged. `status` lists selected and available versions: a derivation whose selected version differs from the running one has a pending switch, and one that never ran has none selected. Runs record the full source commit and dirty flag; a build lacking that identity refuses producer execution.
+The switch records the caller, comparison and build. `status` lists selected and available versions: a derivation whose selected version differs from the running one has a pending switch, and one that never ran has none selected. Runs record the full source commit and dirty flag, and a build lacking that identity refuses to run producers.
 
 Stored products disclose the producers that made their selected inputs and ancestors,
 grouped by source, run manifest and build, and material parser version. A shared
@@ -381,13 +338,11 @@ Ambiguity is never silently resolved; the operator decides what a rule cannot.
 
 - **A fused record is the association record.** It cites every member by its stable record citation (never a reading ID: a native ID, the record's source record key, or its location when it has no key) with how it joined (`lead`, `identifier` with its namespace, `window` or `fallback` or `absorb` with the time distance, or `decision` with its author), and records its basis: `identifier` (an exact shared ID), `rule` (a strategy matched) or `operator` (a duplicate decision decided it); plus `ambiguous: n` when it chose among n candidates, the citations of the competitors, and the family's version.
 - **Considered pairs** are `fusion.considered_pair` events, written by the fusion pass with its fused records in the same batch, so they move with them: every pair a choice among several candidates touched, and every pair a duplicate decision names. A row holds the pair's record citations, their sources, the strategy, the candidate count, the time distance, whether the pair is joined, and the decision state (`undecided`, `same`, `distinct`, with its author, plus standing decisions that do not govern). They are queryable as the `duplicates` alias.
-- Status counts these figures by access class. The archive journal decides which readings enter or leave the count, in the same transaction as the transition. The writer keeps the figure and class by event ID so restoring a cold reading needs no payload read for this count. Tombstoning the archived reading erases that lookup.
+- Status counts these figures by access class, kept current by every lifecycle transition.
 - **`same A B` and `distinct A B` are duplicate decisions**, authored records: a request material plus a `curation.duplicate` event, the one `duplicate` kind the library's duplicate review also writes. It carries the authored-record header (root, revision, author, channel, time, `revises`, `withdraws`), the pair by record citation, and the decision, and follows the shared authored-record rules: current revisions by the descendant rule, and one uniqueness slot per unordered pair and author, so a caller's next decision on a pair revises its current one. Nothing is replaced by write order or time; an author whose current decisions on a pair disagree has no standing decision until one revision revises both. Because decisions cite records rather than readings, a decision survives replay of either side and changes to the rules, and it never archives a member. `same` is refused for records of different scopes, and a decision for records farther apart than one fusion key reads (its window plus twice its fallback) or, for a family keyed by identity, of different identities.
 - **`withdraw-decision A B`** writes a withdrawal record that withdraws the caller's current decision on the pair; fusion then decides the pair by its rules again.
 - **The operator's decisions govern.** Agents' decisions are recorded with their evidence and shown in `duplicates`; they govern only for families whose declaration admits agent decisions, and only when they agree. The [caller contract](interfaces.md#callers) defines who can record a decision.
 - Status reports ambiguity per family: undecided pairs, decided pairs, and fused records with `ambiguous > 1`.
-- **Outputs of removed derivations are archived.** When the daemon starts, every registered derivation the build does not have has its readings archived by one lifecycle operation (actor `sinex`), and its registration then ends in a writer transaction that also removes its saved position, dirty and waiting keys, refusals, stored inputs and recorded reads; its output memberships stay with the archived outputs. The derivation runner archives them before computing new outputs. This happens once: `undo` reverses the archive, and a later start leaves it reversed. A derivation turned off by configuration is still in the build and keeps its readings. Nothing is deleted.
-- **Per-event reading order is seeded on the worker.** The derivation worker reads each per-event producer’s saved order row before its first pass. Capture and serving can start while that read runs.
 
 ### The fused kinds
 
@@ -398,7 +353,7 @@ Two families are defined and built (default; open operator question):
 | `command.fused` | the shell integration's `command.reported`, Atuin's rows, the shells' history files, and kitty's `cmd_end` reports holding a token; other history databases join only when defined against their sources | exact command text after outer trimming, host, start, optional cwd, session, duration, exit and execution token, members with how each joined, basis, all parents |
 | `mail.fused` | Gmail, IMAP, Maildir, mbox and Outlook copies of one account | account, Message-ID, headers, labels, members with how each joined, basis |
 
-- **Commands** are scoped by host. The shell integration Sinex ships makes one execution token (a UUIDv7 of the command's start) per command; its report and kitty's record of the command's end both carry it, so they join by identifier (namespace `execution`) whatever their time distance: a key reads a token's partners however far from its hour, and a record holding a token dirties the hours of the record that started it, found at the token's creation time. Every partner lies within the token's lifetime, from its creation time to the end the report records (`token_length`, the report's `duration_ns`), widened by the family's window; a read for a token's partners is an indexed range that stops there, so a token without a partner costs one bounded read. Kitty's records join only by token, never by time, and never count as a command of their own: one without a token is not a command occurrence, and one whose report is lost leaves the command to the Atuin row. A record of a command's end is timed at the end while the fused record is timed at the start, so a consumer reading the later window would otherwise count the command twice. The report also records the Atuin row started for the execution, which joins it by identifier (namespace `atuin`) within one key's reach. Otherwise commands match closest first within 2 s, and within 60 s only when the match is unique. A command's hour is the hour of its first start.
+- **Commands** are scoped by host. The shell integration Sinex ships makes one execution token (a UUIDv7 of the command's start) per command; its report and kitty's record of the command's end both carry it, so they join by identifier (namespace `execution`) whatever their time distance, within the token's lifetime from its creation to the end the report records, widened by the family's window. Kitty's records join only by token, never by time, and never count as a command of their own: one without a token is not a command occurrence, and one whose report is lost leaves the command to the Atuin row. A record of a command's end is timed at the end while the fused record is timed at the start, so a consumer reading the later window would otherwise count the command twice. The report also records the Atuin row started for the execution, which joins it by identifier (namespace `atuin`) within one key's reach. Otherwise commands match closest first within 2 s, and within 60 s only when the match is unique. A command's hour is the hour of its first start.
 - **Mail** is scoped by account and keyed by account and Message-ID: copies join by Message-ID within the account whatever dates their stores give them; no Date-header agreement is required. Consumers read a day beyond their period for mail.
 - Every other family is built once it is defined against its sources. Until then window focus, page visits, media plays, clipboard copies and notifications are separate source records.
 
@@ -436,60 +391,11 @@ transition or interruption between them marks it, even across empty days;
 from that next observation onward the predecessor is independent of the
 change.
 
-Adjacent-transition reads project only ordering, scope, subject and routing
-fields from the day's live candidates. A backward read finds the last
-observation per named scope, resolving the entire last timestamp in recorded
-order. The reader merges these observations with interruptions up to the day.
-The same ordered fold runs over candidate IDs here and event references in
-the derivation. A prior observation can suppress an opening, but a run that
-began earlier never needs a forward read for this day. After the day, only
-scopes with a run opened that day and still active need more input.
+**Scope and order are shared.** The reader and the fold interpret scope, subject and record order identically. Scope is the first string `scope` or `bucket`, including an empty string; a transition with neither selects no scope. Focus uses a nonempty window ID or `class:` plus the class; workspace uses `workspace:` plus the first non-null ID or name. Missing subjects never count as same-state refreshes. At equal times, reading order comes first, then source, event type and record key, then the source-record fingerprint and record coordinates; a material UUID's timestamp supplies no reading order.
 
-The reader loads full events by ID in bounded groups for the resulting
-openings, their refreshes and their first closers. A refresh can change a
-label outside the candidate fields, so the reader examines every refresh.
-A shared closer is loaded once. Displaced openings, unrelated interruptions
-and the tail of a closed scope stay out of the input unless they also serve
-one of those roles. The usual event-time and commit ordering of the returned
-rows is independent of the recorded order used to fold them.
+**AFK and suspend follow the captured scope.** A suspend ends each open state whose latest observation so far names that host, and only a string names a host. A same-subject refresh can introduce, change or clear the host for later suspends, and a host change is a cited refresh even when the label stays the same; no later record can supply a host for an earlier suspend.
 
-Both directions first probe the adjacent hour, then continue into the
-remaining history for unresolved scopes. This split gives the kind and
-event-time index and compressed batches concrete time bounds even when
-imports put many dates in one UUID chunk. A row limit alone does not bound
-the scan. The reader streams complete timestamps and advances past them,
-growing the batch for long refresh runs or rejected candidates. Forward
-reads keep interruptions eligible even when a refresh introduces a new host.
-There is no lookback cutoff. Proving that a scope has no predecessor can
-still require checking every earlier payload of the selected kinds.
-
-The reader and fold share the same Rust scope, subject and record ordering
-interpretation. Scope takes the first string `scope` or `bucket`, including an
-empty string; a transition with neither selects no scope, so the reader looks
-for no prior state and no closer for it. Focus uses a nonempty window ID
-or `class:` plus the class; workspace uses `workspace:` plus the first non-null
-ID or name, preserving literal strings and serialized non-string JSON. Missing
-subjects never count as same-state refreshes. SQL boundary candidates may be a
-superset; the shared interpretation decides which records belong to a scope.
-
-AFK matches the captured scope. A suspend ends each open state whose **latest
-observation so far** names that host. At equal times, reading order comes
-first, then the existing source, event-type and record key. If distinct live
-records share that key, the source-record fingerprint and full record
-coordinates settle the tie. A material UUID identifies one immutable
-capture across replay. Its timestamp supplies no source reading order.
-A same-subject refresh can introduce, change or clear the host for subsequent
-suspends. Only a string names a host, both for routing and for the interval
-attribute. A host change is a cited refresh even when the label stays the same.
-No later record can supply a host for an earlier suspend. In particular, a
-different subject that closes an interval fixes its end even if another
-scope needs a longer read.
-
-Every refresh through the first real closer remains in reach, including
-stored evidence whose clock is later than the runner's clock. Original start
-records, changed attributes and the closing records remain interval parents;
-replay and the lifecycle use those same records. No additional state archive or
-daily producer is required for these bounded reads.
+**Reads have no lookback cutoff.** Proving that a scope has no predecessor can require checking every earlier payload of the selected kinds. Every refresh through the first real closer stays in reach, including stored evidence whose clock is later than the runner's. Start records, changed attributes and closing records are interval parents, so replay and the lifecycle use the same records and no separate state archive is needed.
 
 ## Documents and tags
 
@@ -639,7 +545,7 @@ Local OCR runs. It calls no provider and spends nothing, so the off switch above
 
 Supplied `embedding.supplied` events cite their target reading as a parent. The deterministic `text.embeddings` derivation validates the supplied event's identity fields, BLAKE3 digest encoding, provider/model/revision/settings/dimension space, finite components and exact count, then stores a complete `text.embedding` with the supplied event as its parent. This path constructs no provider and rereads no purchased embedding. Source replacement archives the old embedding before recomputation.
 
-The `read.embeddings` consumer builds a pgvector read model and an HNSW index for each supported space and dimension. Original f64 components remain in the stored event. Read-model rows state indexed, exact, fallback or unavailable coverage and its reason. Extension type/index limits and precision range choose a fallback; they never truncate the stored vector. The initial build and a rebuild read stored events in bounded pages and commit the read model with its position. Tombstoning removes the copied vectors in the same transaction.
+The embedding read model indexes each supported space and dimension and is rebuilt from the stored events, which keep the original components. Each row states indexed, exact, fallback or unavailable coverage and its reason; an index limit chooses a fallback and never truncates the stored vector. Tombstoning removes the copied vectors in the same transaction.
 
 `similar:sinex:ev/<embedding-id>` reuses that exact supplied embedding under the reader's grants and read position. Similarity scores every filtered row, using the best compatible chunk where several are present. Rows without a compatible vector retain unknown rank. The approximate index supplies candidates for optimization, while query membership and exact fallback remain independent of its recall. Model-driven text-to-vector requests remain disabled.
 

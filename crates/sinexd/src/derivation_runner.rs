@@ -23,6 +23,32 @@
 //!
 //! The runner wakes on `wake`, which the daemon signals after every commit, and
 //! also looks for work every so often, for keys that become final with time.
+//!
+//! Reads: paged readers choose event identities and apply their row budget
+//! before fetching payloads, then read selected rows in small groups bounded
+//! by inclusive ID range, kinds and time, so compressed batches outside them
+//! are skipped; the byte budget is measured on payloads already read. A commit
+//! page ends at the last position it read a row for and is read in one
+//! repeatable-read snapshot planned after the snapshot is taken. Each read
+//! snapshot ends before outputs go to the writer: a snapshot held across a
+//! writer wait keeps chunk locks, and a queued exclusive chunk lock
+//! (compression) would then block the writer's own, a cycle PostgreSQL cannot
+//! see. Each snapshot has its own read mark; keys still to compute are read in
+//! the next one.
+//!
+//! Computation runs off the runtime's worker threads, which would otherwise
+//! hold the writer's or a read model's next task. A per-event pass submits
+//! each batch with its last input's cursor, so large outputs hold one batch in
+//! memory. A batch of keys archives a bounded number of previous outputs; past
+//! that, admission refuses it naming them, and the runner archives them in
+//! transactions sized like other bulk work (the first a fixed count) before
+//! resubmitting. Marking keys that read an archived event reads its payload
+//! only when some derivation reads its type, once each, in ID-bounded groups.
+//! A pass that finds no input up to its head starts the next pass there;
+//! chunks wholly before a pass's start are skipped by commit-position range.
+//! Each per-event producer's saved order is read on the worker before its
+//! first pass, so capture and serving start while it runs; an absent producer
+//! starts at zero, and the schema upgrade seeded old maxima once.
 use crate::writer::{Priority, WriteError, WriterHandle};
 use crate::{Error, Result};
 use serde_json::Value;

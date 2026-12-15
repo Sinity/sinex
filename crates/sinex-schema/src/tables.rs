@@ -844,7 +844,8 @@ pub(crate) const DERIVATION_READS_UNKNOWN_TIME: &str =
 /// For keys whose shape declares it: the events their key function names
 /// them for, so the key is read by event ID. Rows outlive archival; readers
 /// keep the live ones. There is one row per input, so the key is stored as
-/// the MD5 of its text, a third of the size of a typical key.
+/// the MD5 of its text, a third of the size of a typical key: about 140
+/// bytes per input with its index entry, before page overhead.
 pub(crate) const DERIVATION_INPUTS: &str = "CREATE TABLE derivation.inputs (
   derivation text NOT NULL,
   key_hash uuid NOT NULL,

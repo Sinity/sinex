@@ -40,6 +40,12 @@
 //! inside it (and duplicate rows whose earlier side does), so each is emitted
 //! exactly once. Identifier matches are exact among the observations a key
 //! reads.
+//!
+//! A key reads a token's partners however far from its hour, and a record
+//! holding a token dirties the hours of the record that started it, found at
+//! the token's creation time. A partner read is an indexed range ending at
+//! the token's lifetime (`token_length`, the report's `duration_ns`) widened
+//! by the window, so a token without a partner costs one bounded read.
 use crate::derived_event::derived_json;
 use crate::{AnyKeyed, Computed, Env, InputQuery, KeyState, KeyView, Kind, Neighbour};
 use serde_json::{Map, Value, json};

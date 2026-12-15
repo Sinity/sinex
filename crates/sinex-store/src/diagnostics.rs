@@ -1,6 +1,11 @@
 //! What the offline diagnostics read while the daemon is down: a read-only
 //! snapshot of the database's state, and the stored blob names to verify.
 //! Nothing here writes.
+//!
+//! Fusion figures by access class: the archive journal decides which
+//! readings enter or leave the count in the transition's transaction, and the
+//! writer keeps figure and class by event ID so restoring a cold reading needs
+//! no payload read; tombstoning the archived reading erases that lookup.
 use crate::Result;
 use sqlx::{Connection, PgConnection};
 
