@@ -33,7 +33,7 @@ test.
 | [web.md](web.md) | Today, the reader web, keys and counterparts |
 | [library.md](library.md) | media library application: items with any locator, encounters, page captures, curation, rankings, the link to Polylogue |
 | [operations.md](operations.md) | deployment, the NixOS and Home Manager modules, configuration, backup and restore |
-| [testing.md](testing.md) | the test database, the synthetic world, the properties tested, crash tests, the private history acceptance test, VM and fuzz tests, benchmarks |
+| [testing.md](testing.md) | the test database, the synthetic world, the properties tested, crash tests, VM and fuzz tests, benchmarks |
 | [development.md](development.md) | building, the dev shell, xtask, CI, the test database |
 | [vocabulary.md](vocabulary.md) | each concept and its one name |
 

@@ -201,43 +201,29 @@ of the transaction committed), so a single kill inside the transaction covers
 them; the kill before the run is registered and the kill after the segment
 sync, with bytes past the committed end, are separate tests.
 
-## Private history acceptance test
-
-The regular suite uses synthetic inputs. The ignored test
-`an_external_history_survives_a_stopped_admission_and_remains_queryable` also
-accepts an explicitly prepared private Atuin snapshot. It interrupts the real
-binary during admission, restarts it, compares captured commands with
-independent answers, checks plain queries for the total and one
-independently chosen row, then reads the copy again.
-
-Keep the fixture outside the checkout in a private directory. Supply
-`history.db`, copied consistently through SQLite's backup API, and
-`expected.json` prepared independently from that copy. Its `commands` object
-maps each present row's `id` to its exact `command`, selected with:
-
-```sql
-SELECT id, command FROM history WHERE deleted_at IS NULL ORDER BY id;
-```
-
-For example, a synthetic answer file is:
-
-```json
-{"commands":{"opaque-id":"printf 'synthetic command'"}}
-```
-
-Run the selected case through its declared operation:
+The ignored crash test
+`an_external_history_survives_a_stopped_admission_and_remains_queryable`
+runs the same kill, restart and reread over an authorized copied Atuin
+history. It interrupts the real binary inside the admission transaction,
+restarts it, compares the present commands with independent answers, checks
+a public query's total and one independently chosen row, then reads the copy
+again and requires no new events. Keep the copy outside the checkout in a
+private directory holding `history.db`, copied consistently through SQLite's
+backup API, and `expected.json`, whose `commands` object maps each present
+row's `id` to its exact `command`
+(`SELECT id, command FROM history WHERE deleted_at IS NULL ORDER BY id`).
+The directory is passed through `SINEX_TEST_HISTORY_DIR`, which the
+`focused` operation inherits:
 
 ```sh
-agentctl job start /path/to/checkout private_history \
-  --workspace /path/to/checkout -- /path/to/private-fixture
+SINEX_TEST_HISTORY_DIR=/path/to/private-copy agentctl job start \
+  --project /path/to/checkout focused -- -p sinexd --test-threads 1 \
+  --run-ignored only \
+  -E 'test(an_external_history_survives_a_stopped_admission_and_remains_queryable)'
 ```
 
-The checkout path selects the operation declared in that checkout. The
-operation passes the directory through `SINEX_TEST_HISTORY_DIR` and runs
-only this ignored test, with one test thread.
-
-The fixture and expected answers stay outside Git. The comparison assertions
-report counts and omit command text.
+Its assertions report counts and omit command text. A synthetic directory
+in the same shape exercises the route without private data.
 
 ## VM tests
 
