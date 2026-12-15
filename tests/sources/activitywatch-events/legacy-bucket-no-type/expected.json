@@ -30,9 +30,10 @@
         "type": "activitywatch.other",
         "ts": "2020-09-13T12:26:40Z",
         "time": "Intrinsic",
-        "key": "8470874c5e5643322e1c8f2ceef1d656001f7a9d3af50d04a491b3d5f7fbfd24",
+        "key": "b9702c6262a4562bce7d9dd6d22fc4fbfa9d3b59db708405531098901ed526ab",
         "state": "Present",
         "payload": {
+          "database_generation": "oldhost:7:11",
           "bucket": "aw-stopwatch",
           "row": 21,
           "started_at": "2020-09-13T12:26:40Z",
