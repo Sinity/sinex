@@ -14,6 +14,7 @@ unset = ["DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "SQLX_OFFLI
 CARGO_INCREMENTAL = "0"
 
 [operations.check]
+source = "snapshot"
 description = "Format check, dependency boundaries and clippy against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
 pool = "compile"
@@ -21,6 +22,7 @@ result = "exit"
 timeout_seconds = 1800
 
 [operations.test]
+source = "snapshot"
 description = "All Rust tests under nextest; each database test clones the schema template"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 pool = "bulk"
@@ -39,6 +41,7 @@ timeout_seconds = 1800
 cache = "none"
 
 [operations.focused]
+source = "snapshot"
 description = "Selected nextest runs. Optional --incremental before -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 arguments = "required"
@@ -122,6 +125,7 @@ timeout_seconds = 0
 cache = "none"
 
 [operations.compile]
+source = "snapshot"
 description = "Selected package or target compilation against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]
 arguments = "required"
