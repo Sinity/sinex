@@ -57,7 +57,9 @@ struct Snapshot {
 enum Fixture {
     Atuin {
         rows: usize,
-        generation: String,
+        /// The database file the generation belongs to: its file system's
+        /// stable identity (hex) and inode.
+        file: String,
     },
     Zsh {
         records: usize,
@@ -84,7 +86,11 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
             &inputs.atuin,
             Fixture::Atuin {
                 rows: inputs.atuin_rows,
-                generation: format!("{HOST}:{}:{}", a.dev(), a.ino()),
+                file: {
+                    let fsid = rustix::fs::statvfs(&inputs.atuin).unwrap().f_fsid;
+                    let file_system = if fsid == 0 { a.dev() } else { fsid };
+                    format!("{file_system:x}:{}", a.ino())
+                },
             },
         ),
         (
@@ -177,7 +183,11 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
         // The schema associates observations with the immutable input, not
         // individual material rows. For these fixed fixtures EVERY stored
         // observation must attest the same device/inode, with no unavailable look.
+        // The device is the file system's stable identity (`f_fsid`), or
+        // `st_dev` on a file system that reports none.
         let metadata = std::fs::metadata(path).unwrap();
+        let fsid = rustix::fs::statvfs(path).unwrap().f_fsid;
+        let file_system = if fsid == 0 { metadata.dev() } else { fsid };
         let observations = sqlx::query_as::<_, (Option<String>, Option<String>, Option<String>)>(
             "SELECT device::text,inode::text,unavailable FROM raw.observations WHERE input_id=$1",
         )
@@ -192,7 +202,7 @@ pub(super) async fn positions(target: &Target, inputs: &Inputs) -> Vec<(String, 
         for (device, inode, unavailable) in observations {
             assert_eq!(
                 device,
-                Some(metadata.dev().to_string()),
+                Some(file_system.to_string()),
                 "captured device differs"
             );
             assert_eq!(
@@ -408,6 +418,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
     } else {
         &[
             "database_generation",
+            "database_file",
             "max_rowid",
             "last_full_pass_ns",
             "last_order",
@@ -455,9 +466,18 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
         "failure cites an unconsumed prefix record",
     )?;
     match fixture {
-        Fixture::Atuin { rows, generation } => {
+        Fixture::Atuin { rows, file } => {
+            // The generation is minted once for the file and kept by every
+            // material read from it.
             require(
-                snapshot.cursor["database_generation"] == *generation,
+                snapshot.cursor["database_file"] == *file,
+                "cursor names another database file",
+            )?;
+            let generation = snapshot.cursor["database_generation"].clone();
+            require(
+                generation
+                    .as_str()
+                    .is_some_and(|value| value.starts_with(&format!("{HOST}:"))),
                 "wrong current database generation",
             )?;
             require(snapshot.carry.is_null(), "unexpected Atuin parser carry")?;
@@ -482,7 +502,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
             let memory_part = snapshot.cursor["memory_part"].as_u64();
             for (part, consumed) in &parts {
                 require(
-                    part.manifest["database_generation"] == *generation,
+                    part.manifest["database_generation"] == generation,
                     "material database generation differs",
                 )?;
                 require(
@@ -574,7 +594,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 "known valid SQLite grains were recorded as failures",
             )?;
             Ok(
-                json!({"scope":snapshot.scope,"generation":generation,"max_rowid":rows,"open":[],"rows_digest":digest(&hashes),"reader_state_digest":digest(&hashes),"complete_records":rows}),
+                json!({"scope":snapshot.scope,"database_file":file,"max_rowid":rows,"open":[],"rows_digest":digest(&hashes),"reader_state_digest":digest(&hashes),"complete_records":rows}),
             )
         }
         Fixture::Zsh {
