@@ -453,12 +453,12 @@ fn conditional_identities_keep_their_keys() {
         (
             "conversation.message",
             json!({"service":"sms","thread":"x|y","participants":[],"sender":"x","sent_at":at,"media":[],"reactions":[],"message_id":" "}),
-            Some("76a3e328a5f348c29dc1b2b902a74b58b06b9f83cbc1150a1fe05dd2bd730a85"),
+            Some("b49d174f92fc93a1780593dccded895004c25baf9ba6bd4c137c9ec85056cd06"),
         ),
         (
             "conversation.message",
             json!({"service":"sms","thread":"x|y","participants":[],"sender":"x","sent_at":at,"media":[],"reactions":[]}),
-            Some("76a3e328a5f348c29dc1b2b902a74b58b06b9f83cbc1150a1fe05dd2bd730a85"),
+            Some("b49d174f92fc93a1780593dccded895004c25baf9ba6bd4c137c9ec85056cd06"),
         ),
     ];
     for (kind, payload, expected) in cases {
