@@ -2,6 +2,11 @@ use super::*;
 use sinex_protocol::Subjects;
 use sqlx::Connection;
 
+/// The work feed of a runner that has not computed anything.
+fn idle() -> DerivationWork {
+    DerivationWork::new(watch::channel(BTreeMap::new()).1)
+}
+
 #[devkit::test]
 async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
     db: devkit::pg::TestDatabase,
@@ -31,9 +36,16 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
         .unwrap();
     js.delete_stream(&confirmed).await.unwrap();
 
-    let written = sample(&mut conn, &mut writer, broker, &[], &Default::default())
-        .await
-        .unwrap();
+    let written = sample(
+        &mut conn,
+        &mut writer,
+        broker,
+        &[],
+        &mut idle(),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
     assert!(
         js.get_stream(&confirmed).await.is_err(),
         "sampling created the missing stream"
@@ -53,18 +65,32 @@ async fn spooled_publisher_position_belongs_to_the_current_confirmed_stream(
         .await
         .unwrap();
     assert_eq!(
-        sample(&mut conn, &mut writer, broker, &[], &Default::default())
-            .await
-            .unwrap(),
+        sample(
+            &mut conn,
+            &mut writer,
+            broker,
+            &[],
+            &mut idle(),
+            &Default::default()
+        )
+        .await
+        .unwrap(),
         written
     );
     sinex_store::commit_log::set_consumer_position(&mut conn, &active, 7)
         .await
         .unwrap();
     assert_eq!(
-        sample(&mut conn, &mut writer, broker, &[], &Default::default())
-            .await
-            .unwrap(),
+        sample(
+            &mut conn,
+            &mut writer,
+            broker,
+            &[],
+            &mut idle(),
+            &Default::default()
+        )
+        .await
+        .unwrap(),
         written
     );
     drop(writer);
@@ -135,6 +161,7 @@ async fn sampling_reconnects_after_its_database_connection_dies(db: devkit::pg::
             &mut writer,
             broker,
             &[],
+            &mut idle(),
             &Default::default()
         )
         .await
@@ -153,6 +180,7 @@ async fn sampling_reconnects_after_its_database_connection_dies(db: devkit::pg::
             &mut writer,
             broker,
             &[],
+            &mut idle(),
             &Default::default()
         )
         .await

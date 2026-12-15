@@ -371,6 +371,7 @@ async fn serve(
     )
     .await?
     .with_blobs(blobs.clone());
+    let derivation_counts = runner.counts_feed();
     let wake = Arc::new(Notify::new());
     let (w, mut c, s) = (wake.clone(), commits.clone(), stop.clone());
     tasks.spawn("derivation runner", async move {
@@ -512,6 +513,7 @@ async fn serve(
                 telemetry_js,
                 confirmed,
                 sampled_derivations,
+                telemetry::DerivationWork::new(derivation_counts),
                 sampler,
                 stop.clone(),
             ),

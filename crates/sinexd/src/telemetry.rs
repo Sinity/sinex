@@ -1,14 +1,17 @@
 //! The daemon samples its own state every minute (how far the publisher, the
-//! search index and each derivation are behind, how many keys wait, each
-//! source's counts) and spools one line per part. The `sinex.telemetry`
+//! search index and each derivation are behind, how many keys wait, what each
+//! derivation computed since the previous sample, each source's counts) and
+//! spools one line per part. The `sinex.telemetry`
 //! binding reads the spool like any live capture. Samples share event
 //! admission, visibility, replay and the commit log.
+use crate::derivation_runner::Counts;
 use crate::{Result, publisher};
 use async_nats::jetstream;
 use sinex_model::Timestamp;
 use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
 use sinex_sources::sources::telemetry::Sample;
 use sqlx::{Connection, PgConnection};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use tokio::sync::watch;
@@ -56,12 +59,62 @@ impl SamplerStatus {
     }
 }
 
+/// What each derivation did since the previous sample, from the runner's own
+/// counts: keys computed, inputs read, outputs written and the seconds spent
+/// reading, computing and writing.
+pub(crate) struct DerivationWork {
+    feed: watch::Receiver<BTreeMap<String, Counts>>,
+    previous: BTreeMap<String, Counts>,
+}
+
+impl DerivationWork {
+    pub(crate) fn new(feed: watch::Receiver<BTreeMap<String, Counts>>) -> Self {
+        Self {
+            feed,
+            previous: BTreeMap::new(),
+        }
+    }
+
+    /// The figures since the last call for every derivation the runner
+    /// schedules: zero for one without work, and none at all once the runner
+    /// has stopped, so an unavailable count is never read as idle.
+    fn since_last(&mut self) -> BTreeMap<String, Vec<(&'static str, f64)>> {
+        if self.feed.has_changed().is_err() {
+            self.previous.clear();
+            return BTreeMap::new();
+        }
+        let now = self.feed.borrow_and_update().clone();
+        let mut out = BTreeMap::new();
+        for (name, c) in &now {
+            let before = self.previous.get(name).cloned().unwrap_or_default();
+            // Counts only grow within one runner.
+            let count = |now: usize, before: usize| now.saturating_sub(before) as f64;
+            let seconds =
+                |now: Duration, before: Duration| now.saturating_sub(before).as_secs_f64();
+            out.insert(
+                name.clone(),
+                vec![
+                    ("keys_computed", count(c.keys, before.keys)),
+                    ("inputs_read", count(c.inputs, before.inputs)),
+                    ("outputs_written", count(c.outputs, before.outputs)),
+                    ("read_s", seconds(c.read, before.read)),
+                    ("compute_s", seconds(c.compute, before.compute)),
+                    ("write_s", seconds(c.write, before.write)),
+                ],
+            );
+        }
+        self.previous = now;
+        out
+    }
+}
+
 /// Write one sample of every part to `writer`.
 pub(crate) async fn sample(
     conn: &mut PgConnection,
     writer: &mut SpoolWriter,
     broker: (&jetstream::Context, &str),
     per_event: &[(&str, &[&str])],
+    work: &mut DerivationWork,
     status: &SamplerStatus,
 ) -> Result<usize, Error> {
     let publisher = match publisher::current_consumer(conn, broker.0, broker.1).await {
@@ -71,7 +124,16 @@ pub(crate) async fn sample(
             None
         }
     };
-    let readings = sinex_store::telemetry::read(conn, publisher.as_deref(), per_event).await?;
+    let mut readings = sinex_store::telemetry::read(conn, publisher.as_deref(), per_event).await?;
+    let mut done = work.since_last();
+    for r in &mut readings {
+        if r.component == "derivation"
+            && let Some(figures) = done.remove(&r.name)
+        {
+            r.measures
+                .extend(figures.into_iter().map(|(k, v)| (k.to_owned(), v)));
+        }
+    }
     let at = Timestamp::now();
     status.update(|state| state.publisher = publisher);
     for r in &readings {
@@ -101,15 +163,16 @@ async fn sample_reconnecting(
     writer: &mut SpoolWriter,
     broker: (&jetstream::Context, &str),
     per_event: &[(&str, &[&str])],
+    work: &mut DerivationWork,
     status: &SamplerStatus,
 ) -> Result<usize, Error> {
-    match sample(conn, writer, broker, per_event, status).await {
+    match sample(conn, writer, broker, per_event, work, status).await {
         Err(Error::Read(error)) => {
             eprintln!("sinexd: telemetry read: {error}; reconnecting");
             *conn = PgConnection::connect(database)
                 .await
                 .map_err(sinex_store::Error::from)?;
-            sample(conn, writer, broker, per_event, status).await
+            sample(conn, writer, broker, per_event, work, status).await
         }
         result => result,
     }
@@ -123,6 +186,7 @@ pub(crate) async fn run(
     js: jetstream::Context,
     confirmed: String,
     per_event: Vec<(&'static str, &'static [&'static str])>,
+    mut work: DerivationWork,
     status: SamplerStatus,
     mut stop: watch::Receiver<bool>,
 ) -> Result<()> {
@@ -140,6 +204,7 @@ pub(crate) async fn run(
             &mut writer,
             (&js, &confirmed),
             &per_event,
+            &mut work,
             &status,
         )
         .await

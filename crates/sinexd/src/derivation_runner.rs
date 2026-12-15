@@ -17,9 +17,9 @@
 //! Derivations run in the order their inputs and outputs give: a derivation
 //! whose inputs another one produces runs after it, so a day's figures are
 //! computed once the commands they count have been fused, not again for every
-//! intermediate state. A pass works on the lowest rank that has work; one pass
-//! in [`EVERY_LEVEL_EVERY`] works every rank, so a busy upstream cannot keep a
-//! downstream derivation from running.
+//! intermediate state. Every pass visits every rank in ascending order, so a
+//! downstream derivation reads what its upstream wrote earlier in the same
+//! pass and a busy upstream cannot keep it from running.
 //!
 //! The runner wakes on `wake`, which the daemon signals after every commit, and
 //! also looks for work every so often, for keys that become final with time.
@@ -97,10 +97,16 @@ pub(crate) struct RecomputedKeys {
     pub inputs_read: usize,
 }
 
+/// Zero counts for every derivation the runner schedules.
+fn idle_counts(ranks: &BTreeMap<String, u32>) -> BTreeMap<String, Counts> {
+    ranks
+        .keys()
+        .map(|name| (name.clone(), Counts::default()))
+        .collect()
+}
+
 /// Keys marked dirty per recompute request.
 const KEYS_PER_REQUEST: usize = 5_000;
-/// One pass in this many works every rank, not only the lowest with work.
-const EVERY_LEVEL_EVERY: u32 = 8;
 
 /// The configured derivations, including their initialized readers. Admission,
 /// execution, comparisons and status share these objects.
@@ -199,7 +205,6 @@ pub(crate) struct DerivationRunner {
     /// reading only captured events, one more than the highest rank of any
     /// derivation producing an input.
     ranks: BTreeMap<String, u32>,
-    passes: u32,
     /// The time derivations see; the current time unless a test sets it.
     pub(crate) clock: Option<Timestamp>,
     time_settings: TimeSettings,
@@ -220,6 +225,8 @@ pub(crate) struct DerivationRunner {
     /// How many material manifests member reads have loaded.
     pub(crate) material_loads: usize,
     pub counts: BTreeMap<String, Counts>,
+    /// The counts as of the last finished pass, for the telemetry sampler.
+    published: tokio::sync::watch::Sender<BTreeMap<String, Counts>>,
 }
 
 /// One material's manifest and resolved bytes, held for one pass.
@@ -285,12 +292,12 @@ impl DerivationRunner {
             runs.insert(name.clone(), run);
         }
         let ranks = ranks(&catalog);
+        let published = tokio::sync::watch::Sender::new(idle_counts(&ranks));
         let mut runner = Self {
             keyed,
             per_event,
             blobs: None,
             ranks,
-            passes: 0,
             clock: None,
             time_settings,
             read,
@@ -302,6 +309,7 @@ impl DerivationRunner {
             member_material: None,
             material_loads: 0,
             counts: BTreeMap::new(),
+            published,
         };
         for d in &catalog {
             registry::register_derivation(&mut runner.read, d).await?;
@@ -506,7 +514,6 @@ impl DerivationRunner {
             per_event,
             blobs: None,
             ranks: BTreeMap::new(),
-            passes: 0,
             clock: None,
             time_settings,
             read,
@@ -518,6 +525,7 @@ impl DerivationRunner {
             member_material: None,
             material_loads: 0,
             counts: BTreeMap::new(),
+            published: tokio::sync::watch::Sender::new(BTreeMap::new()),
         })
     }
 
@@ -680,26 +688,32 @@ impl DerivationRunner {
         .await
     }
 
-    /// One pass over the lowest rank with work (every rank, one pass in
-    /// [`EVERY_LEVEL_EVERY`]): its dirty keys, then the waiting keys of the
-    /// derivations that ran, then its per-event derivations. Returns how much
-    /// work it did.
+    /// One pass over every rank in ascending order: each rank's dirty keys,
+    /// then the waiting keys of its derivations, then its per-event
+    /// derivations. Returns how much work it did.
     pub(crate) async fn pass(&mut self) -> Result<usize> {
         self.seed_reading_orders().await?;
         let env = self.env();
-        self.passes = self.passes.wrapping_add(1);
-        let every_rank = self.passes.is_multiple_of(EVERY_LEVEL_EVERY);
         let mut levels: Vec<u32> = self.ranks.values().copied().collect();
         levels.sort_unstable();
         levels.dedup();
         let mut work = 0;
         for level in levels {
             work += self.rank_pass(level, &env).await?;
-            if work > 0 && !every_rank {
-                break;
-            }
+        }
+        if work > 0 {
+            let mut counts = idle_counts(&self.ranks);
+            counts.extend(self.counts.iter().map(|(n, c)| (n.clone(), c.clone())));
+            self.published.send_replace(counts);
         }
         Ok(work)
+    }
+
+    /// The runner's cumulative counts for every derivation it runs, zero
+    /// until a derivation does work, updated after every pass that did work.
+    /// The feed closes when the runner stops.
+    pub(crate) fn counts_feed(&self) -> tokio::sync::watch::Receiver<BTreeMap<String, Counts>> {
+        self.published.subscribe()
     }
 
     async fn seed_reading_orders(&mut self) -> Result<()> {

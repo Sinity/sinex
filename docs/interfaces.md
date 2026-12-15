@@ -277,6 +277,12 @@ and waiting keys are not lag. Publisher positions come from the confirmed stream
 acknowledged checkpoint. A sampler without a recent committed sample degrades the
 verdict.
 
+Each telemetry sample of a derivation the running daemon computes also carries
+what its runner did since the previous sample: `keys_computed`,
+`inputs_read`, `outputs_written`, and `read_s`, `compute_s` and `write_s`.
+They are zero for an interval without work and absent when the runner's counts
+are unavailable.
+
 The report also carries every source row with counts per [input state](sources.md#input-states),
 [waiting histories](sources.md#capture-by-default), derivation versions, exclusions
 with their reasons, work in progress, refusal figures, failures, archive growth, disk

@@ -551,7 +551,7 @@ The embedding read model indexes each supported space and dimension and is rebui
 
 ## Performance
 
-Targets are stated as hardware-independent figures (rows read per key, invalidated keys per input, outputs and parents per input, WAL bytes per derived event, peak memory per key, lag per stage) plus absolute rates on the machine that runs them. They are measured as paired runs of the devkit bench ([benchmarks](testing.md#benchmarks)); no test asserts elapsed time.
+Targets are stated as hardware-independent figures (rows read per key, invalidated keys per input, outputs and parents per input, WAL bytes per derived event, peak memory per key, lag per stage) plus absolute rates on the machine that runs them. They are measured as paired runs of the devkit bench ([benchmarks](testing.md#benchmarks)); no test asserts elapsed time. The running daemon's telemetry samples carry each derivation's keys, inputs, outputs and read, compute and write seconds since the previous sample ([status](interfaces.md)).
 
 | Concern | Target |
 |---|---|
