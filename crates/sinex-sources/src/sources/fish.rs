@@ -20,13 +20,13 @@ use sinex_model::{Timestamp, event_types::CommandImported};
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "terminal.fish-history",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "command fusion and shell recall",
     parser: "fish-history",

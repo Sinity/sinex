@@ -5,6 +5,7 @@ mod deadlines;
 mod exact_payloads;
 mod library;
 mod material_only;
+mod query_examples;
 mod sql_boundary;
 mod surface;
 mod versions;
@@ -223,6 +224,7 @@ async fn world_with_api(
         backup_producers: None,
         source_config: Arc::new(source_config),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stopped.clone(),
@@ -345,7 +347,7 @@ async fn replay_is_offered_through_the_api(db: devkit::pg::TestDatabase) {
     let (_, body) = call_unbounded(
         &w,
         Some(AGENT),
-        json!({"method": "replay", "binding": "nothing@here", "dry-run": true}),
+        json!({"method": "replay", "binding": "nothing@here", "dry_run": true}),
     )
     .await;
     assert_eq!(body["outcome"], json!("ok"), "{body}");
@@ -1142,7 +1144,7 @@ async fn declaration_discovery_pages_through_the_public_commands(db: devkit::pg:
         let (status, body) = call_unbounded(
             &w,
             Some(READ),
-            json!({"method":"kinds","page-size":7,"cursor":cursor}),
+            json!({"method":"kinds","page_size":7,"cursor":cursor}),
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -1161,7 +1163,7 @@ async fn declaration_discovery_pages_through_the_public_commands(db: devkit::pg:
     let (status, body) = call_unbounded(
         &w,
         Some(READ),
-        json!({"method":"fields","kind":"command.executed","page-size":1}),
+        json!({"method":"fields","kind":"command.executed","page_size":1}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

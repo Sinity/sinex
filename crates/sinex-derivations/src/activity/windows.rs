@@ -1,4 +1,4 @@
-use super::signals::{Piece, Signal, absence_overlaps, absence_scope, pieces};
+use super::cues::{Cue, Piece, absence_overlaps, absence_scope, pieces};
 use super::*;
 use sinex_model::event_types::ActivityWindow;
 
@@ -7,7 +7,7 @@ pub struct ActivityWindows;
 impl Keyed for ActivityWindows {
     type Key = HourKey;
     const NAME: &'static str = "activity.windows";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = INPUTS;
     const OUTPUTS: &'static [&'static str] = &["activity.window"];
@@ -25,15 +25,15 @@ impl Keyed for ActivityWindows {
         let Some((from, until)) = partition(key, env) else {
             return Computed::default();
         };
-        let pieces = pieces(inputs);
+        let pieces = pieces(inputs, until + GAP_NS);
         let absent: Vec<_> = pieces
             .iter()
-            .filter(|piece| piece.signal == Signal::Absent)
+            .filter(|piece| piece.cue == Cue::Absent)
             .collect();
         let mut by_scope: BTreeMap<&str, Vec<Piece<'_>>> = BTreeMap::new();
         for piece in pieces
             .iter()
-            .filter(|piece| matches!(piece.signal, Signal::Operator | Signal::Physical))
+            .filter(|piece| matches!(piece.cue, Cue::Operator | Cue::Physical))
         {
             // Absence boundaries divide supporting input. Conflicts stay
             // visible in elementary spans rather than extending an envelope.
@@ -97,9 +97,7 @@ impl Keyed for ActivityWindows {
                 let clipped_end = end.min(until);
                 let next_absence = absent
                     .iter()
-                    .filter(|p| {
-                        absence_scope(p, scope) && p.signal == Signal::Absent && p.start >= end
-                    })
+                    .filter(|p| absence_scope(p, scope) && p.cue == Cue::Absent && p.start >= end)
                     .min_by_key(|p| p.start);
                 let reason = if let Some(absence) = next_absence.filter(|p| p.start - end < GAP_NS)
                 {

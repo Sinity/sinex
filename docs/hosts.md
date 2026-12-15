@@ -1,6 +1,6 @@
 # Hosts
 
-Capture from every machine and device the operator uses into the one Sinex record: hosts and the producers that run on them, credentials, sending rules for devices that are often offline, accounts placed on one host, time across hosts, contact and held data, how late data flows through derivations and signals, and a phone as a producer. The producer wire contract is [producers](producers.md); sources and their declarations are [sources](sources.md); the coverage read model this page extends is in [sources](sources.md#completeness); deployment options are in [operations](operations.md#hosts-and-placement).
+Capture from every machine and device the operator uses into the one Sinex record: hosts and the producers that run on them, credentials, sending rules for devices that are often offline, accounts placed on one host, time across hosts, contact and held data, how late data flows through derivations and watches, and a phone as a producer. The producer wire contract is [producers](producers.md); sources and their declarations are [sources](sources.md); the coverage read model this page extends is in [sources](sources.md#completeness); deployment options are in [operations](operations.md#hosts-and-placement).
 
 Decided target (2026-11-01). The capture node (`sinex-capture` sending to the main host's ingress) exists and passed a two-machine spool and forward test; everything else on this page is decided and not built.
 
@@ -78,7 +78,7 @@ The time rules stand ([time](events.md#time)): time is decided once, at framing;
 **Contact** is derived from frames: the last `hello` or `progress` per producer, kept in a `producer_contact` row updated in the transaction that saves the progress. The [coverage read model](sources.md#completeness) gains one state, **`held`**: the interval after a producer's last `captured_through` for an input, while the producer is out of contact or still draining.
 
 - `held` is not a gap and not `not_yet`. It becomes `complete` up to the newly reported `captured_through` once the records are admitted, and `gap(reason)` only from the producer's own `gap` frames or reported `stopped` or `unavailable` states. Counts over a `held` interval are marked `lower bound`, as for any coverage that is not complete.
-- Out of contact past `out_of_contact_after` raises one interrupting signal per stretch out of contact, with the last report: "phone: no contact for 48 h; last report: capture running, held 3.1 GB, runway 19 d". Within the deadline nothing fires.
+- Out of contact past `out_of_contact_after` raises one interrupting notice per stretch out of contact, with the last report: "phone: no contact for 48 h; last report: capture running, held 3.1 GB, runway 19 d". Within the deadline nothing fires.
 - A reported stop is a stall whatever the contact state: if the last report says a capture service died, the [stall rule](sources.md#completeness) applies at once.
 - **Spool runway** (free space divided by the recent capture rate) shorter than the out-of-contact deadline raises a passive notice; shorter than one day, an interrupting one.
 - A full spool filesystem stops capture with a counted `capture.gap` with reason `overflow`; nothing held is deleted to make room ([full disks](sources.md#capture-survival)).
@@ -86,7 +86,7 @@ The time rules stand ([time](events.md#time)): time is decided once, at framing;
 ## Late data
 
 - **Derivations need nothing new.** A keyed derivation whose read ranges intersect newly admitted records is dirtied in the same transaction and recomputes ([derivations](derivations.md#when-a-key-recomputes)). Day packs and Today show their keys as provisional while any input in their range is `held`.
-- **Signals use observation age.** A rule fires on arrival, but a triggering fact older than the rule's `fresh_within` is delivered passively and labelled `late (held N h on <host>)`; this is a step of the common route function ([signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#the-route-function)). Current-state rules recheck at routing, and held data can only make a current-state answer more complete.
+- **Watches use observation age.** A rule fires on arrival, but a triggering fact older than the rule's `fresh_within` is delivered passively and labelled `late (held N h on <host>)`; this is a step of the common decision function ([the shared evaluator](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md#the-decision-function)). Current-state rules recheck at routing, and held data can only make a current-state answer more complete.
 
 ## What runs where
 

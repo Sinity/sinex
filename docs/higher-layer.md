@@ -7,7 +7,7 @@ The higher layer answers the question an operator or an agent has on returning t
 These products carry the purposes Lynchpin served as a stopgap, rebuilt on primary data.
 
 - **Purposes are ported; formats are not.** Lynchpin's NDJSON products, DuckDB snapshots, graph nodes and hard-coded scores are evidence of intent. Sinex never reads them as input and rebuilds each purpose on the original source data.
-- **Results reach the operator in the course of his work**: agent session start, resumption, the day pack, Today and signals. A product that needs a new daily ritual to be useful does not count.
+- **Results reach the operator in the course of his work**: agent session start, resumption, the day pack, Today and notices. A product that needs a new daily ritual to be useful does not count.
 - **No prescriptions.** No streaks, productivity scores, nudges, or actions taken on the operator's behalf from a narrative. The products describe; they do not grade.
 - **Operator time and agent time are separate measures** everywhere. Agent work runs beside operator work, not instead of it.
 

@@ -41,9 +41,9 @@ caller's planning.
 
 The writer uses one admission transaction for checked and plain batches,
 source cursors and stage accounting, durable request steps and their replies,
-and signal decisions with their checkpoints. A source content refusal may
+and watch decisions with their checkpoints. A source content refusal may
 record failed records and advance its cursor in a fresh transaction once the
-original admission rolls back. A signal decision can commit a checkpoint by
+original admission rolls back. A watch decision can commit a checkpoint by
 itself, or commit a report and its delivery readings with that checkpoint.
 The decision still checks its observed position and checkpoint revision.
 Delivery attempts and acknowledgments keep their own durable state.
@@ -61,7 +61,7 @@ original parent order, duplicate references and event identities are preserved.
 Fresh parameter-aware reads bound compressed-columnar planning without limiting
 the admitted population or changing class inheritance.
 
-**Outcomes** returned to the caller, per row or per batch: `admitted`, `repeated`, `superseded`, `older`, `removed`, `failed`, `superseded_in_batch`, dropped outputs (`superseded_input`, an output whose parent was archived meanwhile), the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
+**Outcomes** returned to the caller, per row or per batch: `admitted`, `repeats` (same content as the live reading), `replaced` (a newer reading archived the live one), `older`, `superseded` (by a newer reading of the same record in this batch), `superseded_input` (a derived output dropped because a parent was archived meanwhile), `failures`, `replay_archived`, `removed_at_source`, the dirty keys, the committed position, and the ID mapping a caller needs to cite what it sent.
 
 ### Storing parents
 
@@ -93,8 +93,8 @@ tuples until it rewrites those tuples. Logical backups omit the column.
 
 - **A session advisory lock** refuses a second writer. The counter row makes allocation order equal commit order for any number of writers, so a reader never skips a position even if two writers ever run.
 - **Priorities**: live before derived before bulk, decided at transaction boundaries. Bulk transactions are bounded by duration, with live batches served between them. Each binding reads a bounded turn, then yields. Turn and batch budgets schedule work and never cap input.
-- **Set-based writes**: one streaming text `COPY` into a staging table, one classification snapshot, a fixed number of set-based statements; round trips never grow with the number of rows replaced. COPY uses a fixed 64 KiB buffer and bounded JSON string fragments; payloads, string keys and other fields stream through it without a whole-batch or whole-field encoded copy. JSON keeps the same compact serialization and COPY escaping. Network backpressure yields within that stream while the same admission transaction remains atomic.
-- **Private staging**: the writer session clones the declared `core.admission_stage` layout into a temporary table when it claims admission. Every batch resets this private table, and commit discards its payloads. The shared table remains an empty schema template for checked SQL and logical restore; a writer claim clears any legacy scratch rows once with `DELETE`, which can coexist with a dump. A dump's shared relation locks therefore leave admission running without accumulating scratch row versions under its snapshot.
+- **Set-based writes**: one streaming text `COPY` into the writer's admission scratch table, one classification snapshot, a fixed number of set-based statements; round trips never grow with the number of rows replaced. COPY uses a fixed 64 KiB buffer and bounded JSON string fragments; payloads, string keys and other fields stream through it without a whole-batch or whole-field encoded copy. JSON keeps the same compact serialization and COPY escaping. Network backpressure yields within that stream while the same admission transaction remains atomic.
+- **Private scratch table**: the writer session clones the declared `core.admission_stage` layout into a temporary table when it claims admission. Every batch resets this private table, and commit discards its payloads. The shared table remains an empty schema template for checked SQL and logical restore; a writer claim clears any legacy scratch rows once with `DELETE`, which can coexist with a dump. A dump's shared relation locks therefore leave admission running without accumulating scratch row versions under its snapshot.
 - **Parsing** runs on blocking workers with permits, at most one batch parsed ahead of the batch awaiting its answer, so memory is bounded by waiting rather than by a cap on input.
 
 ## Failures and progress

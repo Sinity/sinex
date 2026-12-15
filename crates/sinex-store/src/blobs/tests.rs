@@ -32,6 +32,54 @@ async fn put_then_read_range(db: devkit::pg::TestDatabase) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A batch's names are checked together, committed and pending alike, and a
+/// segment that no longer holds a committed extent's bytes reports it.
+#[devkit::test]
+async fn first_missing_checks_a_selection(db: devkit::pg::TestDatabase) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let first = blobs.put(b"first committed").unwrap();
+    let second = blobs.put(b"second committed").unwrap();
+    for name in [&first, &second] {
+        sqlx::query("INSERT INTO core.blobs(hash,size,status) VALUES($1,16,'present')")
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    commit_pending_extents(&mut conn, &blobs, &[first.clone(), second.clone()])
+        .await
+        .unwrap();
+    let pending = blobs.put(b"still pending").unwrap();
+    let absent = format!("blake3:{}", blake3::hash(b"absent").to_hex());
+    let held = vec![
+        first.clone(),
+        pending.clone(),
+        second.clone(),
+        first.clone(),
+    ];
+    assert_eq!(blobs.first_missing(&mut conn, &held).await.unwrap(), None);
+    let mut with_absent = held.clone();
+    with_absent.insert(2, absent.clone());
+    assert_eq!(
+        blobs.first_missing(&mut conn, &with_absent).await.unwrap(),
+        Some(absent)
+    );
+    // Shorten the shared segment to end inside the second committed extent.
+    let located = blobs.locate(&mut conn, &second).await.unwrap();
+    let extent = located.extents().unwrap().remove(0);
+    let segment = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join(&extent.segment))
+        .unwrap();
+    segment.set_len(extent.end() - 1).unwrap();
+    assert_eq!(
+        blobs.first_missing(&mut conn, &held).await.unwrap(),
+        Some(second)
+    );
+}
+
 #[devkit::test]
 async fn plain_copy_and_stored_reader_keep_exact_bytes(db: devkit::pg::TestDatabase) {
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
@@ -630,19 +678,6 @@ async fn admission_commits_only_its_material_and_empty_drain_keeps_unadmitted_by
     let a = blobs.put(original_a).unwrap();
     let original_b = b"source B admitted first";
     let b = blobs.put(original_b).unwrap();
-    let material = |blob: &str, length| crate::stages::Unparsed {
-        id: sinex_model::MaterialId::new(),
-        binding: blob.to_owned(),
-        input: sinex_model::InputRef {
-            kind: "file".into(),
-            locator: format!("/synthetic/{blob}"),
-            host: "test".into(),
-        },
-        observation: Default::default(),
-        blob: blob.to_owned(),
-        length,
-        manifest: Default::default(),
-    };
     let b_material = material(&b, original_b.len() as u64);
     let mut writer = crate::AdmissionContext::connect(&db.url(None))
         .await
@@ -887,5 +922,254 @@ async fn selected_readers_survive_commit_ack_and_rollback_without_duplicate_appe
         cold.read(&cold.locate(&mut reader, &name).await.unwrap())
             .unwrap(),
         original
+    );
+}
+
+/// A store with two committed admissions, returning the segment path and the
+/// committed end after the first one.
+async fn two_commits(conn: &mut sqlx::PgConnection, root: &std::path::Path) -> (PathBuf, u64) {
+    let blobs = Blobs::open(root).unwrap();
+    let first = blobs.put(b"first admission").unwrap();
+    commit_pending_extents(conn, &blobs, std::slice::from_ref(&first))
+        .await
+        .unwrap();
+    let path = root.join(SEGMENT);
+    let first_end = std::fs::metadata(&path).unwrap().len();
+    let second = blobs.put(b"second admission").unwrap();
+    commit_pending_extents(conn, &blobs, std::slice::from_ref(&second))
+        .await
+        .unwrap();
+    (path, first_end)
+}
+
+async fn refused_without_change(conn: &mut sqlx::PgConnection, root: &std::path::Path) {
+    let path = root.join(SEGMENT);
+    let before = std::fs::read(&path).unwrap();
+    let reopened = Blobs::open(root).unwrap();
+    let error = reopened.recover(conn).await.unwrap_err();
+    assert!(
+        matches!(error, crate::Error::SegmentAhead { .. }),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}
+
+#[devkit::test]
+async fn a_database_without_a_segment_record_never_truncates_stored_bytes(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    two_commits(&mut conn, root.path()).await;
+    sqlx::query("TRUNCATE core.blob_segments, core.blob_extents")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+}
+
+#[devkit::test]
+async fn an_older_database_never_truncates_a_segment_committed_further(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (_, first_end) = two_commits(&mut conn, root.path()).await;
+    // A restored database that saw only the first admission.
+    sqlx::query("UPDATE core.blob_segments SET committed_end=$1")
+        .bind(first_end as i64)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+}
+
+fn material(blob: &str, length: u64) -> crate::stages::Unparsed {
+    crate::stages::Unparsed {
+        id: sinex_model::MaterialId::new(),
+        binding: blob.to_owned(),
+        input: sinex_model::InputRef {
+            kind: "file".into(),
+            locator: format!("/synthetic/{blob}"),
+            host: "test".into(),
+        },
+        observation: Default::default(),
+        blob: blob.to_owned(),
+        length,
+        manifest: Default::default(),
+    }
+}
+
+/// A commit whose owner record cannot be synced is not acknowledged, and the
+/// store refuses every later commit, including a resend of the same bytes,
+/// until it is opened again and the record is replaced.
+#[devkit::test]
+async fn a_failed_owner_sync_refuses_the_commit_and_every_resend(db: devkit::pg::TestDatabase) {
+    use std::sync::atomic::Ordering;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    two_commits(&mut conn, root.path()).await;
+    let owner_before = std::fs::read_to_string(root.path().join(OWNER)).unwrap();
+
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let third = blobs.put(b"third admission").unwrap();
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
+        .await
+        .unwrap_err();
+    assert!(blobs.owner_unsynced());
+    commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
+        .await
+        .unwrap_err();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    let refused = {
+        let mut resend = writer.begin().await.unwrap();
+        match resend
+            .register_unparsed(&material(&third, b"third admission".len() as u64))
+            .await
+        {
+            Err(_) => true,
+            Ok(_) => resend.commit().await.is_err(),
+        }
+    };
+    assert!(
+        refused,
+        "a resend after a failed owner sync must not commit"
+    );
+    writer.close().await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(root.path().join(OWNER)).unwrap(),
+        owner_before
+    );
+    drop(blobs);
+
+    // Reopening replaces the record with the database's committed end.
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    let fourth = reopened.put(b"fourth admission").unwrap();
+    commit_pending_extents(&mut conn, &reopened, std::slice::from_ref(&fourth))
+        .await
+        .unwrap();
+    let end = std::fs::metadata(root.path().join(SEGMENT)).unwrap().len();
+    assert!(
+        std::fs::read_to_string(root.path().join(OWNER))
+            .unwrap()
+            .contains(&format!("committed {end:020}"))
+    );
+}
+
+/// An admission transaction's commit is not acknowledged when its owner
+/// record cannot be synced.
+#[devkit::test]
+async fn an_admission_commit_fails_when_its_owner_record_cannot_be_synced(
+    db: devkit::pg::TestDatabase,
+) {
+    use std::sync::atomic::Ordering;
+    let root = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(root.path()).unwrap();
+    let mut writer = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap()
+        .with_blobs(Some(blobs.clone()));
+    blobs.recover(&mut writer).await.unwrap();
+    let original = b"an original whose record fails";
+    let name = blobs.put(original).unwrap();
+    let mut tx = writer.begin().await.unwrap();
+    tx.register_unparsed(&material(&name, original.len() as u64))
+        .await
+        .unwrap();
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    tx.commit().await.unwrap_err();
+    let mut resend = writer.begin().await.unwrap();
+    let refused = match resend
+        .register_unparsed(&material(&name, original.len() as u64))
+        .await
+    {
+        Err(_) => true,
+        Ok(_) => resend.commit().await.is_err(),
+    };
+    assert!(
+        refused,
+        "a resend after a failed owner sync must not commit"
+    );
+}
+
+/// Each acknowledged commit moves the owner record's end to the committed
+/// end; a record behind the database (an interruption between the database
+/// commit and the record's sync, before acknowledgment) still lets the same
+/// database cut its own uncommitted tail.
+#[devkit::test]
+async fn the_owner_record_follows_commits_and_an_earlier_end_still_recovers(
+    db: devkit::pg::TestDatabase,
+) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let (path, first_end) = two_commits(&mut conn, root.path()).await;
+    let committed = |text: &str| -> u64 {
+        text.lines()
+            .find_map(|line| line.strip_prefix("committed "))
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let owner = root.path().join(OWNER);
+    let text = std::fs::read_to_string(&owner).unwrap();
+    let end = std::fs::metadata(&path).unwrap().len();
+    assert_eq!(committed(&text), end);
+
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let tail = blobs.put(b"appended, never committed").unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    drop(blobs.commit_extents(&mut tx, &[tail]).await.unwrap());
+    tx.rollback().await.unwrap();
+    drop(blobs);
+    let stale = text.replace(&format!("{end:020}"), &format!("{first_end:020}"));
+    assert_ne!(stale, text);
+    std::fs::write(&owner, &stale).unwrap();
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    assert_eq!(std::fs::metadata(&path).unwrap().len(), end);
+}
+
+#[devkit::test]
+async fn a_segment_owned_by_another_database_is_not_truncated(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let root = tempfile::tempdir().unwrap();
+    two_commits(&mut conn, root.path()).await;
+    let blobs = Blobs::open(root.path()).unwrap();
+    blobs.recover(&mut conn).await.unwrap();
+    let tail = blobs.put(b"appended, never committed").unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    drop(blobs.commit_extents(&mut tx, &[tail]).await.unwrap());
+    tx.rollback().await.unwrap();
+    drop(blobs);
+    let owner = root.path().join(OWNER);
+    let text = std::fs::read_to_string(&owner).unwrap();
+    let committed = text
+        .lines()
+        .find(|line| line.starts_with("committed"))
+        .unwrap();
+    std::fs::write(&owner, format!("database 1/1\n{committed}\n")).unwrap();
+    refused_without_change(&mut conn, root.path()).await;
+    // The same tail owned by this database is an interrupted append.
+    std::fs::write(&owner, text).unwrap();
+    let reopened = Blobs::open(root.path()).unwrap();
+    reopened.recover(&mut conn).await.unwrap();
+    let boundary: i64 = sqlx::query_scalar("SELECT committed_end FROM core.blob_segments")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(
+        std::fs::metadata(root.path().join(SEGMENT)).unwrap().len(),
+        boundary as u64
     );
 }

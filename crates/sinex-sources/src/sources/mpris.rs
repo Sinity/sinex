@@ -14,14 +14,14 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::collections::BTreeMap;
 use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "media.mpris",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(7),
     purpose: "listening and watching history, attention",
     // Titles and URLs of what is playing.

@@ -246,3 +246,46 @@ async fn fusion_status_reads_counts_without_visiting_event_history(db: devkit::p
         blocks(&plans[0])
     );
 }
+
+#[devkit::test]
+async fn derivation_refusals_count_the_last_day_apart(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let run = uuid::Uuid::now_v7();
+    sqlx::query("INSERT INTO core.runs (id, name, host) VALUES ($1, 'test', 'h')")
+        .bind(run)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    for (derivation, key, age) in [
+        ("synthetic.old", "a", "30 days"),
+        ("synthetic.old", "b", "2 days"),
+        ("synthetic.new", "a", "40 days"),
+        ("synthetic.new", "b", "1 hour"),
+    ] {
+        sqlx::query(
+            "INSERT INTO derivation.refusals (derivation,input,input_seq,reason,run_id,refused_at)
+             VALUES ($1, jsonb_build_object('key',$2::text), 1, 'synthetic refusal', $3,
+                     now() - $4::interval)",
+        )
+        .bind(derivation)
+        .bind(key)
+        .bind(run)
+        .bind(age)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    }
+    let refusals: Vec<_> = derivation_refusals(&mut conn)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.derivation, r.failed, r.failed_24h))
+        .collect();
+    assert_eq!(
+        refusals,
+        [
+            ("synthetic.new".to_owned(), 2, 1),
+            ("synthetic.old".to_owned(), 2, 0)
+        ]
+    );
+}

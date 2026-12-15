@@ -2,7 +2,7 @@
 
 How Sinex is tested: the test database, the synthetic world, the properties tested,
 crash, VM and fuzz tests, and benchmarks. The
-commands that run them are in [AGENTS.md](../AGENTS.md#building-testing-and-measuring);
+commands that run them are in [development](development.md);
 the shared test runner, history and database harness are common's
 [`devkit`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/devkit/README.md).
 
@@ -145,7 +145,7 @@ These properties hold for every input; the tests named are where to look when
 one changes:
 
 - An admission batch commits whole or not at all, and commit positions are dense, in batch order and never regress (`events_and_progress_commit_together`, `commit_seq_is_dense_and_in_batch_order`, `a_second_transaction_waits_for_the_first_to_commit`).
-- Admission commits while a real snapshot-importing `pg_dump` retains its shared staging-template lock, with the dump held at a later relation until admission finishes (`paired_dumps_and_segment_copy_keep_the_hold_state_while_the_writer_advances`). Private batch payloads disappear at commit (`private_stage_discards_payloads_at_commit_and_reopens_from_template`); the full backup restore test resumes source admission through the restored template.
+- Admission commits while a real snapshot-importing `pg_dump` retains its shared staging-template lock, with the dump held at a later relation until admission finishes (`segment_copy_keeps_holes_and_the_hold_state_while_the_writer_advances`). Private batch payloads disappear at commit (`private_stage_discards_payloads_at_commit_and_reopens_from_template`); the full backup restore test resumes source admission through the restored template.
 - The database restore rejects a plain event cursor from a divergent history
   at the same sequence even when the original dump contains the cursor key.
   A fresh cursor works and the enduring store identity and wrapped key survive

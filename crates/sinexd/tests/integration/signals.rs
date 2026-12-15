@@ -1,4 +1,4 @@
-//! Isolated real-daemon signal deliveries and their outlets, through the
+//! Isolated real-daemon deliveries and their outlets, through the
 //! public commands.
 use crate::support::daemon;
 use serde_json::{Value, json};

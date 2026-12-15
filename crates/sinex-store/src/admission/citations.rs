@@ -21,8 +21,8 @@ struct Material {
     length: i64,
     status: String,
     has_input: bool,
-    // None means no positive receipt by this credential and family. A
-    // different source on their receipt is a configuration mismatch.
+    // None means no accepted frame by this credential and family. A
+    // different source on their accepted frame is a configuration mismatch.
     source_matches: Option<bool>,
 }
 

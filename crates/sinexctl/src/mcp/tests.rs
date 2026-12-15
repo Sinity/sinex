@@ -81,14 +81,14 @@ fn declaration_discovery_exposes_the_same_paginated_requests() {
             .find(|t| t.name == format!("sinex_{name}"))
             .unwrap();
         assert_eq!(
-            tool.input_schema["properties"]["page-size"]["type"],
+            tool.input_schema["properties"]["page_size"]["type"],
             "integer"
         );
         assert_eq!(tool.input_schema["properties"]["cursor"]["type"], "string");
         let request = Request::from_args(
             name,
             serde_json::from_value(
-                json!({"kind":"example.reading","page-size":3,"cursor":"saved"}),
+                json!({"kind":"example.reading","page_size":3,"cursor":"saved"}),
             )
             .unwrap(),
         )
@@ -96,7 +96,7 @@ fn declaration_discovery_exposes_the_same_paginated_requests() {
         let encoded = serde_json::to_value(request).unwrap();
         assert_eq!(encoded["method"], name);
         assert_eq!(encoded["kind"], "example.reading");
-        assert_eq!(encoded["page-size"], 3);
+        assert_eq!(encoded["page_size"], 3);
         assert_eq!(encoded["cursor"], "saved");
     }
 }
@@ -109,6 +109,9 @@ fn tool_effects_match_backend_command_access() {
         ("sinex_write", false),
         ("sinex_forecast-issue", false),
         ("sinex_library-curate", false),
+        // Listing needs the agent's access but changes nothing.
+        ("sinex_privacy-rules", true),
+        ("sinex_privacy-rule", false),
     ] {
         let tool = tools.iter().find(|tool| tool.name == name).unwrap();
         assert_eq!(
@@ -124,7 +127,9 @@ fn tool_effects_match_backend_command_access() {
             .unwrap();
         assert_eq!(
             tool.annotations.as_ref().unwrap().read_only_hint,
-            Some(spec.access == sinex_protocol::Access::Read)
+            Some(spec.read_only()),
+            "{}",
+            spec.name
         );
     }
 }

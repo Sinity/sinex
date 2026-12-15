@@ -410,7 +410,7 @@ async fn the_library_end_to_end(db: devkit::pg::TestDatabase) {
     assert_eq!(open["verified_copy_on_disk"], true);
     w.ok(Request::LibraryViewed {
         item: ia.clone(),
-        seconds: Some("12.5".into()),
+        seconds: Some(12.5),
         player: Some("imv".into()),
     })
     .await;

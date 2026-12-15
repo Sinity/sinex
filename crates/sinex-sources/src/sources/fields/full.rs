@@ -53,28 +53,6 @@ pub(crate) fn csv_cells(record: &[u8]) -> Result<Vec<String>, RecordError> {
     Ok(cells)
 }
 
-/// A day (`YYYY/MM/DD` or `YYYY-MM-DD`) at midnight UTC, or `None` if empty.
-pub(crate) fn day(raw: &str) -> Result<Option<Timestamp>, RecordError> {
-    let raw = raw.trim();
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    let mut parts = raw.split(['/', '-']).map(str::parse::<u16>);
-    let (Some(Ok(y)), Some(Ok(m)), Some(Ok(d)), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(RecordError::new(format!("invalid date {raw:?}")));
-    };
-    let month = u8::try_from(m)
-        .ok()
-        .and_then(|m| time::Month::try_from(m).ok())
-        .record_with(|| format!("invalid month in {raw:?}"))?;
-    let d = u8::try_from(d).record_with(|| format!("invalid date {raw:?}"))?;
-    time::Date::from_calendar_date(i32::from(y), month, d)
-        .map(|date| Some(Timestamp(date.midnight().assume_utc())))
-        .record_with(|| format!("invalid date {raw:?}"))
-}
-
 pub(crate) struct FieldReader(Map<String, Value>);
 
 impl FieldReader {

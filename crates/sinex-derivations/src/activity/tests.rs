@@ -108,7 +108,7 @@ fn agent_focus_and_commits_while_the_operator_is_away_do_not_extend_windows() {
             started_at: at(100),
             ended_at: at(3600),
             app: "kitty".into(),
-            title: "agent build".into(),
+            title: Some("agent build".into()),
             merged: 1,
         },
         3,
@@ -234,7 +234,7 @@ fn spans_keep_afk_reports_and_physical_contradictions() {
             row: 1,
             started_at: at(0),
             ended_at: at(40),
-            status: "afk".into(),
+            status: Some("afk".into()),
         },
         10,
     );
@@ -594,7 +594,6 @@ fn point_inputs_never_become_open_intervals_in_later_hour_queries() {
         "browser.history_entry",
         "link.followed",
         "clipboard.copied",
-        "player.changed",
         "command.imported",
         "journal.entry",
         "polylogue.message",
@@ -849,4 +848,62 @@ fn out_of_order_window_never_moves_end_backward() {
         vec![(at(0), at(100)), (at(370), at(390))]
     );
     assert_eq!(forward[0].operator_present_s, 120.0);
+}
+
+fn report(player: &str, seconds: i64, status: &str, length_s: Option<i64>, offset: u64) -> Event {
+    use sinex_model::event_types::session::{CaptureProgram, PlayerChanged};
+    captured(
+        &PlayerChanged {
+            captured_by: CaptureProgram::Sinex,
+            received_at: at(seconds),
+            player: player.into(),
+            status: Some(status.into()),
+            title: Some(format!("{player}-{seconds}")),
+            artists: vec![],
+            album: None,
+            url: None,
+            length_us: length_s.map(|s| s * 1_000_000),
+            position_us: None,
+            snapshot: false,
+            heartbeat: false,
+            properties: Default::default(),
+        },
+        offset,
+    )
+}
+
+/// A player's report plays until the same player's next report, at most
+/// its length, and an ongoing one past the hour: a track skipped by a pause
+/// ends at the pause, and a stream with no later report continues.
+#[devkit::test]
+fn playback_lasts_until_the_same_players_next_report() {
+    let events = [
+        report("a", 600, "Playing", Some(1800), 1),
+        report("b", 650, "Playing", Some(60), 2),
+        report("a", 900, "Paused", Some(1800), 3),
+        report("a", 1200, "Playing", None, 4),
+    ];
+    let playing: Vec<_> = spans(&events, 0)
+        .into_iter()
+        .filter(|span| span.playback)
+        .map(|span| (span.started_at, span.ended_at, span.continuation_after))
+        .collect();
+    assert_eq!(
+        playing,
+        // Another player's report divides the spans, not the track.
+        [
+            (at(600), at(650), false),
+            (at(650), at(710), false),
+            (at(710), at(900), false),
+            (at(1200), at(3600), true)
+        ]
+    );
+    let query = ActivitySpans.inputs(&hour(0), &env()).unwrap();
+    assert!(
+        query
+            .after
+            .iter()
+            .any(|n| n.per == Some("player") && n.kinds[0].event_type == "player.changed"),
+        "an hour reads each player's next report after it"
+    );
 }

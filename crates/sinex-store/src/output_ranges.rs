@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-/// Add key memberships and any coverage in one write. A staged reading
+/// Add key memberships and any coverage in one write. An incoming reading
 /// supplies its declared range. An already live reading joining another key
 /// can reuse the coverage recorded with another membership. Keys that join
 /// outputs without a readable start still retain their membership.
@@ -41,9 +41,9 @@ pub(crate) async fn join_outputs(
         r#"INSERT INTO derivation.outputs AS membership
               (derivation, key, event_id, selected, coverage_type, coverage_start, coverage_end)
            SELECT DISTINCT $1, f.key, f.event_id, true,
-                  coalesce(staged.event_type, previous.coverage_type),
-                  coalesce(staged.started_at, previous.coverage_start),
-                  CASE WHEN staged.started_at IS NOT NULL THEN staged.ended_at
+                  coalesce(incoming.event_type, previous.coverage_type),
+                  coalesce(incoming.started_at, previous.coverage_start),
+                  CASE WHEN incoming.started_at IS NOT NULL THEN incoming.ended_at
                        ELSE previous.coverage_end END
            FROM unnest($2::jsonb[], $3::uuid[]) AS f(key, event_id)
            LEFT JOIN LATERAL (
@@ -59,13 +59,13 @@ pub(crate) async fn join_outputs(
                                          core.payload_time(s.payload->>d.fence_field)) END AS ended_at
              ) times
              WHERE s.id = f.event_id AND times.started_at IS NOT NULL
-           ) staged ON true
+           ) incoming ON true
            LEFT JOIN LATERAL (
              SELECT o.coverage_type, o.coverage_start, o.coverage_end FROM derivation.outputs o
              WHERE o.event_id = f.event_id AND o.derivation = $1
                AND o.selected IS NOT FALSE AND o.coverage_start IS NOT NULL
              ORDER BY o.key LIMIT 1
-           ) previous ON staged.started_at IS NULL AND cardinality($4::text[]) > 0
+           ) previous ON incoming.started_at IS NULL AND cardinality($4::text[]) > 0
            ON CONFLICT (derivation, key, event_id) DO UPDATE
              SET selected = true,
                  coverage_type = EXCLUDED.coverage_type,

@@ -26,7 +26,7 @@ use sinex_source_core::RecordResult;
 use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
@@ -62,7 +62,7 @@ const SPECS: [SourceSpec; 13] = [
 const fn spec(parser: &'static str, event_types: &'static [&'static str]) -> SourceSpec {
     SourceSpec {
         name: "machine.telemetry",
-        origin: Origin::Input(Shape::SqliteRows),
+        intake: Intake::Input(Shape::SqliteRows),
         expect: Expectation::continuous_hours(1),
 
         // A sealed file repeats rows the active file's binding read.

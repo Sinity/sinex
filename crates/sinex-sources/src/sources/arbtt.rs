@@ -25,7 +25,7 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::desktop::{SampledWindow, WindowSampled};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult, binding};
 use std::path::PathBuf;
 
@@ -33,7 +33,7 @@ const MAGIC: &[u8] = b"arbtt-timelog-v1\n";
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.arbtt",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "which window was in use, sampled every interval",
     parser: "arbtt-timelog-v1",

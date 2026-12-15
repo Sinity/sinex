@@ -24,7 +24,7 @@ use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -35,7 +35,7 @@ use std::time::{Duration, Instant};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "machine.file-watch",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(1),
     purpose: "work episodes, project attribution and recall",
     // Paths name projects, people and documents.

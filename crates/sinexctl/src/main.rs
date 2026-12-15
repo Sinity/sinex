@@ -15,6 +15,7 @@ mod line;
 mod mcp;
 mod output;
 mod sql;
+mod status_text;
 
 mod diagnostics;
 
@@ -67,7 +68,7 @@ fn cli() -> Command {
             .about("Query and operate Sinex")
             .version(env!("CARGO_PKG_VERSION"))
             .after_help(format!(
-                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; docs/query.md describes the query language.\nCurrent selection verbs: {}.\nUse --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
+                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\nUse --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
                 sinex_commands::steps().verbs().iter().map(|step|step.verb()).collect::<Vec<_>>().join(", "),
             ))
             .arg(Arg::new("deadline").long("deadline").global(true)
@@ -157,6 +158,13 @@ fn status_command() -> Command {
             Arg::new("database")
                 .long("database")
                 .help("database URL, for --offline"),
+        )
+        .arg(
+            Arg::new("sources")
+                .long("sources")
+                .value_parser(clap::value_parser!(PathBuf))
+                .default_value("/etc/sinex/sources.json")
+                .help("the daemon's sources configuration, for --offline: which derivations are turned off (read when it exists)"),
         )
 }
 
@@ -301,7 +309,7 @@ async fn open_and_record(client: &Client, request: &Request, item: &str) -> Exit
     let seconds = (player != "xdg-open").then_some(seconds);
     let viewed = Request::LibraryViewed {
         item: item.to_owned(),
-        seconds: seconds.map(|s| format!("{s:.1}")),
+        seconds: seconds.map(|s| (s * 10.0).round() / 10.0),
         player: Some(player.to_owned()),
     };
     let mut failure = match client.call(&viewed).await {
@@ -349,7 +357,7 @@ fn next_page_command(spec: &sinex_protocol::Command, request: &Request) -> Strin
         }
         if argument.kind == sinex_protocol::ArgKind::Bool {
             if value.as_bool() == Some(true) {
-                words.push(format!("--{}", argument.name));
+                words.push(format!("--{}", argument.flag()));
             }
             continue;
         }
@@ -359,7 +367,7 @@ fn next_page_command(spec: &sinex_protocol::Command, request: &Request) -> Strin
             .unwrap_or(std::slice::from_ref(value));
         for item in items {
             if !argument.positional {
-                words.push(format!("--{}", argument.name));
+                words.push(format!("--{}", argument.flag()));
             }
             words.push(quote(item));
         }
@@ -386,7 +394,14 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         .unwrap_or(false);
     let read = if offline {
         match sub.try_get_one::<String>("database").ok().flatten() {
-            Some(database) => diagnostics::run("status", database, None).await,
+            Some(database) => {
+                let sources = sub
+                    .try_get_one::<PathBuf>("sources")
+                    .ok()
+                    .flatten()
+                    .filter(|path| path.exists());
+                diagnostics::run_with("status", database, None, sources.map(PathBuf::as_path)).await
+            }
             None => {
                 return fail(
                     &local(FailureKind::BadRequest, "status --offline needs --database"),
@@ -403,10 +418,10 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
     match read {
         Ok(mut status) => {
             capture_health::attach(&mut status, capture_state);
-            print_json(&status);
+            print_status(&status, matches.get_flag("json"));
             ExitCode::SUCCESS
         }
-        Err(failure) => status_error(&failure, capture_state),
+        Err(failure) => status_error(&failure, capture_state, matches.get_flag("json")),
     }
 }
 
@@ -432,11 +447,27 @@ async fn typed_status(client: &Client) -> Result<Value, Failure> {
 
 /// Status when the daemon cannot answer it: why, with the local capture
 /// report, which stays readable without the daemon.
-fn status_error(failure: &Failure, state: Option<&std::path::Path>) -> ExitCode {
-    let mut status = json!({"daemon": {"unavailable": failure.message, "error": failure}});
+fn status_error(failure: &Failure, state: Option<&std::path::Path>, json: bool) -> ExitCode {
+    // A daemon that answered too late is running; only one that could not
+    // be reached is unavailable.
+    let daemon = if failure.kind == FailureKind::Timeout {
+        "timed_out"
+    } else {
+        "unavailable"
+    };
+    let mut status = json!({"daemon": {daemon: failure.message, "error": failure}});
     capture_health::attach(&mut status, state);
-    print_json(&status);
+    print_status(&status, json);
     ExitCode::from(failure.kind.exit_code())
+}
+
+/// The status report: a readable summary, or with `--json` the whole report.
+fn print_status(status: &Value, json: bool) {
+    if json {
+        print_json(status);
+    } else {
+        output::emit(&status_text::render(status));
+    }
 }
 
 /// A diagnostics report: the checks it found failing are a broken part of the

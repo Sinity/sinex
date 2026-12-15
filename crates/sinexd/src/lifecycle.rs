@@ -74,7 +74,7 @@ pub(crate) async fn run_operation(
     if compare {
         return preview(read, op).await;
     }
-    crate::request_deadline::handoff_read(read).await?;
+    crate::request_deadline::release_read_deadline(read).await?;
     let source = source_roots(read, op, None)?;
     drive(writer, op, Progress::default(), source, None).await
 }
@@ -181,7 +181,7 @@ pub(crate) async fn resume(
     {
         lifecycle::check_receipt_grants(read, &op, &recorded.refusals).await?;
     }
-    crate::request_deadline::handoff_read(read).await?;
+    crate::request_deadline::release_read_deadline(read).await?;
     let source = if progress.phase == 0 {
         source_roots(read, &op, progress.after)?
     } else {
@@ -254,7 +254,7 @@ pub(crate) async fn retry(
         } else {
             Progress::default()
         };
-        crate::request_deadline::handoff_read(read).await?;
+        crate::request_deadline::release_read_deadline(read).await?;
         let source = if progress.phase == 0 {
             source_roots(read, op, progress.after)?
         } else {

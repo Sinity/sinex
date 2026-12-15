@@ -24,17 +24,17 @@ use sinex_model::event_types::social::{
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "social.wykop",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "what the operator wrote and voted on at Wykop",
     parser: "wykop",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -107,6 +107,7 @@ impl StatelessParser for WykopParser {
             fields::optional_text(row, name)
                 .map(|t| warsaw(&t))
                 .transpose()
+                .map(Option::flatten)
         };
         let tags = |name: &str| -> Vec<String> {
             row.array(name)
@@ -119,7 +120,12 @@ impl StatelessParser for WykopParser {
         };
         let text = |name: &str| fields::optional_text(row, name);
         let int = |name: &str| row.i64(name);
-        let extra = fields::extra(row, KNOWN);
+        let mut extra = fields::extra(row, KNOWN);
+        unresolved_times(
+            row,
+            &["entry_created_at", "comment_created_at", "link_created_at"],
+            &mut extra,
+        );
         let post = |kind: &str, native_id, created_at, title, body, url, parent, tags, score| {
             WykopEvent::Post(PostPublished {
                 service: "wykop".into(),
@@ -260,6 +266,7 @@ fn optional_time(row: &Map<String, Value>, name: &str) -> Result<Option<Timestam
     fields::optional_text(row, name)
         .map(|t| warsaw(&t))
         .transpose()
+        .map(Option::flatten)
 }
 
 /// One activity-feed item: the operator's own post, a vote, a favourite, or an
@@ -291,6 +298,7 @@ fn action(row: &Map<String, Value>) -> Result<Vec<WykopEvent>, RecordError> {
     let up = votes.and_then(|v| v.get("up")).and_then(Value::as_i64);
     let down = votes.and_then(|v| v.get("down")).and_then(Value::as_i64);
     let mut extra = Map::new();
+    unresolved_times(row, &["created_at"], &mut extra);
     for key in [
         "source",
         "media",
@@ -378,6 +386,7 @@ fn notification(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
         })
         .unwrap_or((None, None));
     let mut extra = Map::new();
+    unresolved_times(row, &["created_at"], &mut extra);
     for key in [
         "group_id",
         "group_count",
@@ -429,16 +438,24 @@ fn setting(row: &Map<String, Value>) -> Result<WykopEvent, RecordError> {
     }))
 }
 
-/// `YYYY-MM-DD HH:MM:SS`, Warsaw local time.
-fn warsaw(raw: &str) -> Result<Timestamp, RecordError> {
+/// Keep, as `<name>_local`, the written Warsaw time of each field whose
+/// instant stays unknown because the clock repeated that hour.
+fn unresolved_times(row: &Map<String, Value>, names: &[&str], extra: &mut Map<String, Value>) {
+    for name in names {
+        if let Some(raw) = fields::optional_text(row, name)
+            && matches!(warsaw(&raw), Ok(None))
+        {
+            extra.insert(format!("{name}_local"), Value::String(raw));
+        }
+    }
+}
+
+/// `YYYY-MM-DD HH:MM:SS`, Warsaw local time; unknown in the repeated hour.
+fn warsaw(raw: &str) -> Result<Option<Timestamp>, RecordError> {
     let civil = jiff::civil::DateTime::strptime("%Y-%m-%d %H:%M:%S", raw.trim())
         .record_with(|| format!("invalid time {raw:?}"))?;
     let tz = jiff::tz::TimeZone::get("Europe/Warsaw").record("Europe/Warsaw")?;
-    let zoned = tz
-        .to_ambiguous_zoned(civil)
-        .compatible()
-        .record_with(|| format!("{raw:?} in Warsaw"))?;
-    Timestamp::from_unix_ns(zoned.timestamp().as_nanosecond()).record("time out of range")
+    fields::local_instant(&tz, civil)
 }
 
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {

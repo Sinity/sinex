@@ -20,6 +20,8 @@ pub enum ArgKind {
     /// An event, record, key, spanning-output or time-window citation.
     Reference,
     Integer,
+    /// A finite decimal number: a probability, a fraction, seconds.
+    Number,
     Bool,
     /// The rest of the command line, joined by spaces: a query, words, a time.
     Rest,
@@ -32,12 +34,27 @@ pub enum ArgKind {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Arg {
+    /// The wire and MCP name, in snake case like the typed operations; the
+    /// command line spells it as a kebab-case `--flag` ([`Arg::flag`]).
     pub name: &'static str,
     pub kind: ArgKind,
     pub required: bool,
     /// Given by position on the command line rather than as `--name`.
     pub positional: bool,
     pub help: &'static str,
+}
+
+impl Arg {
+    /// The command-line spelling of a named argument: `page_size` is
+    /// `--page-size`.
+    pub fn flag(&self) -> &'static str {
+        if self.name.contains('_') {
+            // Built once per command-line parser; the names are few and fixed.
+            Box::leak(self.name.replace('_', "-").into_boxed_str())
+        } else {
+            self.name
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -55,12 +72,20 @@ pub struct Command {
 }
 
 impl Command {
+    /// Whether the command only reads. Every read-access command does;
+    /// listing the privacy rules also only reads, though its contents need
+    /// the agent's access.
+    pub fn read_only(&self) -> bool {
+        self.access == Access::Read || self.name == "privacy-rules"
+    }
+
     /// The request's default execution class, shared by every transport.
     pub fn latency(&self) -> command_surface::LatencyClass {
         use command_surface::LatencyClass::*;
         match self.name {
             "query-complete" => Completion,
             "recall" => Search,
+            "status" => Status,
             "context" | "brief" | "forecast-report" | "analysis-run" | "analysis-panel"
             | "analysis-why" | "gaps" | "library-rank" => Aggregate,
             _ => Read,
@@ -79,7 +104,10 @@ pub fn default_deadline(class: command_surface::LatencyClass) -> std::time::Dura
         Local => 15,
         // No Sinex operation is a picker, a write or a brief of the
         // shared kind; each gets the default of the class nearest to it.
-        Status | Read | Picker | Write => 100,
+        // Status reads every part of the system in parallel, the slowest
+        // of which (source rows and the live reading) dominates.
+        Status => 500,
+        Read | Picker | Write => 100,
         Completion => 50,
         Search => 250,
         Aggregate | Brief => 400,
@@ -158,18 +186,18 @@ const TOMBSTONE_SCOPE: &[Arg] = &[
         "the events an earlier operation archived together",
     ),
     opt(
-        "material-only",
+        "material_only",
         ArgKind::Bool,
         "with --source: archive and tombstone readings its parser now leaves in material",
     ),
     opt(
-        "dry-run",
+        "dry_run",
         ArgKind::Bool,
         "show what would move and what would be refused, changing nothing",
     ),
 ];
 
-const PAGE: Arg = opt("page-size", ArgKind::Integer, "rows per page (default 50)");
+const PAGE: Arg = opt("page_size", ArgKind::Integer, "rows per page (default 50)");
 const CURSOR: Arg = opt("cursor", ArgKind::Text, "the cursor from the previous page");
 
 /// Advertised commands. The CLI, API discovery and MCP use this list, so
@@ -307,14 +335,18 @@ pub const COMMANDS: &[Command] = &[
         mcp: true,
         args: &[
             pos("target", ArgKind::Text, "the predicted proposition"),
-            pos("probability", ArgKind::Text, "probability from 0 to 1"),
+            pos("probability", ArgKind::Number, "probability from 0 to 1"),
             pos("criteria", ArgKind::Text, "how the outcome will be decided"),
             pos(
                 "horizon",
                 ArgKind::Text,
-                "future resolution horizon, RFC3339",
+                "when it resolves: a duration from now (30d), a day (2026-12-31) or an RFC 3339 instant; must be in the future",
             ),
-            pos("cutoff", ArgKind::Text, "information cutoff, RFC3339"),
+            pos(
+                "cutoff",
+                ArgKind::Text,
+                "information cutoff: a duration back from now (2h), a day or an RFC 3339 instant; must not be in the future",
+            ),
             opt(
                 "information",
                 ArgKind::List,
@@ -368,7 +400,7 @@ pub const COMMANDS: &[Command] = &[
         name: "sources-discover",
         summary: "Which inputs this machine has, whether each is captured, and why any input is unavailable or excluded.",
         args: &[opt(
-            "last-plan",
+            "last_plan",
             ArgKind::Bool,
             "show the binding runner's most recent discovery plan",
         )],
@@ -435,17 +467,17 @@ pub const COMMANDS: &[Command] = &[
                 "parsed events before this time (RFC 3339)",
             ),
             opt(
-                "dry-run",
+                "dry_run",
                 ArgKind::Bool,
                 "show what the replay would change and keep nothing",
             ),
             opt(
-                "every-change",
+                "every_change",
                 ArgKind::Bool,
                 "list every change, not only the first few of each kind",
             ),
             opt(
-                "batch-events",
+                "batch_events",
                 ArgKind::Integer,
                 "events written per transaction instead of 10,000; smaller transactions commit more often",
             ),
@@ -610,7 +642,7 @@ pub const COMMANDS: &[Command] = &[
                 "the account the staged export belongs to",
             ),
             opt(
-                "export-date",
+                "export_date",
                 ArgKind::Text,
                 "when the staged export was taken",
             ),
@@ -620,7 +652,7 @@ pub const COMMANDS: &[Command] = &[
                 "wait for the stage to end and return the files and counts per result",
             ),
             opt(
-                "batch-events",
+                "batch_events",
                 ArgKind::Integer,
                 "events written per transaction instead of 10,000; smaller transactions commit more often",
             ),
@@ -786,7 +818,7 @@ pub const COMMANDS: &[Command] = &[
             pos("last", ArgKind::Text, "last logical day, included"),
             opt(
                 "partial",
-                ArgKind::Text,
+                ArgKind::Number,
                 "also use partly observed days covering at least this fraction (0 to 1)",
             ),
         ],
@@ -900,7 +932,7 @@ Answers the records written with their versions, or a refusal naming the current
                 )
             },
             opt(
-                "request-id",
+                "request_id",
                 ArgKind::Text,
                 "your ID for this request, reused on retry so it is written once",
             ),
@@ -936,7 +968,7 @@ Answers the records written with their versions, or a refusal naming the current
                 "rank this collection's items, compared or not",
             ),
             opt(
-                "next-size",
+                "next_size",
                 ArgKind::Integer,
                 "number of items in the next set to judge (default 2)",
             ),
@@ -970,7 +1002,11 @@ Answers the records written with their versions, or a refusal naming the current
         summary: "Record that an item was viewed or played, and for how long.",
         args: &[
             pos("item", ArgKind::Text, "the item ID"),
-            opt("seconds", ArgKind::Text, "how long it was open"),
+            opt(
+                "seconds",
+                ArgKind::Number,
+                "how long it was open, in seconds",
+            ),
             opt("player", ArgKind::Text, "the program it was opened with"),
         ],
         access: Access::Agent,

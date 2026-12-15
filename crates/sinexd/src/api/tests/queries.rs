@@ -304,7 +304,7 @@ async fn context_digest_keeps_the_latest_observation_of_each_source_beyond_the_p
     other.source = "synthetic.other".into();
     let last = command("synthetic busy latest", 2);
     admit_events(&w, vec![first, other, last]).await;
-    let (_,answer) = call_unbounded(&w,Some(READ),json!({"method":"context","since":"2026-09-14T08:00:00Z","until":"2026-09-14T08:03:00Z","page-size":1})).await;
+    let (_,answer) = call_unbounded(&w,Some(READ),json!({"method":"context","since":"2026-09-14T08:00:00Z","until":"2026-09-14T08:03:00Z","page_size":1})).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
     assert_eq!(answer["result"]["rows"].as_array().unwrap().len(), 1);
     assert_eq!(answer["result"]["total"], 3);

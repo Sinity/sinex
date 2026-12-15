@@ -1,27 +1,32 @@
 //! Goodreads library export (`library_export.csv`), on `ExportArchive`. Each
 //! book gives `book.status` with action `shelved` (`Date Added`) and, when read,
-//! `read` (`Date Read`); both are days. ISBNs come wrapped as `="…"`, and an
+//! `read` (`Date Read`); both are days, read as the start of that day in the
+//! binding's zone. ISBNs come wrapped as `="…"`, and an
 //! unrated book has rating 0.
 use crate::sources::fields;
 use sinex_model::event_types::media::BookStatus;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, RecordResult};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "reading.goodreads",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "books shelved and read, for long-horizon interest",
     parser: "goodreads-library",
+    parser_version: 2,
     event_types: &["book.status"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
 };
 
-pub struct GoodreadsParser;
+pub struct GoodreadsParser {
+    /// The zone the export's days are civil days in.
+    pub zone: jiff::tz::TimeZone,
+}
 
 impl Parser for GoodreadsParser {
     type Record<'a> = &'a [u8];
@@ -51,11 +56,11 @@ impl Parser for GoodreadsParser {
         let book_id = get("Book Id").record("row without a Book Id")?;
         let title = get("Title").record("row without a Title")?;
         let added = get("Date Added")
-            .map(|d| fields::day(&d))
+            .map(|d| fields::day(&d, &self.zone))
             .transpose()?
             .flatten();
         let read = get("Date Read")
-            .map(|d| fields::day(&d))
+            .map(|d| fields::day(&d, &self.zone))
             .transpose()?
             .flatten();
         let event = |action: &str, at| BookStatus {
@@ -124,9 +129,17 @@ super::input_format! {
     /// `stage --parser goodreads PATH`: each Goodreads export in PATH.
     pub FORMAT = "goodreads" {
     specs: [SPEC],
-    parser: |_b| GoodreadsParser,
+    parser: |b| GoodreadsParser { zone: b.settings.zone()? },
     discovery: DiscoverySpec::system(&[Location::new("input", "goodreads")]),
-    plan: per_file,
+    plan: |input, settings| {
+        Ok(sinex_source_core::binding::per_file(
+            &SPEC,
+            input,
+            &settings.clone().with_zone()?,
+            false,
+            sinex_source_core::binding::any,
+        ))
+    },
     reader: shared(driver),
 } }
 

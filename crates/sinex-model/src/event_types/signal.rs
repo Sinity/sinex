@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]
-#[event(version=3,type="signal.rule",key=["name"],replace=newer,time=written_at,quality=operator)]
+#[event(version=4,type="signal.rule",key=["name"],replace=newer,time=written_at,quality=operator)]
 pub struct RuleWritten {
     pub name: String,
     pub active: signals::ActiveRule,
@@ -34,7 +34,7 @@ pub struct DeliveryRecorded {
 /// opened, acknowledged, snoozed, released, cleared, closed or seen.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[serde(deny_unknown_fields)]
-#[event(version=2,type="signal.outcome",key=location,replace=repeat,time=recorded_at,quality=captured)]
+#[event(version=3,type="signal.outcome",key=location,replace=repeat,time=recorded_at,quality=captured)]
 pub struct OutcomeRecorded {
     pub delivery_id: String,
     pub outcome: signals::Outcome,

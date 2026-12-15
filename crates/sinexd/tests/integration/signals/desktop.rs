@@ -151,7 +151,7 @@ async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
         .expect("an unanswered Notify must not block an operator policy change")
         .unwrap();
     let shown:i64=sqlx::query_scalar("SELECT count(*) FROM core.events WHERE event_type='signal.delivery' AND payload->'delivery'->'decision'->>'decision'='show'").fetch_one(&mut conn).await.unwrap();
-    assert!(shown >= 1, "the first mark was routed to be shown");
+    assert!(shown >= 1, "the first mark was dispatched to be shown");
     // The unknown is recorded before the call, and again when the call's
     // deadline passes without an answer.
     wait_scalar(&mut conn, &attempts("interrupt", "unknown"), 2).await;

@@ -90,9 +90,7 @@ impl Api {
                 cutoff,
                 information,
             } => {
-                let p: f64 = probability
-                    .parse()
-                    .map_err(|_| Error::bad_request("probability must be a number"))?;
+                let p = probability;
                 if !p.is_finite() || !(0.0..=1.0).contains(&p) {
                     return Err(Error::bad_request(
                         "probability must be finite and between 0 and 1",
@@ -101,8 +99,9 @@ impl Api {
                 if target.trim().is_empty() || criteria.trim().is_empty() {
                     return Err(Error::bad_request("target and criteria must be nonempty"));
                 }
-                let horizon = timestamp(&horizon)?;
-                let cutoff = timestamp(&cutoff)?;
+                let context = self.context();
+                let horizon = future_timestamp(&context, "horizon", &horizon)?;
+                let cutoff = timestamp(&context, "cutoff", &cutoff)?;
                 if horizon <= now || cutoff > now {
                     return Err(Error::bad_request(
                         "horizon must be future and cutoff must not be future",
@@ -146,7 +145,11 @@ impl Api {
                     "unknown" => None,
                     _ => return Err(Error::bad_request("outcome must be true, false or unknown")),
                 };
-                let outcome_at = at.as_deref().map(timestamp).transpose()?;
+                let context = self.context();
+                let outcome_at = at
+                    .as_deref()
+                    .map(|text| timestamp(&context, "at", text))
+                    .transpose()?;
                 if outcome_at.is_some_and(|at| at < issued.at || at > now) {
                     return Err(Error::bad_request(
                         "outcome time must be between issuance and recording",

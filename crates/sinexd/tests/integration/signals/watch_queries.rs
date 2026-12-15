@@ -80,10 +80,19 @@ async fn a_text_watch_delivers_on_search_progress_alone(db: devkit::pg::TestData
         parents(&socket, &delivered[0]),
         BTreeSet::from([rule, matched[0]["id"].as_str().unwrap().to_owned()])
     );
+    // The staged read commits the binding's coverage reading after the
+    // history, and the evaluation may observe the history before it.
+    let written: Vec<String> = sqlx::query_scalar(
+        "SELECT event_type FROM core.events WHERE commit_seq > $1 AND event_type <> 'source.coverage'",
+    )
+    .bind(stalled.observed_seq)
+    .fetch_all(&mut conn)
+    .await
+    .unwrap();
     assert_eq!(
-        sinex_store::query::current_seq(&mut conn).await.unwrap(),
-        stalled.observed_seq + 1,
-        "only the delivery may advance the writer after the stalled evaluation"
+        written,
+        ["signal.delivery"],
+        "only the delivery may follow the stalled evaluation"
     );
     process.stop().await;
 }

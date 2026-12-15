@@ -6,14 +6,14 @@ use serde_json::{Map, Value};
 use sinex_model::event_types::browser::BrowserHistoryEntry;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{Framer, RecordError, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "browser.takeout-chrome-history",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "browsing recall before live capture",
     parser: "takeout-chrome-history",

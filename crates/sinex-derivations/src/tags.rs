@@ -191,9 +191,13 @@ impl TagApplier {
         }
         rules.retain(|rule| rule.enabled);
         // Rule order has no meaning; one tag lists every matching declaration.
-        rules.sort_by_cached_key(|rule| serde_json::to_string(rule).expect("rules serialize"));
+        // Canonical JSON keeps the version independent of the key order an
+        // `is` value was written in.
+        rules.sort_by_cached_key(|rule| {
+            canonical_json::canonical_json(rule).expect("rules serialize")
+        });
         rules.dedup();
-        let hash = blake3::hash(&serde_json::to_vec(&rules).expect("rules serialize"));
+        let hash = blake3::hash(&canonical_json::canonical_json(&rules).expect("rules serialize"));
         let bytes: [u8; 4] = hash.as_bytes()[..4].try_into().expect("four bytes");
         let version = if rules.is_empty() {
             1

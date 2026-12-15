@@ -9,13 +9,13 @@ use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::sqlite_rows::SqliteRows;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.messenger-sqlite",
-    origin: Origin::Input(Shape::SqliteRows),
+    intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "fbmessengerexport",

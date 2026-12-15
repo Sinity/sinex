@@ -1024,24 +1024,25 @@ impl Compiler<'_> {
             let Some((start, end, inclusive)) = fields::span(*table, Some(a.name)) else {
                 continue;
             };
-            let start = Self::template(cols, &start);
-            let end = Self::template(cols, &end);
-            let mut f = SqlFragment::text(Self::template(cols, "({t}.event_type = ANY("));
-            f.param(text_array(
-                &a.kinds.iter().map(|s| (*s).into()).collect::<Vec<_>>(),
-            ))
-            .push(format!("::text[]) AND {start} {} ", op_sql(start_op)))
-            .param(latest_start)
-            .push(format!(
-                " AND ({end} IS NULL OR {end} {} ",
-                if inclusive { ">=" } else { ">" }
-            ))
-            .param(if inclusive {
-                inclusive_end
-            } else {
-                exclusive_end
-            })
-            .push("))");
+            let start = self.positioned(cols, &start);
+            let end = self.positioned(cols, &end);
+            let mut f = SqlFragment::text("(");
+            f.append(SqlFragment::join(Self::alias_rows(cols, a), " AND "))
+                .push(" AND ")
+                .append(start)
+                .push(format!(" {} ", op_sql(start_op)))
+                .param(latest_start)
+                .push(" AND (")
+                .append(end.clone())
+                .push(" IS NULL OR ")
+                .append(end)
+                .push(format!(" {} ", if inclusive { ">=" } else { ">" }))
+                .param(if inclusive {
+                    inclusive_end
+                } else {
+                    exclusive_end
+                })
+                .push("))");
             parts.push(f);
         }
         if parts.is_empty() {
@@ -1077,7 +1078,7 @@ impl Compiler<'_> {
             return Vec::new();
         };
         let mut out = Vec::new();
-        if let Some(source) = self.signal_source {
+        if let Some(source) = self.watch_source {
             let condition = |sql: &str| SqlFragment::text(Self::template(cols, sql));
             match table {
                 Table::Events | Table::Archive | Table::Drift => {
@@ -1126,43 +1127,7 @@ impl Compiler<'_> {
             out.push(self.positioned(cols, &super::super::source_views::RECORDED_GAP));
         }
         if let Some(a) = alias {
-            let mut f = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));
-            let kinds: Vec<String> = a.kinds.iter().map(|k| k.to_string()).collect();
-            f.param(text_array(&kinds)).push("::text[])");
-            out.push(f);
-            if let Some((field, value)) = a.only
-                && let Some(sql) = fields::alias_field(a.name, field)
-            {
-                let mut f =
-                    SqlFragment::text(format!("(({})::text = ", Self::template(cols, &sql)));
-                f.param(value.to_owned()).push(")");
-                out.push(f);
-            }
-            for rows in a.kind_rows {
-                let mut f = SqlFragment::text(Self::template(cols, "({t}.event_type <> "));
-                f.param(rows.kind.to_owned()).push(" OR (true");
-                for (field, value) in rows.equal {
-                    f.push(Self::template(cols, " AND {t}.payload ->> "))
-                        .param((*field).to_owned())
-                        .push(" = ")
-                        .param((*value).to_owned());
-                }
-                for field in rows.present {
-                    f.push(Self::template(cols, " AND {t}.payload ->> "))
-                        .param((*field).to_owned())
-                        .push(" IS NOT NULL");
-                }
-                for (field, values) in rows.not_in {
-                    let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
-                    f.push(Self::template(cols, " AND coalesce({t}.payload ->> "))
-                        .param((*field).to_owned())
-                        .push(", '') <> ALL(")
-                        .param(text_array(&values))
-                        .push("::text[])");
-                }
-                f.push("))");
-                out.push(f);
-            }
+            out.extend(Self::alias_rows(cols, a));
             if let Some(fused) = a.fused {
                 // A source record a live fused record joins is that record's member.
                 let mut f = SqlFragment::text(Self::template(
@@ -1178,6 +1143,50 @@ impl Compiler<'_> {
                     .push(")");
                 out.push(f);
             }
+        }
+        out
+    }
+
+    /// The rows an alias reads: its kinds, its fixed field value and each
+    /// kind's row conditions. Span metadata and overlap use the same rows, so
+    /// an event of the alias's kinds that the alias excludes is no span.
+    fn alias_rows(cols: &Cols, a: &sinex_query::Alias) -> Vec<SqlFragment> {
+        let mut out = Vec::new();
+        let mut f = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));
+        let kinds: Vec<String> = a.kinds.iter().map(|k| k.to_string()).collect();
+        f.param(text_array(&kinds)).push("::text[])");
+        out.push(f);
+        if let Some((field, value)) = a.only
+            && let Some(sql) = fields::alias_field(a.name, field)
+        {
+            let mut f = SqlFragment::text(format!("(({})::text = ", Self::template(cols, &sql)));
+            f.param(value.to_owned()).push(")");
+            out.push(f);
+        }
+        for rows in a.kind_rows {
+            let mut f = SqlFragment::text(Self::template(cols, "({t}.event_type <> "));
+            f.param(rows.kind.to_owned()).push(" OR (true");
+            for (field, value) in rows.equal {
+                f.push(Self::template(cols, " AND {t}.payload ->> "))
+                    .param((*field).to_owned())
+                    .push(" = ")
+                    .param((*value).to_owned());
+            }
+            for field in rows.present {
+                f.push(Self::template(cols, " AND {t}.payload ->> "))
+                    .param((*field).to_owned())
+                    .push(" IS NOT NULL");
+            }
+            for (field, values) in rows.not_in {
+                let values: Vec<String> = values.iter().map(|v| v.to_string()).collect();
+                f.push(Self::template(cols, " AND coalesce({t}.payload ->> "))
+                    .param((*field).to_owned())
+                    .push(", '') <> ALL(")
+                    .param(text_array(&values))
+                    .push("::text[])");
+            }
+            f.push("))");
+            out.push(f);
         }
         out
     }
@@ -1258,26 +1267,18 @@ impl Compiler<'_> {
             let Some((s, e, inc)) = fields::span(*table, Some(alias.name)) else {
                 continue;
             };
-            let mut selected = SqlFragment::text(Self::template(cols, "{t}.event_type = ANY("));
-            selected
-                .param(text_array(
-                    &alias
-                        .kinds
-                        .iter()
-                        .map(|s| (*s).to_owned())
-                        .collect::<Vec<_>>(),
-                ))
-                .push("::text[])");
+            let selected =
+                SqlFragment::join(Self::alias_rows(cols, alias), " AND ").parenthesized();
             start
                 .push("WHEN ")
                 .append(selected.clone())
                 .push(" THEN ")
-                .push(Self::template(cols, &s))
+                .append(self.positioned(cols, &s))
                 .push(" ");
             end.push("WHEN ")
                 .append(selected.clone())
                 .push(" THEN ")
-                .push(Self::template(cols, &e))
+                .append(self.positioned(cols, &e))
                 .push(" ");
             inclusive
                 .push("WHEN ")
@@ -1320,8 +1321,8 @@ impl Compiler<'_> {
         };
         let (s, e, inclusive) = fields::span(*table, alias.map(|a| a.name))?;
         Some((
-            SqlFragment::text(Self::template(cols, &s)),
-            SqlFragment::text(Self::template(cols, &e)),
+            self.positioned(cols, &s),
+            self.positioned(cols, &e),
             inclusive,
         ))
     }

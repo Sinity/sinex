@@ -7,6 +7,13 @@
 //! that changes liveness. The store computes every end with
 //! `core.interval_end` and reads every bound with `core.payload_time`, so
 //! the rows a schema upgrade wrote and the rows admission writes agree.
+//!
+//! A report that lasts until the next report with the same narrowing value
+//! (`until_next_us`) has a row whenever its time is known, so the rows of
+//! one value are its reports in time order. A report that becomes live ends
+//! the earlier report that still reaches its time and is ended by the first
+//! later one; a report that leaves the live set gives the report it ended
+//! its next end again.
 use crate::Result;
 use crate::event_row::EventRow;
 use sinex_model::clock::{INTERVAL_KINDS, IntervalKind};
@@ -85,16 +92,138 @@ pub(crate) async fn admitted(conn: &mut PgConnection) -> Result<()> {
         "WITH readings AS (SELECT id, event_type, ts_orig, payload FROM admission_stage)",
         "",
     )
-    .execute(conn)
+    .execute(&mut *conn)
+    .await?;
+    let reports = until_next();
+    if reports.event_types.is_empty() {
+        return Ok(());
+    }
+    let ids = sqlx::query_scalar!(
+        "SELECT id FROM admission_stage WHERE event_type = ANY($1)",
+        &reports.event_types,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    followed(conn, &ids).await
+}
+
+/// The kinds whose reports last until the next report, with their end rule
+/// and field, as parallel arrays.
+struct UntilNext {
+    event_types: Vec<String>,
+    rules: Vec<String>,
+    fields: Vec<String>,
+}
+
+fn until_next() -> UntilNext {
+    let kinds: Vec<_> = INTERVAL_KINDS
+        .iter()
+        .filter(|k| matches!(k.end, sinex_model::clock::IntervalEnd::UntilNext(_)))
+        .collect();
+    UntilNext {
+        event_types: kinds.iter().map(|k| k.event_type.to_owned()).collect(),
+        rules: kinds.iter().map(|k| k.end.rule().to_owned()).collect(),
+        fields: kinds.iter().map(|k| k.end.field().to_owned()).collect(),
+    }
+}
+
+/// Order newly live reports among the live ones: each ends at the first
+/// later report of its value, and the report before it that still reaches
+/// its time ends there. Only the neighbours of each new report are read.
+pub(crate) async fn followed(conn: &mut PgConnection, events: &[Uuid]) -> Result<()> {
+    if events.is_empty() {
+        return Ok(());
+    }
+    let reports = until_next();
+    sqlx::query!(
+        "UPDATE core.live_intervals l SET ended_at = n.next
+         FROM core.live_intervals r
+         CROSS JOIN LATERAL (
+           SELECT o.started_at AS next FROM core.live_intervals o
+           WHERE o.event_type = r.event_type AND o.narrowing = r.narrowing
+             AND o.started_at > r.started_at
+           ORDER BY o.started_at LIMIT 1) n
+         WHERE r.event_id = ANY($1) AND r.event_type = ANY($2) AND l.event_id = r.event_id
+           AND (l.ended_at IS NULL OR l.ended_at > n.next)",
+        events,
+        &reports.event_types,
+    )
+    .execute(&mut *conn)
+    .await?;
+    sqlx::query!(
+        "UPDATE core.live_intervals l SET ended_at = c.at
+         FROM (
+           SELECT p.event_id, min(r.started_at) AS at
+           FROM core.live_intervals r
+           CROSS JOIN LATERAL (
+             SELECT o.event_id FROM core.live_intervals o
+             WHERE o.event_type = r.event_type AND o.narrowing = r.narrowing
+               AND o.ended_at IS NOT NULL
+               AND tstzrange(o.started_at, o.ended_at, '[]') @> r.started_at
+               AND o.started_at < r.started_at AND o.ended_at > r.started_at
+             UNION ALL
+             SELECT o.event_id FROM core.live_intervals o
+             WHERE o.event_type = r.event_type AND o.narrowing = r.narrowing
+               AND o.ended_at IS NULL AND o.started_at < r.started_at
+           ) p
+           WHERE r.event_id = ANY($1) AND r.event_type = ANY($2)
+           GROUP BY p.event_id) c
+         WHERE l.event_id = c.event_id",
+        events,
+        &reports.event_types,
+    )
+    .execute(&mut *conn)
     .await?;
     Ok(())
 }
 
-/// Forget the intervals among events that just left the live set.
+/// Forget the intervals among events that just left the live set. A report
+/// that ended an earlier one hands it the end it has without it.
 pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result<()> {
-    sqlx::query!(
-        "DELETE FROM core.live_intervals WHERE event_id = ANY($1)",
+    let reports = until_next();
+    let gone = sqlx::query!(
+        r#"DELETE FROM core.live_intervals WHERE event_id = ANY($1)
+           RETURNING event_type, narrowing, started_at"#,
         events
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let gone: Vec<_> = gone
+        .into_iter()
+        .filter(|row| reports.event_types.contains(&row.event_type))
+        .filter_map(|row| Some((row.event_type, row.narrowing?, row.started_at)))
+        .collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    let (types, (narrowings, starts)): (Vec<_>, (Vec<_>, Vec<_>)) = gone
+        .into_iter()
+        .map(|(event_type, narrowing, started_at)| (event_type, (narrowing, started_at)))
+        .unzip();
+    sqlx::query!(
+        "UPDATE core.live_intervals l SET ended_at = c.ended_at
+         FROM (
+           SELECT p.event_id,
+                  least(core.interval_end(k.rule, p.started_at, e.payload->k.field),
+                        (SELECT min(o.started_at) FROM core.live_intervals o
+                         WHERE o.event_type = p.event_type AND o.narrowing = p.narrowing
+                           AND o.started_at > p.started_at)) AS ended_at
+           FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS g(event_type, narrowing, started_at)
+           JOIN core.live_intervals p
+             ON p.event_type = g.event_type AND p.narrowing = g.narrowing
+            AND tstzrange(p.started_at, p.ended_at, '[]') @> g.started_at
+            AND p.ended_at = g.started_at AND p.started_at < g.started_at
+           JOIN unnest($4::text[], $5::text[], $6::text[]) AS k(event_type, rule, field)
+             ON k.event_type = p.event_type
+           JOIN core.events e ON e.id = p.event_id
+         ) c
+         WHERE l.event_id = c.event_id",
+        &types,
+        &narrowings,
+        &starts,
+        &reports.event_types,
+        &reports.rules,
+        &reports.fields,
     )
     .execute(&mut *conn)
     .await?;

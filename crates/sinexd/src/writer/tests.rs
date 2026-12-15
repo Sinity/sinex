@@ -691,9 +691,33 @@ async fn schema_is_validated_after_waiting_for_the_writer_claim(db: devkit::pg::
         .execute(&mut *tx)
         .await
         .unwrap();
+    let holder: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let claimant_url = url.clone();
     let waiting =
-        tokio::spawn(async move { claim(PgConnection::connect(&url).await.unwrap()).await });
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        tokio::spawn(
+            async move { claim(PgConnection::connect(&claimant_url).await.unwrap()).await },
+        );
+    // The claim is really waiting on the lock, not merely not yet started.
+    // The holder's own activity view is fixed for its transaction, so a third
+    // connection watches.
+    let mut watch = PgConnection::connect(&url).await.unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND pid <> $1 AND wait_event_type = 'Lock'",
+    )
+    .bind(holder)
+    .fetch_one(&mut watch)
+    .await
+    .unwrap()
+        == 0
+    {
+        assert!(!waiting.is_finished(), "the claim ended without waiting");
+        assert!(std::time::Instant::now() < deadline, "the claim never waited for the lock");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
     assert!(!waiting.is_finished());
     sqlx::query("UPDATE sinex_schema.applied SET version=version+1")
         .execute(&mut *tx)

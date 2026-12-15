@@ -234,6 +234,21 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
         .unwrap();
     assert_eq!(per_event.measures["position"], 3.0);
     assert_eq!(per_event.measures[WAITING_INPUTS], 1.0);
+    assert!(!per_event.measures.contains_key(WAITING_INPUTS_AT_LEAST));
+    // A backlog at the cap is reported as a lower bound; below it, exactly.
+    let kinds = vec!["sinex.telemetry".to_owned()];
+    assert_eq!(
+        waiting_inputs(&mut conn, &kinds, 0, 2).await.unwrap(),
+        (2, true)
+    );
+    assert_eq!(
+        waiting_inputs(&mut conn, &kinds, 0, 10).await.unwrap(),
+        (4, false)
+    );
+    assert_eq!(
+        waiting_inputs(&mut conn, &kinds, 3, 1).await.unwrap(),
+        (1, true)
+    );
 }
 
 #[devkit::test]

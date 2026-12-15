@@ -75,9 +75,7 @@ impl Config {
             .quiet_hours
             .is_some_and(|hours| hours.from >= 1440 || hours.to >= 1440)
         {
-            return Err(Error::bad_request(
-                "signal quiet hours must be civil minutes",
-            ));
+            return Err(Error::bad_request("quiet hours must be civil minutes"));
         }
         for command in self.actions.values().chain(
             self.notifications

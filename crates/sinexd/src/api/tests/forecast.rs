@@ -1,6 +1,6 @@
 use super::*;
 
-async fn issue(w: &World, p: &str) -> Value {
+async fn issue(w: &World, p: f64) -> Value {
     let (_,body)=call_unbounded(w,Some(OPERATOR),json!({"method":"forecast-issue","target":"synthetic completion","probability":p,"criteria":"synthetic command observed","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
     assert_eq!(body["outcome"], "ok", "{body}");
     body["result"].clone()
@@ -18,7 +18,7 @@ async fn forecast_public_workflow_withdraws_archived_and_tombstoned_inputs(
     let empty = score(&w, OPERATOR).await;
     assert_eq!(empty["report"]["status"], "not_estimable");
     assert!(empty["report"]["brier"].is_null());
-    let issued = issue(&w, "0.8").await;
+    let issued = issue(&w, 0.8).await;
     let issued_ref = issued["citation"].as_str().unwrap();
     let (_, shown) = call_unbounded(
         &w,
@@ -86,11 +86,11 @@ async fn forecast_public_commands_refuse_invalid_inputs_and_ungranted_authors(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    for p in ["NaN", "inf", "-0.1", "1.01"] {
+    for p in [-0.1, 1.01] {
         let (_,body)=call_unbounded(&w,Some(OPERATOR),json!({"method":"forecast-issue","target":"synthetic","probability":p,"criteria":"evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
         assert_eq!(body["outcome"], "failed", "{body}");
     }
-    let (_,body)=call_unbounded(&w,Some(AGENT),json!({"method":"forecast-issue","target":"synthetic","probability":"0.5","criteria":"evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
+    let (_,body)=call_unbounded(&w,Some(AGENT),json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"})).await;
     assert_eq!(body["outcome"], "failed", "{body}");
 }
 
@@ -99,7 +99,7 @@ async fn forecast_new_authoring_continues_after_an_unrelated_forecast_is_tombsto
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    let first = issue(&w, "0.2").await;
+    let first = issue(&w, 0.2).await;
     for method in ["archive", "tombstone"] {
         let (_, body) = if method == "archive" {
             surface::rows_as(
@@ -118,7 +118,7 @@ async fn forecast_new_authoring_continues_after_an_unrelated_forecast_is_tombsto
         };
         assert_eq!(body["outcome"], "ok", "{body}");
     }
-    let second = issue(&w, "0.7").await;
+    let second = issue(&w, 0.7).await;
     assert_ne!(first["forecast"], second["forecast"]);
     assert_eq!(score(&w, OPERATOR).await["report"]["issued"], 1);
 }
@@ -136,7 +136,7 @@ async fn forecast_commands_preserve_temporal_and_evidence_boundaries(db: devkit:
         json!({"cutoff":"2099-01-01T00:00:00Z"}),
         json!({"information":[evidence_id]}),
     ] {
-        let mut request = json!({"method":"forecast-issue","target":"synthetic","probability":"0.5","criteria":"recorded evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"});
+        let mut request = json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"recorded evidence","horizon":"2099-01-01T00:00:00Z","cutoff":"2026-01-01T00:00:00Z"});
         request
             .as_object_mut()
             .unwrap()
@@ -144,7 +144,7 @@ async fn forecast_commands_preserve_temporal_and_evidence_boundaries(db: devkit:
         let (_, body) = call_unbounded(&w, Some(OPERATOR), request).await;
         assert_eq!(body["outcome"], "failed", "{body}");
     }
-    let issued = issue(&w, "0.8").await;
+    let issued = issue(&w, 0.8).await;
     for change in [
         json!({"outcome":"maybe"}),
         json!({"at":"2000-01-01T00:00:00Z"}),
@@ -168,7 +168,7 @@ async fn forecast_report_refuses_conflicting_visible_resolution_records(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
-    let issued = issue(&w, "0.8").await;
+    let issued = issue(&w, 0.8).await;
     let evidence = command("synthetic evidence for conflicting resolutions", 0);
     let evidence_id = evidence.id.0.to_string();
     admit_events(&w, vec![evidence]).await;
@@ -209,4 +209,13 @@ async fn forecast_report_refuses_conflicting_visible_resolution_records(
             .unwrap()
             .contains("multiple visible known resolutions")
     );
+}
+
+#[devkit::test]
+async fn a_relative_horizon_counts_forward_and_a_relative_cutoff_back(
+    db: devkit::pg::TestDatabase,
+) {
+    let w = world(db).await;
+    let (_, body) = call_unbounded(&w, Some(OPERATOR), json!({"method":"forecast-issue","target":"synthetic","probability":0.5,"criteria":"evidence","horizon":"30d","cutoff":"2h"})).await;
+    assert_ne!(body["outcome"], "failed", "{body}");
 }

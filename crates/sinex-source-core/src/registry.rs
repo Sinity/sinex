@@ -36,7 +36,7 @@ impl Shape {
 
 /// Where a source's records come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Origin {
+pub enum Intake {
     /// An input Sinex finds at its canonical location or is given, read by the
     /// driver for its shape.
     Input(Shape),
@@ -45,12 +45,12 @@ pub enum Origin {
     Request,
 }
 
-impl Origin {
+impl Intake {
     /// The input shape, or `None` for records written by request.
     pub fn shape(self) -> Option<Shape> {
         match self {
-            Origin::Input(shape) => Some(shape),
-            Origin::Request => None,
+            Intake::Input(shape) => Some(shape),
+            Intake::Request => None,
         }
     }
 }
@@ -63,7 +63,7 @@ pub use framing::Framer;
 #[derive(Clone, Debug)]
 pub struct SourceSpec {
     pub name: &'static str,
-    pub origin: Origin,
+    pub intake: Intake,
     /// What the source's events are for.
     pub purpose: &'static str,
     /// When the source should have something.
@@ -83,7 +83,7 @@ pub struct SourceSpec {
 impl SourceSpec {
     pub const DEFAULT: Self = Self {
         name: "",
-        origin: Origin::Request,
+        intake: Intake::Request,
         purpose: "",
         expect: Expectation::OnDemand,
         expires_after: None,

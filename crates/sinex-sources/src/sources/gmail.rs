@@ -16,14 +16,14 @@ use sinex_source_core::drivers::api_cursor::ApiCursor;
 use sinex_source_core::drivers::held::HeldMaterial;
 use sinex_source_core::drivers::{Acquired, DriverError};
 use sinex_source_core::{
-    DeclaredSource, Expectation, Origin, Reader, RecordContext, RecordError, RecordResult, Shape,
+    DeclaredSource, Expectation, Intake, Reader, RecordContext, RecordError, RecordResult, Shape,
     SourceSpec, Stateless, StatelessParser, binding,
 };
 use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "communication.gmail",
-    origin: Origin::Input(Shape::ApiCursor),
+    intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::cadence_hours(1),
     purpose: "mail and provider history",
     class: Class::Guarded,
@@ -52,9 +52,20 @@ pub struct Config {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, String> {
-        let bytes = std::fs::read(path).map_err(|_| "Gmail account configuration unavailable")?;
-        let mut config: Self =
-            serde_json::from_slice(&bytes).map_err(|_| "invalid Gmail account configuration")?;
+        let bytes = std::fs::read(path).map_err(|error| {
+            format!(
+                "Gmail account configuration unavailable: {}: {error}",
+                path.display()
+            )
+        })?;
+        // The configuration names the account and credential files, never
+        // a secret, so the refusal may quote it.
+        let mut config: Self = serde_json::from_slice(&bytes).map_err(|error| {
+            format!(
+                "invalid Gmail account configuration {}: {error}",
+                path.display()
+            )
+        })?;
         if config.account.trim().is_empty() || config.account == "me" {
             return Err("Gmail requires an account email".into());
         }

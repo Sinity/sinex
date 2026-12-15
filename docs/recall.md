@@ -123,7 +123,7 @@ Each registered kind declares one **recall class**, checked at registration (a k
 | `incident` | a machine or service event worth a person's attention by a declared rule | journal at warning or above, unit failure, check failure, capture stall, crash | the incidents lane |
 | `ambient` | continuous observation that is context, not an act | journal below warning, bus traffic, input events, audio and screen segments, environment readings | behind expansion; counted, not listed |
 | `measure` | a derived figure | `metric.figure`, `health.figure`, `rhythm.deviation` | figure sections and charts; never rows of a time span |
-| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `study.result`, signal deliveries, saved queries | its own object views; never activity, counts or parents of a recall |
+| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `study.result`, deliveries, saved queries | its own object views; never activity, counts or parents of a recall |
 
 A kind may declare a promotion rule: journal entries become `incident` at warning priority or above; a bus message becomes an `act` only through a typed derivation such as `notification.shown`. This one declaration replaces namespace heuristics and recall membership exceptions. Outside producers declare their kinds' recall classes in their kind registration.
 
@@ -145,7 +145,7 @@ A **note** is an authored statement anchored in time or on events. It is the one
 | `about` | citations of events, items or other targets |
 | `body` | text, and/or a typed value of a declared **form** (`mood: 1..5`, `doing: free text`) |
 | `client_context` | what the noting client read itself at the press: the focused window, the terminal's foreground command and directory with its git identity. Never event references, because that context is not yet in Sinex when the key is pressed |
-| `prompt` | the signal delivery that asked, as parent, when there was one; the response latency follows |
+| `prompt` | the delivery that asked, as parent, when there was one; the response latency follows |
 | `trigger` | optional: a query that resurfaces the note (a **tripwire**: `--when here` returns it at the next command in that repository) |
 | `revises` | the note it revises; the earlier text stays readable |
 | author, `via` | computed by the daemon |
@@ -165,7 +165,7 @@ A **note** is an authored statement anchored in time or on events. It is the one
   own those contracts.
 - Links from an `at`-anchored note to what it was about arrive later as derived `reference.about` events, by source record keys and containing time.
 - `sinex notes` orders notes by noted time, newest first, with the ID as a stable tie-break; `sinex note:ID recall` recalls its moment.
-- A note is withdrawn by a withdrawal record, as every authored record is. A tripwire fires once per period its trigger holds, under the signals evaluator's rules. Notes are records about the substrate, never a second model of it, and they obey the [authored-record rules](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md).
+- A note is withdrawn by a withdrawal record, as every authored record is. A tripwire fires once per period its trigger holds, under the shared evaluator's rules. Notes are records about the substrate, never a second model of it, and they obey the [authored-record rules](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md).
 - Self-report forms belong to [personal analysis](evidence.md#self-reports-and-intake).
   Sinex records their answers as authored evidence and delivers prompts only
   when the operator has enabled their watches.

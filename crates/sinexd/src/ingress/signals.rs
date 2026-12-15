@@ -36,20 +36,20 @@ impl Ingest {
         body: &[u8],
     ) -> Result<(Option<SourceProgress>, Vec<RecordOutcome>), Check> {
         let Ingress::Signals { class, .. } = frame else {
-            return Err(Check::Malformed("not a signal frame".into()));
+            return Err(Check::Malformed("not a forwarding frame".into()));
         };
         let write = write_access::write(&self.grants, producer)
             .map_err(|error| Check::Configuration(error.to_string()))?
             .clone();
         if !write.forward_signals || !write.classes.contains(class) {
             return Err(Check::Configuration(
-                "forwarding evaluator reports requires the signal forwarding grant and the frame's class"
+                "forwarding evaluator reports requires the forwarding grant and the frame's class"
                     .into(),
             ));
         }
         if *class == sinex_model::Class::Sealed {
             return Err(Check::Configuration(
-                "forwarded reports are routed in the open and cannot be sealed".into(),
+                "forwarded reports are dispatched in the open and cannot be sealed".into(),
             ));
         }
         let at = Timestamp::now();
@@ -122,7 +122,7 @@ impl Ingest {
             memory: None,
         };
         let order = i64::try_from(at.unix_ns())
-            .map_err(|_| Check::Unavailable("signal receipt order exceeds bigint".into()))?;
+            .map_err(|_| Check::Unavailable("arrival order exceeds bigint".into()))?;
         let events = records
             .iter()
             .enumerate()
@@ -136,7 +136,7 @@ impl Ingest {
                                 record_offset: 0,
                             },
                             output_index: u64::try_from(index).map_err(|_| {
-                                Check::Unavailable("signal output index exceeds u64".into())
+                                Check::Unavailable("forwarded output index exceeds u64".into())
                             })?,
                         },
                         ReadingOrder(order),

@@ -93,4 +93,81 @@ fn built_in_kinds_and_sources_match_their_registered_versions() {
         differing.is_empty(),
         "declared differently from the registered version: {differing:?}"
     );
+    // A version this build declares that is not registered must be new: above
+    // every registered version of its name. A lower or equal number may
+    // already be deployed under another definition.
+    let mut newest: std::collections::BTreeMap<(&str, String), u64> =
+        std::collections::BTreeMap::new();
+    let mut listed = std::collections::BTreeSet::new();
+    for line in include_str!("registered.txt").lines() {
+        let [what, name, version, _] = line.split(' ').collect::<Vec<_>>()[..] else {
+            continue;
+        };
+        let version = version.parse::<u64>().unwrap();
+        let top = newest.entry((what, name.to_owned())).or_default();
+        *top = (*top).max(version);
+        listed.insert((what, name.to_owned(), version));
+    }
+    let mut reused = Vec::new();
+    for (what, declared) in [("kind", &kinds), ("source", &sources)] {
+        for (name, version) in declared.keys() {
+            let top = newest.get(&(what, name.clone())).copied().unwrap_or(0);
+            if !listed.contains(&(what, name.clone(), *version)) && *version <= top {
+                reused.push(format!(
+                    "{what} {name} version {version} (registered up to {top})"
+                ));
+            }
+        }
+    }
+    assert!(
+        reused.is_empty(),
+        "unregistered versions at or below a registered one: {reused:?}"
+    );
+}
+
+/// Readers that declare the same source name and version are merged into one
+/// declaration, and a registered version never changes. A merge of readers
+/// with different kinds is deliberate only when that merged declaration is
+/// the one registered: otherwise a reader took a number another reader of the
+/// name already has (as the session notifications reader once took the
+/// lake lane's 6), the merged declaration differs from what was registered,
+/// and a deployed database refuses to start.
+#[devkit::test]
+fn readers_sharing_a_source_version_are_a_registered_merge() {
+    let mut seen: std::collections::BTreeMap<(&str, u32), Vec<&str>> =
+        std::collections::BTreeMap::new();
+    let mut merged = std::collections::BTreeSet::new();
+    for format in sinex_sources::sources::formats() {
+        for spec in (format.specs)() {
+            let mut kinds: Vec<&str> = spec.event_types.to_vec();
+            kinds.sort_unstable();
+            let key = (spec.name, spec.parser_version);
+            match seen.get(&key) {
+                Some(earlier) if *earlier != kinds => {
+                    merged.insert(key);
+                }
+                Some(_) => {}
+                None => {
+                    seen.insert(key, kinds);
+                }
+            }
+        }
+    }
+    let registered: std::collections::BTreeSet<(String, u32)> = include_str!("registered.txt")
+        .lines()
+        .filter_map(|line| {
+            let [what, name, version, _] = line.split(' ').collect::<Vec<_>>()[..] else {
+                return None;
+            };
+            (what == "source").then(|| (name.to_owned(), version.parse().unwrap()))
+        })
+        .collect();
+    let unregistered: Vec<_> = merged
+        .iter()
+        .filter(|(name, version)| !registered.contains(&((*name).to_owned(), *version)))
+        .collect();
+    assert!(
+        unregistered.is_empty(),
+        "readers with different kinds share an unregistered version: {unregistered:?}"
+    );
 }

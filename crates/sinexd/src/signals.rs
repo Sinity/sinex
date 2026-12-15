@@ -1,7 +1,7 @@
-//! The host's signal deliverer. Sinex's rules are read through its own query
+//! The host's deliverer. Sinex's rules are read through its own query
 //! engine and evaluated by the shared evaluator; evaluator reports other
-//! products forward are taken in beside them; the one host policy routes
-//! every firing; the outlets show, send away, write or run what it routes.
+//! products forward are taken in beside them; the one host policy dispatches
+//! every firing; the outlets show, send away, write or run what it dispatches.
 use crate::{Error, Result};
 mod config;
 mod evaluate;
@@ -23,7 +23,7 @@ use tokio::sync::{mpsc, watch};
 const PRODUCT: &str = "sinex";
 /// The derivation that writes deliveries.
 pub(crate) const DELIVERIES: &str = "sinex.signals.deliveries";
-/// Why a withdrawn delivery was not sent: the readings it cited no longer
+/// Why a cancelled delivery was not sent: the readings it cited no longer
 /// remain live.
 const BASIS_CHANGED: &str = "basis_changed";
 
@@ -39,8 +39,8 @@ fn timestamp(at: i64) -> Result<Timestamp> {
     Timestamp::from_unix_ns(i128::from(at) * 1_000_000).map_err(Error::from)
 }
 
-pub(crate) const SOURCE: sinex_store::query::signals::SignalSource =
-    sinex_store::query::signals::SignalSource {
+pub(crate) const SOURCE: sinex_store::query::signals::WatchSource =
+    sinex_store::query::signals::WatchSource {
         name: sinex_sources::sources::signals::SPEC.name,
         parser: sinex_sources::sources::signals::SPEC.parser,
         notification: sinex_model::event_types::session::NotificationShown::EVENT_TYPE,
@@ -76,7 +76,7 @@ pub(crate) async fn run(
 ) -> Result<()> {
     let config =
         api.source_config.signals.clone().ok_or_else(|| {
-            Error::not_configured("signals worker requires configured host policy")
+            Error::not_configured("the deliverer requires configured host policy")
         })?;
     let calendar = ::signals::DayCalendar::new(api.context().clock()?.day);
     let run = {
@@ -194,7 +194,7 @@ async fn load(
             ),
             notifications: Default::default(),
             rules: Default::default(),
-            withdrawn: Default::default(),
+            cancelled: Default::default(),
             open: Default::default(),
             outbox: Default::default(),
             forwarded: Default::default(),
@@ -206,7 +206,7 @@ async fn load(
 
 /// One step of the deliverer: evaluate the rules if their inputs changed, take
 /// in forwarded reports, advance the evaluator and the host policy to now,
-/// and commit what was routed together with the new checkpoint.
+/// and commit what was dispatched together with the new checkpoint.
 async fn step(
     host: &Host<'_>,
     resumed: bool,
@@ -218,8 +218,8 @@ async fn step(
     let _serial = api
         .writer
         .as_ref()
-        .ok_or_else(|| Error::not_configured("signals require the writer"))?
-        .lock_signals()
+        .ok_or_else(|| Error::not_configured("watches require the writer"))?
+        .lock_watches()
         .await;
     let mut conn = api.reads.acquire().await?;
     let now = clock();
@@ -250,7 +250,7 @@ async fn step(
     let reselect = revision.is_none()
         || !resumed
         || state.observed_seq != seq
-        || !state.withdrawn.is_empty()
+        || !state.cancelled.is_empty()
         || (recheck && incomplete);
     if !settings_changed && !reselect && due.is_none_or(|due| due > at) {
         tx.rollback().await?;
@@ -286,7 +286,7 @@ async fn step(
         .await?;
         // An advance also visits the previous checkpoint instant. Retracting
         // there would immediately fire again from the refused observation.
-        for id in std::mem::take(&mut state.withdrawn) {
+        for id in std::mem::take(&mut state.cancelled) {
             state.evaluator.retract(&id, at)?;
         }
         next
@@ -296,7 +296,7 @@ async fn step(
     absorb_reports(&mut tx, &mut state, seq).await?;
     tx.commit().await?;
     // After a restart, what was observed while down is taken in without
-    // routing anything for past instants.
+    // dispatching anything for past instants.
     let output = if resumed {
         state.evaluator.advance(at, calendar, &mut state.host)
     } else {
@@ -305,9 +305,9 @@ async fn step(
     .map_err(Error::from)?;
     let (deliveries, mut records) = record_output(config, &mut state, output, read_mark, now)?;
     state
-        .withdrawn
+        .cancelled
         .extend(changed_basis(&mut conn, &deliveries).await?);
-    let deliveries = withdraw(&mut state, deliveries, &mut records, now)?;
+    let deliveries = cancel(&mut state, deliveries, &mut records, now)?;
     let commit = Commit {
         host: api.host.clone(),
         class: Class::Guarded,
@@ -320,7 +320,7 @@ async fn step(
         checkpoint: state,
     };
     // A conflicting commit retries the step. A basis that changed after the
-    // check above is found by the next step's check and withdrawn there, so
+    // check above is found by the next step's check and cancelled there, so
     // the same frozen inputs are never retried twice.
     match persist(api, &mut conn, records, commit, now, &_serial).await {
         Ok(()) => {
@@ -426,7 +426,7 @@ fn record_output(
             (None, Some(forwarded)) => (vec![forwarded.report], forwarded.class),
             (None, None) => {
                 return Err(Error::internal(format!(
-                    "signal delivery {id} names neither a rule this host runs nor a forwarded report"
+                    "delivery {id} names neither a rule this host runs nor a forwarded report"
                 )));
             }
         };
@@ -437,7 +437,7 @@ fn record_output(
             for row in &mut delivery.fired.basis {
                 let Evidence { result, inputs } = serde_json::from_value(row.evidence.take())?;
                 let Some(inputs) = inputs else {
-                    state.withdrawn.insert(id);
+                    state.cancelled.insert(id);
                     continue 'delivery;
                 };
                 row.evidence = result;
@@ -505,7 +505,7 @@ fn record_output(
                     None => records.push(outcome(
                         &id,
                         ::signals::Outcome::Attempt {
-                            result: ::signals::DeliveryOutcome::NotSent(
+                            result: ::signals::AttemptResult::NotSent(
                                 "outlet_not_configured_on_this_host".into(),
                             ),
                         },
@@ -604,36 +604,36 @@ fn delivery_id(event: &sinex_model::Event) -> Result<String> {
     event.payload["delivery_id"]
         .as_str()
         .map(str::to_owned)
-        .ok_or_else(|| Error::internal("a signal delivery lacks its identity"))
+        .ok_or_else(|| Error::internal("a delivery lacks its identity"))
 }
 
 /// A changed or unrecoverable basis leaves only a not-sent outcome. The
 /// checkpoint makes the next step read the rules again before retraction.
-fn withdraw(
+fn cancel(
     state: &mut Checkpoint,
     deliveries: Vec<(sinex_model::Event, sinex_store::ReadMark)>,
     records: &mut Vec<SignalRecord>,
     now: Timestamp,
 ) -> Result<Vec<(sinex_model::Event, sinex_store::ReadMark)>> {
-    if state.withdrawn.is_empty() {
+    if state.cancelled.is_empty() {
         return Ok(deliveries);
     }
     let mut kept = Vec::with_capacity(deliveries.len());
     for (event, read) in deliveries {
-        if !state.withdrawn.contains(&delivery_id(&event)?) {
+        if !state.cancelled.contains(&delivery_id(&event)?) {
             kept.push((event, read));
         }
     }
     records.retain(|record| {
-        !matches!(record, SignalRecord::Outcome(recorded) if state.withdrawn.contains(&recorded.delivery_id))
+        !matches!(record, SignalRecord::Outcome(recorded) if state.cancelled.contains(&recorded.delivery_id))
     });
-    for id in &state.withdrawn {
+    for id in &state.cancelled {
         state.outbox.remove(id);
         state.open.remove(id);
         records.push(outcome(
             id,
             ::signals::Outcome::Attempt {
-                result: ::signals::DeliveryOutcome::NotSent(BASIS_CHANGED.into()),
+                result: ::signals::AttemptResult::NotSent(BASIS_CHANGED.into()),
             },
             now,
         ));
@@ -672,13 +672,13 @@ async fn persist(
     records: Vec<SignalRecord>,
     mut commit: Commit,
     at: Timestamp,
-    turn: &crate::writer::SignalTurn,
+    turn: &crate::writer::WatchTurn,
 ) -> Result<()> {
     drop_begun_notices(&mut commit.checkpoint);
     let writer = api
         .writer
         .as_ref()
-        .ok_or_else(|| Error::not_configured("signals require the writer"))?;
+        .ok_or_else(|| Error::not_configured("watches require the writer"))?;
     if records.is_empty() {
         writer.submit_signals(turn, None, commit, None).await?;
         return Ok(());
@@ -700,16 +700,13 @@ async fn persist(
 
 /// Persist one desktop deliverer update: its state, and the outcomes its
 /// receipts append to their deliveries.
-async fn persist_update(
-    host: &Host<'_>,
-    update: signal_delivery::NotificationUpdate,
-) -> Result<()> {
+async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
     let api = host.api;
     let _serial = api
         .writer
         .as_ref()
-        .ok_or_else(|| Error::not_configured("signals require the writer"))?
-        .lock_signals()
+        .ok_or_else(|| Error::not_configured("watches require the writer"))?
+        .lock_watches()
         .await;
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
@@ -747,7 +744,7 @@ async fn persist_update(
 /// and only then run, so a restart never runs it twice.
 async fn dispatch(
     host: &Host<'_>,
-    notices: &mpsc::UnboundedSender<signal_delivery::NotificationRequest>,
+    notices: &mpsc::UnboundedSender<delivery::NotificationRequest>,
     requested: &mut BTreeSet<String>,
 ) -> Result<()> {
     let state = {
@@ -764,9 +761,7 @@ async fn dispatch(
         match pending {
             Pending::Notice { notice } => {
                 if requested.insert(format!("show {id} {}", notice.showing)) {
-                    notices.send(signal_delivery::NotificationRequest::Deliver(Box::new(
-                        notice,
-                    )))?;
+                    notices.send(delivery::NotificationRequest::Deliver(Box::new(notice)))?;
                 }
             }
             Pending::Clear => {
@@ -781,16 +776,16 @@ async fn dispatch(
                     continue;
                 }
                 if requested.insert(format!("clear {id}")) {
-                    notices.send(signal_delivery::NotificationRequest::Clear(id))?;
+                    notices.send(delivery::NotificationRequest::Clear(id))?;
                 }
             }
             effect @ (Pending::Value { .. } | Pending::Action { .. }) => {
-                if !record_effect(host, &id, ::signals::DeliveryOutcome::Unknown).await? {
+                if !record_effect(host, &id, ::signals::AttemptResult::Unknown).await? {
                     continue;
                 }
                 let result = outlets::effect(host.config, &effect).await;
                 // An uncertain effect keeps its committed unknown.
-                if result != ::signals::DeliveryOutcome::Unknown {
+                if result != ::signals::AttemptResult::Unknown {
                     record_effect(host, &id, result).await?;
                 }
             }
@@ -805,8 +800,8 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
     let _serial = api
         .writer
         .as_ref()
-        .ok_or_else(|| Error::not_configured("signals require the writer"))?
-        .lock_signals()
+        .ok_or_else(|| Error::not_configured("watches require the writer"))?
+        .lock_watches()
         .await;
     let mut conn = api.reads.acquire().await?;
     let (revision, mut state) = load(host, &mut conn, Timestamp::now()).await?;
@@ -837,19 +832,19 @@ async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
 async fn record_effect(
     host: &Host<'_>,
     id: &str,
-    result: ::signals::DeliveryOutcome,
+    result: ::signals::AttemptResult,
 ) -> Result<bool> {
     let api = host.api;
     let _serial = api
         .writer
         .as_ref()
-        .ok_or_else(|| Error::not_configured("signals require the writer"))?
-        .lock_signals()
+        .ok_or_else(|| Error::not_configured("watches require the writer"))?
+        .lock_watches()
         .await;
     let mut conn = api.reads.acquire().await?;
     let at = Timestamp::now();
     let (revision, mut state) = load(host, &mut conn, at).await?;
-    if result == ::signals::DeliveryOutcome::Unknown && state.outbox.remove(id).is_none() {
+    if result == ::signals::AttemptResult::Unknown && state.outbox.remove(id).is_none() {
         return Ok(false);
     }
     persist(

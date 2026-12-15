@@ -21,13 +21,13 @@ use crate::sources::{fields, mail};
 use sinex_model::event_types::communication::MailMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES, frame_mbox};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordError, Stateless, binding};
 use std::path::PathBuf;
 
 pub const PST: SourceSpec = SourceSpec {
     name: "communication.outlook",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
@@ -39,7 +39,7 @@ pub const PST: SourceSpec = SourceSpec {
 
 pub const CSV: SourceSpec = SourceSpec {
     name: "communication.outlook-csv",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "outlook-csv",

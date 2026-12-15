@@ -121,7 +121,18 @@ async fn no_rules_preserve_credential_shaped_request_errors(db: devkit::pg::Test
         assert_eq!(body["outcome"], "failed", "{body}");
         let reason = body["failure"]["message"].as_str().unwrap();
         assert!(reason.contains(&text), "{body}");
-        assert!(reason.contains("not an RFC 3339 time"), "{body}");
+        assert!(reason.contains("not a time"), "{body}");
+        // Every command reads its time arguments like `context --since`.
+        for since in ["2h", "yesterday", "2026-09-14", "2026-09-14T10:00:00Z"] {
+            let (_, body) = call_unbounded(
+                &w,
+                Some(OPERATOR),
+                json!({"method":"recompute","derivation":"synthetic","since":since}),
+            )
+            .await;
+            let reason = body["failure"]["message"].as_str().unwrap_or_default();
+            assert!(!reason.contains("not a time"), "{since}: {body}");
+        }
         let query = format!("events where {text}");
         let encoded: String = query.bytes().map(|byte| format!("%{byte:02X}")).collect();
         let request = HttpRequest::get(format!("/v1/follow?deadline=none&query={encoded}"))

@@ -27,6 +27,7 @@ fn schema(c: &Command) -> Map<String, Value> {
     for a in c.args {
         let property = match a.kind {
             ArgKind::Integer => json!({ "type": "integer", "description": a.help }),
+            ArgKind::Number => json!({ "type": "number", "description": a.help }),
             ArgKind::Bool => json!({ "type": "boolean", "description": a.help }),
             ArgKind::List => {
                 json!({ "type": "array", "items": { "type": "string" }, "description": a.help })
@@ -73,9 +74,7 @@ pub(crate) fn tools() -> Vec<Tool> {
                     format!("{}\n\nExamples:\n  {}", c.summary, c.examples.join("\n  ")),
                     Arc::new(schema(c)),
                 )
-                .annotate(
-                    ToolAnnotations::new().read_only(c.access == sinex_protocol::Access::Read),
-                )
+                .annotate(ToolAnnotations::new().read_only(c.read_only()))
             })
             .collect::<Vec<_>>(),
     );

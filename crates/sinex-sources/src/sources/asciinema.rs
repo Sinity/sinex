@@ -38,14 +38,14 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::PathBuf;
 
 pub const CAST: SourceSpec = SourceSpec {
     name: "terminal.asciinema",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "what terminals showed and what was typed, replayable",
     parser: "asciinema-cast",
@@ -57,7 +57,7 @@ pub const CAST: SourceSpec = SourceSpec {
 
 pub const EVENTS: SourceSpec = SourceSpec {
     name: "terminal.capture-events",
-    origin: Origin::Input(Shape::AppendFile),
+    intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "shell commands around a terminal recording",
     parser: "terminal-capture-events",

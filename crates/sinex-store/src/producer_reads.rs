@@ -58,10 +58,10 @@ pub async fn replay_custody(
         .collect()
 }
 
-/// One positive receipt describes a material admission. Its family and source
+/// The accepted ingress frame that admitted a material. Its family and source
 /// are coordinates of the same acceptance, including when another producer
-/// legitimately holds a separate receipt for the material.
-pub struct MaterialReceipt {
+/// legitimately holds a separate accepted frame for the material.
+pub struct MaterialAcceptance {
     pub material: Uuid,
     pub producer: String,
     pub family: Option<String>,
@@ -70,11 +70,14 @@ pub struct MaterialReceipt {
     pub source_version: Option<i64>,
 }
 
-/// A material page uses its original positive receipt for both authority and
-/// source metadata. Later receipts cannot supply either field for this read.
-pub async fn material_origin(conn: &mut PgConnection, id: Uuid) -> Result<Option<MaterialReceipt>> {
+/// A material page uses its original accepted frame for both authority and
+/// source metadata. Later accepted frames cannot supply either field for this read.
+pub async fn material_origin(
+    conn: &mut PgConnection,
+    id: Uuid,
+) -> Result<Option<MaterialAcceptance>> {
     Ok(sqlx::query_as!(
-        MaterialReceipt,
+        MaterialAcceptance,
         r#"SELECT material_id AS "material!", producer, family, write_kind_prefixes,
                   source_name, source_version
            FROM core.ingress_frames

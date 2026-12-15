@@ -34,17 +34,17 @@ use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, Parser, RecordContext, RecordError, RecordResult, binding};
 use std::path::{Path, PathBuf};
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "account.samsung",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "what the operator's Samsung account kept: health sync, settings, backups",
     parser: "samsung-account-export",
-    parser_version: 7,
+    parser_version: 8,
     event_types: &[
         "health.record",
         "call.logged",
@@ -120,14 +120,19 @@ impl Parser for SamsungCloudParser {
             let native_id =
                 text("datauuid").record_with(|| format!("{table} row without a datauuid"))?;
             let time = |name: &str| values.str(name).map(minute_utc).transpose();
-            let start = match time("start_time")? {
-                Some(t) => Some(t),
-                None => time("day_time")?.or(time("create_time")?),
-            };
-            let end = time("end_time")?;
             let offset_minutes = values
                 .i64("time_offset")
                 .and_then(|ms| i32::try_from(ms / 60_000).ok());
+            let start = match time("start_time")? {
+                Some(t) => Some(t),
+                None => match values.get("day_time") {
+                    Some(day) => {
+                        crate::sources::samsung_health::day_start(day, offset_minutes, minute_utc)?
+                    }
+                    None => time("create_time")?,
+                },
+            };
+            let end = time("end_time")?;
             return Ok((
                 vec![SamsungEvent::Health(
                     HealthRecord::new(

@@ -28,13 +28,13 @@ use sinex_source_core::DeclaredSource;
 use sinex_source_core::RecordResult;
 use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec};
 use sinex_source_core::drivers::live_stream;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError};
 use std::path::Path;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.notifications",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall and the day's interruptions",
     // Message bodies are anything any program chose to show.
@@ -43,8 +43,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     // The capture lake's notifications lane declares the same source name
     // with other kinds. One version number is one immutable declaration, so
     // the two readers never share a number, and neither reuses one the
-    // other has had: 1 to 4 and 6 are taken.
-    parser_version: 5,
+    // other has had: 1 to 6 are taken.
+    parser_version: 7,
     event_types: &[
         "notification.shown",
         "notification.closed",
@@ -233,10 +233,12 @@ impl Parser for NotificationsParser {
                         })
                         .unwrap_or_default(),
                     hints,
+                    // -1 is the server-default timeout the caller asked for;
+                    // anything that is not a 32-bit integer is not that.
                     expire_timeout_ms: a[7]
                         .as_i64()
                         .and_then(|n| i32::try_from(n).ok())
-                        .unwrap_or(-1),
+                        .record_with(|| format!("expire timeout {} is not an int32", a[7]))?,
                     sender: m.sender.clone(),
                     extra,
                 };

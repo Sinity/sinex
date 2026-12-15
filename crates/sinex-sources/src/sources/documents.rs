@@ -9,7 +9,7 @@ use sinex_source_core::discovery::{
 };
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::drivers::export_archive::{Framing, frame_whole};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
     Framer, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
 };
@@ -17,7 +17,7 @@ use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "knowledge.documents",
-    origin: Origin::Input(Shape::DirSnapshot),
+    intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::cadence_hours(1),
     purpose: "configured document bytes for recall and text extraction",
     class: Class::Guarded,

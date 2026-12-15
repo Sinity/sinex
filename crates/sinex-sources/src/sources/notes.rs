@@ -14,7 +14,7 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::drivers::export_archive::{Framing, frame_whole};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, RecordError, RecordResult, Stateless, StatelessParser};
 use std::path::PathBuf;
 
@@ -22,7 +22,7 @@ mod metadata;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "knowledge.notes-vault",
-    origin: Origin::Input(Shape::DirSnapshot),
+    intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::cadence_hours(1),
     purpose: "note recall and the library",
     parser: "notes-vault",

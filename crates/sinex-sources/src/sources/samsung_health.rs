@@ -24,7 +24,7 @@ use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::stage::Structure;
 use sinex_source_core::{
     Framer, Parser, RecordContext, RecordError, RecordResult, Stateless, StatelessParser, binding,
@@ -33,11 +33,11 @@ use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "health.samsung-export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-export",
-    parser_version: 2,
+    parser_version: 3,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::DEFAULT
@@ -46,7 +46,7 @@ pub const SPEC: SourceSpec = SourceSpec {
 /// The `jsons/` members: the columns Samsung stores beside a row.
 pub const ATTACHMENTS: SourceSpec = SourceSpec {
     name: "health.samsung-export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "sleep, heart, activity and body measurements",
     parser: "samsung-health-attachments",
@@ -119,12 +119,15 @@ impl Parser for SamsungParser {
         let time = |name: &str| -> Result<Option<Timestamp>, RecordError> {
             values.str(name).map(utc).transpose()
         };
+        let offset_minutes = values.str("time_offset").and_then(offset);
         let start = match time("start_time")? {
             Some(t) => Some(t),
-            None => time("day_time")?.or(time("create_time")?),
+            None => match values.get("day_time") {
+                Some(day) => day_start(day, offset_minutes, utc)?,
+                None => time("create_time")?,
+            },
         };
         let end = time("end_time")?;
-        let offset_minutes = values.str("time_offset").and_then(offset);
         Ok((
             vec![
                 HealthRecord::new(
@@ -169,6 +172,41 @@ pub(crate) fn typed(cell: &str) -> Value {
         }
     }
     Value::String(cell.to_owned())
+}
+
+/// The start of the day a daily row's `day_time` names. Samsung writes the
+/// day as midnight UTC of the local calendar day (epoch milliseconds, or the
+/// same as text), so the instant itself is not when the day began: the day
+/// starts at local midnight, `offset_minutes` east of UTC. Without the row's
+/// offset only the UTC reading is known.
+///
+/// `text` reads the export's own time text.
+pub(crate) fn day_start(
+    day_time: &Value,
+    offset_minutes: Option<i32>,
+    text: fn(&str) -> Result<Timestamp, RecordError>,
+) -> Result<Option<Timestamp>, RecordError> {
+    let midnight_utc = match day_time {
+        Value::Number(n) => {
+            let ms = n
+                .as_i64()
+                .record_with(|| format!("day_time {n} is not whole milliseconds"))?;
+            Timestamp::from_unix_ns(i128::from(ms) * 1_000_000)
+                .record_with(|| format!("day_time {ms} out of range"))?
+        }
+        Value::String(raw) => text(raw)?,
+        other => return Err(RecordError::new(format!("day_time is not a time: {other}"))),
+    };
+    let ns = midnight_utc.unix_ns();
+    // A value that is not a UTC midnight is not a day mark; it is kept as
+    // the instant it names.
+    if ns.rem_euclid(86_400 * 1_000_000_000) != 0 {
+        return Ok(Some(midnight_utc));
+    }
+    let shift = i128::from(offset_minutes.unwrap_or(0)) * 60 * 1_000_000_000;
+    Timestamp::from_unix_ns(ns - shift)
+        .map(Some)
+        .record("day_time out of range")
 }
 
 /// `2025-05-21 04:00:00.000`, UTC.

@@ -1,7 +1,7 @@
 //! One material record and parser for every capture gap. Capture callers
 //! persist these records with their spool and supply the stream's minimum class.
 use crate::RecordResult;
-use crate::registry::{Expectation, Origin, Shape};
+use crate::registry::{Expectation, Intake, Shape};
 use crate::{RecordContext, RecordError};
 use crate::{Stateless, StatelessParser};
 pub use sinex_model::event_types::capture::Gap;
@@ -33,7 +33,7 @@ pub fn source(class: sinex_model::Class) -> crate::DeclaredSource<Stateless<GapP
     crate::DeclaredSource {
         spec: crate::SourceSpec {
             name: "capture.gap",
-            origin: Origin::Input(Shape::AppendFile),
+            intake: Intake::Input(Shape::AppendFile),
             expect: Expectation::OnDemand,
             purpose: "intervals when a capture stream could not record",
             class,

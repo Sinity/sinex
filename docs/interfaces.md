@@ -1,7 +1,7 @@
 # Interfaces
 
 Every way to reach Sinex: the operation table and its transports, callers and their
-powers, the CLI, MCP, status, watches and stall alerts, live reads, and the
+powers, the CLI, MCP, status, watches and stall notices, live reads, and the
 latency budgets. The query catalog and its behaviour are in [query](query.md); recall
 and agent arrival in [recall](recall.md); Today and the reader in
 [web](web.md). The shared mechanics (the `Operation` trait, request and answer
@@ -9,7 +9,7 @@ envelopes, the failure-to-exit-and-HTTP table, latency classes and deadlines, SS
 framing, the status figure format) are the common
 [`command-surface`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/command-surface/README.md)
 crate's, including the answer contract every surface uses (envelope, section status,
-value states, budget fitting, errors); the watch rule schema, evaluator and route
+value states, budget fitting, errors); the watch rule schema, evaluator and decision
 function are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md).
 
@@ -58,11 +58,13 @@ that same operation table with a complete request, without a daemon.
 - `sinexd` serves a Unix socket and an HTTP listener carrying one typed request
   protocol: `POST /v1` with a tagged request, `GET /v1/commands` for the table's
   metadata, SSE for `follow`. There are no dotted method aliases.
-- The listen address and authentication mode are deployment configuration (default
-  loopback with a peer-uid check; a token file for any other address) set through the
-  NixOS module, the config file or environment variables
-  ([configuration](operations.md#configuration)). Phone or remote access is that
-  configuration, not a product feature.
+- Every request on either listener presents one of the three tokens as
+  `Authorization: Bearer`; the token decides what the call may do. The Unix socket is
+  mode 0600 for the daemon's user. The HTTP address is deployment configuration
+  ([configuration](operations.md#configuration)) and must be a loopback address; the
+  daemon does not check which local user opened a TCP connection, so any local
+  process holding a token can use it. Phone or remote access goes through a proxy
+  the deployment configures, not a product feature.
 - **Requests are strict.** Unknown fields are refused. A request that changes state
   (archive, restore, replay, tombstone, stage, recompute) has no default scope: an
   omitted scope is an error, never "everything".
@@ -258,8 +260,9 @@ staging checks the configured hosts and redirects.
 ### Current selection lines
 
 The current `sinexctl` accepts a query or exact source reference as one argument,
-followed by the declared `read` and `save` steps. `sinexctl note TEXT` writes a
-moment note without a selection and requires operator credentials. The shared step declarations own
+followed by the declared steps: `read`, `save`, `note`, and the lifecycle steps
+`archive`, `restore` and `undo` ([the lifecycle](lifecycle.md)). `sinexctl note TEXT`
+writes a moment note without a selection and requires operator credentials. The shared step declarations own
 argument arity and option types. Existing command words take precedence and keep
 their existing handlers; `--` forces the next word to be a selection. Query parsing,
 saved `query:NAME` expansion, reference resolution and permissions remain daemon
@@ -555,26 +558,60 @@ the read tool, under its existing reader role and output rules.
 ### The status view
 
 `status` returns a shared `verdict` object: `{state: healthy}`, or
-`{state: degraded|unknown, reason: TEXT}`. `reasons` lists every current problem.
-A stalled or falling-behind consumer, or a stalled source, makes the verdict
-`degraded`; its first reason names the affected source or consumer. Consumer reasons
-state how far behind it is and when its progress was last observed.
-With no consumer position samples and no degraded condition the verdict is `unknown`.
-Otherwise it is `healthy`.
+`{state: degraded|unknown, reason: TEXT}`. `reasons` lists every current problem,
+those that degrade the verdict first. A stalled or falling-behind consumer, a
+stalled source, an input that cannot be read now (`read_failures`), a
+derivation refusal recorded in the last 24 hours (`derivation_refusals`,
+`failed_24h`), stale or failing telemetry, or a
+backup hold open for more than a day makes the verdict `degraded`; its first
+reason names the affected part. Consumer reasons state how far behind it is and
+when its progress was last observed. Refused ingress frames in the last day
+(`ingress_refusals_24h`), each producer's latest malformed frame
+(`producer_errors`), older derivation refusals and recent open backup holds are
+listed in `reasons` without degrading the verdict.
+Without a degraded condition, any consumer whose state is `unknown` makes the
+verdict `unknown`, and a reason names the unmeasured consumers; progress that
+was not measured is never reported as healthy. Otherwise it is `healthy`.
+Times in the report (`sampled_at`, `last_advanced`) are RFC 3339 in UTC.
+Each derivation's producer version reports `selected_version` and
+`available_version`, with state `turned_off` when the configuration turns the
+derivation off. An excluded source appears once, as a `sources` row with
+state `excluded` and its reason. `sinexctl status` prints a readable summary;
+`--json` prints the report itself. A status answer that misses its deadline is
+reported as a timeout naming the parts still being read, not as an
+unavailable daemon. The parts are read concurrently on separate connections.
 
 `consumers` lists the publisher, search index and derivations with `name`,
-`position`, `behind`, `rate` (positions per second), `estimate_seconds`,
-`last_advanced` and `state`. Rates use the last 15 minutes of self-observation.
-The states are `current` when nothing remains, `catching_up` when the remaining
-positions decrease, `falling_behind` when progress advances without reducing the
-remaining work, `stalled` when at least three samples spanning five minutes
-show an unchanged position with work remaining, and `unknown` with fewer
-than two usable position samples or an observation span too short to classify.
+`position`, `behind`, `behind_at_least`, `rate`, `advance_rate`, `estimate_seconds`,
+`last_advanced` and `state`. `rate` is in the unit of `behind` (commit positions
+for the publisher and search index, input events for a per-event derivation):
+how much of the backlog is worked off per second, net of new work, negative
+while it grows. `advance_rate` is the cursor's own speed in commit positions per
+second. Rates use the last 20 minutes of self-observation.
+The states are `current` when nothing remains (one sample suffices), `off` for a
+derivation the configuration turns off (with `held_keys`, its dirty and waiting
+keys; it does not affect the verdict), `idle` for a paused or keyed derivation
+whose sample has no commit cursor and no dirty key, `catching_up` when the
+remaining work decreases, `falling_behind` when the cursor advances while the
+backlog rose across at least three consecutive samples and its net growth over
+the window exceeds a tenth of how far the cursor advanced (and at least 10),
+`keeping_up` when the cursor advances otherwise, `progressing` when the cursor
+advances while both ends of the window are capped lower bounds
+(`behind_at_least`, which leaves `rate` and estimates unknown), `stalled` when at
+least three samples spanning five minutes show an unchanged position with work
+remaining, and `unknown` when work remains but there are fewer than two usable
+position samples or an observation span too short to classify.
 For each derivation, `dirty_keys`, `waiting_keys` and `refused_work` give the
 counts in the latest sample at `sampled_at`, even when the derivation is paused.
 A missing measure is null. Keyed derivations have no commit cursor, so their
-position, `behind` and progress estimates remain unknown. Queue sizes alone
-cannot establish a stall. Per-event derivations start
+position and `behind` remain unknown. A count of dirty keys cannot tell keys
+replaced on every pass from keys never computed, so a keyed derivation is
+`stalled` when its oldest dirty mark (`oldest_dirty_seq`, a commit position)
+had been committed when a writer sample at least 15 minutes old was taken.
+Otherwise its dirty-key count over the window gives `catching_up` (falling,
+with an estimate), `growing` or `keeping_up` (unchanged); neither of the last
+two degrades the verdict. Waiting keys wait for inputs that have not arrived,
+which is not computing lag, and do not decide the state. Per-event derivations start
 at position zero until they save their first cursor. For them, `behind` counts
 live input entries of their own kinds beyond that cursor, including restored
 inputs at their restore position. Samples count the input kinds from the
@@ -586,6 +623,17 @@ positive catch-up rate. `last_advanced` is unknown until a sample shows an incre
 a stalled reason can instead name the start of the observed unchanged span. The
 rate window smooths short bursts; the shorter stall window exposes a stopped
 reader sooner.
+
+Committed telemetry passes through the pipeline status is checking, so status
+also takes one live reading of the publisher, search index and keyed derivation
+queues as the current point, and reports `telemetry`: whether the sampler runs,
+its last sample and last error, the newest committed sample and its age in
+seconds, and any live reading error. When the daemon samples itself, no
+committed sample within three sampling intervals (after the first three
+minutes since the sampler started), or a sampler error newer than its last
+sample, degrades the verdict. `status --offline` reads the turned-off
+derivations from `--sources` (by default `/etc/sinex/sources.json` when it
+exists).
 
 `sources` contains all rows of `sources | sort by binding`, following every
 50-row page. `source_states` counts rows in each [input state](sources.md#input-states).
@@ -660,9 +708,11 @@ samples from that same stream instance.
   only that no gap record is visible for the selection. Admission run
   timestamps remain available through `runs`.
 - Fields: `source`, `binding`, `shapes`, `version`, `event_types`, `purpose`,
-  `exclusion`, `state`, `reason`, `last_error`, `last_run`, `expectation`, `silent_after`, `every`,
-  `expires_after` and the remaining margin, `coverage`, `behind`, `rate`,
-  `refused_rate`, `shape_changed`, `days_with_data_30d`, `gaps_30d` and `last_success`.
+  `exclusion`, `state`, `reason`, `last_error`, `expectation`, `silent_after`,
+  `every`, `expires_after`, `gaps`, `drift`, `record_failures`, `events`,
+  `first`, `last_event`, `last_seen` and `failed_24h`. The remaining provider
+  margin, coverage, lag, rates, shape-change and 30-day summaries are a decided
+  target, not current fields.
 - **One source-status path** classifies sources for fill, panels, recall, status and
   alerts: recorded poll outcomes (success, unchanged, failure), cursor positions, gap
   records with their missing count, record failures and shape observations, read under
@@ -686,7 +736,7 @@ consume:
   files only, amber for screen, red for keyboard and screen; audio and accessibility
   count with screen. It is a capture indicator, part of capture status;
 - the count of quiet sources;
-- passive signals not yet seen;
+- passive notices not yet seen;
 - per binding, `producing_now` (an event admitted in the last 5 s).
 
 ### Polylogue on Sinex
@@ -705,7 +755,7 @@ creates one, `sinex watches` lists them, and full rules use
 `sinex query:NAME note RULE-JSON --as watch`. A watch's rule is stored as a
 `signal.rule` event; the `signal.*` kinds and the shared evaluator keep their names.
 
-The rule schema, the evaluator, the route function, the interrupt budget, inhibition,
+The rule schema, the evaluator, the decision function (`decide`), the interrupt budget, inhibition,
 outcomes, `wait`, `backtest` and desktop notifications are common
 [signals](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/signals/README.md);
 its conformance cases run in Sinex. What Sinex supplies:
@@ -741,22 +791,22 @@ An unknown start stays unknown.
   an agent through a saved query with `--watch` or `note --as watch` and runs as
   written. Status lists rules written by others since the operator last looked;
   disabling one is an authored revision.
-- **Passive by default:** a delivery appears in the inbox, Today's Signals pane, the
+- **Passive by default:** a delivery appears in the inbox, Today's notices pane, the
   status bar and the day pack. **Interrupting** only for rules marked so, under the
   one interrupt budget.
 - **Event kinds:** `signal.rule` (an authored rule revision), `signal.delivery` (one
-  routing by the host deliverer, derived from the rule or forwarded report that fired
+  dispatch by the host deliverer, derived from the rule or forwarded report that fired
   and the readings its rows were computed from) and `signal.outcome` (what happened to
   a delivery afterwards: an outlet's attempt, shown, cleared, closed), plus
   `signal.report` for evaluator reports another product forwards. Decided target, not
   built: form definitions for elicitation.
   The evaluator and host policy checkpoint is daemon state, not events. Every delivery
-  stores its route decision, holds and attention, so "why did this fire" and "why
+  stores its decision, holds and attention, so "why did this fire" and "why
   didn't it interrupt" are both queries.
 - **Acts:** `sinex delivery:ID read`, `judge accept|reject`, `judge defer --until 1h`,
   and `sinex set quiet 14:00|off`. `sinex 'QUERY' --wait D [--hold D] [--until-empty]` blocks until the query first
   matches or empties, recording nothing; `sinex query:NAME read --view backtest --from 30d` replays a rule
-  over stored history with the route decisions it would have received, and writes
+  over stored history with the decisions it would have received, and writes
   nothing.
 - **Three deliveries, one mechanism:** a notice, a value, an action. An action names
   only a command already in configuration, runs outside `sinexd` with the triggering
@@ -766,11 +816,11 @@ An unknown start stays unknown.
 
 Sinex is the one deliverer on its host. A product whose grant has `forward_signals`
 (Polylogue on Sinex) sends its evaluator's reports (firings, cleared conditions, rule
-revisions and withdrawals, progress) in a signals frame through the producer path; each
+revisions and withdrawals, progress) in a forwarding frame through the producer path; each
 report is stored as a `signal.report` naming its authenticated producer and family. A
 report about any product but that family is refused, a cleared report takes effect only
 on that product's deliveries, and the `sinex` family cannot forward. Sinex's host policy takes
-them in beside its own rules' reports and routes their firings under the host's
+them in beside its own rules' reports and dispatches their firings under the host's
 attention, budget and quiet hours; a forwarded current-state firing is held until its
 producer reports being up to date. A forwarded value or action is recorded not sent,
 because its configured outlet belongs to its own product. Polylogue shows only its own
@@ -789,7 +839,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   read mark together at match time. For example, if a count crosses from one to
   two and reaches three while the notice is held, it still cites the first two
   readings. A group only cites members of that group. Replaying a cited reading
-  archives the delivery with the rest of the chain. Signal events and the
+  archives the delivery with the rest of the chain. `signal.*` events and the
   products' own captured notifications are excluded from watch inputs,
   including nested matches and rows returned by provenance walks.
   The private checkpoint keeps those inputs through delays and restarts. Only
@@ -797,11 +847,11 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   A local delivery with an empty basis or no contributing readings cites just its rule.
   Forwarded evidence stays as supplied and the delivery cites the first accepted
   firing report, even if a duplicate arrives before release.
-  A row whose contributing readings are unknown is withdrawn as `basis_changed`
+  A row whose contributing readings are unknown is cancelled as `basis_changed`
   rather than delivered with a guessed citation.
-- **A firing whose basis changed is withdrawn.** When a cited reading is archived (by a
+- **A firing whose basis changed is cancelled.** When a cited reading is archived (by a
   replay or a lifecycle step) or the privacy policy changes between selecting a row and
-  routing its firing, the delivery is withdrawn: no delivery is recorded and no
+  dispatching its firing, the delivery is cancelled: no delivery is recorded and no
   outlet runs, only an outcome `not_sent` with reason `basis_changed`. Its inputs were
   read under a policy or from readings that no longer hold, so it is never shown as
   valid under the current ones. The next step reads the rules again even without a new
@@ -810,7 +860,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   readings selected now. Threshold, change and daily rules require a new
   crossing, change or day.
   The current build checks the cited readings against the lifecycle. Policy-change
-  withdrawal belongs to the output-time privacy design and is not built.
+  cancellation belongs to the output-time privacy design and is not built.
 - **Any producer may notify** (decided target, not built). A credentialed producer
   writes an attributed note, optionally with a cited target, `--notify` and
   `--interrupt`. `sinex note TEXT --notify --key K` is the script form; a later
@@ -818,7 +868,7 @@ because its configured outlet belongs to its own product. Polylogue shows only i
   The same evaluator and host deliverer apply grouping, quiet hours and the
   interrupt budget. A second `notice.submitted` intake kind is not introduced.
 - **Own notifications are excluded** (decided target, not built). A notification captured by Sinex's D-Bus source
-  whose hints carry a product's delivery identifier is marked as a signal origin, and no
+  whose hints carry a product's delivery identifier is marked with its delivery origin (`signal_origin`), and no
   rule reads it.
 - **Decided target, not built:** `sinex status` prints presence, quiet, the budget, held notices and the last 24
   hours of interruptions.
@@ -843,7 +893,7 @@ Everything else is passive. Tripwires and prospective memory are [notes](recall.
 with trigger queries; none is enabled by shipping an example. An inhibiting rule folds the
 notices of the rules it names into its own notification while it is open. A late fact
 (older than the rule's `fresh_within`) is delivered passively. "Digest" is not a rule
-kind: the day pack and Today's Signals pane are the digest.
+kind: the day pack and Today's notices pane are the digest.
 
 No rule starts or resumes an agent session (default; open operator question): there is
 no agent-starting delivery, and the deployment's action commands include none that
@@ -858,7 +908,7 @@ The answer is a [note](recall.md#notes) with the delivery as parent and its late
 and notification actions answer with one click. The operator enables each prompt
 before it can be sent.
 
-### Stall alerts
+### Stall notices
 
 - The stall rule fires from the source's declared expectation (`silent_after` or `every`) and its
   recorded poll outcomes. It tells apart an unchanged successful poll, an event-driven
@@ -901,7 +951,7 @@ belongs to one class of the shared `command-surface` classes; Sinex's budgets pe
 | Class | Sinex operations | Budget |
 |---|---|---|
 | local | help, version, grammar completion, refusals of malformed input | ≤ 15 ms |
-| status | `status`, the first screen of bare `sinex`, `status --line` | ≤ 100 ms |
+| status | `status`, the first screen of bare `sinex`, `status --line` | ≤ 500 ms |
 | completion | each keystroke, daemon up or down | ≤ 50 ms |
 | read | `REF read`, indexed lists | ≤ 100 ms to the first screen |
 | search | bare-word queries, `recall` | ≤ 250 ms to the first page |
@@ -911,7 +961,7 @@ Requests carry the shared `deadline` beside their command arguments. Omitting it
 uses the operation's class default; a nonnegative integer is milliseconds and JSON
 null lifts the budget. The CLI and standalone `sinexd admin` spelling is
 `--deadline MS|none`, before the query text. MCP advertises the same typed argument.
-Status/read defaults are 100 ms, completion 50 ms, rows selections and recall 250 ms,
+Status defaults to 500 ms, read to 100 ms, completion 50 ms, rows selections and recall 250 ms,
 and SQL and grouped/analysis reads 400 ms. Local commands have a 15 ms budget.
 The shared picker, write and brief classes hold no Sinex operation; their defaults are
 those of the nearest class, 100 ms for picker and write and 400 ms for brief.
@@ -941,7 +991,7 @@ Journey budgets on top:
 - the machine section answers within Polylogue's 100 ms deadline;
 - confirmed delivery to `follow` and outside handlers arrives under 5 s after a row is
   queryable;
-- a stall alert arrives within the source's `silent_after` or `every` plus one evaluator tick and
+- a stall notice arrives within the source's `silent_after` or `every` plus one evaluator tick and
   measured delivery delay.
 
 A miss is recorded with its measurement, never met by relaxing the number. Measurement

@@ -241,7 +241,7 @@ pub(crate) struct Compiler<'c> {
     /// An explicit historical read uses evidence even when it names the head.
     source_history: bool,
     /// Watch queries exclude the deliverer at every input relation.
-    signal_source: Option<crate::query::signals::SignalSource>,
+    watch_source: Option<crate::query::signals::WatchSource>,
     next: usize,
     calendar: Option<String>,
     indexed_words: bool,
@@ -489,7 +489,7 @@ impl<'c> Compiler<'c> {
             seq,
             at_head: false,
             source_history: false,
-            signal_source: None,
+            watch_source: None,
             next: 0,
             calendar: None,
             indexed_words: false,
@@ -526,8 +526,11 @@ impl<'c> Compiler<'c> {
         )
     }
 
+    /// The SQL of a field at this read position: its relation, the end of a
+    /// report as of the position, and the position itself as a parameter.
     fn positioned(&self, cols: &Cols, sql: &str) -> SqlFragment {
-        let sql = Self::template(cols, sql);
+        let sql = sql.replace(fields::REPORT_END, &fields::report_end(self.at_head));
+        let sql = Self::template(cols, &sql);
         let mut parts = sql.split("{seq}");
         let mut out = SqlFragment::text(parts.next().expect("one part"));
         for part in parts {

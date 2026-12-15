@@ -208,3 +208,18 @@ fn invalid_file_extensions_and_media_types_are_refused() {
         assert!(TagApplier::new(rules).is_err());
     }
 }
+
+#[devkit::test]
+fn an_is_value_written_in_another_key_order_keeps_the_version() {
+    let written = |value: Value| {
+        applier(json!([{
+            "tag": "pair",
+            "event_type": "command.imported",
+            "when": [{"field": "/extra", "is": value}]
+        }]))
+    };
+    let first = written(serde_json::from_str(r#"{"a": 1, "b": {"c": 2, "d": 3}}"#).unwrap());
+    let second = written(serde_json::from_str(r#"{"b": {"d": 3, "c": 2}, "a": 1}"#).unwrap());
+    assert_eq!(first.version(), second.version());
+    assert_ne!(first.version(), written(json!({"a": 2})).version());
+}

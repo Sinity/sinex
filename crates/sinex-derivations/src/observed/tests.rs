@@ -46,7 +46,7 @@ pub(crate) fn activitywatch(app: &str, title: &str, from: f64, to: f64) -> Event
             started_at: at(from),
             ended_at: at(to),
             app: app.into(),
-            title: title.into(),
+            title: Some(title.into()),
             merged: 1,
         },
         "desktop.activitywatch",

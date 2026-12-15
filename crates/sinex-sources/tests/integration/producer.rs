@@ -196,6 +196,7 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
         subjects,
         producer: "session-test".into(),
         upload: true,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
     let first_started = Timestamp::now().unix_ns();
     live::drain(&connection, &store, &positions, &context, bindings)
@@ -422,6 +423,7 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
         subjects: subjects.clone(),
         producer: "session-test".into(),
         upload: false,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
     let error = live::drain(
         &connection,
@@ -528,6 +530,7 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
         subjects,
         producer: "session-test".into(),
         upload: false,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
     let root = tempfile::tempdir().unwrap();
     let spool = root.path().join("integrations");

@@ -17,7 +17,7 @@ use sinex_model::Timestamp;
 use sinex_model::event_types::account::CalendarEvent;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
     Framer, RecordContext, RecordError, RecordResult, RecordShape, Stateless, StatelessParser,
     binding,
@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "calendar.export",
-    origin: Origin::Input(Shape::ExportArchive),
+    intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "planned events beside what happened",
     parser: "icalendar",
@@ -374,7 +374,9 @@ impl StatelessParser for CalendarParser {
     }
 }
 
-/// The instant a civil time names in `zone`.
+/// The instant a civil time names in `zone`. RFC 5545 resolves a time the
+/// zone repeats to its first occurrence and a skipped time with the offset
+/// before the gap, which is jiff's compatible choice.
 fn instant(civil: jiff::civil::DateTime, zone: &jiff::tz::TimeZone) -> Result<Timestamp, String> {
     let zoned = zone
         .to_ambiguous_zoned(civil)

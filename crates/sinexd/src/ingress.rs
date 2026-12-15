@@ -49,6 +49,10 @@ use sinex_protocol::{
 };
 use sinex_store::commit_log::{self, FrameResult as StoredResult, StoredFrame};
 use sinex_store::{Blobs, runs};
+
+/// How long a `recorded` request waits for a commit's segment owner record to
+/// be synced before refusing; the producer asks again.
+const OWNER_SYNC_WAIT: Duration = Duration::from_secs(10);
 use sqlx::PgConnection;
 use std::collections::HashMap;
 use std::time::Duration;
@@ -760,7 +764,7 @@ impl Ingest {
     ) -> Result<(Option<SourceProgress>, Vec<RecordOutcome>), Check> {
         if m.parser == "signals" {
             return Err(Check::Configuration(
-                "host signal material requires the typed signal ingress".into(),
+                "host watch material requires the typed forwarding ingress".into(),
             ));
         }
         let present = self
@@ -1368,6 +1372,11 @@ impl Requests {
                     .await?,
             );
         }
+        // The snapshot can show a commit whose owner record is still being
+        // synced; its frames are acknowledged only once that sync is done.
+        self.blobs
+            .await_owner_synced(&mut conn, OWNER_SYNC_WAIT)
+            .await?;
         conn.commit().await?;
         Ok(sinex_protocol::RecordedPage {
             acknowledgments: rows

@@ -19,14 +19,14 @@ use sinex_model::event_types::router::{
 use sinex_model::{Class, Timestamp};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::{Path, PathBuf};
 
 const fn spec(lane: &'static str, event_type: &'static [&'static str]) -> SourceSpec {
     SourceSpec {
         name: "network.router",
-        origin: Origin::Input(Shape::AppendFile),
+        intake: Intake::Input(Shape::AppendFile),
         expect: Expectation::continuous_hours(6),
         purpose: "which devices were on the home network, their traffic and the router's log",
         // Leases and clients name the household's devices, and the log

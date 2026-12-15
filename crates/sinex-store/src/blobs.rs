@@ -33,6 +33,17 @@ pub enum Verified {
 }
 
 const SEGMENT: &str = "segments/current.hb";
+/// Names the database that last committed into [`SEGMENT`] and the end it
+/// committed. Replaced durably when the writer opens; after each database
+/// commit its end is overwritten in place and synced before the commit is
+/// acknowledged, so it can lag the database only by commits no producer was
+/// told about.
+const OWNER: &str = "segments/current.owner";
+const WRITER_LOCK: &str = "segments/current.lock";
+struct SegmentOwner {
+    database: String,
+    committed: u64,
+}
 struct PendingChunk {
     hash: Hash,
     held: Option<Located>,
@@ -40,11 +51,17 @@ struct PendingChunk {
 #[derive(Default)]
 struct State {
     writer: Option<SegmentWriter>,
+    /// Held while `writer` exists; see [`Blobs::lock_writer`].
+    writer_lock: Option<std::fs::File>,
     prepared: BTreeMap<Hash, Prepared>,
     /// Only chunk lists not yet recorded by an admission.
     unrecorded_chunk_lists: BTreeMap<Hash, Vec<PendingChunk>>,
     groups: Vec<Arc<SyncedGroup>>,
     committed_end: u64,
+    /// Whether the database has a committed-end row for [`SEGMENT`].
+    recorded: bool,
+    /// The connected database's identity, read before the first append.
+    database: Option<String>,
     initialized: bool,
     punch_incomplete: bool,
 }
@@ -53,6 +70,82 @@ struct Inner {
     mode: u32,
     state: Mutex<State>,
     pending_claims: RwLock<()>,
+    /// The end the owner record holds on disk. Its writes are serialized
+    /// here, outside `state`, so a sync does not hold up readers.
+    owner: Mutex<u64>,
+    /// The end the owner record holds synced, published after each sync so
+    /// a reader can wait for a commit's record without taking `owner`.
+    synced: tokio::sync::watch::Sender<u64>,
+    /// Set when the record could not be synced after a commit. The store
+    /// then refuses every further commit and acknowledgment until it is
+    /// opened again, which replaces the record.
+    owner_unsynced: std::sync::atomic::AtomicBool,
+}
+/// Test fault points in the owner sync that follows a database commit.
+#[cfg(any(test, feature = "test-faults"))]
+pub mod faults {
+    use std::sync::{Condvar, Mutex};
+    /// The next owner sync fails.
+    pub static FAIL_OWNER_SYNC: std::sync::atomic::AtomicBool =
+        std::sync::atomic::AtomicBool::new(false);
+    /// The next owner sync waits, after its database commit, until released.
+    pub static HOLD_OWNER_SYNC: Hold = Hold {
+        stage: Mutex::new(Stage::Idle),
+        changed: Condvar::new(),
+    };
+    #[derive(Clone, Copy, PartialEq)]
+    enum Stage {
+        Idle,
+        Armed,
+        Held,
+        Released,
+    }
+    pub struct Hold {
+        stage: Mutex<Stage>,
+        changed: Condvar,
+    }
+    impl Hold {
+        pub fn arm(&self) {
+            *self.stage.lock().unwrap() = Stage::Armed;
+        }
+        /// Block until an owner sync is held here.
+        pub fn wait_held(&self) {
+            let stage = self.stage.lock().unwrap();
+            drop(
+                self.changed
+                    .wait_while(stage, |stage| *stage != Stage::Held),
+            );
+        }
+        pub fn release(&self) {
+            *self.stage.lock().unwrap() = Stage::Released;
+            self.changed.notify_all();
+        }
+        /// Called from the async writer: on a multi-thread runtime the wait
+        /// hands this worker's queued tasks and drivers to another thread.
+        pub(super) fn pass(&self) {
+            use tokio::runtime::{Handle, RuntimeFlavor};
+            if Handle::try_current()
+                .is_ok_and(|runtime| runtime.runtime_flavor() == RuntimeFlavor::MultiThread)
+            {
+                tokio::task::block_in_place(|| self.hold());
+            } else {
+                self.hold();
+            }
+        }
+        fn hold(&self) {
+            let mut stage = self.stage.lock().unwrap();
+            if *stage != Stage::Armed {
+                return;
+            }
+            *stage = Stage::Held;
+            self.changed.notify_all();
+            let mut stage = self
+                .changed
+                .wait_while(stage, |stage| *stage != Stage::Released)
+                .unwrap();
+            *stage = Stage::Idle;
+        }
+    }
 }
 #[derive(Clone)]
 pub struct Blobs(Arc<Inner>);
@@ -71,6 +164,9 @@ impl Blobs {
             root: root.to_owned(),
             mode,
             pending_claims: RwLock::new(()),
+            owner: Mutex::new(0),
+            synced: tokio::sync::watch::Sender::new(0),
+            owner_unsynced: Default::default(),
             state: Mutex::new(State {
                 initialized: !root.join(SEGMENT).exists(),
                 ..State::default()
@@ -82,6 +178,23 @@ impl Blobs {
             .state
             .lock()
             .map_err(|_| crate::Error::Invalid("blob writer lock poisoned".into()))
+    }
+    /// Whether a commit's owner record could not be synced. A writer that
+    /// sees this must stop answering: the commit is in the database but not
+    /// protected on disk, and only reopening the store records it again.
+    pub fn owner_unsynced(&self) -> bool {
+        self.0
+            .owner_unsynced
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub(crate) fn refuse_if_owner_unsynced(&self) -> Result<()> {
+        if self.owner_unsynced() {
+            return Err(crate::Error::Invalid(format!(
+                "{} could not be synced after a commit; restart sinexd to record it again",
+                self.root().join(OWNER).display()
+            )));
+        }
+        Ok(())
     }
     fn preparation(&self) -> Result<Preparation> {
         Ok(Preparation::new(self.root().join("incoming"))?)
@@ -363,15 +476,220 @@ impl Blobs {
             ));
         }
         if state.writer.is_none() {
-            state.writer = Some(SegmentWriter::open(
-                self.root(),
-                SEGMENT,
-                state.committed_end,
-                &[],
-                self.0.mode,
-            )?);
+            // Every Sinex writer of this segment holds this lock from before
+            // the length check until it drops the writer, so no append lands
+            // between the check and the truncation in `SegmentWriter::open`.
+            let lock = self.lock_writer()?;
+            self.refuse_foreign_tail(state)?;
+            let writer =
+                SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], self.0.mode)?;
+            // A writer is installed only once its owner record is durable.
+            self.replace_owner(state)?;
+            state.writer = Some(writer);
+            state.writer_lock = Some(lock);
         }
         Ok(())
+    }
+
+    fn lock_writer(&self) -> Result<std::fs::File> {
+        self.create_segments_directory()?;
+        let path = self.root().join(WRITER_LOCK);
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) => Err(crate::Error::Invalid(format!(
+                "another writer holds {}",
+                path.display()
+            ))),
+            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+        }
+    }
+
+    /// Create `segments/` durably: synced into the store root, and in a
+    /// shared store with the group access the segment writer gives its own
+    /// directories.
+    fn create_segments_directory(&self) -> Result<()> {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = self.root().join("segments");
+        match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(error) => return Err(error.into()),
+        }
+        let directory = std::fs::File::open(&path)?;
+        if self.0.mode == 0o640 {
+            directory.set_permissions(std::fs::Permissions::from_mode(0o2750))?;
+        }
+        directory.sync_all()?;
+        std::fs::File::open(self.root())?.sync_all()?;
+        Ok(())
+    }
+
+    /// Opening the writer cuts the segment back to the committed end. Allow
+    /// that only for a tail this database appended and never committed: the
+    /// owner record must name this database and no end beyond the one it records.
+    fn refuse_foreign_tail(&self, state: &State) -> Result<()> {
+        let segment = self.root().join(SEGMENT);
+        let length = match std::fs::metadata(&segment) {
+            Ok(metadata) => metadata.len(),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        if length <= state.committed_end {
+            return Ok(());
+        }
+        let refuse = |reason| {
+            Err(crate::Error::SegmentAhead {
+                segment: segment.clone(),
+                length,
+                committed: state.committed_end,
+                reason,
+            })
+        };
+        let Ok(owner) = self.read_owner() else {
+            return refuse("its owner record cannot be read");
+        };
+        let Some(owner) = owner else {
+            return refuse(if state.recorded {
+                "no owner record names which database wrote the segment"
+            } else {
+                "the database records no segment at all"
+            });
+        };
+        if state.database.as_deref() != Some(owner.database.as_str()) {
+            return refuse("the segment was last committed by a different database");
+        }
+        if owner.committed > state.committed_end {
+            return refuse(
+                "this database committed further before, so it is older than the segment",
+            );
+        }
+        Ok(())
+    }
+
+    fn read_owner(&self) -> Result<Option<SegmentOwner>> {
+        let text = match std::fs::read_to_string(self.root().join(OWNER)) {
+            Ok(text) => text,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut database = None;
+        let mut committed = None;
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("database", value)) => database = Some(value.to_owned()),
+                Some(("committed", value)) => committed = value.parse().ok(),
+                _ => {}
+            }
+        }
+        match (database, committed) {
+            (Some(database), Some(committed)) => Ok(Some(SegmentOwner {
+                database,
+                committed,
+            })),
+            _ => Err(crate::Error::Invalid(format!(
+                "{} is not a segment owner record",
+                self.root().join(OWNER).display()
+            ))),
+        }
+    }
+
+    /// The owner record's text. The end has a fixed width so that an
+    /// in-place overwrite replaces it exactly.
+    fn owner_text(database: &str, committed: u64) -> String {
+        format!("database {database}\ncommitted {committed:020}\n")
+    }
+
+    /// Replace the owner record with the database and end this writer now
+    /// holds: synced, renamed into place and its directory synced.
+    fn replace_owner(&self, state: &State) -> Result<()> {
+        let Some(database) = &state.database else {
+            return Ok(());
+        };
+        let path = self.root().join(OWNER);
+        let partial = path.with_extension("owner.partial");
+        let mut file = std::fs::File::create(&partial)?;
+        std::io::Write::write_all(
+            &mut file,
+            Self::owner_text(database, state.committed_end).as_bytes(),
+        )?;
+        file.sync_all()?;
+        std::fs::rename(&partial, &path)?;
+        std::fs::File::open(path.parent().expect("owner parent"))?.sync_all()?;
+        *self.owner()? = state.committed_end;
+        self.0.synced.send_replace(state.committed_end);
+        Ok(())
+    }
+
+    fn owner(&self) -> Result<MutexGuard<'_, u64>> {
+        self.0
+            .owner
+            .lock()
+            .map_err(|_| crate::Error::Invalid("owner record lock poisoned".into()))
+    }
+
+    /// Overwrite the record's end after a database commit and sync it before
+    /// the commit is acknowledged. Called without the state lock; the owner
+    /// lock keeps writes in order and skips an end already on disk. The file
+    /// is not replaced, so its directory needs no sync. A failure sticks: see
+    /// [`Self::owner_unsynced`].
+    pub(crate) fn advance_owner(&self, database: &str, end: u64) -> Result<()> {
+        let mut written = self.owner()?;
+        self.refuse_if_owner_unsynced()?;
+        if end <= *written {
+            return Ok(());
+        }
+        let path = self.root().join(OWNER);
+        let synced = (|| -> Result<()> {
+            #[cfg(any(test, feature = "test-faults"))]
+            faults::HOLD_OWNER_SYNC.pass();
+            #[cfg(any(test, feature = "test-faults"))]
+            if faults::FAIL_OWNER_SYNC.swap(false, std::sync::atomic::Ordering::AcqRel) {
+                return Err(crate::Error::Invalid("injected owner sync failure".into()));
+            }
+            // Never recreated here: a missing record means something removed
+            // it while this writer held the segment.
+            let file = match std::fs::OpenOptions::new().write(true).open(&path) {
+                Ok(file) => file,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(crate::Error::Invalid(format!(
+                        "{} was removed while sinexd was writing the segment",
+                        path.display()
+                    )));
+                }
+                Err(error) => return Err(error.into()),
+            };
+            std::os::unix::fs::FileExt::write_all_at(
+                &file,
+                Self::owner_text(database, end).as_bytes(),
+                0,
+            )?;
+            file.sync_data()?;
+            Ok(())
+        })();
+        match synced {
+            Ok(()) => {
+                *written = end;
+                self.0.synced.send_replace(end);
+                Ok(())
+            }
+            Err(error) => {
+                self.0
+                    .owner_unsynced
+                    .store(true, std::sync::atomic::Ordering::Release);
+                // Wake readers waiting for this end; they refuse instead.
+                self.0.synced.send_modify(|_| {});
+                Err(crate::Error::Invalid(format!(
+                    "the commit is in the database, but its segment owner record was not \
+                     synced ({error}); this store refuses further commits until sinexd \
+                     restarts and records it again"
+                )))
+            }
+        }
     }
 
     pub fn verify(&self, located: &Located) -> Result<Verified> {

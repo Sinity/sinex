@@ -157,8 +157,8 @@ async fn status_shows_a_pending_switch_only_for_another_version(db: devkit::pg::
     }
     let never_run = shell_sessions(&w).await;
     assert_eq!(never_run["state"], "never_run", "{never_run}");
-    assert!(never_run["selected"].is_null(), "{never_run}");
-    let available = never_run["available"].as_i64().unwrap();
+    assert!(never_run["selected_version"].is_null(), "{never_run}");
+    let available = never_run["available_version"].as_i64().unwrap();
     sqlx::query(
         "INSERT INTO registry.derivations (name,kind,version,inputs,outputs)
          VALUES ('shell.sessions','keyed',$1,'{}','{}')",
@@ -169,7 +169,7 @@ async fn status_shows_a_pending_switch_only_for_another_version(db: devkit::pg::
     .unwrap();
     let selected = shell_sessions(&w).await;
     assert_eq!(selected["state"], "selected", "{selected}");
-    assert_eq!(selected["selected"], available);
+    assert_eq!(selected["selected_version"], available);
     sqlx::query("UPDATE registry.derivations SET version = version - 1")
         .execute(&w.reads)
         .await

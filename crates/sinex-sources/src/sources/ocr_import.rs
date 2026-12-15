@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::event_types::imported_text::{BoundingBox, OcrText};
 use sinex_source_core::drivers::export_archive::Framing;
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
 
 #[derive(Clone, Copy)]
@@ -22,7 +22,7 @@ type Frame = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> SourceSpec {
     SourceSpec {
         name: "media.ocr-imports",
-        origin: Origin::Input(Shape::ExportArchive),
+        intake: Intake::Input(Shape::ExportArchive),
         expect: Expectation::Export,
         purpose: "imported OCR text and geometry",
         class: Class::Guarded,

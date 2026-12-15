@@ -88,7 +88,7 @@ pub(crate) fn admit() -> Result<()> {
 
 /// Stop the server statement timer before transferring an owned mutation.
 /// The outer read budget still applies until the writer accepts its job.
-pub(crate) async fn handoff_read(conn: &mut PgConnection) -> Result<()> {
+pub(crate) async fn release_read_deadline(conn: &mut PgConnection) -> Result<()> {
     if let Some(budget) = current() {
         budget.check()?;
         sinex_store::query::set_request_deadline(conn, None).await?;

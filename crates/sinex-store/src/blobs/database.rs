@@ -37,8 +37,9 @@ impl Blobs {
             "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
             SEGMENT,
         )
-        .fetch_optional(conn)
+        .fetch_optional(&mut *conn)
         .await?;
+        let database = database_identity(conn).await?;
         let mut state = self.state()?;
         if state.writer.is_some() || !state.groups.is_empty() {
             return Err(crate::Error::Invalid(
@@ -47,8 +48,42 @@ impl Blobs {
         }
         state.committed_end = u64::try_from(end.unwrap_or(0))
             .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        state.recorded = end.is_some();
+        state.database = Some(database);
         state.initialized = true;
         Ok(())
+    }
+    /// Wait until the owner record is synced through the segment end that
+    /// `conn`'s snapshot holds committed. A commit is in the database before
+    /// its record is synced, so whatever that snapshot shows as recorded is
+    /// acknowledged only after this returns. Refuses when the sync failed or
+    /// does not finish within `limit`.
+    pub async fn await_owner_synced(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        limit: std::time::Duration,
+    ) -> Result<()> {
+        let end: Option<i64> = sqlx::query_scalar!(
+            "SELECT committed_end FROM core.blob_segments WHERE segment=$1",
+            SEGMENT,
+        )
+        .fetch_optional(&mut *conn)
+        .await?;
+        let end = u64::try_from(end.unwrap_or(0))
+            .map_err(|_| crate::Error::Invalid("negative committed segment end".into()))?;
+        let mut synced = self.0.synced.subscribe();
+        let waited = tokio::time::timeout(
+            limit,
+            synced.wait_for(|synced| *synced >= end || self.owner_unsynced()),
+        )
+        .await;
+        self.refuse_if_owner_unsynced()?;
+        match waited {
+            Ok(_) => Ok(()),
+            Err(_) => Err(crate::Error::Invalid(format!(
+                "the segment owner record is not yet synced through committed end {end}"
+            ))),
+        }
     }
     /// The caller holds the database writer claim. Startup truncates tails and replays punches.
     pub async fn recover(&self, conn: &mut sqlx::PgConnection) -> Result<()> {
@@ -67,7 +102,12 @@ impl Blobs {
         conn: &mut sqlx::PgConnection,
         names: &[String],
     ) -> Result<Commit> {
+        self.refuse_if_owner_unsynced()?;
         self.state()?.require_known_punch()?;
+        if self.state()?.database.is_none() {
+            let database = database_identity(&mut *conn).await?;
+            self.state()?.database = Some(database);
+        }
         // Marked bytes that remain in this writer are intact. Reuse the
         // descriptor so admitting the hash cannot strand an older held range.
         let required: BTreeSet<Hash> = names
@@ -205,10 +245,12 @@ impl Blobs {
         })
     }
     pub fn acknowledge(&self, commit: Commit) -> Result<()> {
+        self.refuse_if_owner_unsynced()?;
         let mut state = self.state()?;
         for blob in &commit.chunk_lists {
             state.unrecorded_chunk_lists.remove(blob);
         }
+        let mut advanced = false;
         for group in commit.groups {
             state
                 .writer
@@ -228,9 +270,30 @@ impl Blobs {
                 ));
             }
             state.groups.remove(0);
+            state.recorded = true;
+            advanced = true;
+        }
+        let synced = match (advanced, &state.database) {
+            (true, Some(database)) => Some((database.clone(), state.committed_end)),
+            _ => None,
+        };
+        drop(state);
+        if let Some((database, end)) = synced {
+            self.advance_owner(&database, end)?;
         }
         Ok(())
     }
+}
+
+/// The PostgreSQL cluster and database a store's segment is bound to. A
+/// restored dump or a new database has a different identity.
+async fn database_identity(conn: &mut sqlx::PgConnection) -> Result<String> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT (pg_control_system()).system_identifier::text || '/' || oid::text AS "identity!"
+           FROM pg_database WHERE datname = current_database()"#
+    )
+    .fetch_one(conn)
+    .await?)
 }
 /// Bytes already committed by admission need no separate filesystem marker ledger.
 pub async fn commit_pending_extents(

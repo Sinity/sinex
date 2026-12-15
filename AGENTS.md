@@ -38,7 +38,10 @@ Unrelated target capabilities are not release prerequisites.
 - `sinex-model/query/protocol/commands` own pure types and shared semantics;
   `sinex-schema` owns schema and upgrades; `sinex-store` owns SQL, durable
   state and privacy reads; `sinex-source-core/sources` acquisition and parsing;
-  `sinex-transport` NATS; `sinex-derivations` computation; `sinexd` runtime;
+  `sinex-transport` NATS; `sinex-derivations` computation; `sinex-sealing`
+  sealed payloads and data keys; `sinex-library` the media library;
+  `sinex-analysis` pure statistics over derived events; `sinex-macros`
+  payload and enum derives; `sinexd` runtime;
   `sinexctl` clients; `sinex-process` child lifetimes; `sinex-session/capture`
   external producers. `nix/` owns service modules and generated catalog.
   `cargo xtask boundaries` enforces crate dependencies.
@@ -63,6 +66,18 @@ evidence. Original source material is not silently rewritten. Sources read
 native outside formats; per-user facts are configuration, vendor facts live
 in source declarations. Unknown, incomplete and refused are distinct.
 
+Before bumping a kind or source version, refresh
+`crates/sinexd/src/catalog/registered.txt` from the deployed registry
+(`sudo -u sinex psql sinex -Atc "SELECT 'kind '||name||' '||version||' '||definition_hash
+FROM registry.event_types UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
+FROM registry.source_declarations ORDER BY 1 COLLATE \"C\""`) and pick a
+number above every registered one. Run a new upgrade step on a restored copy
+of the live database, not only the template: restore the newest backup pair
+([operations](docs/operations.md#the-deployed-archive-pair)) into a scratch
+database with `sinexd admin restore-database`, then run `sinexd admin upgrade`
+on it through the `measure_run` operation. `backup_restore_check_sinex` (a
+Sinnix operation) only verifies the pair's files and then discards them.
+
 Valid input is not arbitrarily refused or truncated. Use streaming,
 continuation and measured resource limits. Pass typed configuration and
 `Clock` from main, with one logical-day setting across queries, SQL,
@@ -83,39 +98,30 @@ general architecture.
 
 ## Development and delivery
 
-[Development](docs/development.md) owns environment and commands. Enter
-`nix develop`. Use `cargo xtask compile -p <crate> --tests` and focused
-`cargo xtask test -p <crate> -E 'test(<name>)'` while editing. xtask supplies
+[Development](docs/development.md) owns environment and commands. On the
+workstation run every Cargo or xtask build, check and test as a declared
+operation: `agentctl job start --project <checkout> compile -- -p <crate>
+--tests`, `focused -- -p <crate> -E 'test(<name>)'`, `check` or `test`.
+Cargo started from an agent shell has no memory ceiling and has caused a
+host OOM. Plain `cargo xtask` in `nix develop` is for cloud sessions. xtask supplies
 the live schema database; `cargo xtask db ensure` prepares it. Devkit uses a
 per-user PostgreSQL service or an owned temporary cluster. Regenerate
 `nix/catalog.json` from source declarations using the `catalog` operation
 or `cargo xtask db exec` with `sinexd admin catalog` when those declarations
 change.
 
-Develop coherent changes in an integration checkout, choosing writing
-isolation by actual overlap and cost. Read the relevant area, change all
-connected callers, tests and docs together, review the combined diff and
-run targeted verification. Historical code is consulted when it bears on the
-change. Avoid micro-PRs, compulsory per-layer checks, and duplicated status
-reports. A campaign can complete several Beads in one delivery.
-
-Branch from `origin/master`; preserve other changes and stage explicit paths.
-Commits explain why. Master requires hosted `quick` and `check` on the
-combined staged tree; the landing queue (`cargo xtask land --queue`) owns
-normal landing. When it runs, do not land by hand. Rebase for actual conflicts,
-not ceremony. Retain hooks and protection. Use focused local checks and
-hosted comprehensive verification, reproducing failures locally as necessary.
-A PR description states the changed behavior, rationale, verification and
-remaining limits; include the owning `Task: <id>` when the workflow needs it.
-Repair an actually broken default branch.
-
-A runtime task includes deploying the intended revision, normal reads/writes
-and completing the actual data operation. For migration/cleanup, recover and
-admit the relevant unique originals, revisions and authored data, verify
-normal restore/readback and necessary independent backups, then remove
-superseded redundant copies in that assignment. Do not keep indefinite
-quarantine merely because comparison is unfinished. A conclusively
-unavailable source is an explicit residual limit, not an empty success.
+Change all connected callers, tests and docs together. Branch from
+`origin/master`; preserve other changes and stage explicit paths. Commits
+explain why. Master requires hosted `quick` and `check`. A pull request's
+`quick` runs formatting, Clippy and query checks but no tests; test evidence
+for a head comes from `gh workflow run check.yml --ref <branch> -f rev=<sha>`
+or the `test` operation. `check` comes from the landing queue, which tests
+the combined staged tree and merges ready PRs. It runs as the `land_queue`
+operation; never start `cargo xtask land --queue` by hand. Leave unfinished
+work as a draft PR, which the queue skips. Rebase for actual conflicts.
+Retain hooks and protection. A PR description states the changed behavior,
+rationale, verification and remaining limits. Repair an actually broken
+default branch.
 
 ## Privacy, shared crates and cloud
 

@@ -1,4 +1,4 @@
-//! Explicit transcript imports. Relative offsets are never receipt timestamps.
+//! Explicit transcript imports. Relative offsets are never arrival times.
 use query_language::number::Decimal;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, value::RawValue};
@@ -6,7 +6,7 @@ use sinex_model::event_types::imported_text::TranscriptCue;
 use sinex_model::{Class, Timestamp};
 use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordContext, RecordError, RecordResult};
 use std::path::Path;
 
@@ -55,7 +55,7 @@ type Frame = fn(&[u8]) -> (Vec<(usize, usize)>, usize);
 pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> SourceSpec {
     SourceSpec {
         name: "media.transcripts",
-        origin: Origin::Input(Shape::ExportArchive),
+        intake: Intake::Input(Shape::ExportArchive),
         expect: Expectation::Export,
         purpose: "imported timed speech text",
         class: Class::Guarded,

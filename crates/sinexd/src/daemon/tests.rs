@@ -398,6 +398,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         backup_producers: Some((client, subjects, vec![producer])),
         source_config: Default::default(),
         source_status: Default::default(),
+        sampler: Default::default(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stopped.clone(),
@@ -436,6 +437,18 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
             Err(_) => tokio::time::sleep(POLL).await,
         }
     };
+    // The socket appears only once it is the daemon user's alone.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&socket).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        let names: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .filter(|name| name.to_string_lossy().starts_with(".api.sock"))
+            .collect();
+        assert!(names.is_empty(), "the private bind name is left: {names:?}");
+    }
     let output = root.path().join("backup");
     request.write_all(format!("GET /v1/backup/prepare?to={} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer operator\r\nConnection: close\r\n\r\n", output.display()).as_bytes()).await.unwrap();
     // The admitted request owns the copy while its policy pause waits
@@ -489,15 +502,14 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
     );
     assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM core.ingress_frames WHERE producer='synthetic-shutdown' AND frame='held-publication'")
         .fetch_one(&mut observer).await.unwrap(), 0);
-    assert!(
-        !sqlx::query_scalar::<_, bool>(
-            "SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)"
-        )
-        .bind(pid)
-        .fetch_one(&mut observer)
-        .await
-        .unwrap()
-    );
+    // The writer's backend exits. PostgreSQL removes it from
+    // pg_stat_activity after the client side has closed, so wait for it.
+    until(
+        &mut observer,
+        "SELECT NOT EXISTS(SELECT 1 FROM pg_stat_activity WHERE pid=$1)",
+        pid,
+    )
+    .await;
     sqlx::query("SELECT pg_advisory_unlock(927162)")
         .execute(&mut blocker)
         .await

@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
-use sinex_source_core::registry::{DeclaredSource, Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult, binding};
 use std::path::{Path, PathBuf};
 
@@ -43,7 +43,7 @@ const fn spec(
 ) -> SourceSpec {
     SourceSpec {
         name,
-        origin: Origin::Input(Shape::AppendFile),
+        intake: Intake::Input(Shape::AppendFile),
         // Lanes sampled while their capture runs; event-driven lanes override it.
         expect: Expectation::continuous_days(2),
         purpose,
@@ -81,7 +81,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             // The session bus reader declares the same source name with other
             // kinds (`notifications::SPEC`). One version number is one
             // immutable declaration, so the two readers never share a
-            // number, and neither reuses one the other has had: 1 to 5 are
+            // number, and neither reuses one the other has had: 1 to 5 and 7 are
             // taken.
             parser_version: 6,
             ..spec(

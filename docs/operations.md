@@ -65,7 +65,7 @@ the segment at its committed boundary before admitting input. Producers retain
 unacknowledged frames and source positions for retry. The publisher advances
 its position only after JetStream acknowledges the completion marker.
 
-First boot creates the schema for an empty database. Subsequent startups check its installed version and declaration identity. When a version brings a schema upgrade, `sinexd` refuses to start and names the command ([admission.md](admission.md#schema-evolution)). With `sinexd` stopped, run `systemctl start sinex-schema-upgrade` (`sinexd admin upgrade` as the Sinex user), which returns when the one upgrade transaction commits or rolls back, then start `sinexd`. Producers keep spooling while the daemon is stopped, so an upgrade pauses admission, not capture.
+First boot creates the schema for an empty database. Subsequent startups check its installed version and declaration identity. When a version brings a schema upgrade, `sinexd` refuses to start, names the command ([admission.md](admission.md#schema-evolution)) and exits with status 78 (`EX_CONFIG`); `sinexd admin schema` exits with the same status for an older schema. systemd applies `RestartPreventExitStatus` only to a unit's main process, so the module's `preStart` lets status 78 from `sinexd admin schema` through and `sinexd run` then exits 78 itself; the unit lists 65 and 78 in `RestartPreventExitStatus` and stays stopped without restarting until the upgrade runs. A blob segment holding bytes the database cannot claim ([materials](materials.md)) exits 65 (`EX_DATAERR`), which the unit also does not restart. With `sinexd` stopped, run `systemctl start sinex-schema-upgrade` (`sinexd admin upgrade` as the Sinex user), which returns when the one upgrade transaction commits or rolls back, then start `sinexd`. Producers keep spooling while the daemon is stopped, so an upgrade pauses admission, not capture.
 
 ### PostgreSQL tuning
 
@@ -92,7 +92,7 @@ and sidecar imports use those roots as well, and the operator may select any
 readable path. The separate library application will use the public staging
 and producer boundaries.
 
-**What deployment configuration holds:** the logical day, the API's listen address and authentication, desktop notifications and the optional away command ([signals](interfaces.md#the-host-deliverer)), the database and NATS endpoints, the content store location, this host's name, and per-user facts such as account names on each service. Settings any author may change at run time (quiet hours, the interrupt budget, briefing switches) are the changeable catalog of [architecture.md](architecture.md#configuration-and-clocks), not deployment configuration.
+**What deployment configuration holds:** the logical day, the API's listen address and authentication, desktop notifications and the optional away command ([the host deliverer](interfaces.md#the-host-deliverer)), the database and NATS endpoints, the content store location, this host's name, and per-user facts such as account names on each service. Settings any author may change at run time (quiet hours, the interrupt budget, briefing switches) are the changeable catalog of [architecture.md](architecture.md#configuration-and-clocks), not deployment configuration.
 
 The session and capture binaries take one snapshot of their process environment for discovery. XDG directories, the session socket and desktop notification availability come from that snapshot. The current daemon resolves its library cache at startup as
 `XDG_CACHE_HOME/sinex/library`, or `HOME/.cache/sinex/library` when XDG cache is
@@ -102,14 +102,14 @@ writes.
 
 ### Listen address and authentication
 
-The daemon serves its API on a Unix socket and, for HTTP and the reader web, on a configured address (`services.sinex.api.listen`), by default loopback at the one default port declared in the module. Authentication is configured with it:
+The daemon serves its API on a Unix socket and, for HTTP and the reader web, on a configured address (`services.sinex.api.listen`), by default loopback at the one default port declared in the module. A non-loopback address refuses to start. Both listeners require a bearer token from the tokens directory on every request, and the token alone decides what the call may do:
 
-| Listen address | Authentication |
+| Listener | Who can connect |
 |---|---|
-| loopback (default) | peer-uid check on the connection |
-| any other address | a token file; a non-loopback address without one refuses to start |
+| Unix socket | the daemon's user (mode 0600) |
+| loopback TCP | any local process; the daemon does not check the connecting user |
 
-Reaching Sinex from a phone or another machine (a tailnet address, a reverse proxy) is the deployment's choice, made by setting these options; Sinex has no remote-access feature of its own.
+So anyone who can read a token file can use the TCP address. Reaching Sinex from a phone or another machine (a tailnet address, a reverse proxy) is the deployment's choice, made with a proxy in front of the loopback address; Sinex has no remote-access feature of its own.
 
 Clients find the daemon through `SINEX_ENDPOINT` (the socket or HTTP address) and `SINEX_TOKEN_FILE`, which the modules set for login shells. Integrations in other languages (Kitty, Neovim) read the one variable the deployment sets for them. Which callers hold which powers is [interfaces.md](interfaces.md).
 
@@ -137,7 +137,7 @@ services.sinex.captureNode = { enable = true; nats = "<sinex host>:4222"; keyFil
 |---|---|---|
 | `hosts.<name>.kind` | `workstation`, `server`, `phone` or `other`; chooses defaults only | — |
 | `hosts.<name>.producers.<component>.key` | the producer's public nkey; its private half is generated on that host with `sinex-capture key` and never leaves it | — |
-| `hosts.<name>.outOfContactAfter` | silence before an out-of-contact signal | server 15 min, workstation 1 h, phone 48 h |
+| `hosts.<name>.outOfContactAfter` | silence before an out-of-contact notice | server 15 min, workstation 1 h, phone 48 h |
 | `hosts.<name>.replaces` | the ID of a host this one continues (a reinstalled app) | none |
 | `inputs.<source>.<account>.placement` | the host whose producer polls a host-free input | the Sinex host |
 | transfer class per source | `immediate`, `unmetered`, `charging`; whether bulk data may use metered networks | discrete records `immediate`; media and sensor chunks `unmetered` on phones (open operator question) |
@@ -279,7 +279,7 @@ The decided client form is `sinex dev backup hold|prepare|release`, with
 requirements below; it does not create a second backup path. Current operational
 examples intentionally use the shipped command spelling.
 
-Admission continues while `pg_dump` holds its relation locks: batch payloads use the writer's temporary staging table, which logical dumps omit. The dump includes the declared empty staging template; the restored writer clones that layout through its normal claim path.
+Admission continues while `pg_dump` holds its relation locks: batch payloads use the writer's temporary admission scratch table, which logical dumps omit. The dump includes the declared empty template (`core.admission_stage`); the restored writer clones that layout through its normal claim path.
 
 Only one copy job runs at a time. Its stream owns the pause of Timescale's
 core compression policy; a durable backup hold does not. A separate reader waits for visible running
@@ -357,6 +357,10 @@ sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgres
 
 If the command fails or is interrupted, retry in a fresh database. Restore
 the segment prefixes and the available producer state before starting Sinex.
+Put back a database and the segment from the same backup. An older copy of the
+database put back against a newer segment is refused before anything is cut
+([materials](materials.md)); bytes appended after the copy's commit but never
+acknowledged are cut, and their producers resend them.
 A backup whose producers were not all copied says so in its manifest.
 
 The restored core answers as it did at the boundary. Its snapshot includes

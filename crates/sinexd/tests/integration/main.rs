@@ -11,4 +11,5 @@ mod output_ordinals;
 mod paused_derivation;
 mod shutdown;
 mod signals;
+mod startup_refusals;
 mod telemetry;

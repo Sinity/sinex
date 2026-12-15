@@ -241,7 +241,7 @@ fn help_starts_with_status_and_names_the_query_units() {
         "sources",
         "archive",
         "failures",
-        "docs/query.md",
+        "sinexctl help query",
     ] {
         assert!(help.contains(word), "{word}: {help}");
     }

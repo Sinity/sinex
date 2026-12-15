@@ -1,12 +1,12 @@
-//! The outlets a handed-off delivery uses: desktop notifications through the
+//! The outlets a dispatched delivery uses: desktop notifications through the
 //! shared deliverer, and value targets and action commands named in
 //! deployment configuration. Each attempt is recorded unknown before it runs.
 use super::*;
 use crate::{Error, Result};
-use ::signals::DeliveryOutcome;
+use ::signals::AttemptResult;
 use ::signals::notifications::{Notice, NotificationConfig, RouteCommand};
 use config::{Command, ValueTarget};
-use signal_delivery::{Deliverer, NotificationRequest, NotificationUpdate};
+use delivery::{Deliverer, NotificationRequest, NotificationUpdate};
 use std::time::Duration;
 use ureq::unversioned::transport::{ConnectionDetails, Connector, DefaultConnector, Transport};
 
@@ -47,14 +47,14 @@ pub(super) async fn notifications(
     let (requests, receive) = mpsc::unbounded_channel();
     let (updates, changed) = mpsc::unbounded_channel();
     let worker = tokio::spawn(async move {
-        signal_delivery::run(deliverer, receive, updates)
+        delivery::run(deliverer, receive, updates)
             .await
             .map_err(Error::from)
     });
     Ok((requests, changed, worker))
 }
 
-/// The desktop notice for one delivery the route function decided to show
+/// The desktop notice for one delivery the decision function decided to show
 /// or send away.
 /// What a delivery is about: its first matched row's reference, else its
 /// rule's citation.
@@ -102,27 +102,27 @@ pub(super) fn notice(delivery: &::signals::Delivery, showing: u32) -> Notice {
 /// sent, or the target's own refusal (a non-zero exit, a non-success status),
 /// is `not_sent`; a failure without the target's answer after it may have
 /// acted is `unknown`.
-pub(super) async fn effect(config: &Config, pending: &Pending) -> DeliveryOutcome {
+pub(super) async fn effect(config: &Config, pending: &Pending) -> AttemptResult {
     let deadline = Duration::from_millis(config.outlet_timeout_ms);
     match pending {
         Pending::Action { command, reference } => match config.actions.get(command) {
             Some(command) => command_effect(command, reference, deadline).await,
-            None => DeliveryOutcome::NotSent("action_command_not_configured".into()),
+            None => AttemptResult::NotSent("action_command_not_configured".into()),
         },
         Pending::Value { target, delivery } => match config.values.get(target) {
             Some(target) => match serde_json::to_vec(delivery) {
                 Ok(bytes) => value_effect(target, bytes, deadline).await,
-                Err(_) => DeliveryOutcome::NotSent("value_encode".into()),
+                Err(_) => AttemptResult::NotSent("value_encode".into()),
             },
-            None => DeliveryOutcome::NotSent("value_target_not_configured".into()),
+            None => AttemptResult::NotSent("value_target_not_configured".into()),
         },
         Pending::Notice { .. } | Pending::Clear => {
-            DeliveryOutcome::NotSent("not_an_effect_outlet".into())
+            AttemptResult::NotSent("not_an_effect_outlet".into())
         }
     }
 }
 
-async fn command_effect(command: &Command, reference: &str, deadline: Duration) -> DeliveryOutcome {
+async fn command_effect(command: &Command, reference: &str, deadline: Duration) -> AttemptResult {
     let mut process = tokio::process::Command::new(&command.program);
     process
         .args(&command.arguments)
@@ -132,22 +132,22 @@ async fn command_effect(command: &Command, reference: &str, deadline: Duration) 
         .stderr(std::process::Stdio::null())
         .kill_on_drop(true);
     let Ok(mut child) = process.spawn() else {
-        return DeliveryOutcome::NotSent("action_spawn".into());
+        return AttemptResult::NotSent("action_spawn".into());
     };
     match tokio::time::timeout(deadline, child.wait()).await {
-        Ok(Ok(status)) if status.success() => DeliveryOutcome::Delivered,
-        Ok(Ok(_)) => DeliveryOutcome::NotSent("action_exit".into()),
+        Ok(Ok(status)) if status.success() => AttemptResult::Delivered,
+        Ok(Ok(_)) => AttemptResult::NotSent("action_exit".into()),
         // A spawned process may already have acted; stopping it never turns
         // that into a claim that nothing happened.
         Ok(Err(_)) | Err(_) => {
             let _ = child.start_kill();
             let _ = child.wait().await;
-            DeliveryOutcome::Unknown
+            AttemptResult::Unknown
         }
     }
 }
 
-async fn value_effect(target: &ValueTarget, bytes: Vec<u8>, deadline: Duration) -> DeliveryOutcome {
+async fn value_effect(target: &ValueTarget, bytes: Vec<u8>, deadline: Duration) -> AttemptResult {
     match target {
         ValueTarget::File { path } => file_value(path, &bytes).await,
         ValueTarget::Loopback { url } => http_value(url, bytes, deadline).await,
@@ -156,11 +156,11 @@ async fn value_effect(target: &ValueTarget, bytes: Vec<u8>, deadline: Duration) 
 
 /// Written beside the target and renamed over it, so a reader sees the old
 /// value or the new one, never a partial file.
-async fn file_value(path: &std::path::Path, bytes: &[u8]) -> DeliveryOutcome {
+async fn file_value(path: &std::path::Path, bytes: &[u8]) -> AttemptResult {
     use sinex_transport::durable::{ReplaceStep, write_replacing};
     use std::io::Write;
     if path.parent().is_none() {
-        return DeliveryOutcome::NotSent("value_file_parent".into());
+        return AttemptResult::NotSent("value_file_parent".into());
     }
     let path = path.to_owned();
     let bytes = bytes.to_vec();
@@ -169,10 +169,10 @@ async fn file_value(path: &std::path::Path, bytes: &[u8]) -> DeliveryOutcome {
     })
     .await
     {
-        Ok(Ok(())) => DeliveryOutcome::Delivered,
-        Ok(Err((ReplaceStep::Write, _))) => DeliveryOutcome::NotSent("value_stage_write".into()),
-        Ok(Err((ReplaceStep::Rename, _))) => DeliveryOutcome::NotSent("value_rename".into()),
-        Ok(Err((ReplaceStep::SyncDirectory, _))) | Err(_) => DeliveryOutcome::Unknown,
+        Ok(Ok(())) => AttemptResult::Delivered,
+        Ok(Err((ReplaceStep::Write, _))) => AttemptResult::NotSent("value_stage_write".into()),
+        Ok(Err((ReplaceStep::Rename, _))) => AttemptResult::NotSent("value_rename".into()),
+        Ok(Err((ReplaceStep::SyncDirectory, _))) | Err(_) => AttemptResult::Unknown,
     }
 }
 
@@ -197,7 +197,7 @@ impl Connector for ValueConnector {
     }
 }
 
-async fn http_value(url: &str, bytes: Vec<u8>, deadline: Duration) -> DeliveryOutcome {
+async fn http_value(url: &str, bytes: Vec<u8>, deadline: Duration) -> AttemptResult {
     let url = url.to_owned();
     tokio::task::spawn_blocking(move || {
         let config = ureq::Agent::config_builder()
@@ -216,19 +216,19 @@ async fn http_value(url: &str, bytes: Vec<u8>, deadline: Duration) -> DeliveryOu
             .header("content-type", "application/json")
             .send(&bytes[..])
         {
-            Ok(response) if response.status().is_success() => DeliveryOutcome::Delivered,
-            Ok(_) => DeliveryOutcome::NotSent("value_http_status".into()),
+            Ok(response) if response.status().is_success() => AttemptResult::Delivered,
+            Ok(_) => AttemptResult::NotSent("value_http_status".into()),
             Err(
                 ureq::Error::ConnectionFailed
                 | ureq::Error::HostNotFound
                 | ureq::Error::BadUri(_)
                 | ureq::Error::Tls(_),
-            ) => DeliveryOutcome::NotSent("value_http_connect".into()),
-            Err(_) => DeliveryOutcome::Unknown,
+            ) => AttemptResult::NotSent("value_http_connect".into()),
+            Err(_) => AttemptResult::Unknown,
         }
     })
     .await
-    .unwrap_or(DeliveryOutcome::Unknown)
+    .unwrap_or(AttemptResult::Unknown)
 }
 
 #[cfg(test)]

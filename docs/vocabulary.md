@@ -8,7 +8,7 @@ day setting, operation, failure kind, deadline class) are named in common's
 [vocabulary](https://github.com/Sinity/polylogue-sinex-common/blob/master/docs/vocabulary.md)
 (including reference, locator, selector, authored record, current, order key, answer,
 envelope, section status, value state, seen mark, transform, order relation, coverage
-state, delivery, outcome, route, attention, inhibition, lane and series row).
+state, delivery, outcome, decision function, attention, inhibition, lane and series row).
 
 ## Capture
 
@@ -16,7 +16,7 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **source family**: a group of sources about one domain (shell, browsers, mail …) whose fidelity requirements are stated together ([source families](source-families.md)).
 - **input**: something Sinex observes repeatedly: a file, a directory, a database, a socket, an account collection.
 - **input shape**: how an input is read (append-only file, database rows, export archive, directory, live stream, account API, media); it picks the driver.
-- **origin**: where a source's records come from: an input of one shape, or requests through the API (records written by the operator or an agent). A producer is a transport, not an origin.
+- **intake**: where a source's records come from (`Intake` in its declaration): an input of one shape, or requests through the API (records written by the operator or an agent). A producer is a transport, not an intake.
 - **change model**: how a source learns that its input changed and what a change means.
 - **binding**: one configured instance of a source: the source, its input and its settings.
 - **stage**: to hand bytes to Sinex as material; the one way anything enters, whether once (`stage PATH`) or continuously (a binding) ([staging](materials.md#staging)).
@@ -37,7 +37,7 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **stall**: a continuous source silent past its `silent_after`, or a reader failing on every attempt while its process lives; one interrupting notice per stall.
 - **coverage**: for a source, input and interval: complete, gap (with reason), unknown, outside span, not yet, excluded, unavailable (with cause), or held ([completeness](sources.md#completeness)).
 - **coverage read model**: the hour-grain table of coverage maintained from the commit log that every surface reads; the **coverage facet** is its part attached to a timed answer.
-- **expiry race**: the margin between a source's last capture and the provider's own expiry (`expires_after`), watched by a signal.
+- **expiry race**: the margin between a source's last capture and the provider's own expiry (`expires_after`), watched by a shipped watch rule.
 - **accounting identity**: records framed = admitted + repeats + revisions + removed + failures + headers, per material and per input.
 
 ## Hosts
@@ -46,7 +46,7 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **placement**: the one host whose producer polls a host-free input such as an account.
 - **host-bound**, **host-free**: an input whose identity includes its host (a file, a device), or does not (an account, an API).
 - **contact**: whether a producer's last frame is within its host's out-of-contact deadline.
-- **held**: data a remote producer captured but has not yet delivered; a coverage state, never a gap.
+- **held**: data a remote producer captured but has not yet delivered; a coverage and input state, never a gap. Not a backup hold (under Admission and storage) and not a held firing (under Reading and asking).
 - **capture report**: a producer's per-input `captured_through`, held data, free spool space and capture state, carried in `progress`.
 - **transfer class**: when a producer sends a source's data: immediate, unmetered or charging. A sending rule, never a capture rule.
 - **clock offset**: a host's measured difference from the Sinex host's clock, with its uncertainty; a label on an event's time, never a rewrite.
@@ -60,14 +60,14 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **directory capture**: a directory stored as one PAX tar material.
 - **record**: one datapoint inside a material (a line, a row, a file, a message).
 - **record coordinates**: `(material, record offset)`, where a record starts; the **record offset** is its byte offset in the material.
-- **source record key**: the key by which a source recognises the same record seen again in another material ([identity](events.md#identity)).
+- **source record key** (column `equivalence_key`): the key by which a source recognises the same record seen again in another material ([identity](events.md#identity)).
 - **record hash**: the hash of a record's content, independent of privacy rules.
 - **record failure**: a record the parser could not read, stored with its bytes.
 - **removed at source**: the source no longer has a record; stored as a newer reading saying so.
 
 ## Events
 
-- **event**: a typed payload with one origin (a record, or parent events) and three clocks ([events](events.md)).
+- **event**: a typed payload with one **origin** (`Origin`: a record, or parent events) and three clocks ([events](events.md)). Origin means only this; a source has an intake and a curated value a value origin.
 - **kind**: the registered name and declaration of a payload type (`command.executed`), with its fields, field hints, keying and search participation.
 - **reading**: the event one read of a record produced; at most one reading of a record is **live**.
 - **clocks**: `ts_orig` (when it happened, or unknown), `ts_coided` (when Sinex read it, from the UUIDv7 ID), `ts_persisted` (when it was committed).
@@ -98,7 +98,7 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **read model**: a table kept up to date from committed changes for reading: liveness and detector hits by admission, the search read model (`core.search_text`) and the vector read model by the commit-log reader. A query waits until the read models it uses have taken in its commit position. Code and docs say read model, not projection; **projection** means only a query's selected fields.
 - **receipt**: the recorded answer to a request or producer frame, committed with its effect, so a retry with the same identity gets the same answer instead of a second effect. An outlet's reply is its **response**, not a receipt.
 - **schema upgrade**: a numbered, data-preserving change to the stored schema, applied by `sinexd admin upgrade` while the daemon is stopped.
-- **hold**: a recorded backup boundary (commit position, schema version, protected segment prefixes) that keeps the extents it covers from being punched until it is released ([backup](operations.md#holds-and-the-boundary)).
+- **backup hold** (`backup hold`, `backup_holds`): a recorded backup boundary (commit position, schema version, protected segment prefixes) that keeps the extents it covers from being punched until it is released ([backup](operations.md#holds-and-the-boundary)).
 - **producer snapshot**: the copied state of one producer in a backup (checkpoint, pending frames, spool bytes), or the reason it could not be copied.
 - **pause publication**: what a producer does during a backup: it stops sending, acknowledging and removing acknowledged spool files while capture continues, until the backup's copy is taken.
 - **planned read**: the commit position and the scopes of readings (a kind selected by the text or array at a payload path) that a write was planned from; admission refuses the write as a conflict when a reading in a scope was admitted, archived or restored after the position ([admission](admission.md#the-transaction)).
@@ -187,11 +187,13 @@ state, delivery, outcome, route, attention, inhibition, lane and series row).
 - **here pack**: the pack for a working directory, Sinex's machine section in an agent's brief.
 - **watch**: a saved query with a delivery rule; the one way Sinex surfaces anything without being asked (`sinexctl watch`; decided surface `save NAME --watch`). Its rule is stored as a `signal.rule` event, and **signal** names only the stored `signal.*` kinds and the shared evaluator, not a second concept.
 - **firing**: the evaluator's finding that a watch's rule matched rows; its **basis** is the matched rows with the readings each was computed from (a fused record's basis is a different thing, under Derived data).
-- **routing**: the host deliverer deciding a firing and passing it on; a routed firing becomes one **delivery** (`signal.delivery`), and what happens to it afterwards is an **outcome** (`signal.outcome`).
-- **deliverer**: the daemon task that records deliveries for this host and runs their outlets; it also routes firings forwarded by other products.
+- **dispatch**: the host deliverer deciding a firing and passing it on; a dispatched firing becomes one **delivery** (`signal.delivery`), and what happens to it afterwards is an **outcome** (`signal.outcome`).
+- **deliverer**: the daemon task that records deliveries for this host and runs their outlets; it also dispatches firings forwarded by other products.
 - **outlet**: where a delivery goes: a desktop notification, a value written to a configured file or loopback URL, or a configured action command.
-- **withdrawal**: a firing refused before delivery because a reading it cited changed; it leaves only a `not_sent` outcome.
-- **notice**: a delivery's content, **passive** (inbox, Today, status bar) or **interrupting** (a desktop notification, under the interrupt budget); the **inbox** is the list of notices.- **status**: what Sinex holds, what it failed to read and what it has not processed.
+- **cancellation**: a firing refused before delivery because a reading it cited changed; it leaves only a `not_sent` outcome with reason `basis_changed` (the checkpoint stores the cancelled identities in its `withdrawn` field). A **withdrawal** is only an authored record taking back an earlier one (`withdraw`, a rule's `withdrawn` revision).
+- **held firing**: a firing the shared decision function keeps until quiet hours, the interrupt budget or a forwarded current-state check allow its release; status lists them as held notices.
+- **notice**: a delivery's content, **passive** (inbox, Today, status bar) or **interrupting** (a desktop notification, under the interrupt budget); the **inbox** is the list of notices. A stall raises a **stall notice**.
+- **status**: what Sinex holds, what it failed to read and what it has not processed.
 - **live read**: a resumable read of new matching events, `read --follow` in the decided surface.
 - **Today**: the view Sinex opens with ([web](web.md#today)).
 
@@ -224,7 +226,7 @@ catalogs describe which have shipped:
 - **scan record**: a file's changed facts or removal in a captured scan part; part order is independent of wall-clock order.
 - **item revision**: an item's content hash; returning to the same bytes reuses the revision while preserving the transition history.
 - **preview**: a rendition with role `preview`, written by a preview request that cites the rendered bytes; one kind (`library.rendition`) holds originals and everything made from them.
-- **curation source**: whether a curated value was authored, imported or proposed, stored in the record's `origin` field; with the author it decides the shown value. (A source's **origin** is a different thing, defined under Capture.)
+- **value origin** (`ValueOrigin`, stored in a curation record's `origin` field): whether a curated value was authored, imported or proposed; with the author it decides the shown value. It is not an event's origin.
 - **order key**: a base-62 fraction placing a collection entry; a key exists between any two.
 
 ## Development tooling

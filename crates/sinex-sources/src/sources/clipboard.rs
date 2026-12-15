@@ -17,7 +17,7 @@ use sinex_source_core::discovery::{
     CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec,
 };
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
-use sinex_source_core::registry::{Expectation, Origin, Shape, SourceSpec};
+use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::ffi::OsString;
 use std::io::{BufReader, Read};
@@ -27,7 +27,7 @@ use std::time::Duration;
 
 pub const SPEC: SourceSpec = SourceSpec {
     name: "desktop.clipboard",
-    origin: Origin::Input(Shape::LiveStream),
+    intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall: what was copied where",
     // Anything the operator copies, passwords included unless marked secret.
