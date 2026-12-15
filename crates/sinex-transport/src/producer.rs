@@ -187,6 +187,13 @@ fn check_ack_for(
 #[cfg(test)]
 mod tests;
 
+/// The broker's deduplication key for a frame. Frame names are unique per
+/// producer only, while one ingress stream and duplicate window serve every
+/// producer, so the key carries the producer.
+pub fn dedup_id(producer: &str, frame: &str) -> String {
+    format!("{producer}/{frame}")
+}
+
 /// Submit an already prepared ingress frame. Large bodies use the existing LargeFrame byte transport.
 /// A broadcast hint never shows that a frame was saved: only a complete,
 /// integrity-checked acknowledgment recorded by Sinex is returned.
@@ -200,7 +207,7 @@ pub async fn submit_frame(
 ) -> Result<Acknowledgment, SubmitError> {
     let id = frame.frame();
     let mut headers = HeaderMap::new();
-    headers.insert("Nats-Msg-Id", id);
+    headers.insert("Nats-Msg-Id", dedup_id(producer, id).as_str());
     let bytes =
         serde_json::to_vec(frame).map_err(|error| SubmitError::Transport(error.to_string()))?;
     let malformed = format!("malformed/{}", blake3::hash(&bytes).to_hex());
@@ -322,7 +329,11 @@ pub async fn transfer_frame(
         let framing = serde_json::to_vec(&envelope)
             .expect("chunk envelope serializes")
             .len()
-            + format!("NATS/1.0\r\nNats-Msg-Id: {widest}\r\n\r\n").len();
+            + format!(
+                "NATS/1.0\r\nNats-Msg-Id: {}\r\n\r\n",
+                dedup_id(producer, &widest)
+            )
+            .len();
         let unit =
             (client.server_info().max_payload.saturating_sub(framing) / 4 * 3).min(64 * 1024);
         if unit == 0 {

@@ -614,3 +614,36 @@ async fn publisher_resumes_at_its_position_after_the_upgrade(db: devkit::pg::Tes
         "only the new position goes out"
     );
 }
+
+/// The confirmed stream keeps every delivery after its start: a stream that
+/// was edited to expire or cap deliveries gets its limits removed when the
+/// publisher next checks it, and keeps its instance and start position.
+#[devkit::test]
+async fn an_edited_confirmed_stream_gets_its_limits_removed(db: devkit::pg::TestDatabase) {
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = Subjects::new(nats.prefix());
+    let js = context(async_nats::connect(nats.url()).await.unwrap());
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    ensure_stream(&mut conn, &js, &subjects).await.unwrap();
+    let before = js.get_stream(subjects.confirmed_stream()).await.unwrap();
+    let instance = stream_instance(&before);
+    let mut limited = before.cached_info().config.clone();
+    limited.max_age = Duration::from_secs(3600);
+    limited.max_messages = 1000;
+    limited.max_bytes = 1 << 20;
+    limited.max_messages_per_subject = 10;
+    js.update_stream(limited).await.unwrap();
+
+    ensure_stream(&mut conn, &js, &subjects).await.unwrap();
+    let after = js.get_stream(subjects.confirmed_stream()).await.unwrap();
+    let config = &after.cached_info().config;
+    assert_eq!(config.max_age, Duration::ZERO);
+    assert_eq!(config.max_messages, -1);
+    assert_eq!(config.max_bytes, -1);
+    assert_eq!(config.max_messages_per_subject, -1);
+    assert_eq!(stream_instance(&after), instance);
+    assert_eq!(
+        read_stream_start(&after).unwrap(),
+        read_stream_start(&before).unwrap()
+    );
+}

@@ -13,7 +13,7 @@ NATS provides the producer queue and the outside change feed. PostgreSQL records
 Sinex's committed progress, and outside consumers record the progress they
 have applied.
 
-The daemon binds its public API socket after NATS acknowledges all producer request subscriptions on that connection. This startup boundary lets a client issue its first producer RPC immediately after the new socket becomes available, including after a daemon restart. Subscription startup failures propagate through daemon supervision.
+The daemon binds its public API socket after the broker has processed all producer request subscriptions on that connection: it subscribes, then makes one request round trip on the same connection, whose answer the broker sends only after the earlier subscriptions. This startup boundary lets a client issue its first producer RPC immediately after the new socket becomes available, including after a daemon restart. Subscription startup failures propagate through daemon supervision.
 
 ### Frames
 

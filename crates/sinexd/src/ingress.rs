@@ -1748,6 +1748,21 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
     }
 }
 
+/// Wait until the broker has processed everything this connection sent so
+/// far. A flush only empties the local socket; the broker handles a
+/// connection's commands in order, so its answer to a request on a subject
+/// nothing serves (no responders) follows every earlier subscription.
+async fn broker_processed(client: &async_nats::Client) -> Result<()> {
+    let subject = format!("sinex.readiness.{}", Uuid::now_v7());
+    match client.request(subject, Vec::new().into()).await {
+        Err(error) if error.kind() == async_nats::RequestErrorKind::NoResponders => Ok(()),
+        Err(error) => Err(Error::nats(format!("readiness round trip: {error}"))),
+        Ok(_) => Err(Error::internal(
+            "a readiness subject unexpectedly has a responder",
+        )),
+    }
+}
+
 /// Answer producer requests, at most [`REQUESTS_AT_ONCE`] at a time.
 async fn serve(
     client: async_nats::Client,
@@ -1774,8 +1789,8 @@ async fn serve(
         subscribe(requests.subjects.fetch_events_all()).await?,
         subscribe(requests.subjects.fetch_material_all()).await?,
     ]);
-    client.flush().await?;
-    // The API socket becomes available only after the broker has acknowledged
+    broker_processed(&client).await?;
+    // The API socket becomes available only after the broker has processed
     // every producer request subscription on this connection.
     ready
         .send(())
