@@ -1,5 +1,9 @@
 -- A scalar head bounds every branch, so chunk skipping on the commit position
 -- prunes compressed chunks. Payloads are read afterwards, once, by ID.
+-- The head is read in the statement's snapshot. Every transaction takes its
+-- position under the counter row lock it holds until commit, so every row up
+-- to that head is visible here. The head row sorts after any event at the same
+-- position; a short page reaches it and covers positions that hold no event.
 WITH head AS MATERIALIZED (
   SELECT value FROM core.counters WHERE name='commit_seq'
 ), event_keys AS MATERIALIZED (
@@ -11,9 +15,6 @@ WITH head AS MATERIALIZED (
 SELECT p.commit_seq AS "commit_seq!", p.id, p.event_type, p.ts_orig FROM (
   (SELECT commit_seq,id,event_type,ts_orig FROM event_keys)
   UNION ALL
-  (SELECT l.commit_seq,NULL::uuid,NULL::text,NULL::timestamptz FROM core.commit_log l
-   WHERE l.commit_seq>$1 AND l.commit_seq <= (SELECT value FROM head)
-     AND (SELECT value FROM head)>$1
-   ORDER BY l.commit_seq LIMIT $2)
+  (SELECT value,NULL::uuid,NULL::text,NULL::timestamptz FROM head WHERE value>$1)
 ) p
-ORDER BY p.commit_seq LIMIT $2
+ORDER BY p.commit_seq,p.id IS NULL LIMIT $2

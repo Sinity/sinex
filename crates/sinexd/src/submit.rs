@@ -399,6 +399,8 @@ async fn request_inner(
                 binding: binding.to_owned(),
                 source: source.spec().name.into(),
                 input: acquired.input.locator.clone(),
+                key_input: None,
+                part: None,
                 settings: serde_json::json!({"host": host}),
             },
         )

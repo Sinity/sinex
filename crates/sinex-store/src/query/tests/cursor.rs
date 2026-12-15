@@ -434,6 +434,49 @@ async fn a_metadata_change_invalidates_the_cursor_and_a_fresh_question_observes_
     assert!(next.page.cursor.is_none());
 }
 
+/// Only rows that change advance the metadata epoch: a run's event count
+/// moves with a commit position, and rewriting the unchanged source registry
+/// changes nothing a query reads.
+#[devkit::test]
+async fn the_metadata_epoch_advances_only_for_changed_rows(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    async fn epoch(conn: &mut PgConnection) -> i64 {
+        sqlx::query_scalar("SELECT value FROM core.counters WHERE name='query_metadata'")
+            .fetch_one(conn)
+            .await
+            .unwrap()
+    }
+    let ids = runs(&mut conn).await;
+    let before = epoch(&mut conn).await;
+    sqlx::query("UPDATE core.runs SET events = events + 1 WHERE id = $1")
+        .bind(ids[0].0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let sources: Vec<String> = sqlx::query_scalar("SELECT name FROM registry.sources")
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+    let exclusions = sources
+        .iter()
+        .take(1)
+        .map(|name| (name.clone(), "synthetic exclusion".to_string()))
+        .collect::<std::collections::BTreeMap<_, _>>();
+    crate::registry::write_exclusions(&mut tx, &exclusions)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let excluded = epoch(&mut conn).await;
+    assert_eq!(excluded - before, i64::from(!sources.is_empty()));
+    crate::registry::write_exclusions(&mut conn, &exclusions)
+        .await
+        .unwrap();
+    assert_eq!(epoch(&mut conn).await, excluded);
+}
+
 #[devkit::test]
 async fn cursor_secret_is_not_public_sql_and_open_paging_needs_no_unlock(
     db: devkit::pg::TestDatabase,
@@ -688,15 +731,13 @@ async fn continuation_distinguishes_later_text_from_a_rebuilt_index(db: devkit::
     assert_eq!(next.total, 2);
     assert_eq!(next.rows, [json!({"id":ids[1].0})]);
 
-    // A restored dump retains the position but omits all text; the daemon
-    // rebuilds the index from the beginning before it serves queries.
+    // A restore omits all text and rewinds the position; the index is
+    // rebuilt from the beginning under a new generation.
     sqlx::query("DELETE FROM core.search_text")
         .execute(&mut *conn)
         .await
         .unwrap();
-    crate::read_models::start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
+    crate::read_models::rewind_search(&mut conn).await.unwrap();
     assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), head);
     assert!(matches!(
         ask_at(&mut conn, text, &ctx(), page).await,

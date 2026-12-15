@@ -8,8 +8,7 @@ async fn count(conn: &mut PgConnection, sql: &str) -> i64 {
 
 /// Readings, erased skeletons and visibility changes share global positions.
 /// A tombstone keeps the original event slot and adds its lifecycle position.
-/// An event's position is on its row; the commit log holds only positions
-/// that admitted no event.
+/// An event's position is on its row.
 pub(crate) async fn assert_commit_log(conn: &mut PgConnection) {
     let shared = count(
         conn,
@@ -26,24 +25,12 @@ pub(crate) async fn assert_commit_log(conn: &mut PgConnection) {
     let invalid = count(
         conn,
         "SELECT count(*) FROM (SELECT commit_seq FROM core.events
-             UNION ALL SELECT original_commit_seq FROM core.event_tombstones
-             UNION ALL SELECT commit_seq FROM core.commit_log) p
+             UNION ALL SELECT original_commit_seq FROM core.event_tombstones) p
          WHERE p.commit_seq IS NULL OR p.commit_seq < 1
            OR p.commit_seq > (SELECT value FROM core.counters WHERE name='commit_seq')",
     )
     .await;
     assert_eq!(invalid, 0, "every position is a real allocated one");
-    let marker_events = count(
-        conn,
-        "SELECT count(*) FROM core.commit_log c WHERE
-           EXISTS(SELECT 1 FROM core.events e WHERE e.commit_seq=c.commit_seq)
-           OR EXISTS(SELECT 1 FROM core.event_tombstones t WHERE t.original_commit_seq=c.commit_seq)",
-    )
-    .await;
-    assert_eq!(
-        marker_events, 0,
-        "positions in the commit log never stand for events"
-    );
     let invalid_history = count(
         conn,
         "WITH RECURSIVE replaced_descendants(commit_seq,event_id) AS (
@@ -83,6 +70,14 @@ pub(crate) async fn assert_commit_log(conn: &mut PgConnection) {
     );
 }
 
+/// Committed positions that hold no event: lifecycle batches, tombstones and
+/// other writer transactions. The counter only moves in committed transactions.
 pub(crate) async fn marker_count(conn: &mut PgConnection) -> i64 {
-    count(conn, "SELECT count(*) FROM core.commit_log").await
+    count(
+        conn,
+        "SELECT (SELECT value FROM core.counters WHERE name='commit_seq') - count(*)
+         FROM (SELECT commit_seq FROM core.events
+               UNION SELECT original_commit_seq FROM core.event_tombstones) p",
+    )
+    .await
 }

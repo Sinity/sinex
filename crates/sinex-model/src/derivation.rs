@@ -1,41 +1,86 @@
-//! What a keyed derivation reads and what time its outputs cover.
+//! What a keyed derivation reads, and the spans a read actually covered.
 //! Only the store resolves input ranges that depend on live events, in the
-//! same snapshot as the read.
+//! same snapshot as the read; it reports each span it covered as a [`Read`].
 use crate::clock::IntervalKind;
 use crate::state_transition::Transitions;
 use crate::{Event, Timestamp, TokenLifetime};
 use serde_json::Value;
 
-/// A pending key wakes on a particular dirty key (by default, any input
-/// to its derivation) or at its earliest outstanding deadline.
+/// A key whose result may still change without new input: it stays
+/// pending, and recomputes at its earliest outstanding deadline. Inputs that
+/// change it dirty it through its recorded [`Read`]s.
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Wait {
-    pub woken_by: Option<Value>,
     pub refresh_at: Option<Timestamp>,
 }
 
 impl Wait {
-    pub fn on(key: impl serde::Serialize) -> Self {
-        Self {
-            woken_by: Some(serde_json::to_value(key).expect("derivation keys serialize")),
-            refresh_at: None,
-        }
-    }
-
     pub fn schedule(&mut self, at: Timestamp) {
         self.refresh_at = Some(self.refresh_at.map_or(at, |previous| previous.min(at)));
     }
 }
 
-/// A changed input can alter a live output that overlaps these inclusive
-/// bounds. An optional key field limits the lookup to the same independent
-/// state, even when several states emit the same output type.
-#[derive(Clone, Debug)]
-pub struct AffectedRange {
-    pub output_type: &'static str,
-    pub key_field: Option<(&'static str, &'static str)>,
-    pub start: Timestamp,
-    pub end: Timestamp,
+/// A span of one kind a key's read covered. An admitted, archived or
+/// restored event of the kind marks the key when its time lies in the span,
+/// or, for a read by overlap, when the time the event reaches to (declared by
+/// its interval kind) meets the span. Bounds are inclusive; a missing bound
+/// is unbounded. An unknown-time read matches events with no time.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct Read {
+    pub kind: Kind,
+    pub span: Span,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Span {
+    UnknownTime,
+    Between {
+        from: Option<Timestamp>,
+        until: Option<Timestamp>,
+        overlap: bool,
+    },
+}
+
+impl Read {
+    pub fn between(kind: Kind, from: Option<Timestamp>, until: Option<Timestamp>) -> Self {
+        Self {
+            kind,
+            span: Span::Between {
+                from,
+                until,
+                overlap: false,
+            },
+        }
+    }
+
+    /// Whether a change to `event` can change what this read returned.
+    pub fn touches(&self, event_type: &str, at: Option<Timestamp>, payload: &Value) -> bool {
+        if !self.kind.admits(event_type, payload) {
+            return false;
+        }
+        match (self.span, at) {
+            (Span::UnknownTime, at) => at.is_none(),
+            (Span::Between { .. }, None) => false,
+            (
+                Span::Between {
+                    from,
+                    until,
+                    overlap,
+                },
+                Some(at),
+            ) => {
+                let reach = if overlap {
+                    crate::clock::IntervalKind::of(event_type)
+                        .map_or(Some(at), |kind| kind.reaches_until(at, payload))
+                } else {
+                    Some(at)
+                };
+                until.is_none_or(|until| at <= until)
+                    && from.is_none_or(|from| reach.is_none_or(|reach| reach >= from))
+            }
+        }
+    }
 }
 
 /// Live readings of the requested kinds in the range, plus neighbours.
@@ -184,7 +229,7 @@ pub enum InputRange {
     /// seed, so a mutation can mark the previous span and its neighbors.
     IntervalEnvelope {
         kind: Kind,
-        subject: Option<String>,
+        subject: String,
         start: Timestamp,
         end: Timestamp,
         gap_us: i64,
@@ -198,14 +243,12 @@ pub enum InputRange {
         end: Timestamp,
         through_next: Option<Timestamp>,
     },
+    /// From the first through the last of the key's stored inputs, both
+    /// included: for a key read by its stored inputs, what its neighbours
+    /// are counted from.
+    Stored,
     /// From the first through the last selected event, including both.
     Extent { kinds: Vec<Kind> },
-    /// The first later observation of each state and scope. A changed
-    /// predecessor can turn a refresh into an opening or the reverse.
-    FollowingTransitions {
-        from: Timestamp,
-        scope: Option<String>,
-    },
     /// Openings owned by the day, their refreshes and exact closers.
     /// Prior observations decide ownership without becoming inputs themselves.
     StateTransitions {
@@ -213,7 +256,7 @@ pub enum InputRange {
         end: Timestamp,
         rule: Transitions,
     },
-    /// From `start` until the next selected payload time, or `now` while open.
+    /// From `start` until the next selected event's time, or `now` while open.
     UntilNext {
         start: Timestamp,
         /// Search for the boundary after this time, while reading from start.
@@ -221,13 +264,12 @@ pub enum InputRange {
         /// The evaluation clock also caps a boundary in the future.
         now: Timestamp,
         kinds: Vec<Kind>,
-        field: &'static str,
     },
 }
 
 /// Events of one type, only those whose payload fields equal the given
 /// values. Several kinds of one type read the events any of them admits.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Kind {
     pub event_type: String,
     /// Conjunction, including repeated fields. A missing field never equals
@@ -275,15 +317,5 @@ pub struct Neighbour {
     pub lifetime: Option<TokenLifetime>,
 }
 
-/// The time a stored output of a keyed derivation covers, by the payload
-/// fields that record it. The store indexes this range for live outputs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct OutputRange {
-    pub output_type: &'static str,
-    pub start_field: &'static str,
-    pub end_field: &'static str,
-    /// A true field means the stored output is still open after its recorded end.
-    pub open_field: Option<&'static str>,
-    /// A stored output with no end stops overlapping after this field's time.
-    pub fence_field: Option<&'static str>,
-}
+#[cfg(test)]
+mod tests;

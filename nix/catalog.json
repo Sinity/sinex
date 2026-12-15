@@ -951,7 +951,8 @@
         }
       ],
       "eventTypes": [
-        "device.changed"
+        "device.changed",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
@@ -1834,6 +1835,7 @@
       ],
       "eventTypes": [
         "journal.entry",
+        "capture.gap",
         "unit.started",
         "unit.stopped",
         "unit.reloaded",
@@ -1953,6 +1955,7 @@
       ],
       "eventTypes": [
         "journal.entry",
+        "capture.gap",
         "unit.started",
         "unit.stopped",
         "unit.reloaded",
@@ -3995,7 +3998,8 @@
         }
       ],
       "eventTypes": [
-        "player.changed"
+        "player.changed",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
@@ -4404,7 +4408,8 @@
         }
       ],
       "eventTypes": [
-        "sinex.telemetry"
+        "sinex.telemetry",
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,

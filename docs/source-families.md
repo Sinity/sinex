@@ -42,8 +42,7 @@ and replay. ActivityWatch applies its withdrawals to readings offered by the
 accepted replay scope, in their retained database generation. Capture locates
 withdrawals using its remembered native rows.
 
-Before reading new rows on a legacy binding, replay the complete ActivityWatch
-binding. Replay uses the retained SQLite parts in order and applies their
+Replay uses the retained SQLite parts in order and applies their
 full-pass removal markers. Older drivers did not record removals. When the
 original database is available, complete a removal-aware full pass before
 converting its history and compare the result with a fresh reading of that

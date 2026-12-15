@@ -1205,7 +1205,7 @@ macro_rules! tombstone_steps {
 // The first four block the batch that tombstones the readings; the last
 // blocks the batch that tombstones the material, after the first committed.
 tombstone_steps! {
-    tombstone_killed_allocating_its_position: lock("core.commit_log");
+    tombstone_killed_taking_its_position: lock("core.counters");
     tombstone_killed_writing_skeletons: lock("core.event_tombstones");
     tombstone_killed_deleting_events: lock("core.events");
     tombstone_killed_recording_the_operation: lock("core.operations");

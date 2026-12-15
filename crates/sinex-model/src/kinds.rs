@@ -170,6 +170,11 @@ pub struct SearchFields {
     pub fields: &'static [&'static str],
 }
 
+/// The one top-level field of a payload withheld from its reader
+/// (`core.visible_events` shows `{"withheld": class}`). No stored payload
+/// carries it, so readers can tell a withheld reading by its presence.
+pub const WITHHELD: &str = "withheld";
+
 /// A payload field's default class. Operator rules can raise or lower it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -276,6 +281,11 @@ impl KindDeclaration {
             ));
         }
         crate::Event::check_payload(payload)?;
+        if payload.get(WITHHELD).is_some() {
+            return Err(crate::BuildError::Declaration(format!(
+                "payload field {WITHHELD} is reserved: readers take it as a withheld reading"
+            )));
+        }
         self.evaluate_fields(payload, class)
             .map_err(crate::BuildError::Declaration)
     }

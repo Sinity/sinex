@@ -117,33 +117,6 @@ async fn only_afk_presence_revisits_an_earlier_focus_day(db: devkit::pg::TestDat
 
     let present = presence_span(86400, 86430, "not-afk");
     let afk = presence_span(86450, 86480, "afk");
-    let keys = Keys::new(
-        &state_keys().into_iter().map(Arc::from).collect::<Vec<_>>(),
-        TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
-    );
-    let ranges = |span: &Event| {
-        sinex_store::DirtyKeys::affected_ranges(
-            &keys,
-            &sinex_store::KeyInput {
-                id: uuid::Uuid::nil(),
-                event_type: &span.event_type,
-                ts_orig: span.ts_orig.at.map(|t| t.0),
-                payload: &span.payload,
-            },
-        )
-    };
-    assert!(ranges(&present).is_empty(), "no historical output lookup");
-    assert_eq!(
-        ranges(&afk)
-            .into_iter()
-            .map(|(_, r)| r.key_field)
-            .collect::<Vec<_>>(),
-        [
-            Some(("state", "desktop.focus")),
-            Some(("state", "desktop.workspace"))
-        ]
-    );
-
     w.admit(vec![present]).await;
     let mut conn = PgConnection::connect(&w.url).await.unwrap();
     let dirty: Vec<Value> =
@@ -388,6 +361,18 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
             .unwrap()
         })
         .collect();
+    // The earlier fold read the day as its query reads it now.
+    let query = AnyKeyed::inputs(
+        &sinex_derivations::state_interval::StateIntervals,
+        &day,
+        &runner.env(),
+    )
+    .unwrap();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    let reads = derivations::read_window(&mut conn, &query)
+        .await
+        .unwrap()
+        .reads;
     let batch = Batch {
         run: runner.run_of("state.intervals").unwrap(),
         kind: BatchKind::Derived {
@@ -398,6 +383,7 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
                     key: day.clone(),
                     dirty_seq: 0,
                     wait: Some(Default::default()),
+                    reads,
                 }],
                 read: Default::default(),
                 replaces_at_most: None,
@@ -415,8 +401,8 @@ async fn a_day_of_focus_records_without_a_scope_stops_waiting(db: devkit::pg::Te
     assert_eq!(w.count(open).await, 40);
     assert_eq!(w.count(waiting).await, 1);
 
-    // Any dirty key of the derivation recomputes a key that waits on nothing
-    // named: here the next day's first focus, in the named scope.
+    // The next day's first focus in the named scope closes the open
+    // interval the day read its closers for.
     w.admit(vec![focus("window-c", 86400 + 10)]).await;
     runner.catch_up().await.unwrap();
     let intervals = w.live::<StateInterval>().await;

@@ -7,7 +7,7 @@ use crate::event_row::EventRow;
 use serde_json::Value;
 #[cfg(test)]
 use sinex_model::RecordLocation;
-use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
+use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour, Read, Span};
 use sinex_model::{Event, EventId, Timestamp};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -22,6 +22,92 @@ pub struct Committed {
 }
 
 mod state_transitions;
+
+/// What one key's query read: its live inputs in order, every span the read
+/// covered, and when a read the evaluation clock cut short can change
+/// without new input (a stored event after the clock becomes visible).
+#[derive(Clone, Debug, Default)]
+pub struct Resolved {
+    pub inputs: Vec<Committed>,
+    pub reads: Vec<Read>,
+    pub refresh_at: Option<Timestamp>,
+}
+
+fn between(
+    kind: &Kind,
+    from: Option<OffsetDateTime>,
+    until: Option<OffsetDateTime>,
+    overlap: bool,
+) -> Read {
+    Read {
+        kind: kind.clone(),
+        span: Span::Between {
+            from: from.map(Timestamp),
+            until: until.map(Timestamp),
+            overlap,
+        },
+    }
+}
+
+/// The spans a plain read of `query` over `bounds` covers: its kinds by
+/// start, its interval kinds by overlap, and unknown times when asked for.
+/// `open_end` drops the upper bound of a read the clock cut short.
+pub fn window_reads(
+    query: &InputQuery,
+    bounds: (Option<Timestamp>, Option<Timestamp>),
+    open_end: bool,
+) -> Vec<Read> {
+    let mut reads = Vec::new();
+    for kind in &query.kinds {
+        let overlap = query
+            .intervals
+            .iter()
+            .any(|interval| interval.event_type == kind.event_type);
+        reads.push(Read {
+            kind: kind.clone(),
+            span: Span::Between {
+                from: bounds.0,
+                until: if open_end { None } else { bounds.1 },
+                overlap,
+            },
+        });
+        if query.includes_unknown_times() {
+            reads.push(Read {
+                kind: kind.clone(),
+                span: Span::UnknownTime,
+            });
+        }
+    }
+    reads
+}
+
+/// The earliest live event of `kinds` after `at`: when a read cut at `at`
+/// first returns more.
+async fn next_after(
+    conn: &mut PgConnection,
+    kinds: &[Kind],
+    at: Timestamp,
+) -> Result<Option<Timestamp>> {
+    let (types, contains) = kind_arrays(kinds);
+    let Some(at) = ceiling(at) else {
+        return Ok(None);
+    };
+    Ok(sqlx::query_scalar!(
+        r#"SELECT min(e.ts_orig) FROM core.events e
+           WHERE e.event_type = ANY($1) AND e.ts_orig >= $3
+             AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
+                         WHERE k.event_type = e.event_type AND e.payload @> k.contains
+                           AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                           WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
+        &types,
+        &contains,
+        at,
+    )
+    .fetch_one(&mut *conn)
+    .await?
+    .map(Timestamp))
+}
 
 /// PostgreSQL containment can preselect candidates. Never turn a conflicting
 /// conjunction into a last-write-wins object. SQL compares each complete
@@ -93,14 +179,40 @@ impl TryFrom<EventRow> for Committed {
     }
 }
 
+/// How a range resolved: the plain read it leaves (none when it selects
+/// events by ID alone), the evaluation clock when it cut that read short,
+/// and the events it selected by ID.
+struct Range {
+    bounds: Option<Bounds>,
+    clock_cut: Option<Timestamp>,
+    ids: Vec<Uuid>,
+}
+
+impl Range {
+    fn plain(bounds: Option<Bounds>) -> Self {
+        Self {
+            bounds,
+            clock_cut: None,
+            ids: Vec::new(),
+        }
+    }
+}
+
+/// Resolve a range in the snapshot, adding to `reads` every span resolving it
+/// covered beyond the plain read it leaves.
 async fn resolve_range(
     conn: &mut PgConnection,
     query: &InputQuery,
-) -> Result<(Option<Bounds>, Vec<Uuid>)> {
-    let mut ids = Vec::new();
-    let bounds = match &query.range {
-        InputRange::All { .. } => Some(Bounds::ALL),
-        InputRange::Window { start, end } => Bounds::window(*start, *end),
+    reads: &mut Vec<Read>,
+) -> Result<Range> {
+    Ok(match &query.range {
+        InputRange::All { .. } => Range::plain(Some(Bounds::ALL)),
+        InputRange::Window { start, end } => Range::plain(Bounds::window(*start, *end)),
+        InputRange::Stored => {
+            return Err(crate::Error::Invalid(
+                "a stored-input range is resolved against the key's stored inputs".into(),
+            ));
+        }
         InputRange::Connected {
             kinds,
             at,
@@ -109,6 +221,8 @@ async fn resolve_range(
         } => {
             let (types, contains) = kind_arrays(kinds);
             let gap = gap_ns.to_string();
+            // The chain is a run of neighbours in time order: an event can
+            // join or split it only between the nearest events outside it.
             let bounds = sqlx::query!(
                 r#"WITH RECURSIVE matching AS NOT MATERIALIZED (
                      SELECT e.id, e.ts_orig, coalesce((e.payload->>$3)::timestamptz, e.ts_orig) AS finish
@@ -128,20 +242,34 @@ async fn resolve_range(
                        (SELECT * FROM matching WHERE ts_orig>c.start ORDER BY ts_orig, id LIMIT 1)
                      ) n WHERE extract(epoch FROM n.ts_orig-c.finish) * 1000000000 < $5::text::numeric
                            AND extract(epoch FROM c.start-n.finish) * 1000000000 < $5::text::numeric)
-                   SELECT min(start) AS start, max(finish) AS finish FROM chain"#,
+                   , span AS (SELECT min(start) AS start, max(start) AS last, max(finish) AS finish FROM chain)
+                   SELECT s.start, s.finish,
+                     (SELECT max(m.ts_orig) FROM matching m WHERE m.ts_orig < s.start) AS "before",
+                     (SELECT min(m.ts_orig) FROM matching m WHERE m.ts_orig > s.last) AS "after"
+                   FROM span s"#,
                 &types, &contains, *end_field, at.0, gap,
             ).fetch_one(&mut *conn).await?;
             let (Some(start), Some(end)) = (bounds.start, bounds.finish) else {
-                return Ok((None, ids));
+                reads.extend(
+                    kinds
+                        .iter()
+                        .map(|kind| between(kind, Some(at.0), Some(at.0), false)),
+                );
+                return Ok(Range::plain(None));
             };
-            Some(Bounds {
+            reads.extend(
+                kinds
+                    .iter()
+                    .map(|kind| between(kind, bounds.before, bounds.after, false)),
+            );
+            Range::plain(Some(Bounds {
                 start: Some(start),
                 end: Timestamp(end)
                     .unix_ns()
                     .checked_add(*gap_ns)
                     .and_then(|ns| Timestamp::from_unix_ns(ns).ok())
                     .and_then(ceiling),
-            })
+            }))
         }
         InputRange::IntervalEnvelope {
             kind,
@@ -158,7 +286,7 @@ async fn resolve_range(
             let bounds = sqlx::query_file!(
                 "src/derivations/sql/interval-envelope.sql",
                 &kind.event_type,
-                subject.as_deref(),
+                subject,
                 narrow_field,
                 equal_fields(kind),
                 start.0,
@@ -167,10 +295,19 @@ async fn resolve_range(
             )
             .fetch_one(&mut *conn)
             .await?;
-            bounds.start.map(|start| Bounds {
+            // The envelope looks one gap beyond each edge it reaches.
+            let gap = time::Duration::microseconds(*gap_us);
+            let from = bounds
+                .start
+                .unwrap_or(start.0)
+                .min(start.0)
+                .checked_sub(gap);
+            let until = bounds.until.map_or(end.0, |until| until.max(end.0));
+            reads.push(between(kind, from, until.checked_add(gap), true));
+            Range::plain(bounds.start.map(|start| Bounds {
                 start: Some(start),
                 end: bounds.until,
-            })
+            }))
         }
         InputRange::IntervalGroup {
             kinds,
@@ -193,15 +330,30 @@ async fn resolve_range(
             )
             .fetch_one(&mut *conn)
             .await?;
-            Some(Bounds {
-                start: Some(bounds.lo),
-                end: match through_next {
-                    Some(now) if bounds.hi >= now.0 => ceiling(*now),
-                    _ => first_after(Timestamp(bounds.hi)),
-                },
-            })
+            let clock_cut = through_next.filter(|now| bounds.hi >= now.0);
+            reads.extend(kinds.iter().map(|kind| {
+                between(
+                    kind,
+                    Some(bounds.lo),
+                    clock_cut.is_none().then_some(bounds.hi),
+                    true,
+                )
+            }));
+            Range {
+                bounds: Some(Bounds {
+                    start: Some(bounds.lo),
+                    end: match clock_cut {
+                        Some(now) => ceiling(now),
+                        _ => first_after(Timestamp(bounds.hi)),
+                    },
+                }),
+                clock_cut,
+                ids: Vec::new(),
+            }
         }
         InputRange::Extent { kinds } => {
+            // Any event of these kinds can move the extent.
+            reads.extend(kinds.iter().map(|kind| between(kind, None, None, false)));
             let (types, contains) = kind_arrays(kinds);
             let bounds = sqlx::query!(
                 r#"SELECT min(e.ts_orig) AS start, max(e.ts_orig) AS finish
@@ -214,73 +366,55 @@ async fn resolve_range(
                 &types, &contains,
             ).fetch_one(&mut *conn).await?;
             let (Some(start), Some(end)) = (bounds.start, bounds.finish) else {
-                return Ok((None, ids));
+                return Ok(Range::plain(None));
             };
-            Some(Bounds {
+            Range::plain(Some(Bounds {
                 start: Some(start),
                 end: first_after(Timestamp(end)),
-            })
-        }
-        InputRange::FollowingTransitions { from, scope } => {
-            let Some(from) = ceiling(*from) else {
-                return Ok((None, ids));
-            };
-            let (types, contains) = kind_arrays(&query.kinds);
-            let fields: Vec<_> = sinex_model::state_transition::SCOPE_FIELDS
-                .iter()
-                .map(|field| (*field).to_owned())
-                .collect();
-            let candidates: Vec<_> = scope
-                .iter()
-                .flat_map(|name| {
-                    fields
-                        .iter()
-                        .map(move |field| serde_json::json!({(field): name}))
-                })
-                .collect();
-            ids = sqlx::query_file_scalar!(
-                "src/derivations/sql/following_transitions.sql",
-                &types,
-                from,
-                &fields,
-                &candidates,
-                &contains,
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            None
+            }))
         }
         InputRange::StateTransitions { start, end, rule } => {
             let (Some(start), Some(end)) = (ceiling(*start), ceiling(*end)) else {
-                return Ok((None, ids));
+                return Ok(Range::plain(None));
             };
-            ids = state_transitions::resolve(conn, rule, start, end)
-                .await?
-                .ids;
-            None
+            let selection = state_transitions::resolve(conn, rule, start, end).await?;
+            reads.extend(selection.reads);
+            Range {
+                bounds: None,
+                clock_cut: None,
+                ids: selection.ids,
+            }
         }
         InputRange::UntilNext {
             start,
             after,
             kinds,
-            field,
             now,
         } => {
+            let from = first_after(after.unwrap_or(*start));
             let (types, contains) = kind_arrays(kinds);
             let end = sqlx::query_scalar!(
-                r#"SELECT min((e.payload->>$3)::timestamptz) AS finish FROM core.events e
-                   WHERE e.event_type = ANY($1) AND (e.payload->>$3)::timestamptz >= $4
+                r#"SELECT min(e.ts_orig) AS finish FROM core.events e
+                   WHERE e.event_type = ANY($1) AND e.ts_orig >= $3
                      AND EXISTS (SELECT 1 FROM unnest($1::text[], $2::jsonb[]) AS k(event_type, contains)
                                  WHERE k.event_type = e.event_type AND e.payload @> k.contains
                                    AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
                                                    WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
                      AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)"#,
-                &types, &contains, *field, first_after(after.unwrap_or(*start)),
+                &types, &contains, from,
             ).fetch_one(&mut *conn).await?;
-            Bounds::window(*start, end.map(Timestamp).unwrap_or(*now).min(*now))
+            // Anything earlier than the boundary found, or any later one
+            // when none was, would be the boundary instead.
+            reads.extend(kinds.iter().map(|kind| between(kind, from, end, false)));
+            let boundary = end.map(Timestamp);
+            let clock_cut = boundary.is_none_or(|end| end > *now).then_some(*now);
+            Range {
+                bounds: Bounds::window(*start, boundary.unwrap_or(*now).min(*now)),
+                clock_cut,
+                ids: Vec::new(),
+            }
         }
-    };
-    Ok((bounds, ids))
+    })
 }
 
 /// Keep both event-time bounds on the index even in a generic plan. Unknown
@@ -328,11 +462,27 @@ async fn read_range(
 }
 
 /// Live inputs, including neighbours and selected boundaries, sorted by
-/// original time and commit order.
-pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Vec<Committed>> {
-    let (bounds, mut ids) = resolve_range(conn, w).await?;
+/// original time and commit order, with every span the read covered.
+pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Resolved> {
+    let mut reads = Vec::new();
+    let Range {
+        bounds,
+        clock_cut,
+        mut ids,
+    } = resolve_range(conn, w, &mut reads).await?;
+    let mut refresh_at = None;
     let mut out = match bounds {
-        Some(bounds) => read_range(conn, w, bounds).await?,
+        Some(bounds) => {
+            reads.extend(window_reads(
+                w,
+                (bounds.start.map(Timestamp), bounds.end.map(Timestamp)),
+                clock_cut.is_some(),
+            ));
+            if let Some(now) = clock_cut {
+                refresh_at = next_after(conn, &w.kinds, now).await?;
+            }
+            read_range(conn, w, bounds).await?
+        }
         None => Vec::new(),
     };
     // Exact membership alone cannot prune compressed groups. Keep the ID
@@ -361,7 +511,7 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Vec<
             .map(|n| (n, false))
             .chain(w.after.iter().map(|n| (n, true)))
         {
-            for c in nearest(conn, bounds, n, after, &out).await? {
+            for c in nearest(conn, bounds, n, after, &out, &mut reads).await? {
                 if seen.insert(c.event.id) {
                     extra.push(c);
                 }
@@ -370,7 +520,13 @@ pub async fn read_window(conn: &mut PgConnection, w: &InputQuery) -> Result<Vec<
         out.extend(extra);
     }
     out.sort_by_key(|c| (c.event.ts_orig.at, c.commit_seq));
-    Ok(out)
+    let mut seen = HashSet::new();
+    reads.retain(|read| seen.insert(read.clone()));
+    Ok(Resolved {
+        inputs: out,
+        reads,
+        refresh_at,
+    })
 }
 
 /// One window page: live events of a window without neighbours after
@@ -433,6 +589,8 @@ async fn window_page(
 pub struct Windows {
     page: i64,
     bytes: i64,
+    /// What each paged window reads, handed out with its rows.
+    reads: HashMap<usize, Vec<Read>>,
     alone: Vec<(usize, InputQuery)>,
     values: VecDeque<ValueGroup>,
     groups: VecDeque<Group>,
@@ -578,11 +736,20 @@ impl Windows {
         let mut alone = Vec::new();
         let mut value_groups: BTreeMap<ValueGroupKey, ValueGroup> = BTreeMap::new();
         let mut plain = HashMap::<Vec<Kind>, Vec<(usize, Bounds)>>::new();
+        let mut reads = HashMap::new();
         for (index, window) in windows.into_iter().enumerate() {
             let Some(bounds) = paged_bounds(&window) else {
                 alone.push((index, window));
                 continue;
             };
+            reads.insert(
+                index,
+                window_reads(
+                    &window,
+                    (bounds.start.map(Timestamp), bounds.end.map(Timestamp)),
+                    false,
+                ),
+            );
             let (Some(start), Some(end), Some((field, value))) =
                 (bounds.start, bounds.end, field_value(&window))
             else {
@@ -644,6 +811,7 @@ impl Windows {
         Self {
             page: page.max(1),
             bytes,
+            reads,
             alone,
             values: value_groups.into_values().collect(),
             groups,
@@ -655,10 +823,34 @@ impl Windows {
     pub async fn next(
         &mut self,
         conn: &mut PgConnection,
-    ) -> Result<Option<Vec<(usize, Vec<Committed>)>>> {
+    ) -> Result<Option<Vec<(usize, Resolved)>>> {
         if let Some((i, query)) = self.alone.pop() {
             return Ok(Some(vec![(i, read_window(conn, &query).await?)]));
         }
+        let Some(done) = self.next_paged(conn).await? else {
+            return Ok(None);
+        };
+        Ok(Some(
+            done.into_iter()
+                .map(|(i, inputs)| {
+                    let reads = self.reads.remove(&i).unwrap_or_default();
+                    (
+                        i,
+                        Resolved {
+                            inputs,
+                            reads,
+                            refresh_at: None,
+                        },
+                    )
+                })
+                .collect(),
+        ))
+    }
+
+    async fn next_paged(
+        &mut self,
+        conn: &mut PgConnection,
+    ) -> Result<Option<Vec<(usize, Vec<Committed>)>>> {
         while let Some(group) = self.values.front_mut() {
             if group.open.is_empty() {
                 self.values.pop_front();
@@ -732,6 +924,7 @@ async fn nearest(
     n: &Neighbour,
     after: bool,
     window_events: &[Committed],
+    reads: &mut Vec<Read>,
 ) -> Result<Vec<Committed>> {
     let (types, contains) = kind_arrays(&n.kinds);
     let Some(edge) = (if after { bounds.end } else { bounds.start }) else {
@@ -775,6 +968,18 @@ async fn nearest(
             .await?;
             for r in rows {
                 out.push(Committed::try_from(r)?);
+            }
+            // A change between the edge and the farthest neighbour returned
+            // changes the answer; with fewer than asked, any change beyond.
+            let far = (out.len() >= n.count as usize)
+                .then(|| out.last().and_then(|c| c.event.ts_orig.at.map(|t| t.0)))
+                .flatten();
+            for kind in &n.kinds {
+                reads.push(if after {
+                    between(kind, Some(edge), far, false)
+                } else {
+                    between(kind, far, Some(edge), false)
+                });
             }
         }
         Some(per) => {
@@ -850,6 +1055,30 @@ async fn nearest(
             .await?;
             for r in rows {
                 out.push(Committed::try_from(r)?);
+            }
+            // Each value's read reaches its farthest neighbour returned, or
+            // the end of its lifetime when fewer were found.
+            for (index, value) in values.iter().enumerate() {
+                let found: Vec<_> = out
+                    .iter()
+                    .filter(|c| c.event.payload.get(per) == Some(value))
+                    .collect();
+                let far = if found.len() >= n.count as usize {
+                    found.last().and_then(|c| c.event.ts_orig.at.map(|t| t.0))
+                } else if after {
+                    until[index]
+                } else {
+                    from[index]
+                };
+                for kind in &n.kinds {
+                    let mut kind = kind.clone();
+                    kind.equal.push((per.to_owned(), value.clone()));
+                    reads.push(if after {
+                        between(&kind, Some(edge), far, false)
+                    } else {
+                        between(&kind, far, Some(edge), false)
+                    });
+                }
             }
         }
     }
@@ -988,44 +1217,71 @@ pub async fn dirty(
     Ok(rows)
 }
 
-/// A waiting key selected for recomputation.
+/// A whole-history recompute a derivation owes: recorded by the upgrade that
+/// introduced recorded reads, so every key records what it reads. It stays
+/// unsettled, and status says so, until its keys are marked.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PendingRecompute {
+    pub derivation: String,
+    pub operation: Uuid,
+}
+
+pub async fn pending_recomputes(conn: &mut PgConnection) -> Result<Vec<PendingRecompute>> {
+    Ok(sqlx::query_as!(
+        PendingRecompute,
+        r#"SELECT scope->>'derivation' AS "derivation!", id AS operation FROM core.operations
+           WHERE kind = 'derivation_recompute' AND result IS NULL ORDER BY start_seq, id"#,
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// End a pending recompute in the transaction that marks its last keys.
+pub(crate) async fn settle_recompute(
+    conn: &mut PgConnection,
+    derivation: &str,
+    operation: Uuid,
+) -> Result<()> {
+    let ended = sqlx::query!(
+        "UPDATE core.operations SET result = 'ok',
+           end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
+         WHERE id = $1 AND kind = 'derivation_recompute' AND result IS NULL
+           AND scope->>'derivation' = $2",
+        operation,
+        derivation,
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    if ended == 0 {
+        return Err(crate::Error::Invalid(format!(
+            "{derivation}: no pending recompute {operation}"
+        )));
+    }
+    Ok(())
+}
+
+/// A pending key whose deadline has passed.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Waiting {
     pub key: Value,
     pub since: Timestamp,
-    /// The key it named as what wakes it, when it named one.
-    pub woken_by: Option<Value>,
 }
 
-/// The waiting keys of `derivation` to recompute now, oldest first. A key
-/// that names what wakes it is selected when that key is among `dirty`, the
-/// keys this pass recomputes. A key that names nothing is selected whenever
-/// `dirty` holds any key. Either is selected once its refresh time has passed.
+/// The pending keys of `derivation` whose deadline is at or before `now`,
+/// oldest first. Inputs that change a pending key mark it through its reads.
 pub async fn waiting(
     conn: &mut PgConnection,
     derivation: &str,
-    dirty: &[Value],
     now: time::OffsetDateTime,
 ) -> Result<Vec<Waiting>> {
-    // A key waiting for its own mark is already in the dirty work. Only
-    // other keys it wakes need to run ahead of it.
     Ok(sqlx::query!(
-        r#"SELECT w.key AS "key!", w.since AS "since!", w.woken_by FROM (
-             SELECT key, since, woken_by FROM derivation.waiting
-             WHERE derivation = $1 AND woken_by IS NULL AND ($2 OR refresh_at <= $4)
-             UNION
-             SELECT key, since, woken_by FROM derivation.waiting
-             WHERE derivation = $1 AND woken_by = ANY($3::jsonb[]) AND woken_by <> key
-             UNION
-             SELECT key, since, woken_by FROM derivation.waiting
-             WHERE derivation = $1 AND woken_by IS NOT NULL AND refresh_at <= $4
-           ) w
-           WHERE NOT EXISTS (SELECT 1 FROM derivation.refusals f
-             WHERE f.derivation = $1 AND f.input = jsonb_build_object('key', w.key))
+        r#"SELECT w.key, w.since FROM derivation.waiting w
+           WHERE w.derivation = $1 AND w.refresh_at <= $2
+             AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
+               WHERE f.derivation = $1 AND f.input = jsonb_build_object('key', w.key))
            ORDER BY w.since, w.key"#,
         derivation,
-        !dirty.is_empty(),
-        dirty,
         now,
     )
     .fetch_all(&mut *conn)
@@ -1034,7 +1290,6 @@ pub async fn waiting(
     .map(|r| Waiting {
         key: r.key,
         since: Timestamp(r.since),
-        woken_by: r.woken_by,
     })
     .collect())
 }

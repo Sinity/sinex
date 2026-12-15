@@ -12,6 +12,9 @@ pub async fn renew_query_cursor_key(
 }
 
 pub(crate) const INIT: &str = "INSERT INTO core.counters (name,value) VALUES ('query_metadata',0)";
+/// Relations whose rows queries read outside the event cut. Event fields
+/// read through a run (host, producer, producer version) are fixed when the
+/// run and its manifest are inserted, so they need no epoch.
 pub(crate) const RELATIONS: &[&str] = &[
     "core.runs",
     "core.manifests",
@@ -37,8 +40,28 @@ pub(crate) fn triggers() -> Vec<String> {
     statements
 }
 /// The trigger that marks `table`'s rows changed for query cursors.
+/// A run's event count changes only with a commit position, which every
+/// cursor already compares, so updates of that count alone leave the epoch.
+/// Startup rewrites the source registry in place; only rows that actually
+/// change advance the epoch.
 pub(crate) fn trigger(table: &str) -> String {
+    let (when, events, each) = match table {
+        "core.runs" => (
+            "BEFORE",
+            "INSERT OR DELETE OR UPDATE OF id, manifest_id, name, host, started_at, ended_at",
+            "STATEMENT",
+        ),
+        "registry.sources" => ("AFTER", "INSERT OR UPDATE OR DELETE", "ROW"),
+        _ => ("BEFORE", "INSERT OR UPDATE OR DELETE", "STATEMENT"),
+    };
     format!(
-        "CREATE TRIGGER query_metadata BEFORE INSERT OR UPDATE OR DELETE ON {table} FOR EACH STATEMENT EXECUTE FUNCTION core.advance_query_metadata()"
+        "CREATE TRIGGER query_metadata {when} {events} ON {table} FOR EACH {each} EXECUTE FUNCTION core.advance_query_metadata()"
     )
+}
+
+/// Replace the triggers whose form changed.
+pub(crate) fn narrow_epoch() -> Vec<String> {
+    ["core.runs", "registry.sources"]
+        .map(|table| trigger(table).replacen("CREATE TRIGGER", "CREATE OR REPLACE TRIGGER", 1))
+        .to_vec()
 }

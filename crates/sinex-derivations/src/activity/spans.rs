@@ -17,9 +17,6 @@ impl Keyed for ActivitySpans {
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery> {
         inputs(key, env)
     }
-    fn nearby_inputs(&self, input: &KeyView<'_>, _: &Env) -> Option<InputQuery> {
-        previous_report(input)
-    }
     fn key_state(&self, key: &Self::Key, env: &Env) -> KeyState {
         key_state(key, env)
     }

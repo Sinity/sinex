@@ -14,7 +14,6 @@ pub mod capture;
 pub mod discovery;
 pub mod drain;
 pub mod drivers;
-pub mod gaps;
 pub mod markup;
 pub mod nats;
 pub mod registry;
@@ -23,7 +22,7 @@ pub mod sampling;
 pub mod shared_pass;
 pub mod stage;
 
-pub use binding::{Binding, InputFormat, Reader, Reading, Settings, StoredMaterial};
+pub use binding::{Binding, BindingKey, InputFormat, Reader, Reading, Settings, StoredMaterial};
 pub use drain::{DrainInput, DrainOutput, Drainer, Limits, RecordContext, drain};
 pub use drivers::{Acquired, DriverError, MaterialSink};
 pub use registry::{DeclaredSource, Expectation, Framer, Intake, Shape, Source, SourceSpec};

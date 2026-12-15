@@ -6,7 +6,7 @@ use sinex_model::{EventId, TokenLifetime};
 async fn check_reads(conn: &mut PgConnection, cases: Vec<(InputQuery, Vec<EventId>)>) {
     let ids = |rows: &[derivations::Committed]| rows.iter().map(|r| r.event.id).collect::<Vec<_>>();
     for (query, expected) in &cases {
-        let rows = derivations::read_window(conn, query).await.unwrap();
+        let rows = derivations::read_window(conn, query).await.unwrap().inputs;
         assert_eq!(ids(&rows), *expected, "{query:?}");
     }
     let (queries, expected): (Vec<_>, Vec<_>) = cases.into_iter().unzip();
@@ -14,7 +14,7 @@ async fn check_reads(conn: &mut PgConnection, cases: Vec<(InputQuery, Vec<EventI
     let mut actual = vec![None; expected.len()];
     while let Some(batch) = reader.next(conn).await.unwrap() {
         for (index, rows) in batch {
-            assert!(actual[index].replace(ids(&rows)).is_none());
+            assert!(actual[index].replace(ids(&rows.inputs)).is_none());
         }
     }
     assert_eq!(actual, expected.into_iter().map(Some).collect::<Vec<_>>());
@@ -82,21 +82,9 @@ async fn window_edges_between_stored_instants_keep_half_open_membership(
     let just_after = |t: i64| Timestamp::from_unix_ns(at(t).unix_ns() + 1).unwrap();
     let q = InputQuery::window(&["command.executed"], just_after(0), just_after(1));
     assert!(!q.admits(&first).unwrap() && q.admits(&last).unwrap());
-    let following = |from| {
-        InputQuery::new(
-            q.kinds.clone(),
-            InputRange::FollowingTransitions { from, scope: None },
-        )
-    };
     check_reads(
         &mut conn,
         vec![
-            (following(just_after(0)), vec![last.id]),
-            (
-                following(at(0)).only("command", json!("inside")),
-                vec![last.id],
-            ),
-            (following(just_after(1)), vec![]),
             (q.clone(), vec![last.id]),
             (q.only("command", json!("inside")), vec![last.id]),
             (
@@ -185,7 +173,6 @@ async fn next_boundary_is_strict_and_resolved_again_after_liveness_changes(
                 after: Some(Timestamp::from_unix_ns(after).unwrap()),
                 now: at(-T + 2),
                 kinds: vec![Kind::only("command.executed", &[("command", "cut")])],
-                field: "started_at",
             },
         )
     };

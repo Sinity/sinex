@@ -237,6 +237,12 @@ impl Keyed for InputWorkloads {
             Self::NAME,
             parents,
         ));
-        Computed::from_outputs(outputs, (end > env.now).then(crate::Wait::default))
+        // An open day changes with the clock until it closes.
+        Computed::from_outputs(
+            outputs,
+            (end > env.now).then_some(crate::Wait {
+                refresh_at: Some(end),
+            }),
+        )
     }
 }

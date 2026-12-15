@@ -21,7 +21,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_hours(1),
     purpose: "Sinex's sampled state",
     parser: "sinex-telemetry",
-    event_types: sinex_model::event_types::telemetry::TYPES,
+    parser_version: 2,
+    event_types: &["sinex.telemetry", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::DEFAULT
 };

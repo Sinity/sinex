@@ -3,11 +3,12 @@
 -- Every category limit must be at least the final limit: if a category omits
 -- data at a position, its full prefix then keeps that position's terminal out
 -- of this page. Byte budgeting also keeps a prefix, including an oversized first row.
+-- A position holding no change gets no marker of its own: completion is
+-- cumulative, and the head's marker covers every position up to it.
 WITH event_keys AS MATERIALIZED (
   SELECT e.commit_seq,0::smallint AS kind,0::bigint AS change_seq,e.id AS event_id
   FROM core.events e WHERE e.commit_seq >= $1 AND e.commit_seq <= $7
     AND (e.commit_seq,0::smallint,0::bigint,e.id)>($1,$2,$3,$4)
-    AND NOT EXISTS(SELECT 1 FROM core.event_tombstones t WHERE t.event_id=e.id)
   ORDER BY e.commit_seq,e.id LIMIT $5
 ), archive_keys AS MATERIALIZED (
   SELECT a.commit_seq,1::smallint AS kind,a.change_seq,a.event_id
@@ -23,10 +24,6 @@ WITH event_keys AS MATERIALIZED (
   SELECT commit_seq FROM event_keys
   UNION SELECT commit_seq FROM archive_keys
   UNION SELECT commit_seq FROM tombstone_keys
-  UNION
-  (SELECT commit_seq FROM core.commit_log WHERE commit_seq >= $1 AND commit_seq <= $7
-     AND (commit_seq,9::smallint,0::bigint,'00000000-0000-0000-0000-000000000000'::uuid)>($1,$2,$3,$4)
-   ORDER BY commit_seq LIMIT $5)
   UNION
   (SELECT DISTINCT original_commit_seq FROM core.event_tombstones
    WHERE original_commit_seq >= $1 AND original_commit_seq <= $7

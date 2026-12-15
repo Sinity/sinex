@@ -110,9 +110,10 @@ async fn a_search_page_does_not_hold_the_writer_behind_a_tombstone(db: devkit::p
     let operation = lifecycle::begin(&mut read, Act::Tombstone, "operator", scope)
         .await
         .unwrap();
-    let page = sinex_store::commit_log::after(&mut search, 0, 64, i64::MAX)
-        .await
-        .unwrap();
+    let page =
+        sinex_store::commit_log::after_in_one_snapshot(&mut search, 0, 64, i64::MAX, |_, _| true)
+            .await
+            .unwrap();
     let roots = |id| lifecycle::Roots::Source {
         operation: operation.id,
         ids: vec![id],

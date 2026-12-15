@@ -167,6 +167,7 @@ fn computed_commands(
             key: json!(key),
             dirty_seq: position,
             wait: None,
+            reads: Vec::new(),
         });
         records.push(RecordOutcome::Events {
             location: None,

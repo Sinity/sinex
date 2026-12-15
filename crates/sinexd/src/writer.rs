@@ -111,9 +111,8 @@ impl From<WriteError> for command_surface::Failure {
             WriteError::StorageRefused(_) => {
                 Failure::new(FailureKind::Refused, message).with_code("storage_refused")
             }
-            WriteError::SegmentAhead(_) => {
-                Failure::new(FailureKind::Refused, message).with_code("segment_ahead")
-            }
+            WriteError::SegmentAhead(_) => Failure::new(FailureKind::Refused, message)
+                .with_code(sinex_store::failure::SEGMENT_AHEAD),
             WriteError::Unavailable(_) => {
                 let mut failure = Failure::new(FailureKind::NotRunning, message)
                     .with_code("database_unavailable");
@@ -922,13 +921,13 @@ pub(crate) async fn run_notifying(
                 };
                 answer(&mut connection, &commits, $reply, result).await?;
                 if let Some(message) = ahead {
-                    return Err(Error::Stopped {
-                        exit: crate::error::SEGMENT_AHEAD_EXIT,
-                        failure: command_surface::Failure::new(
+                    return Err(Error::Failure(
+                        command_surface::Failure::new(
                             command_surface::FailureKind::Refused,
                             message,
-                        ),
-                    });
+                        )
+                        .with_code(sinex_store::failure::SEGMENT_AHEAD),
+                    ));
                 }
                 // A commit whose segment owner record could not be synced was
                 // refused. Stop rather than answer anything more, including a
@@ -1340,6 +1339,7 @@ async fn save_signal_commit(
                             key: event.payload["delivery_id"].clone(),
                             dirty_seq: commit.observed_seq.unwrap_or(0),
                             wait: None,
+                            reads: Vec::new(),
                         }],
                         read: *read,
                         replaces_at_most: None,

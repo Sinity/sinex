@@ -524,14 +524,11 @@ async fn analysis_refresh_in_period(db: devkit::pg::TestDatabase) {
     let incremental = stored_panel(&mut conn, &request).await;
 
     // One binding is wholly later and the other starts at the day boundary.
+    // The question read every observation of its sources, so they may mark
+    // it; its answer cites neither.
     let later = observed_by("later", 48, 72);
     let touching = observed_by("touching", 18, 20);
     w.admit(vec![later, touching]).await;
-    assert!(
-        !query::key_dirty(&mut conn, "analysis.products", &key)
-            .await
-            .unwrap()
-    );
     w.prepare(&mut conn, "panel", None, &[metric], day, day)
         .await;
 
@@ -548,6 +545,7 @@ async fn analysis_refresh_in_period(db: devkit::pg::TestDatabase) {
     let events: Vec<_> = derivations::read_window(&mut snapshot, &input)
         .await
         .unwrap()
+        .inputs
         .into_iter()
         .map(|row| row.event)
         .collect();

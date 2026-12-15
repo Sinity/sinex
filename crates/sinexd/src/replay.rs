@@ -32,7 +32,6 @@ use sinex_store::replay::{self, Change, Diff, Stored};
 use sqlx::PgConnection;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
-pub(crate) mod activitywatch;
 pub(crate) mod prepared;
 
 pub(crate) fn build_identity() -> Result<Value> {
@@ -292,7 +291,11 @@ pub(crate) async fn run(
                 "replay_build_changed: running build or declarations differ",
             ));
         }
-        if activitywatch::prepare(read_conn, &sequence, &in_scope, &scope).await? {
+        if sequence.iter().any(|stored| {
+            u64::try_from(stored.length).is_ok_and(|length| {
+                drivers::sqlite_rows::records_removals(&stored.manifest, length)
+            })
+        }) {
             // Later parts can establish removal of an earlier offered row.
             // They are context only unless already in the accepted scope.
             last = sequence.len() - 1;
@@ -392,6 +395,11 @@ async fn sources_of(
                         name: s.binding,
                         source: s.source,
                         parser: m.parsed_with().map_err(Error::refused)?.0.to_owned(),
+                        key_input: sinex_source_core::binding::stored_key_input(
+                            &s.input,
+                            s.key_input.as_deref(),
+                        ),
+                        part: s.part,
                         input: s.input.into(),
                         settings: serde_json::from_value(s.settings).map_err(|e| {
                             Error::bad_request(format!("binding {name}: settings: {e}"))
@@ -575,7 +583,8 @@ fn read_sequence_into(
     let mut failed_records = Vec::new();
     let mut read_materials = Vec::new();
     let mut carry = Value::Null;
-    let mut activitywatch_rows = sources::activitywatch::ReplayRows::default();
+    let mut removals = drivers::sqlite_rows::ReplayRemovals::default();
+    let mut generation: Option<String> = None;
     for (position, (m, parser)) in sequence.iter().zip(parsers).enumerate() {
         let source = &parser.source;
         // A later part read again what the reader had not admitted of this one.
@@ -614,10 +623,16 @@ fn read_sequence_into(
         )?
         .body;
         let mut records = stored.records(&m.manifest, source.spec().framer)?;
-        let activitywatch = activitywatch::material(m);
+        let rows_generation = drivers::sqlite_rows::generation(&m.manifest);
+        if rows_generation != generation.as_deref() {
+            // A row ID names a row only within one database file.
+            removals = drivers::sqlite_rows::ReplayRemovals::default();
+            generation = rows_generation.map(str::to_owned);
+        }
         if let Some(admitted) = admitted {
             records.retain(|&(_, end)| end as u64 <= admitted);
         }
+        let records_at = &records;
         let order = drivers::reading_order(&m.manifest);
         // Chunks are drained one at a time, so a material's events are never
         // all in memory at once. A material out of scope is still read for
@@ -652,6 +667,7 @@ fn read_sequence_into(
             if !scoped {
                 continue;
             }
+            let mut offered = Vec::new();
             let mut records: Vec<RecordOutcome> = chunk
                 .outcomes
                 .into_iter()
@@ -662,8 +678,11 @@ fn read_sequence_into(
                             .into_iter()
                             .filter(|e| narrowing.includes(e))
                             .collect();
-                        if activitywatch && let Some(location) = location {
-                            activitywatch_rows.remember(location, &events);
+                        if rows_generation.is_some()
+                            && !events.is_empty()
+                            && let Some(location) = location
+                        {
+                            offered.push(location);
                         }
                         report.events_read += events.len();
                         (!events.is_empty()).then_some(RecordOutcome::Events { location, events })
@@ -675,6 +694,18 @@ fn read_sequence_into(
                     }
                 })
                 .collect();
+            for location in offered.drain(..) {
+                let start = usize::try_from(location.record_offset)
+                    .map_err(|_| Error::internal("record offset exceeds address space"))?;
+                let end = records_at
+                    .binary_search_by_key(&start, |&(start, _)| start)
+                    .map(|i| records_at[i].1)
+                    .map_err(|_| Error::internal("offered record is not framed"))?;
+                let record = sinex_source_core::drain::RecordBytes::Reader(&*stored)
+                    .record(start, end)
+                    .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;
+                removals.offered(location, &record)?;
+            }
             if records.is_empty() {
                 continue;
             }
@@ -693,8 +724,8 @@ fn read_sequence_into(
                 archive: Vec::new(),
             })?;
         }
-        let locations = if activitywatch {
-            activitywatch_rows.withdraw(&m.manifest, &*stored, admitted)?
+        let locations = if rows_generation.is_some() {
+            removals.withdraw(&m.manifest, &*stored, admitted)?
         } else {
             Vec::new()
         };

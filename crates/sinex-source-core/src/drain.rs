@@ -518,6 +518,9 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
             let (outcome, size) = if <P::Record<'_> as RecordShape>::STREAMING
                 && !matches!(&self.input.bytes, RecordBytes::Slice(_))
                 && !crate::drivers::dir_snapshot::is_directory(self.input.manifest)
+                // Spool records are single lines, read whole so a gap record
+                // is recognised before any parser decodes it.
+                && !crate::drivers::live_stream::is_spool(self.input.manifest)
             {
                 match self.streamed_outcome(start, end) {
                     Ok(Some(outcome)) => (outcome, end - start),
@@ -563,13 +566,44 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                     continue;
                 }
                 let size = raw.len();
-                let parsed = self.parse_one(start, || {
-                    Ok((
-                        <P::Record<'_> as RecordShape>::decode(&raw)?,
-                        blake3::hash(&raw),
-                    ))
-                });
-                (self.finish_outcome(parsed, start), size)
+                // A spool's gap record is the stream's, not its parser's.
+                if crate::drivers::live_stream::is_spool(self.input.manifest)
+                    && let Some(gap) =
+                        crate::drivers::live_stream::spooled_gap(&raw, self.input.source)
+                {
+                    let location = RecordLocation {
+                        material: self.input.material,
+                        record_offset: start as u64,
+                    };
+                    let outcome = match gap.and_then(|gap| {
+                        gap.build(
+                            self.input.source,
+                            Origin::Record {
+                                location,
+                                output_index: 0,
+                            },
+                            (self.input.reading_order)(start),
+                            *blake3::hash(&raw).as_bytes(),
+                            self.input.class,
+                        )
+                        .map_err(|e| e.to_string())
+                    }) {
+                        Ok(event) => RecordOutcome::Events {
+                            location: Some(location),
+                            events: vec![event],
+                        },
+                        Err(reason) => RecordOutcome::Failure { location, reason },
+                    };
+                    (outcome, size)
+                } else {
+                    let parsed = self.parse_one(start, || {
+                        Ok((
+                            <P::Record<'_> as RecordShape>::decode(&raw)?,
+                            blake3::hash(&raw),
+                        ))
+                    });
+                    (self.finish_outcome(parsed, start), size)
+                }
             };
             let events = match &outcome {
                 RecordOutcome::Events { events, .. } => events.len(),

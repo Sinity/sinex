@@ -24,7 +24,10 @@ async fn older_format_gaps_do_not_block_changes_after_start(db: devkit::pg::Test
     let start = StreamStart::establish(&mut conn).await.unwrap();
     assert_eq!(start.position, 7);
     assert!(start.requires_snapshot);
-    sqlx::raw_sql("UPDATE core.counters SET value=8 WHERE name='commit_seq'; INSERT INTO core.commit_log(commit_seq) VALUES(8)").execute(&mut conn).await.unwrap();
+    sqlx::raw_sql("UPDATE core.counters SET value=8 WHERE name='commit_seq'")
+        .execute(&mut conn)
+        .await
+        .unwrap();
     let page = stream_changes_after_start(&mut conn, ChangeCursor::after(7), &start, 10, 4096)
         .await
         .unwrap();

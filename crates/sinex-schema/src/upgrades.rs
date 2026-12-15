@@ -179,10 +179,120 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::live_intervals::player_report_intervals,
     },
     Step::Sql {
+        name: "derivation_reads",
+        statements: derivation_reads,
+    },
+    Step::Sql {
+        name: "binding_keys",
+        statements: binding_keys,
+    },
+    Step::Sql {
+        name: "no_empty_position_log",
+        statements: || vec!["DROP TABLE IF EXISTS core.commit_log".into()],
+    },
+    Step::Sql {
+        name: "accepted_lifecycle_populations",
+        statements: accepted_lifecycle_populations,
+    },
+    Step::Sql {
+        name: "narrow_query_metadata_epoch",
+        statements: crate::query_cursors::narrow_epoch,
+    },
+    Step::Sql {
         name: "blob_positions_and_switch_holds",
         statements: blob_positions_and_switch_holds,
     },
 ];
+
+/// Keys record the spans they read, which replace output coverage and
+/// waking keys. A boots key of unit runs no longer exists: a boot marks the
+/// runs that read it. No key has recorded reads yet, so each keyed
+/// derivation owes a whole-history recompute, recorded as a pending
+/// operation that the runner settles by marking every key.
+fn derivation_reads() -> Vec<String> {
+    let if_missing = |sql: &str| {
+        sql.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+            .replacen("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1)
+    };
+    let mut statements: Vec<String> = [
+        "DROP INDEX IF EXISTS derivation.outputs_coverage_ended",
+        "DROP INDEX IF EXISTS derivation.outputs_coverage_open",
+        "ALTER TABLE derivation.outputs DROP CONSTRAINT IF EXISTS outputs_coverage_check,
+           DROP COLUMN IF EXISTS coverage_type, DROP COLUMN IF EXISTS coverage_start,
+           DROP COLUMN IF EXISTS coverage_end",
+        "DROP INDEX IF EXISTS derivation.waiting_any_input",
+        "DROP INDEX IF EXISTS derivation.waiting_woken_by",
+        "DROP INDEX IF EXISTS derivation.waiting_refresh",
+        "ALTER TABLE derivation.waiting DROP COLUMN IF EXISTS woken_by",
+    ]
+    .map(String::from)
+    .to_vec();
+    statements.extend(
+        [
+            crate::tables::WAITING_DUE,
+            crate::tables::DERIVATION_READS,
+            crate::tables::DERIVATION_READS_KEY,
+            crate::tables::DERIVATION_READS_SPAN,
+            crate::tables::DERIVATION_READS_UNKNOWN_TIME,
+        ]
+        .map(if_missing),
+    );
+    statements.extend(
+        [
+            "DELETE FROM derivation.dirty WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+            "DELETE FROM derivation.waiting WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+            "DELETE FROM derivation.refusals
+             WHERE derivation = 'unit.intervals' AND input->'key' ? 'boots_of'",
+            "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+             SELECT gen_random_uuid(), 'derivation_recompute', 'sinex',
+                    jsonb_build_object('derivation', r.name), c.value
+             FROM registry.derivations r
+             CROSS JOIN (SELECT value FROM core.counters WHERE name = 'commit_seq') c
+             WHERE r.kind = 'keyed'",
+        ]
+        .map(String::from),
+    );
+    statements
+}
+
+/// Requests accepted before a request owned its lifecycle selection carry
+/// exact scopes on their plans. Their population is the earliest plan's
+/// scope and cut, so readers need no fallback. A finished request whose plan
+/// lacks a scope or cut keeps no population: nothing selects for it again.
+/// An unfinished one would select from it, so the upgrade refuses it. The
+/// writer stages batches in its own temporary table; rows an older writer
+/// left in the declared table go.
+fn accepted_lifecycle_populations() -> Vec<String> {
+    [
+        r#"UPDATE core.operations o SET progress=jsonb_set(o.progress,'{lifecycle_population}',
+             jsonb_build_object('scope',p.plan->'scope','count',
+               CASE p.plan->'scope'->>'by'
+                 WHEN 'events' THEN jsonb_array_length(p.plan->'scope'->'events')
+                 WHEN 'materials' THEN jsonb_array_length(p.plan->'scope'->'materials')
+                 ELSE 1 END,
+               'position',p.plan->'start_seq'))
+           FROM (SELECT DISTINCT ON (r.id) r.id,l.value AS plan
+                 FROM core.operations r CROSS JOIN LATERAL jsonb_each(r.progress->'lifecycle') l
+                 WHERE r.kind='request' AND jsonb_typeof(r.progress->'lifecycle')='object'
+                 ORDER BY r.id,l.key::int) p
+           WHERE o.id=p.id AND NOT o.progress ? 'lifecycle_population'
+             AND jsonb_typeof(p.plan->'scope')='object'
+             AND jsonb_typeof(p.plan->'scope'->'by')='string'
+             AND jsonb_typeof(p.plan->'start_seq')='number'"#,
+        r#"DO $$ BEGIN
+             IF EXISTS (SELECT 1 FROM core.operations
+                        WHERE kind='request' AND result IS NULL
+                          AND NOT progress ? 'lifecycle_population'
+                          AND jsonb_typeof(progress->'lifecycle')='object'
+                          AND progress->'lifecycle' <> '{}'::jsonb) THEN
+               RAISE EXCEPTION 'an unfinished lifecycle request has a plan without a scope or start position';
+             END IF;
+           END $$"#,
+        "DELETE FROM core.admission_stage",
+    ]
+    .map(String::from)
+    .to_vec()
+}
 
 /// Every commit-order reader's position moves to `core.consumer_positions`,
 /// and the mark of which operation holds a dirty key goes: the writer keeps
@@ -346,6 +456,27 @@ fn stored_key_inputs() -> Vec<String> {
         .into(),
     ];
     after.changes_from(&before)
+}
+
+/// A stored binding's part comes from its name, which `Binding::named`
+/// spelled `source:input#part@host`. The resolved input needs the binding's
+/// own host, so it is recorded when that host next records the binding.
+fn binding_keys() -> Vec<String> {
+    vec![
+        "ALTER TABLE raw.bindings ADD COLUMN IF NOT EXISTS key_input text,
+           ADD COLUMN IF NOT EXISTS part text"
+            .into(),
+        "UPDATE raw.bindings SET part = substr(binding,
+           length(source) + length(input) + 3,
+           length(binding) - length(source) - length(input) - 3 - length(settings->>'host'))
+         WHERE part IS NULL
+           AND starts_with(binding, source || ':' || input || '#')
+           AND right(binding, length(settings->>'host') + 1) = '@' || (settings->>'host')
+           AND length(binding) > length(source) + length(input) + 3 + length(settings->>'host')"
+            .into(),
+        crate::tables::BINDINGS_KEY
+            .replace("CREATE UNIQUE INDEX", "CREATE UNIQUE INDEX IF NOT EXISTS"),
+    ]
 }
 
 /// Library reads compute shown values from the curation records, so the

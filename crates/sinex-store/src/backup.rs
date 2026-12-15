@@ -34,6 +34,7 @@ impl Restore {
         // Old dumps include a key. New ones include only the table. In both
         // cases the restored history must authenticate its own cursors.
         sinex_schema::renew_query_cursor_key(&mut self.0).await?;
+        crate::read_models::rewind_search(&mut self.0).await?;
         sqlx::query!("SELECT public.timescaledb_post_restore()")
             .fetch_one(&mut self.0)
             .await?;

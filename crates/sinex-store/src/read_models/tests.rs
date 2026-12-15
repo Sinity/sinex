@@ -48,13 +48,11 @@ async fn indexes_committed_payload_text_once_and_resumes(db: devkit::pg::TestDat
     assert_eq!(n, 4);
 }
 
-/// A reader that starts with an indexed store keeps its position. One that
-/// starts with a position and no index rows, as after a restore from a
-/// backup, indexes everything again.
+/// A reader that starts with an indexed store keeps its position, even when
+/// nothing it indexed has searchable text. After a restore rewinds it, the
+/// reader indexes everything again.
 #[devkit::test]
-async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
-    db: devkit::pg::TestDatabase,
-) {
+async fn a_rewound_search_reader_indexes_from_the_beginning(db: devkit::pg::TestDatabase) {
     let mut conn = crate::AdmissionContext::connect(&db.url(None))
         .await
         .unwrap();
@@ -68,23 +66,19 @@ async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
             .unwrap();
     assert!(!indexed.is_empty());
 
-    start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
-    assert_eq!(
-        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
-            .await
-            .unwrap(),
-        up_to
-    );
-
     sqlx::query("DELETE FROM core.search_text")
         .execute(&mut *conn)
         .await
         .unwrap();
-    start_empty_search_from_the_beginning(&mut conn)
-        .await
-        .unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        up_to,
+        "an empty index alone is not a restore"
+    );
+    rewind_search(&mut conn).await.unwrap();
     assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
     let rebuilt: Vec<(uuid::Uuid, String)> =
         sqlx::query_as("SELECT event_id, text FROM core.search_text ORDER BY event_id, part")
@@ -92,6 +86,66 @@ async fn a_search_reader_starting_with_no_index_rows_indexes_from_the_beginning(
             .await
             .unwrap();
     assert_eq!(rebuilt, indexed);
+}
+
+/// A dump from before the shared position table keeps the search position
+/// in its own table, which a later upgrade copies forward; the rewind
+/// reaches it too.
+#[devkit::test]
+async fn a_rewind_also_rewinds_an_older_dump_s_search_position(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "CREATE TABLE core.search_position (commit_seq bigint NOT NULL);
+         INSERT INTO core.search_position VALUES (47)",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    rewind_search(&mut conn).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT commit_seq FROM core.search_position")
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}
+
+/// Backups omit the cursor key's row, so a database restored without
+/// `admin restore-database` starts without one. That alone triggers the
+/// rewind and a new key, once; an index with no rows does not.
+#[devkit::test]
+async fn a_restore_outside_the_daemon_is_found_by_its_missing_cursor_key(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    crate::query::tests::admit_commands(&mut conn, &[("cargo doc", "/src/tide")]).await;
+    let up_to = crate::query::current_seq(&mut conn).await.unwrap();
+    assert_eq!(catch_up_search_text(&mut conn).await.unwrap(), up_to);
+    sqlx::query("DELETE FROM core.search_text")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(!recover_unsupported_restore(&mut conn).await.unwrap());
+    sqlx::query("DELETE FROM core.query_cursor_key")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(recover_unsupported_restore(&mut conn).await.unwrap());
+    assert_eq!(
+        crate::commit_log::consumer_position(&mut conn, SEARCH_TEXT)
+            .await
+            .unwrap(),
+        0
+    );
+    assert!(
+        crate::query::continuation::seal_key(&mut conn)
+            .await
+            .is_ok()
+    );
+    assert!(!recover_unsupported_restore(&mut conn).await.unwrap());
 }
 
 #[devkit::test]

@@ -591,7 +591,9 @@ second. Rates use the last 20 minutes of self-observation.
 The states are `current` when nothing remains (one sample suffices), `off` for a
 derivation the configuration turns off (with `held_keys`, its dirty and waiting
 keys; it does not affect the verdict), `idle` for a paused or keyed derivation
-whose sample has no commit cursor and no dirty key, `catching_up` when the
+whose sample has no commit cursor and no dirty key, `unsettled` for a keyed
+derivation with no dirty key that still owes a whole-history recompute
+(`pending_recomputes`), `catching_up` when the
 remaining work decreases, `falling_behind` when the cursor advances while the
 backlog rose across at least three consecutive samples and its net growth over
 the window exceeds a tenth of how far the cursor advanced (and at least 10),
@@ -601,7 +603,8 @@ advances while both ends of the window are capped lower bounds
 least three samples spanning five minutes show an unchanged position with work
 remaining, and `unknown` when work remains but there are fewer than two usable
 position samples or an observation span too short to classify.
-For each derivation, `dirty_keys`, `waiting_keys` and `refused_work` give the
+For each derivation, `dirty_keys`, `waiting_keys`, `refused_work` and
+`pending_recomputes` give the
 counts in the latest sample at `sampled_at`, even when the derivation is paused.
 A missing measure is null. Keyed derivations have no commit cursor, so their
 position and `behind` remain unknown. A count of dirty keys cannot tell keys

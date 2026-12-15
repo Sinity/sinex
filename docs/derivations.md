@@ -27,11 +27,11 @@ Applications may keep rebuildable views of those events.
 - Marking the keys that read an archived event reads the event's type from the live tables and its payload only when some derivation reads that type. Those payloads are read once each, in ID order, in groups bounded by their IDs and types, so the read costs about the rows it returns on compressed chunks too.
 - A computation runs off the runtime's worker threads. One key or one input can take minutes to compute; on a worker it would also hold the task that worker would run next, often the writer's or a read model's, and admission would wait for the computation.
 - Admission commits a derivation's outputs, the replacement of the key's previous output set, the derivation's saved position, its read ranges and the downstream dirty marks in one transaction. Previous outputs beyond the bound above are archived in the transactions before it, each with its own downstream dirty marks.
-- Two internal keys can select the same exact output reading. Replacing one key withdraws its own selection and coverage. The reading and its downstream evidence stay live while another key selects it. Each bounded transaction checks for a remaining selection before archiving. Replacing a source reading and archiving a provenance chain still follow the [lifecycle](lifecycle.md).
+- Two internal keys can select the same exact output reading. Replacing one key withdraws its own selection. The reading and its downstream evidence stay live while another key selects it. Each bounded transaction checks for a remaining selection before archiving. Replacing a source reading and archiving a provenance chain still follow the [lifecycle](lifecycle.md).
 - Membership history survives withdrawal and archival. Each key computation records its exact selections and withdrawals, and an upgrade retains each existing link with its prior visibility.
 - A per-event pass that finds no event of its kinds up to the head it read at starts its next pass from that head, so an idle derivation reads only new commits. The saved position moves only with admitted outputs; after a restart, or when a version switch resets it, the next pass starts from the saved position. Compressed chunks wholly before a pass's start are skipped by their commit-position range.
 - Dirty keys are marked in the same transaction as the inputs that dirty them. There is no separate invalidation stream.
-- An input also dirties the keys whose stored outputs cover part of the range it can change ([stored outputs an input's range touches](#stored-outputs-an-inputs-range-touches)). Start and end boundaries are inclusive, and an output with no end or declared open overlaps every range that ends at or after its start.
+- An input also dirties every key whose recorded reads it touches ([recorded reads](#recorded-reads)). No derivation states separately which keys an input can change.
 - A key's stored outputs are read from its members. The live member IDs come from the key's own index; their rows are then read by ID, inside the members' inclusive ID bounds and under the derivation's name, which every output carries as its source. The read opens that derivation's batches in the chunks that hold members and nothing else, so its cost follows the key's outputs, not the store's history.
 - Recomputing a derivation is idempotent: the same live inputs give the same outputs by key and payload.
 
@@ -49,12 +49,10 @@ maxima once, including archived and replaced outputs.
 - A dirty key recomputes at most once per writer group, however many inputs in the group dirtied it.
 - A key whose time window is still open (an hour or day in progress) is **provisional**. Its value is held as one current row per key in the derivation's provisional table, overwritten at each recompute, and readable and citable as provisional. It is admitted as an event only at window close, and again whenever a later input dirties the closed key. Superseded provisional values are not kept (default; open operator question).
 - Keys dirtied by a lifecycle operation in progress recompute after its last batch.
-- A computation returns its outputs and, if still pending, what wakes the
-  key. It can wait on any dirty key of its derivation, one specific key, or
-  its own mark when admission already knows what can change it. An open
-  unit run names the boots key of its host. A key that wakes other keys
-  clears its mark after they compute, so a stop in between wakes them again.
-- The computation can also supply a deadline. The earliest pending deadline
+- A computation returns its outputs and whether the key is still pending:
+  its result can change without new input. Inputs that change a pending key
+  mark it through its recorded reads, like any other key.
+- A pending computation can supply a deadline. The earliest pending deadline
   wakes the key even without input. It rounds up to a stored microsecond so
   a pass cannot wake early and schedule the same deadline again. A provisional
   daily brief wakes at the configured end of its day.
@@ -102,13 +100,7 @@ Registration is validated at start. Unknown types, dependency cycles and unimple
 
 A keyed derivation reads outward until its semantic stop: a genuine gap, a matching closing transition, or the end of stored evidence.
 
-- It records the ranges it read for each key, even empty ones. Any later insertion, change of time or scope, replacement or lifecycle transition intersecting those ranges marks the key dirty. The reading separately cites each input that contributed to it. A range alone cannot recover that choice when a reducer skipped a row or a past payload has been removed.
-- When a computation replaces output coverage, admission checks inputs
-  committed, archived or restored between its snapshot and the writer lock
-  against the newly selected coverage. The same overlap rules apply as at
-  input admission. Only the keys being replaced can gain a mark this way.
-  If concurrent inputs exceed a page, the whole submitted group stays dirty.
-  A newer mark survives the computation's commit.
+- It records the ranges it read for each key, even empty ones ([recorded reads](#recorded-reads)). Any later insertion, change of time or scope, replacement or lifecycle transition intersecting those ranges marks the key dirty. The reading separately cites each input that contributed to it. A range alone cannot recover that choice when a reducer skipped a row or a past payload has been removed.
 
 - There is no fixed lookback, neighbour count, day edge, event count or maximum duration. A polling horizon may stop periodic refresh, but it never makes a later closer irrelevant: a closer arriving a month late still changes the key.
 
@@ -155,10 +147,8 @@ Some keys depend on an entire group of touching or overlapping intervals.
 The store follows both edges of the requested range through matching live
 intervals until neither edge moves. For a wake day the read also includes
 the next completed group, or runs to the evaluation clock while open.
-Admission uses the changed sleep as the seed when admitting, archiving or
-restoring it. Every sleep end in that group names a candidate wake, even
-when a later end currently suppresses its output. The ordinary dirty mark
-therefore survives a change during an empty computation.
+Every sleep end in that group names a candidate wake, even when a later
+end currently suppresses its output; each records the group it read.
 
 ### Keys read by their stored inputs
 
@@ -166,29 +156,63 @@ Events are reachable by kind and event time, by ID, by commit position and by re
 
 - A derivation declares, per key shape, that a key's inputs are exactly the events its key function names that key for. Admission computes those keys for every admitted, archived and restored input to mark them dirty; for a declaring key it also stores the pair of key and event ID (`derivation.inputs`, the key by its hash) in the same transaction.
 - The runner reads a declaring key by those IDs and keeps the live readings. Object field order has no effect when matching stored memberships to a key from the derivation. A row outlives its event's archival, so a restore finds it; a replay's new reading gets its own row.
-- The key's query, when it has one, adds what no event names the key for: a neighbour of a rare kind, such as the boot records of its host.
+- The key's query, when it has one, adds what no event names the key for: a neighbour of a rare kind, such as the boot records of its host. A query can count from the key's stored inputs: its range then runs from the first through the last of them.
 - Recompute, comparison and the version switch add missing list entries for inputs they read. Run a whole-history operation when introducing a stored-input key shape on a database with prior inputs. No SQL repeats a key function.
 - Recompute or comparison with a time range finds the keys named by live inputs that start in the range, including the lower bound and excluding the upper bound. It pages the kind and event time index. A key still reads its stored inputs from outside the range when computed. The recompute reply reports `inputs_read` for key discovery and `keys_marked` for the distinct keys queued.
 - A stored pair is one row and one index entry holding the derivation's name, the MD5 of the key's text and the event ID: about 140 bytes for each input a declaring key reads, before page overhead. The key itself is not stored, because the row exists once per input. The declaration is per key shape because that cost is per input.
 
-### Stored outputs an input's range touches
+### Recorded reads
 
-An input can change a key that its key function does not name: a key whose stored output covers the time the input falls in (a state interval the input may close, an episode it may extend). Admission finds those keys in the transaction that admits, archives or restores the input.
+An input can change a key its key function does not name: a key that read
+it as a neighbour, as the closer of a state, as the next member of a chain,
+or as part of a group. The runner records, with each key's outputs, every
+span its reads covered, and admission marks the keys whose spans a changed
+input touches. A derivation describes its reads once, as its query; nothing
+restates them in reverse.
 
-- **A derivation declares what its outputs cover**, per output type: the payload field that records the start, the field that records the end, and where it has them a field that marks the output open after its recorded end and a field that bounds an output with no end (a fence). For an input, it states the range of time whose outputs the input can change.
-- **The key membership records its live output's coverage** in `derivation.outputs`. Admission adds membership and coverage in one write, from the staged payload or an existing membership for the same live output. The end is the payload's end or fence, and open outputs have no end. A missing or unreadable start leaves coverage absent. Archival clears coverage in the same transaction and keeps the key membership, so restoring a keyed output still requests computation. The open and ended indexes keep dirty-key lookup bounded by the matching ranges and open keys.
-- **An input can narrow the range to one value of a key field.** A focus transition can close an earlier focus interval. It cannot close a workspace or boot interval, even when all three cover the same instant. An interruption can affect several states. The rules that select the input's own keys also select the states it can close. Without a constraint, every key of the output type is eligible.
-- **The lookup is two indexed reads.** A range index over ended outputs returns the ones that overlap an asked range, with each start at or before the other end. An index of open outputs ordered by key and start is read one key at a time for the key's earliest open output, which is affected when it started at or before the latest end asked. Both lookups restrict the result to eligible keys. Admission joins ranges that share an instant only when they ask for the same derivation, output type and key constraint.
-- **The cost is what overlaps.** The lookup reads the ended outputs that overlap and one row for each key that has an open output. It reads no event, no payload and no archived output, whatever the derivation has stored.
-- A derivation that declares a range for outputs it has already stored gets their rows from its own upgrade step, or from the switch that recomputes its history.
-
-A computation can acquire coverage that was invisible when an input changed.
-Before clearing marks, admission checks intervening arrivals and visibility
-changes against the replacement coverage. If those changes exceed one page,
-or a relevant input was archived and tombstoned after the snapshot and its
-payload is gone, admission retains the submitted keys with outputs for
-recomputation. A cited parent that left the live set disqualifies the
-whole key before admission, including its proposed changes to membership.
+- **A read is a kind and a span** (`derivation.reads`): the event type, the
+  payload fields it was narrowed by, and the inclusive time span it covered,
+  or unknown times. A plain window covers its range. A neighbour lookup
+  covers the span from the window edge to the farthest neighbour returned,
+  or the whole side when fewer were found; a lookup per value covers that
+  value's side, narrowed by it, to its lifetime's bound. A chain covers the
+  run through the nearest events outside it. A group of intervals covers
+  the bounds it reached. A state day covers each observed scope back to its
+  predecessor, and its closers forward to the last one read. A read up to
+  the next boundary event covers the time before that boundary. An extent
+  covers every event of its kinds.
+- **A read by overlap matches the time an event reaches.** An interval kind
+  touches a span when its start is at or before the span's end and the time
+  it reaches, its declared end or bound, is at or after the span's start.
+  An open interval reaches every later span.
+  A report that lasts until the next report of its value ends where the
+  next one starts, so admitting, archiving or restoring a report also
+  counts as a change of the live report before it.
+- **A read the clock cut short has no upper bound,** and when a stored event
+  after the clock would extend it, the key stays pending until that event's
+  time.
+- **Admission replaces a key's reads with its outputs** in the transaction
+  that commits them, for keys with and without outputs. A change of input
+  then looks up the spans of its event type that contain its time, or meet
+  its reach, through one range index, and checks narrowing fields against
+  the payload it already holds.
+- **Changes between a computation's snapshot and the writer lock** were
+  matched against the key's previous reads. Admission checks them against
+  the new reads before clearing marks. If those changes exceed one page, or
+  a relevant input was archived and tombstoned after the snapshot and its
+  payload is gone, the submitted keys stay dirty. A cited parent that left
+  the live set disqualifies the whole key before admission, including its
+  proposed changes to membership.
+- **A derivation can owe a whole-history recompute**, as a pending
+  operation an upgrade records when keys must record reads they lack. The
+  runner settles it before its first pass, marking every key the
+  derivation's live inputs name; the batch that marks the last keys ends the
+  operation, and a recompute switch settles it too. Until then status
+  reports the derivation's `pending_recomputes` and does not call it idle.
+- **A read describes what the computation could see, so it is precise by
+  construction:** a change outside every recorded span cannot change the
+  key's result. Narrowing by payload containment may mark a key more often
+  than needed, never less.
 
 ## Versions
 
@@ -383,30 +407,29 @@ State intervals are `state.interval` events from two derivations. `state.interva
 - Scope is the observation's original host and session; systemd units add boot, manager and unit. The host that ran the derivation never supplies missing observation scope.
 - **A record that names no scope opens no interval.** A focus or workspace change is ended by the next one in its scope, a unit start by a stop of its unit or a boot of its host, a boot or sleep by a later record of its host. A record that names none of these can be matched to nothing, so its end could never be learned: an interval for it would stay open for good, be listed as current by `now` and reach every later window. The record itself is what was observed, and stays queryable as its own event. An observed span carries its own end and needs no scope. Records an earlier parser wrote without a scope gain their intervals when their material is replayed by a parser that supplies it.
 - A next different focus or workspace closes the previous interval in its scope. A matching unit stop closes only that unit; a repeated start closes the previous run as a restart; a stop without a start invents no interval; a boot boundary stops a stop from closing a previous boot's unit. A boot fence records `fenced_at` while leaving `ended_at` unknown, so it bounds the earlier state without claiming uptime until the new boot. Fenced intervals are absent from `now`; their unknown duration remains null.
-- A unit's key is its scope: host, boot, manager, user and unit. Every unit rule is between events of one scope, so a start or stop dirties exactly that key, whatever day its run began on, and the key holds all of the unit's runs in the boot. The key reads its [stored inputs](#keys-read-by-their-stored-inputs) and the boots of its host.
-- A run left open waits and names the boots key of its host, which every `boot.started` of that host dirties. The next boot therefore fences each open run of the host once; a fenced or closed run waits for nothing, and a later boot leaves it alone. A unit record that names no host has no key.
-- A run whose end the journal does not record ([sources](sources.md)) stays open until that fence: nothing stored says when it ended, and it may still be running, so no end is made up for it. Until then it costs nothing to keep: its key waits on the boots key alone, and only a reader that asks for unit runs is handed it.
-- A boot or sleep transition checks the stored outputs of the day keys it overlaps. An interval a fence already bounded stops overlapping at the fence, so a later boot does not revisit the days of earlier boots.
+- A unit's key is its scope: host, boot, manager, user and unit. Every unit rule is between events of one scope, so a start or stop dirties exactly that key, whatever day its run began on, and the key holds all of the unit's runs in the boot. The key reads its [stored inputs](#keys-read-by-their-stored-inputs) and the boots of its host from its first run through the first boot after its last.
+- The next boot therefore marks each key whose last run is still open, and fences that run; a fenced or closed run read a boot after it, so a later boot leaves it alone. A unit record that names no host has no key.
+- A run whose end the journal does not record ([sources](sources.md)) stays open until that fence: nothing stored says when it ended, and it may still be running, so no end is made up for it. Until then it costs nothing to keep: only a boot of its host marks it, and only a reader that asks for unit runs is handed it.
+- A boot or sleep day reads its host's records until the next boot. A fenced interval was read to the boot that fenced it, so a later boot does not revisit the days of earlier boots.
 - Genuine suspend or hibernate cuts open desktop intervals; resume alone does not establish a new focus. Transitions come from the source's typed journal and logind events, never from log text containing "Started".
 - Equal-time transitions order by recorded sequence, then stable record evidence.
 - The `intervals` and `now` query aliases show an open end as unknown and the evidence's age separately.
 - Every presence span updates the presence intervals for its starting day. An AFK report also searches for earlier focus and workspace intervals it may close in the same scope.
-- Open desktop intervals and boots wait on their own marks. Coverage selects
-  earlier days, so an unrelated state change need not recompute them. Open
-  suspends still wake on any dirty state key because the input clock can
-  reveal a previously stored resume.
+- A day with an open desktop interval read its scope's closers to the end
+  of stored evidence, so the next transition of that state marks it; an
+  unrelated state does not. An open suspend's read is cut by the clock and
+  stays pending until a stored resume after the clock becomes visible.
 - A presence span with an observed end after the computation time ends at
-  that current time, or at its start if later. Its day waits on its own mark
-  and the earliest pending observed end. Each refresh restores the boundary
+  that current time, or at its start if later. Its day is pending until the
+  earliest pending observed end. Each refresh restores the boundary
   evidence for completed spans and schedules the next deadline.
 - ActivityWatch strips spinner glyphs from each row in its parser. The ActivityWatch window derivation coalesces adjacent current window readings up to the watcher’s three-second polling gap and cites the contributing rows. The focus and activity derivations consume those spans.
 
 The first observation of a later day may be only a refresh and have no
-output of its own. A transition or interruption therefore also dirties the
-next observed day per affected rule and scope, even across empty days.
-Admission groups these lookups at the logical day boundary. A suspend can
-reach many scopes. The same lookup runs on archive and restore. From that
-next observation onward the predecessor is independent of the change.
+output of its own. That day read back to its scope's predecessor, so a
+transition or interruption between them marks it, even across empty days;
+from that next observation onward the predecessor is independent of the
+change.
 
 Adjacent-transition reads project only ordering, scope, subject and routing
 fields from the day's live candidates. A backward read finds the last
@@ -530,7 +553,7 @@ Local OCR runs. It calls no provider and spends nothing, so the off switch above
 
 Supplied `embedding.supplied` events cite their target reading as a parent. The deterministic `text.embeddings` derivation validates the supplied event's identity fields, BLAKE3 digest encoding, provider/model/revision/settings/dimension space, finite components and exact count, then stores a complete `text.embedding` with the supplied event as its parent. This path constructs no provider and rereads no purchased embedding. Source replacement archives the old embedding before recomputation.
 
-The `read.embeddings` consumer builds a pgvector read model and an HNSW index for each supported space and dimension. Original f64 components remain in the stored event. Read-model rows state indexed, exact, fallback or unavailable coverage and its reason. Extension type/index limits and precision range choose a fallback; they never truncate the stored vector. The initial build and a rebuild read stored events in bounded pages, including after commit-log pruning, and commit the read model with its position. Tombstoning removes the copied vectors in the same transaction.
+The `read.embeddings` consumer builds a pgvector read model and an HNSW index for each supported space and dimension. Original f64 components remain in the stored event. Read-model rows state indexed, exact, fallback or unavailable coverage and its reason. Extension type/index limits and precision range choose a fallback; they never truncate the stored vector. The initial build and a rebuild read stored events in bounded pages and commit the read model with its position. Tombstoning removes the copied vectors in the same transaction.
 
 `similar:sinex:ev/<embedding-id>` reuses that exact supplied embedding under the reader's grants and read position. Similarity scores every filtered row, using the best compatible chunk where several are present. Rows without a compatible vector retain unknown rank. The approximate index supplies candidates for optimization, while query membership and exact fallback remain independent of its recall. Model-driven text-to-vector requests remain disabled.
 

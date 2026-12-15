@@ -228,8 +228,7 @@ async fn commit_pages_cover_deleted_tail_gaps_and_refuse_zero_limits(db: devkit:
         "SELECT set_config('sinex.tombstone_operation', gen_random_uuid()::text, false);
          DELETE FROM core.events WHERE commit_seq >= 2;
          RESET sinex.tombstone_operation;
-         UPDATE core.counters SET value = 4 WHERE name = 'commit_seq';
-         INSERT INTO core.commit_log (commit_seq) VALUES (4)",
+         UPDATE core.counters SET value = 4 WHERE name = 'commit_seq'",
     )
     .execute(&mut *conn)
     .await

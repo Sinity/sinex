@@ -138,15 +138,11 @@ async fn tombstone_fixture(conn: &mut PgConnection, n: i64) {
     tx.commit().await.unwrap();
 }
 #[devkit::test]
-async fn pruning_keeps_tombstone_order_and_unknown_history_is_a_named_gap(
+async fn tombstone_order_needs_no_position_log_and_unknown_history_is_a_named_gap(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     tombstone_fixture(&mut conn, 1).await;
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     let page = changes_page(&mut conn, ChangeCursor::after(0), 100, 100000)
         .await
         .unwrap();
@@ -183,6 +179,74 @@ async fn pruning_keeps_tombstone_order_and_unknown_history_is_a_named_gap(
             .starts_with("commit_history_position_unknown:")
     );
 }
+/// Positions that hold no change (transactions that admitted nothing) leave
+/// no row. Runs of them longer than a page cost no pages: completion is
+/// cumulative, and the snapshot's head marker covers every position up to it.
+#[devkit::test]
+async fn runs_of_empty_positions_longer_than_a_page_reach_the_head(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut positions = PgConnection::connect(&db.url(None)).await.unwrap();
+    async fn empty_run(positions: &mut PgConnection) {
+        for _ in 0..10 {
+            let mut tx = positions.begin().await.unwrap();
+            crate::commit_log::allocate_position(&mut tx).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    }
+    let first = event("before the empty run", 1);
+    let first_id = first.id;
+    admit(&mut conn, vec![first]).await;
+    empty_run(&mut positions).await;
+    let second = event("between empty runs", 2);
+    let second_id = second.id;
+    admit(&mut conn, vec![second]).await;
+    empty_run(&mut positions).await;
+    let head = crate::commit_log::latest(&mut positions).await.unwrap();
+    assert_eq!(head, 22);
+    let mut cursor = ChangeCursor::after(0);
+    let (mut tuples, mut completed, mut pages) = (vec![], vec![], 0);
+    loop {
+        let page = changes_page(&mut conn, cursor, 3, i64::MAX).await.unwrap();
+        assert!(page.gap.is_none());
+        if page.entries.is_empty() {
+            break;
+        }
+        pages += 1;
+        for entry in &page.entries {
+            match tuple(entry) {
+                Some(tuple) => tuples.push(tuple),
+                None => completed.push(entry.position),
+            }
+        }
+        cursor = page.next.unwrap();
+    }
+    assert_eq!(
+        tuples,
+        [
+            (1, first_id.0, "event"),
+            (12, second_id.0, "event"),
+            (12, first_id.0, "archived")
+        ]
+    );
+    assert_eq!(completed, [1, 12, head]);
+    assert_eq!(pages, 2);
+
+    let (mut events, mut reached) = (vec![], 0);
+    loop {
+        let page = crate::commit_log::after(&mut conn, reached, 3, i64::MAX)
+            .await
+            .unwrap();
+        let Some(up_to) = page.up_to else { break };
+        assert!(up_to > reached);
+        events.extend(page.events.iter().map(|e| (e.row.commit_seq, e.row.id)));
+        reached = up_to;
+    }
+    assert_eq!(events, [(1, first_id.0), (12, second_id.0)]);
+    assert_eq!(reached, head);
+}
+
 #[devkit::test]
 async fn one_hundred_thousand_sibling_changes_do_not_form_a_page_or_checkpoint_cap(
     db: devkit::pg::TestDatabase,

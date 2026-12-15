@@ -423,6 +423,7 @@ async fn status_keeps_unmeasured_keyed_consumers_unknown(db: devkit::pg::TestDat
         json!([{
             "name":"derivation synthetic.keyed", "position":null, "behind":null,
             "sampled_at":sampled_at, "dirty_keys":7, "waiting_keys":2, "refused_work":null,
+            "pending_recomputes":null,
             "behind_at_least":false, "rate":null, "advance_rate":null, "estimate_seconds":null,
             "last_advanced":null, "state":"unknown",
         }])
@@ -503,6 +504,8 @@ async fn status_lists_waiting_histories_largest_first(db: devkit::pg::TestDataba
                 binding: name.into(),
                 source: "synthetic.source".into(),
                 input: format!("/synthetic/{name}"),
+                key_input: None,
+                part: None,
                 settings: json!({"host": "synthetic-host"}),
             },
             bytes,

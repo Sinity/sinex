@@ -378,9 +378,9 @@ async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
     )
     .await;
     assert!(missing.get("error").is_some(), "{missing}");
-    // Both the native receipt and the pre-convergence per-step binding
-    // survive a lost request reply even when the live key has gone away.
-    sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps'-'lifecycle_population' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id='key-read-archive'")
+    // The accepted population survives a lost request reply even when the
+    // live key has gone away.
+    sqlx::query("UPDATE core.operations o SET progress=o.progress-'steps' FROM core.operation_requests r WHERE o.id=r.operation_id AND r.request_id='key-read-archive'")
         .execute(&w.reads).await.unwrap();
     let (_, archived_retry) = rows_as(&w, AGENT, archive.clone()).await;
     assert_eq!(archived_retry["value"], archived["value"]);

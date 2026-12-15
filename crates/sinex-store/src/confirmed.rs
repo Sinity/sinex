@@ -50,8 +50,7 @@ pub async fn rows(conn: &mut sqlx::PgConnection, ids: &[Uuid]) -> Result<Vec<Row
           e.payload AS "payload!",e.equivalence_key,e.reading_order AS "reading_order!",
           e.record_hash AS "record_hash!",e.record_state AS "record_state!",e.class AS "class!"
         FROM unnest($1::uuid[]) selected(id) CROSS JOIN LATERAL (
-          SELECT v.* FROM core.visible_events v WHERE v.id=selected.id OFFSET 0) e
-        WHERE NOT EXISTS(SELECT 1 FROM core.event_tombstones t WHERE t.event_id=e.id)"#,
+          SELECT v.* FROM core.visible_events v WHERE v.id=selected.id OFFSET 0) e"#,
         ids
     )
     .fetch_all(conn)

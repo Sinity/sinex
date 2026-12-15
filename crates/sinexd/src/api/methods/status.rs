@@ -3,8 +3,8 @@ use super::*;
 use command_surface::Verdict;
 use sinex_model::event_types::telemetry::SinexTelemetry;
 use sinex_store::telemetry::{
-    DIRTY_KEYS, OLDEST_DIRTY, REFUSED_WORK, Sample, WAITING_INPUTS, WAITING_INPUTS_AT_LEAST,
-    WAITING_KEYS,
+    DIRTY_KEYS, OLDEST_DIRTY, PENDING_RECOMPUTES, REFUSED_WORK, Sample, WAITING_INPUTS,
+    WAITING_INPUTS_AT_LEAST, WAITING_KEYS,
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -127,7 +127,7 @@ pub(crate) fn status_fields(
         if component == "derivation" {
             // Never fill in a missing reading from a previous run.
             consumer["sampled_at"] = json!(latest.sampled_at);
-            for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK] {
+            for measure in [DIRTY_KEYS, WAITING_KEYS, REFUSED_WORK, PENDING_RECOMPUTES] {
                 consumer[measure] = json!(latest.measures.get(measure).map(|value| *value as i64));
             }
             if consumer["state"] == "unknown" && !latest.measures.contains_key("position") {
@@ -232,6 +232,19 @@ fn keyed_progress(
         .filter_map(|sample| Some((*sample, *sample.measures.get(DIRTY_KEYS)?)))
         .collect();
     let (first, last) = (series.first()?, series.last()?);
+    // A whole-history recompute it still owes has keys it has not marked yet.
+    if last.1 == 0.0
+        && last
+            .0
+            .measures
+            .get(PENDING_RECOMPUTES)
+            .is_some_and(|pending| *pending > 0.0)
+    {
+        return Some(KeyedState {
+            state: "unsettled",
+            estimate_seconds: None,
+        });
+    }
     if last.1 == 0.0 {
         return Some(KeyedState {
             state: "idle",

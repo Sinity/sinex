@@ -31,6 +31,8 @@ async fn save_binding_with_material(
             binding: binding.name.clone(),
             source: binding.source.clone(),
             input: binding.input.to_str().unwrap().into(),
+            key_input: Some(binding.key_input.display().to_string()),
+            part: binding.part.clone(),
             settings: serde_json::to_value(&binding.settings).unwrap(),
         },
     )
@@ -98,6 +100,8 @@ async fn backup_keeps_configured_spools_after_empty_poll(db: devkit::pg::TestDat
                 binding: binding.name.clone(),
                 source: binding.source.clone(),
                 input: binding.input.to_str().unwrap().into(),
+                key_input: Some(binding.key_input.display().to_string()),
+                part: binding.part.clone(),
                 settings: serde_json::to_value(&binding.settings).unwrap(),
             },
         )
@@ -637,6 +641,8 @@ async fn saved_names_need_no_material_scan_and_a_bad_row_does_not_hide_other_bin
                 binding: name.into(),
                 source: "terminal.zsh-history".into(),
                 input: format!("/synthetic/{name}"),
+                key_input: None,
+                part: None,
                 settings,
             },
         )
@@ -662,6 +668,8 @@ async fn saved_bindings_reconnect_after_the_database_connection_is_lost(
             binding: "saved-name".into(),
             source: "terminal.zsh-history".into(),
             input: "/synthetic/history".into(),
+            key_input: None,
+            part: None,
             settings: json!({"host":"h"}),
         },
     )

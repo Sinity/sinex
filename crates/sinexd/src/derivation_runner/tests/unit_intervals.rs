@@ -246,6 +246,7 @@ async fn a_recompute_leaves_nothing_under_the_day_keys_unit_runs_had(db: devkit:
                     key: old_key.clone(),
                     dirty_seq: 0,
                     wait: Some(Default::default()),
+                    reads: Vec::new(),
                 }],
                 read: Default::default(),
                 replaces_at_most: None,

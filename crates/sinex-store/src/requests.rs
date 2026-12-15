@@ -4,7 +4,7 @@ use crate::lifecycle::Population;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sinex_model::{DbCheck, OperationId, lifecycle::Scope};
+use sinex_model::{DbCheck, OperationId};
 use sqlx::{Connection, PgConnection};
 
 /// The authenticated retry namespace and original normalized request.
@@ -40,29 +40,11 @@ impl Accepted {
     }
 
     pub fn lifecycle_population(&self) -> Result<Option<Population>> {
-        if let Some(population) = self.progress.get("lifecycle_population") {
-            return decode(population.clone()).map(Some);
-        }
-        // Requests accepted before the line owned its selection already have
-        // exact scopes on their plans. Use the earliest plan for unbound steps.
-        let Some(plan) = self.progress["lifecycle"].as_object().and_then(|plans| {
-            plans
-                .iter()
-                .min_by_key(|(index, _)| index.parse::<usize>().ok())
-        }) else {
-            return Ok(None);
-        };
-        let operation: crate::lifecycle::Operation = decode(plan.1.clone())?;
-        let count = match &operation.scope {
-            Scope::Events { events, .. } => events.len() as u64,
-            Scope::Materials { materials } => materials.len() as u64,
-            _ => 1,
-        };
-        Ok(Some(Population {
-            scope: operation.scope,
-            count,
-            position: operation.start_seq,
-        }))
+        self.progress
+            .get("lifecycle_population")
+            .cloned()
+            .map(decode)
+            .transpose()
     }
 }
 

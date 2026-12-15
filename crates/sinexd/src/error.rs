@@ -48,10 +48,6 @@ pub(crate) enum Error {
     /// The NATS server or a stream on it.
     #[error("NATS: {0}")]
     Nats(String),
-    /// A refusal a supervisor must not retry, after context was added to it:
-    /// it keeps its own exit status.
-    #[error("{}", .failure.message)]
-    Stopped { exit: u8, failure: Failure },
 }
 
 /// sysexits `EX_CONFIG`; no shared failure kind uses it. The NixOS module
@@ -130,39 +126,16 @@ impl Error {
     /// This error with `note` appended to its message, keeping its kind: what
     /// the failure left behind, or where it happened.
     pub(crate) fn with_note(self, note: impl std::fmt::Display) -> Self {
-        let exit = self.stopping_exit();
         let mut failure = self.failure();
         failure.message = format!("{}; {note}", failure.message);
-        Self::kept(exit, failure)
+        Self::Failure(failure)
     }
 
     /// This error with `context` put before its message, keeping its kind.
     pub(crate) fn within(self, context: impl std::fmt::Display) -> Self {
-        let exit = self.stopping_exit();
         let mut failure = self.failure();
         failure.message = format!("{context}: {}", failure.message);
-        Self::kept(exit, failure)
-    }
-
-    fn kept(exit: Option<u8>, failure: Failure) -> Self {
-        match exit {
-            Some(exit) => Self::Stopped { exit, failure },
-            None => Self::Failure(failure),
-        }
-    }
-
-    /// The exit status of a refusal a supervisor must not retry, if this is one.
-    fn stopping_exit(&self) -> Option<u8> {
-        use sinex_schema::Error::UpgradeNeeded;
-        match self {
-            Self::Schema(UpgradeNeeded { .. })
-            | Self::Store(sinex_store::Error::Schema(UpgradeNeeded { .. })) => {
-                Some(SCHEMA_UPGRADE_NEEDED_EXIT)
-            }
-            Self::Store(sinex_store::Error::SegmentAhead { .. }) => Some(SEGMENT_AHEAD_EXIT),
-            Self::Stopped { exit, .. } => Some(*exit),
-            _ => None,
-        }
+        Self::Failure(failure)
     }
 
     /// The shared failure this error is reported as.
@@ -170,14 +143,18 @@ impl Error {
         self.into()
     }
 
-    /// The process exit status. A schema older than this build exits with
+    /// The process exit status, from the failure's code, which context and
+    /// notes keep. A schema older than this build exits with
     /// [`SCHEMA_UPGRADE_NEEDED_EXIT`] so a supervisor stops restarting a daemon
     /// that cannot start until the operator runs `sinexd admin upgrade`; a
     /// refused segment tail exits with [`SEGMENT_AHEAD_EXIT`] for the same reason.
     pub(crate) fn exit_code(self) -> u8 {
-        match self.stopping_exit() {
-            Some(exit) => exit,
-            None => self.failure().kind.exit_code(),
+        use sinex_store::failure::{SCHEMA_UPGRADE_NEEDED, SEGMENT_AHEAD};
+        let failure = self.failure();
+        match failure.code.as_deref() {
+            Some(SCHEMA_UPGRADE_NEEDED) => SCHEMA_UPGRADE_NEEDED_EXIT,
+            Some(SEGMENT_AHEAD) => SEGMENT_AHEAD_EXIT,
+            _ => failure.kind.exit_code(),
         }
     }
 }
@@ -186,7 +163,7 @@ impl From<Error> for Failure {
     fn from(error: Error) -> Self {
         let message = error.to_string();
         match error {
-            Error::Failure(failure) | Error::Stopped { failure, .. } => failure,
+            Error::Failure(failure) => failure,
             Error::Query(error) => error.failure(""),
             Error::Store(error) => error.into(),
             Error::Database(error) => sinex_store::failure::database_failure(&error),

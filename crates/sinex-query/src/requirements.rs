@@ -175,9 +175,6 @@ impl ReadDependencies {
     fn field(&mut self, id: FieldId, current: bool) {
         match id {
             FieldId::Event(EventField::Text) => self.search_text = true,
-            FieldId::Event(
-                EventField::Host | EventField::Producer | EventField::ProducerVersion,
-            ) => self.metadata = true,
             FieldId::Failure(FailureField::Source) => self.binding_sources = true,
             FieldId::Source(SourceField::State | SourceField::Reason | SourceField::LastError)
                 if current =>

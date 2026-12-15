@@ -200,7 +200,7 @@ async fn pgvector_indexed_candidates_match_cosine_and_filtered_unembedded_rows_s
 }
 
 #[devkit::test]
-async fn arbitrary_original_vectors_use_explicit_fallback_and_rebuild_after_pruning(
+async fn arbitrary_original_vectors_use_explicit_fallback_and_rebuild_from_stored_events(
     db: devkit::pg::TestDatabase,
 ) {
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
@@ -241,10 +241,6 @@ async fn arbitrary_original_vectors_use_explicit_fallback_and_rebuild_after_prun
             .await
             .unwrap();
     assert_eq!(stored["vector"], json!(original.vector));
-    sqlx::query("DELETE FROM core.commit_log")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     rebuild(&mut conn).await.unwrap();
     assert_eq!(rank(&mut conn, ids[0], large, head).await, Some(1.0));
     assert_eq!(

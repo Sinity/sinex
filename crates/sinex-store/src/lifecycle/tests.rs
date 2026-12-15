@@ -138,6 +138,7 @@ fn aggregate(derivation: &str, key: Value, dirty_seq: i64, output: Event) -> Bat
                     key,
                     dirty_seq,
                     wait: None,
+                    reads: Vec::new(),
                 }],
                 read: ReadMark::default(),
                 replaces_at_most: None,

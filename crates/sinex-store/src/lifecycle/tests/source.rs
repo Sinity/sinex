@@ -354,8 +354,9 @@ async fn archive_reads_consumed_payloads_and_marks_unconsumed_output_keys(
     assert_eq!(state(&mut writer, &child).await, "archived");
 }
 
-/// The first input's window starts just after the last input began. The
-/// latter can be found again only through its restored interval.
+/// Every restored input names its own key. A key that read a window by
+/// overlap starting just after the last input began finds it again only
+/// through its restored interval.
 #[derive(Default)]
 struct Overlap(std::sync::atomic::AtomicUsize);
 
@@ -374,23 +375,6 @@ impl DirtyKeys for Overlap {
 
     fn stores_inputs(&self, _: &str, _: &Value) -> bool {
         true
-    }
-
-    fn nearby_inputs(&self, input: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
-        if input.payload["native_id"] != "k1" {
-            return vec![];
-        }
-        let at = Timestamp::from_unix_secs(1_700_000_002).unwrap().0;
-        let mut query = sinex_model::derivation::InputQuery::window(
-            &[CommandExecuted::EVENT_TYPE],
-            Timestamp(at + time::Duration::microseconds(1)),
-            Timestamp(at + time::Duration::seconds(1)),
-        )
-        .only("native_id", json!("k2"));
-        query
-            .intervals
-            .push(sinex_model::clock::IntervalKind::of(CommandExecuted::EVENT_TYPE).unwrap());
-        vec![query]
     }
 }
 
@@ -423,6 +407,16 @@ async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
     let scope = events(&roots.iter().collect::<Vec<_>>());
     let archived = operate(&mut conn, Act::Archive, scope.clone(), 1024).await;
     assert!(matches!(archived, Ended::Ok { .. }));
+    sqlx::query(
+        r#"INSERT INTO derivation.reads (derivation, key, event_type, narrowing, span, overlap)
+           VALUES ('overlap', '"reader"', $1, '{"native_id": "k2"}',
+                   tstzrange(to_timestamp(1700000002) + interval '1 microsecond',
+                             to_timestamp(1700000003), '[]'), true)"#,
+    )
+    .bind(CommandExecuted::EVENT_TYPE)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     let op = begin(&mut conn, Act::Restore, "test", scope).await.unwrap();
     let keys = Overlap::default();
     let Ended::Ok {
@@ -475,11 +469,14 @@ async fn restore_crosses_a_read_group_with_one_position_and_complete_neighbours(
         count(&mut conn, "SELECT count(*) FROM core.live_intervals").await,
         2
     );
-    assert_eq!(
-        keys.0.into_inner(),
-        2,
-        "one direct input and one overlapping neighbour"
-    );
+    assert_eq!(keys.0.into_inner(), 1, "one direct input");
+    let reader: Option<i64> = sqlx::query_scalar(
+        r#"SELECT last_dirty_seq FROM derivation.dirty WHERE derivation='overlap' AND key='"reader"'"#,
+    )
+    .fetch_optional(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(reader, Some(seq), "the key that read the restored interval");
     let marked: Vec<(Value, i64, Uuid)> = sqlx::query_as(
         "SELECT d.key,d.last_dirty_seq,i.event_id FROM derivation.dirty d
          JOIN derivation.inputs i ON i.derivation=d.derivation AND i.key_hash=md5(d.key::text)::uuid

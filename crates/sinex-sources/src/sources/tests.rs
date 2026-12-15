@@ -211,3 +211,23 @@ fn continuous_sources_declare_silence() {
         Some(sinex_source_core::registry::days(90))
     );
 }
+
+/// The spool writes a gap record for every live stream's outage, and the
+/// drain reads it as the source's `capture.gap`.
+#[devkit::test]
+fn every_live_stream_declares_capture_gaps() {
+    for spec in specs() {
+        if matches!(
+            spec.intake,
+            sinex_source_core::registry::Intake::Input(
+                sinex_source_core::registry::Shape::LiveStream
+            )
+        ) {
+            assert!(
+                spec.event_types.contains(&"capture.gap"),
+                "{} does not declare capture.gap",
+                spec.name
+            );
+        }
+    }
+}

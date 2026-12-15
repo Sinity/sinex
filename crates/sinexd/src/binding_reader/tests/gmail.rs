@@ -226,6 +226,8 @@ async fn gmail_backfill_reads_past_baseline_and_empty_pages_in_one_invocation(
             binding: "synthetic-gmail-drive".into(),
             source: gmail::SPEC.name.into(),
             input: "owner@example.test".into(),
+            key_input: None,
+            part: None,
             settings: json!({"host":"synthetic"}),
         },
     )
@@ -306,6 +308,8 @@ async fn a_reader_that_changes_only_its_cursor_stops_after_one_poll(db: devkit::
             binding: "synthetic-progress".into(),
             source: gmail::SPEC.name.into(),
             input: "progress".into(),
+            key_input: None,
+            part: None,
             settings: json!({"host":"synthetic"}),
         },
     )

@@ -63,9 +63,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     // Journal messages carry command lines, paths and sometimes secrets.
     class: Class::Guarded,
     parser: "journald-json",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &[
         "journal.entry",
+        "capture.gap",
         "unit.started",
         "unit.stopped",
         "unit.reloaded",

@@ -1,5 +1,5 @@
 //! The commit-log reader for read models: one task that reads committed events
-//! in commit order (event positions and `core.commit_log`) and feeds every read-model maintainer
+//! in commit order and feeds every read-model maintainer
 //! (never database triggers). Each maintainer updates its tables and its
 //! position (`core.consumer_positions`) in one transaction, so a restart
 //! resumes exactly where it stopped: nothing is skipped, and nothing is applied
@@ -44,7 +44,7 @@ impl Model {
 impl Reader {
     /// Prepare any restored positions before callers can use them to decide a
     /// query is complete. A missing vector position requires a rebuild from
-    /// stored events, since their commit log may have been pruned.
+    /// stored events.
     pub(crate) async fn open(
         mut conn: PgConnection,
         read_models: Vec<Box<dyn ReadModel>>,
@@ -213,8 +213,8 @@ pub(crate) trait ReadModel: Send + Sync {
     fn name(&self) -> &'static str;
     /// Whether to fetch this kind's payload for the shared page.
     fn wants(&self, event_type: &str) -> bool;
-    /// Before the first position is read: build from stored events ahead of
-    /// a possibly pruned log, or start again when the model's rows are gone.
+    /// Before the first position is read: build from stored events, or start
+    /// again when the model's rows are gone.
     fn initialize<'a>(&'a self, _: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -244,6 +244,18 @@ impl ReadModel for SearchText {
         sinex_model::event_types::find(event_type).is_none_or(|kind| kind.search_fields.is_some())
     }
 
+    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            if sinex_store::read_models::recover_unsupported_restore(conn).await? {
+                eprintln!(
+                    "sinexd: this database has no query cursor key, so it was restored without \
+                     `admin restore-database`; the search index is rebuilt from the beginning"
+                );
+            }
+            Ok(())
+        })
+    }
+
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
@@ -252,14 +264,6 @@ impl ReadModel for SearchText {
         Box::pin(async move {
             sinex_store::read_models::set_search_memory_budget(tx).await?;
             sinex_store::read_models::apply_search_text(tx, events)
-                .await
-                .map_err(Error::from)
-        })
-    }
-
-    fn initialize<'a>(&'a self, conn: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
-        Box::pin(async move {
-            sinex_store::read_models::start_empty_search_from_the_beginning(conn)
                 .await
                 .map_err(Error::from)
         })

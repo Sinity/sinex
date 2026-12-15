@@ -155,8 +155,10 @@ impl From<Error> for Failure {
             | Error::PrivacyChangeRefused(_)
             | Error::LifecycleGrant
             | Error::MaterialSource
-            | Error::KeyOwnership
-            | Error::SegmentAhead { .. } => Failure::new(FailureKind::Refused, error.to_string()),
+            | Error::KeyOwnership => Failure::new(FailureKind::Refused, error.to_string()),
+            Error::SegmentAhead { .. } => {
+                Failure::new(FailureKind::Refused, error.to_string()).with_code(SEGMENT_AHEAD)
+            }
         }
     }
 }
@@ -184,6 +186,11 @@ pub fn io_kind(kind: std::io::ErrorKind) -> FailureKind {
     }
 }
 
+/// The code of a schema older than this build: the operator must upgrade it.
+pub const SCHEMA_UPGRADE_NEEDED: &str = "schema_upgrade_needed";
+/// The code of a blob segment holding bytes this database cannot claim.
+pub const SEGMENT_AHEAD: &str = "segment_ahead";
+
 /// A schema error: the database's own errors keep their classes; a database
 /// this build cannot use is refused with the step that fixes it.
 pub fn schema_failure(error: sinex_schema::Error) -> Failure {
@@ -197,8 +204,10 @@ pub fn schema_failure(error: sinex_schema::Error) -> Failure {
             failure
         }
         Schema::Declaration(_) => Failure::new(FailureKind::Internal, error.to_string()),
+        Schema::UpgradeNeeded { .. } => {
+            Failure::new(FailureKind::Refused, error.to_string()).with_code(SCHEMA_UPGRADE_NEEDED)
+        }
         Schema::Version { .. }
-        | Schema::UpgradeNeeded { .. }
         | Schema::Uninitialized
         | Schema::DeclarationMismatch
         | Schema::Unversioned
