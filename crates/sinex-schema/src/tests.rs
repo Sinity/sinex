@@ -701,8 +701,12 @@ async fn binding_keys_upgrade_takes_parts_from_planned_names(db: devkit::pg::Tes
     )
     .await
     .unwrap();
+    // The version this step upgrades from; later steps run after it.
+    let before = version_before(
+        |step| matches!(step, upgrades::Step::Sql { name, .. } if *name == "binding_keys"),
+    );
     sqlx::query("INSERT INTO sinex_schema.applied(version) VALUES ($1)")
-        .bind(VERSION - 1)
+        .bind(before)
         .execute(&mut conn)
         .await
         .unwrap();
