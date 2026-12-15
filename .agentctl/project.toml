@@ -120,6 +120,8 @@ pool = "service"
 result = "exit"
 timeout_seconds = 0
 cache = "none"
+# Two queues would test and land the same pull requests twice.
+singleton = true
 
 [operations.compile]
 description = "Selected package or target compilation against the schema database"

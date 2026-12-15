@@ -52,6 +52,16 @@ pub(crate) fn test_services(root: &Path, args: &[String]) -> Services {
     }
 }
 
+/// Whether the selected tests include sinexctl's but not sinexd's, whose
+/// build would supply the daemon binary sinexctl's offline commands run.
+pub(crate) fn needs_daemon_binary(args: &[String]) -> bool {
+    crate::arguments::test_scope(args).is_some_and(|scope| {
+        let packages = scope.packages();
+        packages.iter().any(|name| name == "sinexctl")
+            && !packages.iter().any(|name| name == "sinexd")
+    })
+}
+
 pub(crate) fn plain_affected_base(args: &[String]) -> Option<&str> {
     match args {
         [flag] if flag == "--changed" => Some("origin/master"),

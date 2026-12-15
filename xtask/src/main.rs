@@ -219,12 +219,17 @@ fn test(run: &mut Run, selection: &TestRun) -> Result {
 fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Result {
     let mut running = None;
     let result = run.nextest_with_setup("test", options, |run| {
-        let needs = match planned {
+        let mut needs = match planned {
             Some(services) => services,
             None => run.step("test dependencies", |run| {
                 Ok(test_selection::test_services(&run.root, &options.args))
             })?,
         };
+        // sinexctl's offline commands run the sinexd beside it, which only
+        // a selection that includes sinexd would otherwise build. Building
+        // it checks its queries against the schema database.
+        let daemon = test_selection::needs_daemon_binary(&options.args);
+        needs.database |= daemon;
         if needs == Services::default() {
             return Ok(Vec::new());
         }
@@ -233,6 +238,15 @@ fn run_tests(run: &mut Run, options: &Nextest, planned: Option<Services>) -> Res
             server.prepare_test_run();
         }
         let env = services.env();
+        if daemon {
+            let mut build_env = options.env.clone();
+            build_env.extend(env.iter().cloned());
+            run.cargo_with(
+                "sinexd for sinexctl",
+                &["build", "--locked", "-p", "sinexd"],
+                &build_env,
+            )?;
+        }
         running = Some(services);
         Ok(env)
     });
