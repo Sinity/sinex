@@ -287,16 +287,14 @@ impl Client {
         Ok((status, bytes))
     }
 
-    /// Stream `follow`: call `on_event(event, data)` for each server-sent
+    /// Stream `read --follow`: call `on_event(event, data)` for each server-sent
     /// event until the daemon closes the stream or `on_event` returns false.
     pub(crate) async fn follow(
         &self,
         query: &str,
         mut on_event: impl FnMut(&str, &str) -> bool,
     ) -> Result<(), ClientError> {
-        let default = sinex_protocol::command("follow")
-            .expect("follow command")
-            .default_deadline();
+        let default = sinex_protocol::default_deadline(command_surface::LatencyClass::Read);
         let mut sender = self
             .connect_before(self.deadline.connection_timeout(Some(default)))
             .await?;

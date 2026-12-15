@@ -21,6 +21,7 @@ pub use replay::{
     LastStreamMessage, ReplayQuery, ReplayReply, SnapshotComplete, SnapshotCursor, SnapshotEvent,
     SnapshotNext, SnapshotReading, SnapshotReply, SnapshotStart,
 };
+pub mod reads;
 pub mod rows;
 pub mod sql;
 pub mod stage_report;

@@ -1,6 +1,6 @@
 //! One typed declaration of each verb's CLI fields and wire arguments.
 use command_surface::{Access, ArgumentForm, ArgumentSpec, StepDeclarations};
-use sinex_protocol::rows::{Lifecycle, Note, Read, Save};
+use sinex_protocol::rows::{Lifecycle, Note, Read, Recall, Save};
 use std::sync::LazyLock;
 
 /// Step argument ownership is shared by all parsers. The CLI's
@@ -40,6 +40,17 @@ pub fn steps() -> &'static StepDeclarations {
                 ],
             )
             .expect("read step fields match their typed declaration");
+        steps
+            .declare::<Recall>(
+                "recall",
+                Access::Read,
+                vec![ArgumentSpec::new(
+                    "cwd",
+                    ArgumentForm::Named,
+                    "with last: the latest shell session with a member in this directory or below",
+                )],
+            )
+            .expect("recall fields match their declaration");
         steps
             .declare::<Save>(
                 "save",

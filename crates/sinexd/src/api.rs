@@ -1,5 +1,6 @@
 //! The HTTP API: JSON over a Unix socket and, when configured, localhost. One
-//! endpoint takes every request of the command table; `follow` streams new
+//! endpoint takes every request of the command table and each declared
+//! operation has its own route; `/v1/follow` (`read --follow`) streams new
 //! matching events as server-sent events. Three fixed tokens grant read, agent
 //! and operator access.
 use crate::{Error, Result};
@@ -206,11 +207,11 @@ pub(crate) fn router(
     read_models: watch::Receiver<()>,
 ) -> Router {
     let operations = Arc::new(methods::surface::table(api.clone()));
-    Router::new()
-        .route("/v1", post(call))
-        .route("/v1/status", post(surface_call))
-        .route("/v1/rows", post(surface_call))
-        .route("/v1/sql", post(surface_call))
+    let mut router = Router::new().route("/v1", post(call));
+    for route in declared_routes() {
+        router = router.route(route, post(surface_call));
+    }
+    router
         .route("/v1/commands", get(commands))
         .route("/v1/follow", get(follow))
         .route("/v1/backup/prepare", get(backup_prepare))
@@ -222,6 +223,15 @@ pub(crate) fn router(
             commits,
             read_models,
         })
+}
+
+/// The HTTP routes of the declared operations, each served by the shared
+/// operation table.
+fn declared_routes() -> impl Iterator<Item = &'static str> {
+    sinex_commands::declarations()
+        .descriptions()
+        .iter()
+        .filter_map(|description| description.spec.http_route.as_deref())
 }
 
 /// Refuses a request from a client that names another protocol than this
@@ -239,7 +249,7 @@ async fn same_protocol(request: axum::extract::Request, next: axum::middleware::
         .and_then(|code| StatusCode::from_u16(code).ok())
         .unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     // Each route refuses in the shape its client reads.
-    if matches!(request.uri().path(), "/v1/status" | "/v1/rows" | "/v1/sql") {
+    if declared_routes().any(|route| route == request.uri().path()) {
         (
             status,
             Json(command_surface::Answer::<Value>::error(refusal)),
@@ -404,11 +414,9 @@ async fn follow(
         Ok(deadline) => deadline.unwrap_or_default(),
         Err(failure) => return respond(Reply::failed(failure)),
     };
-    let duration = deadline.duration(Some(
-        sinex_protocol::command("follow")
-            .expect("follow")
-            .default_deadline(),
-    ));
+    let duration = deadline.duration(Some(sinex_protocol::default_deadline(
+        command_surface::LatencyClass::Read,
+    )));
     let caller = state.api.caller(granted).await;
     let ctx = state.api.context();
     let bound = match query::bind(&params.query, &ctx) {

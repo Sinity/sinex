@@ -29,13 +29,8 @@ async fn each_failure_kind_reaches_http_with_its_status(db: devkit::pg::TestData
     assert_eq!(unknown["position"]["offset"], 13, "{unknown}");
 
     let missing = uuid::Uuid::now_v7();
-    let (status, body) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method": "show", "reference": format!("sinex:ev/{missing}")}),
-    )
-    .await;
-    failure_of(status, &body["failure"], FailureKind::NotFound, 4);
+    let (status, body) = read_event(&w, READ, &format!("sinex:ev/{missing}")).await;
+    failure_of(status, &body["error"], FailureKind::NotFound, 4);
 
     let (status, body) = surface::rows_as(
         &w,

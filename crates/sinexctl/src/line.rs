@@ -1,5 +1,6 @@
-//! Selection lines use the declared steps; query and reference interpretation
-//! remains with the daemon. Existing commands retain their owning handlers.
+//! Selection lines use the declared steps, and declared operations their
+//! declared command words; query and reference interpretation remains with
+//! the daemon. Remaining table commands retain their owning handlers.
 use command_surface::{
     Failure, FailureKind, Format, RunnableRequest,
     line::{FirstWord, SelectionRules, SplitError},
@@ -28,6 +29,8 @@ pub(crate) struct Line {
     options: Options,
     stdin: Stdin,
     whole_sql: bool,
+    /// `read --follow`: stream the selection's new rows instead of reading a page.
+    follow: bool,
 }
 
 struct Rules;
@@ -198,11 +201,24 @@ pub(crate) fn sql_help() -> String {
         .replacen("sinex ", "sinexctl ", 1)
 }
 
+/// Whether the words at `start` name a declared operation other than bare
+/// `status`, whose command also attaches the local capture report.
+fn declared_command(args: &[String], start: usize) -> bool {
+    let words = &args[start..];
+    words.first().is_some_and(|word| word == "dev")
+        || sinex_commands::declarations()
+            .descriptions()
+            .iter()
+            .any(|description| {
+                description.spec.command.len() > 1 && words.starts_with(&description.spec.command)
+            })
+}
+
 fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, Failure> {
     // The original command parser still owns these commands and their flags.
     // In particular its --all means pagination, unlike selection-line --all.
     let (command, json) = command_start(args);
-    if args.get(command).is_some_and(|word| word == "dev") {
+    if declared_command(args, command) {
         options.json = json;
         let parsed = sinex_commands::declarations()
             .parse_cli(args, sinex_model::OperationId::new().to_string())?;
@@ -218,10 +234,11 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             .and_then(Value::as_str)
             .map(str::to_owned);
         return Ok(Some(Line {
+            whole_sql: parsed.request.operation == "sql",
             request: parsed.request,
             options: std::mem::take(options),
             stdin: Stdin::Unused,
-            whole_sql: true,
+            follow: false,
         }));
     }
     if command >= args.len()
@@ -275,6 +292,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             request,
             options: std::mem::take(options),
             whole_sql: false,
+            follow: false,
             stdin: if stdin_request {
                 Stdin::Request
             } else {
@@ -315,6 +333,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         }
         index += 1;
     }
+    let mut follow = false;
     while index < args.len() {
         if option(args, &mut index, &mut request, options)? {
             index += 1;
@@ -325,7 +344,13 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             continue;
         }
         let split = sinex_commands::steps()
-            .split_step(args, index, |_, args, index| {
+            .split_step(args, index, |verb, args, index| {
+                // Streaming belongs to this process's connection, not to
+                // the typed read, so MCP and HTTP reads never carry it.
+                if verb == "read" && args[*index] == "--follow" {
+                    follow = true;
+                    return Ok(true);
+                }
                 option(args, index, &mut request, options)
             })
             .map_err(|error| match error {
@@ -348,12 +373,23 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     if stdin == Stdin::References {
         rows.references = Some(Vec::new());
     }
+    if follow
+        && (rows.selection.is_none()
+            || rows.page_size.is_some()
+            || request.cursor.is_some()
+            || rows.steps != [Step::Read(Default::default())])
+    {
+        return Err(bad(
+            "read --follow streams one query's new rows: sinexctl 'QUERY' read --follow",
+        ));
+    }
     request.arguments = serde_json::to_value(rows).expect("rows serialize");
     Ok(Some(Line {
         request,
         options: std::mem::take(options),
         stdin,
         whole_sql: false,
+        follow,
     }))
 }
 
@@ -362,13 +398,19 @@ fn validate(request: &RunnableRequest) -> Result<(), Failure> {
     if request.request_id.is_empty() {
         return Err(bad("request_id must not be empty"));
     }
-    if request.operation == "sql" {
-        serde_json::from_value::<sinex_protocol::sql::Sql>(request.arguments.clone())
-            .map_err(|error| bad(error.to_string()))?;
-        return Ok(());
-    }
     if request.operation != "rows" {
-        return Err(bad("this request form takes the rows or sql operation"));
+        // The daemon checks the arguments against the same declaration.
+        return match sinex_commands::declarations()
+            .descriptions()
+            .iter()
+            .any(|description| description.spec.name == request.operation)
+        {
+            true => Ok(()),
+            false => Err(bad(format!(
+                "{} is not a declared operation",
+                request.operation
+            ))),
+        };
     }
     let rows: Rows = serde_json::from_value(request.arguments.clone())
         .map_err(|error| bad(error.to_string()))?;
@@ -412,16 +454,21 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         Ok(client) => client,
         Err(error) => return failure(&error, line.options.json),
     };
-    if line.request.operation == "sql" {
-        if line.whole_sql {
-            return super::sql::whole(&client, line.request, line.options.json).await;
-        }
-        let answer = match client
-            .surface::<sinex_protocol::sql::SqlReply>(&line.request)
-            .await
-        {
+    if line.follow {
+        let selection = line.request.arguments["selection"]
+            .as_str()
+            .expect("a followed line has a selection")
+            .to_owned();
+        return follow(&client, &selection, line.options.json).await;
+    }
+    if line.whole_sql {
+        return super::sql::whole(&client, line.request, line.options.json).await;
+    }
+    if line.request.operation != "rows" {
+        let operation = line.request.operation.clone();
+        let answer = match client.surface::<Value>(&line.request).await {
             Ok(answer) => answer,
-            Err(error) => command_surface::Answer::error(error.failure("sql")),
+            Err(error) => command_surface::Answer::error(error.failure(&operation)),
         };
         let exit = answer.exit_code();
         return print_answer(&line, &answer, exit);
@@ -472,6 +519,44 @@ fn print_answer<T: serde::Serialize>(
         }
     }
     std::process::ExitCode::from(exit)
+}
+
+/// `read --follow`: each new matching row, once, in commit order.
+async fn follow(client: &super::Client, query: &str, json: bool) -> std::process::ExitCode {
+    let local = super::output::Local::new(None);
+    if !json {
+        super::output::emit("# times in UTC\n");
+    }
+    let result = client
+        .follow(query, |event, data| {
+            match event {
+                "notice" => eprintln!("# {data}"),
+                "error" => eprintln!("sinexctl: {data}"),
+                _ if json => super::output::emit(&format!("{data}\n")),
+                _ => {
+                    if let Ok(row) = serde_json::from_str::<Value>(data) {
+                        let columns: Vec<String> = row
+                            .as_object()
+                            .map(|object| object.keys().cloned().collect())
+                            .unwrap_or_default();
+                        let table = super::output::table(&columns, &[row], &local);
+                        super::output::emit(
+                            &table
+                                .lines()
+                                .nth(1)
+                                .map(|line| format!("{line}\n"))
+                                .unwrap_or_default(),
+                        );
+                    }
+                }
+            }
+            true
+        })
+        .await;
+    match result {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => super::fail(&error.failure("follow"), json),
+    }
 }
 
 /// Selection lines report the same typed failure envelope as their HTTP owner.

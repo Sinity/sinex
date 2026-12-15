@@ -137,37 +137,21 @@ async fn help_examples_run_on_fixture(db: devkit::pg::TestDatabase) {
             if let Request::Unlock { identity, .. } = &mut request {
                 *identity = std::fs::read_to_string(&*identity).unwrap();
             }
-            if let Request::Follow { query } = request {
-                let query = percent_encoding::utf8_percent_encode(
-                    &query,
-                    percent_encoding::NON_ALPHANUMERIC,
-                );
-                let request = HttpRequest::get(format!("/v1/follow?deadline=none&query={query}"))
-                    .header("authorization", format!("Bearer {OPERATOR}"))
-                    .body(Body::empty())
-                    .unwrap();
-                let response = world.app.clone().oneshot(request).await.unwrap();
-                assert_eq!(response.status(), StatusCode::OK, "{example}");
-                let mut body = response.into_body();
-                let mut seen = String::new();
-                read_until(&mut body, &mut seen, "event: notice").await;
-            } else {
-                let (_, body) = call_unbounded(
-                    &world,
-                    Some(OPERATOR),
-                    serde_json::to_value(request).unwrap(),
-                )
-                .await;
-                if command.name == "library-release-copy" {
-                    assert_eq!(body["result"]["bytes_removed"], true, "{body}");
-                }
-                let reply: sinex_protocol::Reply = serde_json::from_value(body.clone()).unwrap();
-                if reply
-                    .failure()
-                    .is_some_and(|failure| failure.kind.http_status() == Some(400))
-                {
-                    failures.push(format!("{example}: {body}"));
-                }
+            let (_, body) = call_unbounded(
+                &world,
+                Some(OPERATOR),
+                serde_json::to_value(request).unwrap(),
+            )
+            .await;
+            if command.name == "library-release-copy" {
+                assert_eq!(body["result"]["bytes_removed"], true, "{body}");
+            }
+            let reply: sinex_protocol::Reply = serde_json::from_value(body.clone()).unwrap();
+            if reply
+                .failure()
+                .is_some_and(|failure| failure.kind.http_status() == Some(400))
+            {
+                failures.push(format!("{example}: {body}"));
             }
         }
     }

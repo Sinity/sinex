@@ -1,4 +1,4 @@
-//! Query authoring and the small adapters that share the query engine.
+//! Query authoring: saved questions and moment notes.
 use super::*;
 use crate::{Error, Result};
 use sinex_model::Timestamp;
@@ -7,56 +7,6 @@ use sinex_model::query_definition::SavedQuery;
 use sinex_query::saved::parameter;
 
 impl Api {
-    pub(super) async fn query_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        match request {
-            Request::Context {
-                since,
-                until,
-                page_size,
-                cursor,
-            } => {
-                self.context_view(
-                    caller,
-                    since,
-                    until,
-                    Page {
-                        total: false,
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await
-            }
-            Request::QueryComplete { query } => {
-                Ok(data(json!({"fields": query::complete(&query)})))
-            }
-            Request::QueryList => {
-                let mut conn = self.acquire(caller).await?;
-                Ok(data(
-                    json!({"queries": sinex_store::query::saved_records(&mut conn).await?}),
-                ))
-            }
-            _ => unreachable!("query request"),
-        }
-    }
-
-    pub(super) async fn show(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        let Request::Show { reference: text } = request else {
-            unreachable!("show request");
-        };
-        let reference = query::parse_reference(&text).map_err(|error| error.failure(&text))?;
-        // A window names a question; the rows operation reads it as a selection.
-        if let query::Reference::Window { .. } = &reference {
-            return Err(Error::bad_request(format!(
-                "{text} is a window, not an event; read it as a selection: sinexctl '{text}'"
-            )));
-        }
-        let mut conn = self.acquire(caller).await?;
-        Ok(data(
-            json!({ "event": sinex_store::query::show(&mut conn, &reference).await? }),
-        ))
-    }
-
     async fn query_authoring_connection(&self, caller: &Caller) -> Result<Conn> {
         if !caller.grants.split(',').any(|grant| grant == "guarded") {
             return Err(Error::refused("query authoring requires the guarded grant"));
@@ -186,35 +136,6 @@ impl Api {
             return Ok(reply);
         }
         authored_reply(material, &done.outcome)
-    }
-
-    pub(super) async fn context_view(
-        &self,
-        caller: &Caller,
-        since: Option<String>,
-        until: Option<String>,
-        page: Page,
-    ) -> Result<Reply> {
-        let mut conn = self.acquire(caller).await?;
-        let ctx = super::recall::context_for_page(&mut conn, &self.context(), &page).await?;
-        drop(conn);
-        let end = match until {
-            Some(text) => super::time_argument(&ctx, "until", &text, ctx.now)?,
-            None => ctx.now,
-        };
-        // A duration here reaches back from the window's end.
-        let start = super::time_argument(&ctx, "since", since.as_deref().unwrap_or("2h"), end)?;
-        if start >= end {
-            return Err(Error::bad_value("context end must follow its start"));
-        }
-        // The absolute window and its continuation share this clock.
-        self.recall_in(
-            caller,
-            &format!("recall sinex:window/{start}/{end}"),
-            page,
-            ctx,
-        )
-        .await
     }
 }
 

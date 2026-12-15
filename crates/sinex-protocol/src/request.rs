@@ -81,24 +81,10 @@ pub enum Request {
         #[serde(default)]
         cursor: Option<String>,
     },
-    SourcesDiscover {
-        #[serde(default)]
-        last_plan: bool,
-    },
     Watch {
         action: String,
         name: Option<String>,
         rule: Option<String>,
-        page_size: Option<u64>,
-        cursor: Option<String>,
-    },
-    Kinds {
-        kind: Option<String>,
-        page_size: Option<u64>,
-        cursor: Option<String>,
-    },
-    Fields {
-        kind: Option<String>,
         page_size: Option<u64>,
         cursor: Option<String>,
     },
@@ -119,38 +105,6 @@ pub enum Request {
         evidence: Vec<String>,
     },
     ForecastReport,
-
-    QueryList,
-    QueryComplete {
-        query: String,
-    },
-    Context {
-        #[serde(default)]
-        since: Option<String>,
-        #[serde(default)]
-        until: Option<String>,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
-    },
-    Recall {
-        #[serde(default)]
-        around: Option<String>,
-        #[serde(default)]
-        cwd: Option<String>,
-        #[serde(default)]
-        page_size: Option<u64>,
-        #[serde(default)]
-        cursor: Option<String>,
-    },
-
-    Show {
-        reference: String,
-    },
-    Follow {
-        query: String,
-    },
     Stage {
         path: Vec<String>,
         #[serde(default)]

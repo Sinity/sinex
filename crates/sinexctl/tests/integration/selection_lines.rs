@@ -380,3 +380,19 @@ fn operation_undo_reaches_rows_with_preview_and_retry_identity() {
         json!([{"verb":"undo","all":false,"dry_run":true}])
     );
 }
+
+#[devkit::test]
+fn version_names_revision() {
+    let output = Command::new(env!("CARGO_BIN_EXE_sinexctl"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    // The revision this build records, as `sinexd --version` names it.
+    let revision = sinex_commands::build().unwrap_or("(source revision not recorded)");
+    assert_eq!(
+        text.trim(),
+        format!("sinexctl {} {revision}", env!("CARGO_PKG_VERSION"))
+    );
+}

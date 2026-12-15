@@ -417,9 +417,8 @@ async fn archive_and_restore_go_through_the_writer(db: devkit::pg::TestDatabase)
     );
     let (_, body) = query(&w, READ, "events", None, None).await;
     assert_eq!(body["value"]["population"]["total"], json!(1));
-    let (_, body) =
-        call_unbounded(&w, Some(READ), json!({"method": "show", "reference": id})).await;
-    assert_eq!(body["result"]["event"]["state"], json!("archived"));
+    let (_, body) = read_event(&w, READ, &id.to_string()).await;
+    assert_eq!(event(&body)["state"], json!("archived"), "{body}");
     let (_, body) = surface::rows_as(
         &w,
         AGENT,
@@ -1142,34 +1141,39 @@ async fn declaration_discovery_pages_through_the_public_commands(db: devkit::pg:
     let mut cursor: Option<String> = None;
     let mut names = std::collections::BTreeSet::new();
     loop {
-        let (status, body) = call_unbounded(
-            &w,
-            Some(READ),
-            json!({"method":"kinds","page_size":7,"cursor":cursor}),
-        )
-        .await;
+        let (status, body) =
+            operation(&w, READ, "kinds", json!({"page_size":7}), cursor.as_deref()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        for row in body["result"]["kinds"]
+        for row in body["value"]["kinds"]
             .as_array()
             .unwrap_or_else(|| panic!("{body}"))
         {
             assert!(names.insert(row["declaration"]["kind"].clone().to_string()));
         }
-        cursor = body["result"]["cursor"].as_str().map(String::from);
+        // The ready request repeats the same read with the next cursor.
+        cursor = body["next"][0]["request"]["cursor"]
+            .as_str()
+            .map(String::from);
+        if let Some(next) = body["next"].as_array().and_then(|next| next.first()) {
+            assert_eq!(next["request"]["operation"], "kinds");
+            assert_eq!(next["request"]["arguments"], json!({"page_size":7}));
+        }
         if cursor.is_none() {
             break;
         }
     }
     assert_eq!(names.len(), sinex_model::event_types::ALL.len());
-    let (status, body) = call_unbounded(
+    let (status, body) = operation(
         &w,
-        Some(READ),
-        json!({"method":"fields","kind":"command.executed","page_size":1}),
+        READ,
+        "fields",
+        json!({"kind":"command.executed","page_size":1}),
+        None,
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["result"]["fields"].as_array().unwrap().len(), 1);
-    assert!(body["result"]["cursor"].is_string());
+    assert_eq!(body["value"]["fields"].as_array().unwrap().len(), 1);
+    assert!(body["next"][0]["request"]["cursor"].is_string(), "{body}");
 }
 
 /// Saved-question fixtures use the actual typed route and require a committed
@@ -1252,6 +1256,74 @@ fn rows_request(selection: &str, page_size: Option<u64>, cursor: Option<&str>) -
     request.cursor = cursor.map(str::to_owned);
     request.deadline = command_surface::Deadline::None;
     serde_json::to_value(request).unwrap()
+}
+
+/// A typed recall line. `line` holds the optional `selection`, `cwd`,
+/// `page_size` and `cursor`; the answer's population is the recall page and
+/// its one step reply ([`pack`]) the rendered pack.
+async fn recall(w: &World, token: &str, line: Value) -> (StatusCode, Value) {
+    let text = |name: &str| line.get(name).and_then(Value::as_str).map(str::to_owned);
+    let mut request = command_surface::RunnableRequest::new(
+        "rows",
+        serde_json::to_value(sinex_protocol::rows::Rows {
+            selection: text("selection"),
+            page_size: line.get("page_size").and_then(Value::as_u64),
+            steps: vec![sinex_protocol::rows::Step::Recall(
+                sinex_protocol::rows::Recall { cwd: text("cwd") },
+            )],
+            ..Default::default()
+        })
+        .unwrap(),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.cursor = text("cursor");
+    request.deadline = command_surface::Deadline::None;
+    surface::rows_as(w, token, serde_json::to_value(request).unwrap()).await
+}
+
+/// One event in full: the reference as a selection, read.
+async fn read_event(w: &World, token: &str, reference: &str) -> (StatusCode, Value) {
+    let mut request = command_surface::RunnableRequest::new(
+        "rows",
+        json!({"selection":reference,"steps":[{"verb":"read"}]}),
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.deadline = command_surface::Deadline::None;
+    surface::rows_as(w, token, serde_json::to_value(request).unwrap()).await
+}
+
+/// The event of a [`read_event`] answer.
+fn event(answer: &Value) -> &Value {
+    &answer["value"]["steps"][0]["outcome"]["reply"]["reply"][0]
+}
+
+/// A declared read operation at its own route, with no deadline.
+async fn operation(
+    w: &World,
+    token: &str,
+    name: &str,
+    arguments: Value,
+    cursor: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut request = command_surface::RunnableRequest::new(
+        name,
+        arguments,
+        sinex_model::OperationId::new().to_string(),
+    );
+    request.cursor = cursor.map(str::to_owned);
+    request.deadline = command_surface::Deadline::None;
+    surface::request_as(
+        w,
+        &format!("/v1/{name}"),
+        token,
+        serde_json::to_value(request).unwrap(),
+    )
+    .await
+}
+
+/// The rendered pack of a recall line's answer.
+fn pack(answer: &Value) -> &Value {
+    &answer["value"]["steps"][0]["outcome"]["reply"]["reply"]
 }
 
 async fn query(

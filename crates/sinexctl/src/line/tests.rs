@@ -211,3 +211,134 @@ fn help_query_prints_the_query_examples() {
         assert!(text.contains(&format!("sinexctl '{selection}'")), "{text}");
     }
 }
+
+#[devkit::test]
+fn recall_is_a_verb_with_or_without_a_selection() {
+    let path = "/src/tide (notes) \" where cwds = /else";
+    for (args, selection, cwd) in [
+        (vec!["recall"], None, None),
+        (vec!["yesterday", "recall"], Some("yesterday"), None),
+        (vec!["last 2h", "recall"], Some("last 2h"), None),
+        (
+            vec!["last", "recall", "--cwd", path],
+            Some("last"),
+            Some(path),
+        ),
+        (
+            vec!["2026-09-14 08:00 ±90s", "recall"],
+            Some("2026-09-14 08:00 ±90s"),
+            None,
+        ),
+    ] {
+        let line: Rows = serde_json::from_value(rows(&args).request.arguments).unwrap();
+        line.validate().unwrap();
+        assert_eq!(line.selection.as_deref(), selection, "{args:?}");
+        assert_eq!(
+            line.steps,
+            [Step::Recall(sinex_protocol::rows::Recall {
+                cwd: cwd.map(str::to_owned)
+            })],
+            "{args:?}"
+        );
+    }
+}
+
+#[devkit::test]
+fn declared_reads_use_their_declared_words() {
+    let line = rows(&["help", "fields", "command.executed", "--page-size", "3"]);
+    assert_eq!(line.request.operation, "fields");
+    assert_eq!(
+        line.request.arguments,
+        serde_json::json!({"kind":"command.executed","page_size":3})
+    );
+    let line = rows(&["help", "kinds"]);
+    assert_eq!(line.request.operation, "kinds");
+    let line = rows(&["help", "saved"]);
+    assert_eq!(line.request.operation, "saved");
+    let line = rows(&["status", "discover", "--last-plan"]);
+    assert_eq!(line.request.operation, "discover");
+    assert_eq!(line.request.arguments["last_plan"], true);
+    let line = rows(&["dev", "complete", "events where "]);
+    assert_eq!(line.request.operation, "complete");
+    assert_eq!(line.request.arguments["query"], "events where ");
+    // Bare status keeps its own command, which adds the local capture report.
+    assert!(parse(&words(&["status"])).unwrap().is_none());
+}
+
+#[devkit::test]
+fn replaced_command_words_are_not_aliases() {
+    for args in [
+        vec!["show", "sinex:ev/01900000-0000-7000-8000-000000000001"],
+        vec!["context", "--since", "2h"],
+        vec!["recall", "yesterday"],
+        vec!["follow", "events"],
+        vec!["kinds", "--kind", "command.executed"],
+        vec!["query-complete", "events where "],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
+}
+
+#[devkit::test]
+fn read_follow_streams_one_query_and_nothing_else() {
+    let line = rows(&["events where source = synthetic", "read", "--follow"]);
+    assert!(line.follow);
+    assert_eq!(
+        line.request.arguments["selection"],
+        "events where source = synthetic"
+    );
+    for args in [
+        vec!["events", "read", "--follow", "save", "name"],
+        vec!["events", "read", "--view", "trace", "--follow"],
+        vec!["--page-size", "2", "events", "read", "--follow"],
+        vec!["-", "read", "--follow"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
+}
+
+#[devkit::test]
+fn json_after_query_is_an_option() {
+    let line = rows(&["events where exit_code > 0", "--json"]);
+    assert!(line.options.json);
+    assert_eq!(line.request.format, Format::Json);
+    assert_eq!(
+        line.request.arguments["selection"],
+        "events where exit_code > 0"
+    );
+    let line = rows(&["yesterday", "recall", "--json"]);
+    assert!(line.options.json);
+    assert_eq!(line.request.arguments["selection"], "yesterday");
+    let line = rows(&["help", "fields", "command.executed", "--json"]);
+    assert!(line.options.json);
+    assert_eq!(line.request.arguments["kind"], "command.executed");
+}
+
+#[devkit::test]
+fn double_dash_ends_options() {
+    // `--` makes the next word a selection or required word; options after
+    // it are still read.
+    let line = rows(&["--", "--json", "read", "--deadline", "none"]);
+    assert_eq!(line.request.arguments["selection"], "--json");
+    assert!(!line.options.json);
+    assert_eq!(line.request.deadline, command_surface::Deadline::None);
+    let line = rows(&["events", "save", "--", "--page-size"]);
+    assert_eq!(line.request.arguments["steps"][0]["name"], "--page-size");
+    let line = rows(&["dev", "complete", "--", "--json"]);
+    assert_eq!(line.request.arguments["query"], "--json");
+    assert!(!line.options.json);
+}
+
+#[devkit::test]
+fn closed_value_refused_by_parser() {
+    let (error, _) = parse(&words(&["events", "read", "--view", "sideways"]))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind, FailureKind::BadRequest);
+    for choice in ["full", "trace"] {
+        assert!(error.message.contains(choice), "{error:?}");
+    }
+    // Help lists the same choices the parser checks.
+    let help = crate::cli().render_long_help().to_string();
+    assert!(help.contains("read --view full|trace"), "{help}");
+}

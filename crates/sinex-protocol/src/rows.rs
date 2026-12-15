@@ -52,6 +52,33 @@ impl Rows {
                 "a reference is empty",
             ));
         }
+        if self
+            .steps
+            .iter()
+            .any(|step| matches!(step, Step::Recall(_)))
+        {
+            // A recall pack is built from the recall compiler's own read of
+            // the selection; it is not a step over an accepted population.
+            if self.steps.len() != 1 {
+                return Err(Failure::new(
+                    FailureKind::BadRequest,
+                    "recall is the only step of its line",
+                ));
+            }
+            if self.references.is_some() {
+                return Err(Failure::new(
+                    FailureKind::BadRequest,
+                    "recall reads a selection, not references",
+                ));
+            }
+            if self.accepted.is_some() {
+                return Err(Failure::new(
+                    FailureKind::BadRequest,
+                    "recall continues with its cursor, not an accepted request",
+                ));
+            }
+            return Ok(());
+        }
         if self.selection.is_none()
             && self.references.is_none()
             && (self.steps.is_empty()
@@ -99,6 +126,7 @@ impl Rows {
 #[serde(tag = "verb", rename_all = "snake_case")]
 pub enum Step {
     Read(Read),
+    Recall(Recall),
     Save(Save),
     Note(Note),
     Archive(Lifecycle),
@@ -110,6 +138,7 @@ impl Step {
     pub fn verb(&self) -> &'static str {
         match self {
             Self::Read(_) => "read",
+            Self::Recall(_) => "recall",
             Self::Save(_) => "save",
             Self::Note(_) => "note",
             Self::Archive(_) => "archive",
@@ -150,6 +179,18 @@ pub struct Note {
     pub command_record: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub focus_record: Option<String>,
+}
+
+/// A cited recall pack around the selection: a time or day, `last` (the
+/// latest shell session), `mark [N]`, a window reference or a saved recall
+/// question; without a selection, around now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Recall {
+    /// With `last`: the latest shell session with a member in this directory
+    /// or below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
 }
 
 /// Store the selected question without requiring its current data to exist.
@@ -224,6 +265,9 @@ pub enum StepOutcome {
 pub enum StepReply {
     Records(Vec<serde_json::Value>),
     Trace(Vec<sinex_model::query_reply::QueryPage>),
+    /// The rendered pack of the population page: its text, presentation,
+    /// producer versions and, for a past read context, the preview account.
+    Recall(serde_json::Value),
     Written(serde_json::Value),
 }
 

@@ -35,26 +35,19 @@ async fn moment_notes_are_authored_material_records_recalled_by_number_and_visib
         citations
             .push(answer["value"]["steps"][0]["outcome"]["reply"]["reply"]["citation"].clone());
     }
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"show","reference":citations[0]}),
-    )
-    .await;
-    assert_eq!(shown["result"]["event"]["payload"]["by"], "operator");
-    assert_eq!(shown["result"]["event"]["time_quality"], "operator");
+    let (_, shown) = read_event(&w, OPERATOR, citations[0].as_str().unwrap()).await;
+    assert_eq!(event(&shown)["payload"]["by"], "operator");
+    assert_eq!(event(&shown)["time_quality"], "operator");
     for (around, note) in [
         ("mark", "synthetic second mark"),
         ("mark 2", "synthetic first mark"),
     ] {
-        let (_, answer) = call_unbounded(
-            &w,
-            Some(OPERATOR),
-            json!({"method":"recall","around":around}),
-        )
-        .await;
+        let (_, answer) = recall(&w, OPERATOR, json!({"selection":around})).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        assert_eq!(answer["result"]["recall"]["mark"]["payload"]["text"], note);
+        assert_eq!(
+            answer["value"]["population"]["recall"]["mark"]["payload"]["text"],
+            note
+        );
     }
     let (_, archived) = surface::rows_as(
         &w,
@@ -63,20 +56,14 @@ async fn moment_notes_are_authored_material_records_recalled_by_number_and_visib
     )
     .await;
     assert_eq!(archived["outcome"], "ok", "{archived}");
-    let (_, answer) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"recall","around":"mark"}),
-    )
-    .await;
+    let (_, answer) = recall(&w, OPERATOR, json!({"selection":"mark"})).await;
     assert_eq!(
-        answer["result"]["recall"]["mark"]["payload"]["text"],
+        answer["value"]["population"]["recall"]["mark"]["payload"]["text"],
         "synthetic first mark"
     );
-    let (_, ungranted) =
-        call_unbounded(&w, Some(READ), json!({"method":"recall","around":"mark"})).await;
+    let (_, ungranted) = recall(&w, READ, json!({"selection":"mark"})).await;
     assert_eq!(
-        ungranted["result"]["recall"]["status"],
+        ungranted["value"]["population"]["recall"]["status"],
         "no_known_moment_mark"
     );
 }
@@ -124,8 +111,8 @@ async fn saved_queries_bind_parameters_and_replace_definitions_through_admission
     )
     .await
     .unwrap();
-    let (_, answer) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
-    assert_eq!(answer["result"]["queries"].as_array().unwrap().len(), 1);
+    let (_, answer) = operation(&w, OPERATOR, "saved", json!({}), None).await;
+    assert_eq!(answer["value"]["queries"].as_array().unwrap().len(), 1);
     let (_, answer) = query(
         &w,
         OPERATOR,
@@ -138,7 +125,7 @@ async fn saved_queries_bind_parameters_and_replace_definitions_through_admission
 }
 
 #[devkit::test]
-async fn context_windows_count_back_from_the_end_and_completion_names_payload_fields(
+async fn recall_windows_hold_their_bounds_and_completion_names_payload_fields(
     db: devkit::pg::TestDatabase,
 ) {
     let w = world(db).await;
@@ -148,28 +135,34 @@ async fn context_windows_count_back_from_the_end_and_completion_names_payload_fi
         0,
     )
     .await;
-    for since in ["60s", "2026-09-14T08:01:00Z"] {
-        let (_, answer) = call_unbounded(
-            &w,
-            Some(READ),
-            json!({"method":"context","since":since,"until":"2026-09-14T08:02:00Z"}),
-        )
-        .await;
+    for window in [
+        "sinex:window/2026-09-14T08:01:00Z/2026-09-14T08:02:00Z",
+        "2026-09-14T08:01:30Z ±30s",
+    ] {
+        let (_, answer) = recall(&w, READ, json!({"selection":window})).await;
         assert_eq!(answer["outcome"], "ok", "{answer}");
-        assert_eq!(answer["result"]["total"], 1);
+        let population = &answer["value"]["population"];
+        assert_eq!(population["total"], 1, "{window}");
         assert_eq!(
-            answer["result"]["rows"][0]["payload"]["command"],
+            population["rows"][0]["payload"]["command"],
             "synthetic within"
         );
-        assert!(answer["result"]["recall"]["citation"].is_string());
+        assert!(population["recall"]["citation"].is_string());
         assert_eq!(
-            answer["result"]["recall"]["latest_by_source"][0]["payload"]["command"],
+            population["recall"]["latest_by_source"][0]["payload"]["command"],
             "synthetic within"
         );
     }
-    let (_,completion) = call_unbounded(&w,Some(READ),json!({"method":"query-complete","query":"events where event_type = command.executed AND payload.dur"})).await;
+    let (_, completion) = operation(
+        &w,
+        READ,
+        "complete",
+        json!({"query":"events where event_type = command.executed AND payload.dur"}),
+        None,
+    )
+    .await;
     assert_eq!(
-        completion["result"]["fields"][0]["name"],
+        completion["value"]["fields"][0]["name"],
         "payload.duration_ns"
     );
 }
@@ -205,36 +198,26 @@ async fn time_citations_follow_replaced_spans_and_recall_includes_states_already
     let first_id = session.id;
     admit_events(&w, vec![parent, session.clone()]).await;
     let reference = "sinex:at/2026-09-14T08:30:00Z/shell.session";
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"show","reference":reference}),
-    )
-    .await;
+    let (_, shown) = read_event(&w, READ, reference).await;
     assert_eq!(shown["outcome"], "ok", "{shown}");
-    assert_eq!(shown["result"]["event"]["id"], first_id.to_string());
-    let (_, context) = call_unbounded(
+    assert_eq!(event(&shown)["id"], first_id.to_string());
+    let (_, context) = recall(
         &w,
-        Some(READ),
-        json!({"method":"context","since":"2026-09-14T08:30:00Z","until":"2026-09-14T08:31:00Z"}),
+        READ,
+        json!({"selection":"sinex:window/2026-09-14T08:30:00Z/2026-09-14T08:31:00Z"}),
     )
     .await;
     assert_eq!(context["outcome"], "ok", "{context}");
-    assert_eq!(context["result"]["total"], 1);
+    assert_eq!(context["value"]["population"]["total"], 1);
     session.id = sinex_model::EventId::new();
     session.reading_order = ReadingOrder(2);
     session.record_hash = [2; 32];
     session.payload["ended_at"] = json!(Timestamp::from_unix_secs(1_789_380_000).unwrap());
     let second_id = session.id;
     admit_events(&w, vec![session]).await;
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(READ),
-        json!({"method":"show","reference":reference}),
-    )
-    .await;
+    let (_, shown) = read_event(&w, READ, reference).await;
     assert_eq!(shown["outcome"], "ok", "{shown}");
-    assert_eq!(shown["result"]["event"]["id"], second_id.to_string());
+    assert_eq!(event(&shown)["id"], second_id.to_string());
     let (_, window) = query(
         &w,
         READ,
@@ -304,11 +287,22 @@ async fn context_digest_keeps_the_latest_observation_of_each_source_beyond_the_p
     other.source = "synthetic.other".into();
     let last = command("synthetic busy latest", 2);
     admit_events(&w, vec![first, other, last]).await;
-    let (_,answer) = call_unbounded(&w,Some(READ),json!({"method":"context","since":"2026-09-14T08:00:00Z","until":"2026-09-14T08:03:00Z","page_size":1})).await;
+    let (_, answer) = recall(
+        &w,
+        READ,
+        json!({"selection":"sinex:window/2026-09-14T08:00:00Z/2026-09-14T08:03:00Z","page_size":1}),
+    )
+    .await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    assert_eq!(answer["result"]["rows"].as_array().unwrap().len(), 1);
-    assert_eq!(answer["result"]["total"], 3);
-    let digest = answer["result"]["recall"]["latest_by_source"]
+    assert_eq!(
+        answer["value"]["population"]["rows"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(answer["value"]["population"]["total"], 3);
+    let digest = answer["value"]["population"]["recall"]["latest_by_source"]
         .as_array()
         .unwrap();
     assert_eq!(digest.len(), 2);
@@ -495,9 +489,9 @@ async fn ambiguous_saved_names_do_not_block_other_saved_questions(db: devkit::pg
         .unwrap();
     let (_, answer) = query(&w, OPERATOR, "query:qualified", None, None).await;
     assert_eq!(answer["outcome"], "ok", "{answer}");
-    let (_, listed) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
+    let (_, listed) = operation(&w, OPERATOR, "saved", json!({}), None).await;
     assert_eq!(listed["outcome"], "ok", "{listed}");
-    let clashes: Vec<_> = listed["result"]["queries"]
+    let clashes: Vec<_> = listed["value"]["queries"]
         .as_array()
         .unwrap()
         .iter()
@@ -534,8 +528,8 @@ async fn saving_parameterized_questions_refuses_invalid_fields_and_stages(
             "{error:?}"
         );
     }
-    let (_, listed) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
-    assert_eq!(listed["result"]["queries"], json!([]));
+    let (_, listed) = operation(&w, OPERATOR, "saved", json!({}), None).await;
+    assert_eq!(listed["value"]["queries"], json!([]));
 }
 
 #[devkit::test]
@@ -563,8 +557,8 @@ async fn nested_saved_query_literals_are_validated_before_admission(db: devkit::
             .await
             .unwrap_err();
         assert_eq!(error.kind, kind, "{error:?}");
-        let (_, listed) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
-        assert_eq!(listed["result"]["queries"].as_array().unwrap().len(), 1);
+        let (_, listed) = operation(&w, OPERATOR, "saved", json!({}), None).await;
+        assert_eq!(listed["value"]["queries"].as_array().unwrap().len(), 1);
     }
     for query in [
         "query:by-class(class=guarded)",
@@ -573,8 +567,8 @@ async fn nested_saved_query_literals_are_validated_before_admission(db: devkit::
         save_question(&w, "valid-literal", query, &[])
             .await
             .unwrap();
-        let (_, listed) = call_unbounded(&w, Some(OPERATOR), json!({"method":"query-list"})).await;
-        assert_eq!(listed["result"]["queries"].as_array().unwrap().len(), 2);
+        let (_, listed) = operation(&w, OPERATOR, "saved", json!({}), None).await;
+        assert_eq!(listed["value"]["queries"].as_array().unwrap().len(), 2);
     }
 }
 
@@ -620,13 +614,8 @@ async fn moment_note_retry_preserves_original_context_and_committed_identity(
     assert_eq!(status, StatusCode::OK, "{first}");
     let receipt = &first["value"]["steps"][0]["outcome"]["reply"]["reply"];
     assert!(receipt["event"].is_string(), "{first}");
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"show","reference":receipt["citation"]}),
-    )
-    .await;
-    let event = &shown["result"]["event"];
+    let (_, shown) = read_event(&w, OPERATOR, receipt["citation"].as_str().unwrap()).await;
+    let event = &event(&shown);
     assert_eq!(event["event_type"], "operator.mark");
     assert_eq!(event["time_quality"], "operator");
     let payload = &event["payload"];

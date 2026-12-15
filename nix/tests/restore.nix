@@ -94,7 +94,7 @@ self: {
             print(f"default status seconds={time.monotonic() - started:.6f}")
         after_probes = machine.succeed("cat /var/lib/sinex/backend-probes.log")
         assert after_probes == before_probes, "status initialized document or OCR readers again"
-        for command in ["pdftotext -v", "tesseract --version", f"{ctl} --deadline 60000 status", f"{ctl} --deadline 60000 sources-discover"]:
+        for command in ["pdftotext -v", "tesseract --version", f"{ctl} --deadline 60000 status", f"{ctl} --deadline 60000 status discover"]:
             started = time.monotonic()
             machine.succeed(command)
             print(f"status component measurement: {command}: seconds={time.monotonic() - started:.6f}")

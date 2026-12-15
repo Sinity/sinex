@@ -112,12 +112,12 @@ fn each_failure_kind_reaches_cli_and_mcp() {
         let status = failure.kind.http_status().unwrap_or(503);
         let (endpoint, server) = daemon(vec![(status, body.clone()), (status, body.clone())]);
 
-        let output = sinexctl(&endpoint, &["show", "sinex:ev/0190a0b0"]);
+        let output = sinexctl(&endpoint, &["stage-show", "synthetic-operation"]);
         assert_eq!(output.status.code(), Some(exit), "{failure:?}: {output:?}");
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(stderr.contains(&failure.message), "{stderr}");
 
-        let output = sinexctl(&endpoint, &["--json", "show", "sinex:ev/0190a0b0"]);
+        let output = sinexctl(&endpoint, &["--json", "stage-show", "synthetic-operation"]);
         assert_eq!(output.status.code(), Some(exit), "{failure:?}: {output:?}");
         assert!(output.stderr.is_empty(), "{output:?}");
         let printed: Value = serde_json::from_slice(&output.stdout).unwrap();
@@ -679,7 +679,7 @@ fn a_removed_tool_is_refused_naming_its_replacement() {
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("no tool sinex_search"), "{text}");
     assert!(
-        text.contains("sinex_read selections") && text.contains("events where WORDS"),
+        text.contains("sinex_read calls") && text.contains("events where WORDS"),
         "{text}"
     );
 }

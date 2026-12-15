@@ -1,0 +1,143 @@
+//! Declaration, saved-question, completion and input-discovery reads.
+use super::*;
+use sinex_protocol::reads::{Complete, Discover, Kinds, Saved};
+
+/// Run `read` under the request's accepted read deadline and attach the
+/// data notice; a returned cursor becomes the ready request for the next page.
+async fn answered<F>(context: &RequestContext, arguments: &Value, read: F) -> SurfaceAnswer<Value>
+where
+    F: std::future::Future<Output = Result<(Value, Option<String>)>> + Send + 'static,
+{
+    let remaining = context
+        .read_deadline()
+        .map(|deadline| deadline.saturating_duration_since(tokio::time::Instant::now()));
+    match crate::request_deadline::run(remaining, read).await {
+        Ok((value, cursor)) => {
+            let mut answer = SurfaceAnswer::ok(value);
+            answer
+                .envelope
+                .notes
+                .push(sinex_protocol::DATA_NOTICE.into());
+            if let Some(cursor) = cursor {
+                match read_continuation(context, arguments, Some(cursor)) {
+                    Ok(request) => answer.envelope.next.push(command_surface::Next {
+                        label: "next".into(),
+                        request,
+                    }),
+                    Err(error) => return SurfaceAnswer::error(error.failure()),
+                }
+            }
+            answer
+        }
+        Err(error) => SurfaceAnswer::error(error.failure()),
+    }
+}
+
+fn caller(context: &RequestContext, operation: &str) -> std::result::Result<Caller, Error> {
+    context
+        .caller()
+        .identity::<Caller>()
+        .cloned()
+        .ok_or_else(|| Error::refused(format!("{operation} needs an authenticated Sinex caller")))
+}
+
+/// `kinds` lists declarations; `fields` lists the fields they declare.
+pub(super) struct KindsOperation {
+    pub api: Api,
+    pub fields: bool,
+}
+
+impl Operation for KindsOperation {
+    type Request = Kinds;
+    type Response = Value;
+    fn execute(
+        &self,
+        request: Kinds,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(async move {
+            let name = if self.fields { "fields" } else { "kinds" };
+            let caller = match caller(&context, name) {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            let arguments = context.request().arguments.clone();
+            let cursor = context.request().cursor.clone();
+            let api = self.api.clone();
+            let fields = self.fields;
+            answered(&context, &arguments, async move {
+                let mut page = api
+                    .kind_fields_page(&caller, request.kind, request.page_size, cursor, fields)
+                    .await?;
+                let cursor = page
+                    .as_object_mut()
+                    .and_then(|page| page.remove("cursor"))
+                    .and_then(|cursor| cursor.as_str().map(str::to_owned));
+                Ok((page, cursor))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct SavedOperation(pub Api);
+
+impl Operation for SavedOperation {
+    type Request = Saved;
+    type Response = Value;
+    fn execute(
+        &self,
+        _: Saved,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(async move {
+            let caller = match caller(&context, "saved") {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            let api = self.0.clone();
+            answered(&context, &Value::Null, async move {
+                let mut conn = api.acquire(&caller).await?;
+                let queries = sinex_store::query::saved_records(&mut conn).await?;
+                Ok((json!({ "queries": queries }), None))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct CompleteOperation;
+
+impl Operation for CompleteOperation {
+    type Request = Complete;
+    type Response = Value;
+    fn execute(
+        &self,
+        request: Complete,
+        _: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(
+            async move { SurfaceAnswer::ok(json!({ "fields": query::complete(&request.query) })) },
+        )
+    }
+}
+
+pub(super) struct DiscoverOperation(pub Api);
+
+impl Operation for DiscoverOperation {
+    type Request = Discover;
+    type Response = Value;
+    fn execute(
+        &self,
+        request: Discover,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(async move {
+            let api = self.0.clone();
+            answered(&context, &Value::Null, async move {
+                Ok((api.sources_discover(request.last_plan).await?, None))
+            })
+            .await
+        })
+    }
+}

@@ -7,6 +7,7 @@ use sqlx::Connection;
 use std::sync::Arc;
 
 mod lifecycle;
+mod reads;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
@@ -18,8 +19,28 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
         .bind("status", StatusOperation(api.clone()))
         .expect("status binds its declared request and reply");
     table
-        .bind("sql", SqlOperation(api))
+        .bind("sql", SqlOperation(api.clone()))
         .expect("SQL binds its typed request and page");
+    for fields in [false, true] {
+        table
+            .bind(
+                if fields { "fields" } else { "kinds" },
+                reads::KindsOperation {
+                    api: api.clone(),
+                    fields,
+                },
+            )
+            .expect("declaration reads bind their typed request");
+    }
+    table
+        .bind("saved", reads::SavedOperation(api.clone()))
+        .expect("saved questions bind their typed request");
+    table
+        .bind("complete", reads::CompleteOperation)
+        .expect("completion binds its typed request");
+    table
+        .bind("discover", reads::DiscoverOperation(api))
+        .expect("discovery binds its typed request");
     table
         .check_bound()
         .expect("every declared operation has a handler");
@@ -177,10 +198,13 @@ impl Api {
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
         request.validate()?;
+        if let [Step::Recall(recall)] = request.steps.as_slice() {
+            return self.recall_line(&request, recall, caller, metadata).await;
+        }
         let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
         let writes = request.steps.iter().any(|step| match step {
-            Step::Read(_) => false,
+            Step::Read(_) | Step::Recall(_) => false,
             Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
                 !options.dry_run
             }
@@ -471,7 +495,11 @@ impl Api {
                             self.note_moment(note, caller, operation, index, metadata)
                                 .await
                         }
-                        Step::Read(_) | Step::Archive(_) | Step::Restore(_) | Step::Undo(_) => {
+                        Step::Read(_)
+                        | Step::Recall(_)
+                        | Step::Archive(_)
+                        | Step::Restore(_)
+                        | Step::Undo(_) => {
                             unreachable!("step handled separately")
                         }
                     };
@@ -658,7 +686,7 @@ impl Api {
                 if let StepOutcome::Done { reply } = &mut report.outcome {
                     match reply {
                         StepReply::Records(records) => values.extend(records.iter_mut()),
-                        StepReply::Written(_) => {}
+                        StepReply::Written(_) | StepReply::Recall(_) => {}
                         StepReply::Trace(pages) => {
                             for page in pages {
                                 values.extend(page.rows.iter_mut());
@@ -727,6 +755,7 @@ async fn retained_write_reply(
                 },
             ),
             Step::Read(_) => ("read", StepOutcome::NotRun),
+            Step::Recall(_) => unreachable!("a recall line writes nothing"),
             Step::Archive(_) | Step::Restore(_) | Step::Undo(_) => (
                 step.verb(),
                 match lifecycle::committed_lifecycle(conn, Some(accepted), index).await {
@@ -766,7 +795,7 @@ async fn retained_write_reply(
     Ok(answer)
 }
 
-fn read_continuation(
+pub(super) fn read_continuation(
     metadata: &RequestContext,
     arguments: impl serde::Serialize,
     cursor: Option<String>,

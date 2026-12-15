@@ -120,43 +120,6 @@ pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> 
     if !rows.is_empty() {
         out.push_str(&table(&columns, &rows, local));
     }
-    if let Some(recall) = result.get("recall").filter(|r| !r.is_null()) {
-        if let Some(reason) = recall["reason"].as_str() {
-            let reason: String = reason
-                .chars()
-                .map(|c| if c.is_control() { ' ' } else { c })
-                .collect();
-            let _ = writeln!(out, "{reason}");
-        }
-        if let Some(mark) = recall.get("mark").filter(|m| !m.is_null()) {
-            let _ = writeln!(out, "Mark: {}", cell(local, &mark["payload"]["text"]));
-        }
-        if let Some(latest) = recall["latest_by_source"]
-            .as_array()
-            .filter(|rows| !rows.is_empty())
-        {
-            out.push_str("Latest by source:\n");
-            let fields = ["source", "event_type", "when", "payload"].map(str::to_owned);
-            out.push_str(&table(&fields, latest, local));
-        }
-        for s in recall["by_source"].as_array().into_iter().flatten() {
-            let _ = writeln!(
-                out,
-                "  {}: {} events",
-                s["source"].as_str().unwrap_or("?"),
-                s["events"]
-            );
-        }
-        let none: Vec<&str> = recall["no_data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        if !none.is_empty() {
-            let _ = writeln!(out, "  no data in this window: {}", none.join(", "));
-        }
-    }
     let total = result["total"].as_i64().unwrap_or(rows.len() as i64);
     // A first page counts the whole answer only with --total.
     let at_least = if result["total_exact"] == false {

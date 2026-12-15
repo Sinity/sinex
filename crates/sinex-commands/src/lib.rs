@@ -220,6 +220,88 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 serde_json::to_string_pretty(page).expect("SQL page serializes")
             })
             .expect("SQL request and page match their declaration");
+        let mut kinds = OperationSpec::request(
+            "kinds",
+            &["help", "kinds"],
+            "read",
+            "List event kind declarations",
+            "Declarations are the registry's, not rows of captured evidence",
+        );
+        kinds.http_route = Some("/v1/kinds".into());
+        let mut fields = OperationSpec::request(
+            "fields",
+            &["help", "fields"],
+            "read",
+            "Describe the fields event kinds declare",
+            "Fields come from kind declarations, not rows of captured evidence",
+        );
+        fields.http_route = Some("/v1/fields".into());
+        for mut spec in [kinds, fields] {
+            spec.failures = vec![
+                FailureKind::BadValue,
+                FailureKind::StaleCursor,
+                FailureKind::NotRunning,
+                FailureKind::Internal,
+            ];
+            spec.arguments = vec![
+                ArgumentSpec::new(
+                    "kind",
+                    ArgumentForm::Positional,
+                    "event kind, such as command.executed",
+                ),
+                ArgumentSpec::new("page_size", ArgumentForm::Named, "rows per page"),
+            ];
+            table
+                .declare::<sinex_protocol::reads::Kinds, serde_json::Value>(spec, render_value)
+                .expect("declaration reads match their declaration");
+        }
+        let mut saved = OperationSpec::request(
+            "saved",
+            &["help", "saved"],
+            "read",
+            "List visible saved questions, their names and declared parameters",
+            "Only the current, unwithheld definition of each name and author is listed",
+        );
+        saved.http_route = Some("/v1/saved".into());
+        table
+            .declare::<sinex_protocol::reads::Saved, serde_json::Value>(saved, render_value)
+            .expect("saved questions match their declaration");
+        let mut complete = OperationSpec::request(
+            "complete",
+            &["dev", "complete"],
+            "read",
+            "Complete the fields a query can use here",
+            "Completion suggests text; it reads no rows",
+        );
+        complete.http_route = Some("/v1/complete".into());
+        complete.latency = LatencyClass::Completion;
+        complete.listed = false;
+        complete.failures = vec![FailureKind::BadValue];
+        complete.arguments = vec![ArgumentSpec::new(
+            "query",
+            ArgumentForm::Rest,
+            "query prefix to complete",
+        )];
+        table
+            .declare::<sinex_protocol::reads::Complete, serde_json::Value>(complete, render_value)
+            .expect("completion matches its declaration");
+        let mut discover = OperationSpec::request(
+            "discover",
+            &["status", "discover"],
+            "read",
+            "Which inputs this machine has, whether each is captured, and why any is unavailable or excluded",
+            "Discovery scans this machine's inputs rather than stored evidence",
+        );
+        discover.http_route = Some("/v1/discover".into());
+        discover.failures = vec![FailureKind::Internal];
+        discover.arguments = vec![ArgumentSpec::new(
+            "last_plan",
+            ArgumentForm::Flag,
+            "show the binding runner's most recent discovery plan",
+        )];
+        table
+            .declare::<sinex_protocol::reads::Discover, serde_json::Value>(discover, render_value)
+            .expect("discovery matches its declaration");
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");
@@ -228,11 +310,30 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
     &DECLARATIONS
 }
 
+/// The declared verbs as help lists them: each verb's fields, and the closed
+/// values of `read --view`, taken from the schema its parser decodes with.
+pub fn verbs_help() -> String {
+    let views = schemars::schema_for!(sinex_protocol::rows::ReadView).to_value();
+    let views: Vec<_> = views["enum"]
+        .as_array()
+        .expect("read views are a closed set")
+        .iter()
+        .filter_map(serde_json::Value::as_str)
+        .collect();
+    let mut text: Vec<_> = steps()
+        .verbs()
+        .iter()
+        .map(|verb| verb.signature())
+        .collect();
+    text.push(format!("read --view {}", views.join("|")));
+    text.join(", ")
+}
+
 /// The read tool's description: what it reads, then requests whose
 /// selections show the query language.
 fn read_description() -> String {
     let mut text = String::from(
-        "Read stored evidence, its provenance, capture status and read-only SQL. Follow returned ready requests.\nExamples:\n",
+        "Read stored evidence, its provenance, recall packs, capture status, kind declarations, saved questions and read-only SQL. Follow returned ready requests.\nExamples:\n",
     );
     for (selection, _) in QUERY_EXAMPLES {
         text.push_str(&serde_json::json!({"arguments": {"selection": selection}}).to_string());
@@ -240,7 +341,11 @@ fn read_description() -> String {
     }
     text.push_str(concat!(
         "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
+        "{\"arguments\":{\"selection\":\"yesterday\",\"steps\":[{\"verb\":\"recall\"}]}}\n",
+        "{\"arguments\":{\"selection\":\"last\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
         "{\"operation\":\"status\",\"arguments\":{}}\n",
+        "{\"operation\":\"fields\",\"arguments\":{\"kind\":\"command.executed\"}}\n",
+        "{\"operation\":\"saved\",\"arguments\":{}}\n",
         "{\"operation\":\"sql\",\"arguments\":{\"sql\":\"SELECT 1 AS number\"}}",
     ));
     text
@@ -252,6 +357,10 @@ fn render_page(page: &RowsReply, _: TextStyle) -> String {
 
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {
     serde_json::to_string_pretty(status).expect("status serializes")
+}
+
+fn render_value(value: &serde_json::Value, _: TextStyle) -> String {
+    serde_json::to_string_pretty(value).expect("JSON values serialize")
 }
 
 /// The HTTP header in which a client sends [`protocol_identity`]; the daemon

@@ -65,17 +65,17 @@ fn requests_have_stable_wire_names() {
 
 #[devkit::test]
 fn missing_and_unknown_arguments_are_refused() {
-    let missing = Request::from_args("show", Map::new()).unwrap_err();
+    let missing = Request::from_args("resume", Map::new()).unwrap_err();
     assert_eq!(missing.kind, FailureKind::BadRequest);
-    assert!(missing.message.contains("reference"), "{missing:?}");
+    assert!(missing.message.contains("operation"), "{missing:?}");
     let mut extra = Map::new();
-    extra.insert("around".into(), json!("last"));
+    extra.insert("action".into(), json!("list"));
     extra.insert("bogus".into(), json!(1));
-    let unknown = Request::from_args("recall", extra).unwrap_err();
+    let unknown = Request::from_args("watch", extra).unwrap_err();
     assert_eq!(unknown.kind, FailureKind::BadRequest);
     let nope = Request::from_args("nope", Map::new()).unwrap_err();
     assert_eq!(nope.kind, FailureKind::BadRequest);
-    assert!(nope.candidates().iter().any(|name| name == "recall"));
+    assert!(nope.candidates().iter().any(|name| name == "watch"));
 }
 
 #[devkit::test]
@@ -111,18 +111,6 @@ fn duplicate_decisions_are_agent_commands_naming_two_records() {
         assert_eq!(request.method(), name);
         assert_eq!(request.access(), Access::Agent);
     }
-}
-
-#[cfg(feature = "cli")]
-#[devkit::test]
-fn query_authoring_options_are_not_consumed_by_the_text_argument() {
-    let spec = command("recall").unwrap();
-    let matches = crate::cli::subcommand(spec)
-        .try_get_matches_from(["recall", "yesterday", "--page-size", "2"])
-        .unwrap();
-    let arguments = crate::cli::arguments(spec, &matches);
-    assert_eq!(arguments["page_size"], json!(2));
-    Request::from_args("recall", arguments).unwrap();
 }
 
 #[devkit::test]
@@ -202,12 +190,12 @@ fn deadlines_keep_absence_none_and_large_milliseconds_distinct() {
         .is_err()
     );
     let call = Call::from_args(
-        "recall",
-        serde_json::from_value(json!({"around":"last","deadline":null})).unwrap(),
+        "watch",
+        serde_json::from_value(json!({"action":"list","deadline":null})).unwrap(),
     )
     .unwrap();
     assert_eq!(call.deadline, Deadline::None);
-    assert_eq!(call.request.method(), "recall");
+    assert_eq!(call.request.method(), "watch");
 }
 
 #[devkit::test]
@@ -228,7 +216,6 @@ fn every_option_name_has_one_kind() {
         }
     }
     for (name, option, kind) in [
-        ("recall", "page_size", ArgKind::Integer),
         ("backup", "page_size", ArgKind::Integer),
         ("comparisons", "page_size", ArgKind::Integer),
         ("comparisons", "cursor", ArgKind::Text),

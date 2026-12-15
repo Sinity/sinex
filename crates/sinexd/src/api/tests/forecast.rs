@@ -20,14 +20,9 @@ async fn forecast_public_workflow_withdraws_archived_and_tombstoned_inputs(
     assert!(empty["report"]["brier"].is_null());
     let issued = issue(&w, 0.8).await;
     let issued_ref = issued["citation"].as_str().unwrap();
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"show","reference":issued_ref}),
-    )
-    .await;
-    assert_eq!(shown["result"]["event"]["payload"]["by"], "operator");
-    assert!(shown["result"]["event"]["material"].is_string());
+    let (_, shown) = read_event(&w, OPERATOR, issued_ref).await;
+    assert_eq!(event(&shown)["payload"]["by"], "operator");
+    assert!(event(&shown)["material"].is_string());
     assert_eq!(score(&w, READ).await["report"]["issued"], 0);
     let evidence = command("synthetic forecast evidence", 0);
     let evidence_id = evidence.id.0.to_string();

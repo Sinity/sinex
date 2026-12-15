@@ -25,7 +25,7 @@ async fn discovery_lists_implemented_commands_and_decisions_require_write_access
         .iter()
         .map(|command| command["name"].as_str().unwrap())
         .collect();
-    assert!(names.contains(&"recall"));
+    assert!(!names.contains(&"recall"));
     for built in ["stage", "same", "distinct", "withdraw-decision"] {
         assert!(names.contains(&built), "{built}");
     }
@@ -61,18 +61,19 @@ async fn recall_time_and_day_work_and_a_missing_mark_is_reported(db: devkit::pg:
     )
     .await;
     for around in ["2026-09-14T08:00:00Z ±90s", "2026-09-14"] {
-        let (status, body) =
-            call_unbounded(&w, Some(READ), json!({"method":"recall", "around":around})).await;
+        let (status, body) = recall(&w, READ, json!({"selection":around})).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(body["outcome"], "ok", "{body}");
-        assert_eq!(body["result"]["total"], 2, "{body}");
-        assert_eq!(body["result"]["rows"].as_array().unwrap().len(), 2);
-        assert!(body["result"]["recall"].is_object());
+        let population = &body["value"]["population"];
+        assert_eq!(population["total"], 2, "{body}");
+        assert_eq!(population["rows"].as_array().unwrap().len(), 2);
+        assert!(population["recall"].is_object());
     }
-    for around in ["mark"] {
-        let (_, body) =
-            call_unbounded(&w, Some(READ), json!({"method":"recall", "around":around})).await;
-        assert_eq!(body["outcome"], "ok");
-        assert_eq!(body["result"]["recall"]["status"], "no_known_moment_mark");
-    }
+    let (_, body) = recall(&w, READ, json!({"selection":"mark"})).await;
+    // No mark selects no rows: an empty answer that still says why.
+    assert_eq!(body["outcome"], "empty", "{body}");
+    assert_eq!(
+        body["value"]["population"]["recall"]["status"],
+        "no_known_moment_mark"
+    );
 }

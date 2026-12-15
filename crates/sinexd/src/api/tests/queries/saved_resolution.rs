@@ -230,17 +230,9 @@ async fn watch_authoring_resolves_named_relations_within_an_inline_query(
     )
     .await;
     assert_eq!(added["outcome"], "ok", "{added}");
-    let (_, shown) = call_unbounded(
-        &w,
-        Some(OPERATOR),
-        json!({"method":"show", "reference":added["result"]["citation"]}),
-    )
-    .await;
+    let (_, shown) = read_event(&w, OPERATOR, added["result"]["citation"].as_str().unwrap()).await;
     assert_eq!(shown["outcome"], "ok", "{shown}");
-    assert_eq!(
-        shown["result"]["event"]["payload"]["active"]["rule"]["query"],
-        text
-    );
+    assert_eq!(event(&shown)["payload"]["active"]["rule"]["query"], text);
 }
 
 #[devkit::test]

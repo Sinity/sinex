@@ -45,59 +45,6 @@ pub(super) fn request(stream: &mut TcpStream) -> (String, Value) {
     )
 }
 
-#[devkit::test]
-fn query_views_continue_their_own_command() {
-    for (args, argument, value) in [
-        (vec!["context", "--since", "2h"], "since", "2h"),
-        (vec!["recall", "yesterday"], "around", "yesterday"),
-    ] {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let endpoint = format!("http://{}", listener.local_addr().unwrap());
-        let server = std::thread::spawn(move || {
-            let mut requests = Vec::new();
-            for page in 0..2 {
-                let (mut stream, _) = listener.accept().unwrap();
-                requests.push(request(&mut stream).1);
-                let result = json!({"outcome":"ok","result":{
-                    "table":"events","query":"events","read_as":"synthetic query",
-                    "columns":["id"],"rows":[{"id":page+1}],"total":2,
-                    "resolved":{"zone":"UTC"},
-                    "page":{"size":1,"cursor":if page == 0 { Some("next") } else { None }}
-                }})
-                .to_string();
-                write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{result}",result.len()).unwrap();
-            }
-            requests
-        });
-        let output = Command::new(env!("CARGO_BIN_EXE_sinexctl"))
-            .args([
-                "--endpoint",
-                &endpoint,
-                "--token-file",
-                "/dev/null",
-                "--all",
-                "--json",
-            ])
-            .args(&args)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(answer["rows"], json!([{"id":1},{"id":2}]));
-        let requests = server.join().unwrap();
-        assert_eq!(requests[0]["method"], args[0]);
-        assert_eq!(requests[1]["method"], args[0]);
-        for request in &requests {
-            assert_eq!(request[argument], value);
-        }
-        assert_eq!(requests[1]["cursor"], "next");
-    }
-}
-
 /// Answer one request with `result` and return what `sinexctl` printed.
 fn answered(args: &[&str], result: Value) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -151,7 +98,7 @@ fn answer_times_share_one_labelled_zone() {
         "columns":["when"], "rows":[{"when":"2026-09-14T08:00:00Z"}], "total":1,
         "resolved":{"zone":"Europe/Warsaw"}, "page":{"size":50,"cursor":null}
     });
-    let text = answered(&["context"], result.clone());
+    let text = answered(&["comparisons"], result.clone());
     assert!(
         text.starts_with("# events since 2026-09-14 10:00:00+02:00\n"),
         "{text}"
@@ -166,7 +113,7 @@ fn answer_times_share_one_labelled_zone() {
         "{text}"
     );
     let printed: Value =
-        serde_json::from_str(&answered(&["--json", "context"], result.clone())).unwrap();
+        serde_json::from_str(&answered(&["--json", "comparisons"], result.clone())).unwrap();
     assert_eq!(printed, result);
 }
 
@@ -174,8 +121,6 @@ fn answer_times_share_one_labelled_zone() {
 fn lists_continue_their_own_command() {
     for args in [
         vec!["comparisons", "--page-size", "1"],
-        vec!["kinds", "--page-size", "1"],
-        vec!["fields", "--page-size", "1"],
         vec!["backup", "list", "--page-size", "1"],
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();

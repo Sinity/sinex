@@ -61,15 +61,28 @@ fn default_capture_state() -> Option<PathBuf> {
         })
 }
 
+/// The package version and the source revision this build records.
+fn version() -> &'static str {
+    static VERSION: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+        format!(
+            "{} {}",
+            env!("CARGO_PKG_VERSION"),
+            sinex_commands::build().unwrap_or("(source revision not recorded)")
+        )
+    });
+    &VERSION
+}
+
 /// The CLI, generated from the command table, plus the local commands.
 fn cli() -> Command {
     let mut app =
         Command::new("sinexctl")
             .about("Query and operate Sinex")
-            .version(env!("CARGO_PKG_VERSION"))
+            .version(version())
             .after_help(format!(
-                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\nUse --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
-                sinex_commands::steps().verbs().iter().map(|step|step.verb()).collect::<Vec<_>>().join(", "),
+                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\n`sinexctl REF read` shows one event; `sinexctl 'QUERY' read --follow` streams new matching rows; `sinexctl yesterday recall`, `sinexctl last recall --cwd DIR` and `sinexctl 'last 2h' recall` build recall packs.\nDeclared reads:\n{}Use --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed receipts and next requests.",
+                sinex_commands::verbs_help(),
+                sinex_commands::declarations().help().replace("sinex ", "  sinexctl "),
             ))
             .arg(Arg::new("deadline").long("deadline").global(true)
                 .value_name("MS|none").value_parser(str::parse::<command_surface::Deadline>)
@@ -626,46 +639,6 @@ async fn main() -> ExitCode {
             }
         }
     }
-    if name == "follow" {
-        let query = args
-            .get("query")
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string();
-        let local = output::Local::new(None);
-        if !json {
-            output::emit("# times in UTC\n");
-        }
-        let result = client
-            .follow(&query, |event, data| {
-                match event {
-                    "notice" => eprintln!("# {data}"),
-                    "error" => eprintln!("sinexctl: {data}"),
-                    _ if json => output::emit(&format!("{data}\n")),
-                    _ => {
-                        if let Ok(row) = serde_json::from_str::<Value>(data) {
-                            let columns: Vec<String> = row
-                                .as_object()
-                                .map(|o| o.keys().cloned().collect())
-                                .unwrap_or_default();
-                            let t = output::table(&columns, &[row], &local);
-                            output::emit(
-                                &t.lines()
-                                    .nth(1)
-                                    .map(|line| format!("{line}\n"))
-                                    .unwrap_or_default(),
-                            );
-                        }
-                    }
-                }
-                true
-            })
-            .await;
-        return match result {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(e) => fail(&e.failure("follow"), json),
-        };
-    }
     if name == "backup" && args.get("action").and_then(Value::as_str) == Some("prepare") {
         return backup_prepare(&client, &args, json).await;
     }
@@ -776,7 +749,7 @@ async fn main() -> ExitCode {
 }
 
 /// A read's exit: 0 when it found rows, 1 when it succeeded and matched
-/// nothing, so `sinexctl recall … || handle` branches on an empty answer.
+/// nothing, so `sinexctl comparisons … || handle` branches on an empty answer.
 fn answered(empty: bool) -> ExitCode {
     if empty {
         ExitCode::from(EMPTY)

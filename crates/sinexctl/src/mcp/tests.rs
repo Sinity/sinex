@@ -1,5 +1,4 @@
 use super::*;
-use sinex_protocol::Request;
 
 #[devkit::test]
 fn tool_examples_follow_the_table() {
@@ -21,7 +20,6 @@ fn tool_examples_follow_the_table() {
     let names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
     assert!(names.contains(&"sinex_read"));
     assert!(names.contains(&"sinex_write"));
-    assert!(names.contains(&"sinex_recall"));
     for name in ["sinex_same", "sinex_distinct"] {
         assert!(names.contains(&name), "agents decide duplicates: {name}");
     }
@@ -36,9 +34,6 @@ fn tool_examples_follow_the_table() {
     assert_eq!(stage.input_schema["properties"]["path"]["type"], "array");
     assert_eq!(stage.input_schema["properties"]["parser"]["type"], "array");
     assert!(names.contains(&"sinex_act"));
-    for name in ["sinex_context", "sinex_query-list", "sinex_query-complete"] {
-        assert!(names.contains(&name), "{name}");
-    }
 
     assert_eq!(
         sinex_protocol::command("tombstone").unwrap().access,
@@ -48,7 +43,9 @@ fn tool_examples_follow_the_table() {
     let read = tools.iter().find(|t| t.name == "sinex_read").unwrap();
     assert_eq!(
         read.input_schema["properties"]["operation"]["enum"],
-        json!(["rows", "status", "sql"])
+        json!([
+            "rows", "status", "sql", "kinds", "fields", "saved", "complete", "discover"
+        ])
     );
     let request = sinex_commands::declarations().parse_mcp_call("sinex_read", json!({
         "arguments":{"selection":"events", "page_size":3}, "cursor":"saved", "deadline":null,
@@ -60,44 +57,34 @@ fn tool_examples_follow_the_table() {
     );
     assert_eq!(request.cursor.as_deref(), Some("saved"));
     assert_eq!(request.deadline, command_surface::Deadline::None);
-    let recall = tools.iter().find(|t| t.name == "sinex_recall").unwrap();
-    assert_eq!(recall.input_schema["properties"]["cwd"]["type"], "string");
-    let request = Request::from_args(
-        "recall",
-        serde_json::from_value(json!({"around":"last","cwd":"/src/tide (notes)"})).unwrap(),
-    )
-    .unwrap();
-    assert!(
-        matches!(request, Request::Recall {cwd: Some(ref path), ..} if path == "/src/tide (notes)")
+    let request = sinex_commands::declarations()
+        .parse_mcp_call(
+            "sinex_read",
+            json!({"arguments":{"selection":"last","steps":[{"verb":"recall","cwd":"/src/tide (notes)"}]}}),
+        )
+        .unwrap();
+    assert_eq!(request.operation, "rows");
+    assert_eq!(
+        request.arguments["steps"],
+        json!([{"verb":"recall","cwd":"/src/tide (notes)"}])
     );
 }
 
 #[devkit::test]
 fn declaration_discovery_exposes_the_same_paginated_requests() {
     for name in ["kinds", "fields"] {
-        let tools = tools();
-        let tool = tools
-            .iter()
-            .find(|t| t.name == format!("sinex_{name}"))
-            .unwrap();
-        assert_eq!(
-            tool.input_schema["properties"]["page_size"]["type"],
-            "integer"
-        );
-        assert_eq!(tool.input_schema["properties"]["cursor"]["type"], "string");
-        let request = Request::from_args(
-            name,
-            serde_json::from_value(
-                json!({"kind":"example.reading","page_size":3,"cursor":"saved"}),
+        let request = sinex_commands::declarations()
+            .parse_mcp_call(
+                "sinex_read",
+                json!({"operation":name,"arguments":{"kind":"example.reading","page_size":3},"cursor":"saved"}),
             )
-            .unwrap(),
-        )
-        .unwrap();
-        let encoded = serde_json::to_value(request).unwrap();
-        assert_eq!(encoded["method"], name);
-        assert_eq!(encoded["kind"], "example.reading");
-        assert_eq!(encoded["page_size"], 3);
-        assert_eq!(encoded["cursor"], "saved");
+            .unwrap();
+        assert_eq!(request.operation, name);
+        assert_eq!(
+            request.arguments,
+            json!({"kind":"example.reading","page_size":3})
+        );
+        assert_eq!(request.cursor.as_deref(), Some("saved"));
     }
 }
 
@@ -163,18 +150,20 @@ fn read_write_and_act_cards_expose_their_actual_step_access() {
     assert_eq!(
         read.input_schema["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]
             ["verb"]["enum"],
-        json!(["read"])
+        json!(["read", "recall"])
     );
     assert_eq!(
         write.input_schema["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]
             ["verb"]["enum"],
-        json!(["archive", "restore", "undo", "read", "save"])
+        json!(["archive", "restore", "undo", "read", "recall", "save"])
     );
     let act = tools.iter().find(|tool| tool.name == "sinex_act").unwrap();
     assert_eq!(
         act.input_schema["properties"]["arguments"]["properties"]["steps"]["items"]["properties"]["verb"]
             ["enum"],
-        json!(["archive", "restore", "undo", "read", "save", "note"])
+        json!([
+            "archive", "restore", "undo", "read", "recall", "save", "note"
+        ])
     );
 }
 
@@ -211,8 +200,18 @@ fn act_card_and_note_declaration_expose_the_supported_arguments() {
 }
 
 #[test]
-fn a_tier_refuses_a_step_above_it_and_names_the_tool_that_runs_it() {
+fn tool_refuses_step_above_its_access() {
     let declarations = sinex_commands::declarations();
+    let save = json!({"arguments": {"selection": "events", "steps": [{"verb": "save", "name": "synthetic"}]}});
+    let refused = declarations
+        .parse_mcp_call("sinex_read", save.clone())
+        .unwrap_err();
+    assert_eq!(refused.kind, command_surface::FailureKind::Refused);
+    assert_eq!(
+        refused.message,
+        "rows with these arguments needs sinex_write"
+    );
+    assert!(declarations.parse_mcp_call("sinex_write", save).is_ok());
     let archive = json!({"arguments": {"selection": "events", "steps": [{"verb": "archive"}]}});
     let refused = declarations
         .parse_mcp_call("sinex_read", archive.clone())

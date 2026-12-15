@@ -67,7 +67,7 @@ pub struct Command {
     pub summary: &'static str,
     pub args: &'static [Arg],
     pub access: Access,
-    /// Offered as an MCP tool. `follow` streams and is not.
+    /// Offered as an MCP tool.
     pub mcp: bool,
 }
 
@@ -83,11 +83,8 @@ impl Command {
     pub fn latency(&self) -> command_surface::LatencyClass {
         use command_surface::LatencyClass::*;
         match self.name {
-            "query-complete" => Completion,
-            "recall" => Search,
-            "status" => Status,
-            "context" | "brief" | "forecast-report" | "analysis-run" | "analysis-panel"
-            | "analysis-why" | "gaps" | "library-rank" => Aggregate,
+            "brief" | "forecast-report" | "analysis-run" | "analysis-panel" | "analysis-why"
+            | "gaps" | "library-rank" => Aggregate,
             _ => Read,
         }
     }
@@ -204,30 +201,6 @@ const CURSOR: Arg = opt("cursor", ArgKind::Text, "the cursor from the previous p
 /// they cannot drift apart.
 pub const COMMANDS: &[Command] = &[
     Command {
-        examples: &["sinexctl recall last", "sinexctl recall yesterday"],
-        name: "recall",
-        summary: "What sources recorded around a time/day or moment mark, or in the latest shell session (last).",
-        args: &[
-            Arg {
-                required: false,
-                ..pos(
-                    "around",
-                    ArgKind::Rest,
-                    "last, mark [N], a time (2026-03-02 14:05 ±20m), a day (yesterday), a saved recall question (query:NAME) or nothing for now",
-                )
-            },
-            opt(
-                "cwd",
-                ArgKind::Text,
-                "with last: select a shell session with a member in this directory or below",
-            ),
-            PAGE,
-            CURSOR,
-        ],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
         examples: &["sinexctl brief --day 2026-09-14 --bytes 4000"],
         name: "brief",
         summary: "The brief for one logical day: data quality first, the day's metrics, departures from the recent level, associations over the days before, the machine.",
@@ -247,31 +220,6 @@ pub const COMMANDS: &[Command] = &[
         mcp: true,
     },
     Command {
-        examples: &["sinexctl context --since 2h"],
-        name: "context",
-        summary: "Activity for resuming work, with source gaps; default the past two hours.",
-        args: &[
-            opt("since", ArgKind::Text, "duration or absolute start"),
-            opt(
-                "until",
-                ArgKind::Text,
-                "absolute end; durations count back from it",
-            ),
-            PAGE,
-            CURSOR,
-        ],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
-        examples: &["sinexctl show sinex:ev/00000000-0000-7000-8000-000000000001"],
-        name: "show",
-        summary: "One parsed event, whether it is live, where it came from, and its fields.",
-        args: &[pos("reference", ArgKind::Reference, "the event")],
-        access: Access::Read,
-        mcp: false,
-    },
-    Command {
         examples: &["sinexctl watch list"],
         name: "watch",
         summary: "Write or inspect watch rules that raise notices",
@@ -288,38 +236,6 @@ pub const COMMANDS: &[Command] = &[
                 "rule",
                 ArgKind::Text,
                 "a rule as JSON; shape: docs/interfaces.md#watches",
-            ),
-            PAGE,
-            CURSOR,
-        ],
-    },
-    Command {
-        examples: &["sinexctl kinds --kind command.executed"],
-        name: "kinds",
-        summary: "List event kinds",
-        access: Access::Read,
-        mcp: true,
-        args: &[
-            opt(
-                "kind",
-                ArgKind::Text,
-                "event kind, such as command.executed",
-            ),
-            PAGE,
-            CURSOR,
-        ],
-    },
-    Command {
-        examples: &["sinexctl fields --kind command.executed"],
-        name: "fields",
-        summary: "Describe the fields of an event kind",
-        access: Access::Read,
-        mcp: true,
-        args: &[
-            opt(
-                "kind",
-                ArgKind::Text,
-                "event kind, such as command.executed",
             ),
             PAGE,
             CURSOR,
@@ -391,45 +307,6 @@ pub const COMMANDS: &[Command] = &[
         access: Access::Read,
         mcp: true,
         args: &[],
-    },
-    Command {
-        examples: &[
-            "sinexctl sources-discover",
-            "sinexctl sources-discover --last-plan",
-        ],
-        name: "sources-discover",
-        summary: "Which inputs this machine has, whether each is captured, and why any input is unavailable or excluded.",
-        args: &[opt(
-            "last_plan",
-            ArgKind::Bool,
-            "show the binding runner's most recent discovery plan",
-        )],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
-        examples: &["sinexctl query-list"],
-        name: "query-list",
-        summary: "List visible saved queries, names and declared parameters.",
-        args: &[],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
-        examples: &["sinexctl query-complete 'events where '"],
-        name: "query-complete",
-        summary: "Complete the fields a query can use here.",
-        args: &[pos("query", ArgKind::Rest, "query prefix to complete")],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
-        examples: &["sinexctl follow 'events'"],
-        name: "follow",
-        summary: "Stream new events matching a query as they are committed.",
-        args: &[pos("query", ArgKind::Rest, "the query text")],
-        access: Access::Read,
-        mcp: false,
     },
     Command {
         examples: &["sinexctl replay --dry-run"],

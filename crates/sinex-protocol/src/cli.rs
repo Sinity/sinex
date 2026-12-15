@@ -22,8 +22,8 @@ pub fn subcommand(c: &Command) -> clap::Command {
         arg = match (a.kind, a.positional) {
             (ArgKind::Rest, _) => arg
                 .num_args(1..)
-                .trailing_var_arg(!matches!(c.name, "recall" | "mark"))
-                .allow_hyphen_values(!matches!(c.name, "recall" | "mark")),
+                .trailing_var_arg(true)
+                .allow_hyphen_values(true),
             (ArgKind::Bool, _) => arg
                 .long(a.flag())
                 .action(ArgAction::SetTrue)

@@ -41,3 +41,29 @@ fn a_moment_note_needs_text_but_no_selection() {
     );
     assert!(serde_json::from_value::<Rows>(json!({"steps":[{"verb":"note"}]})).is_err());
 }
+
+#[test]
+fn recall_needs_no_selection_and_stands_alone_on_its_line() {
+    for line in [
+        json!({"steps":[{"verb":"recall"}]}),
+        json!({"selection":"yesterday","steps":[{"verb":"recall"}]}),
+        json!({"selection":"last","steps":[{"verb":"recall","cwd":"/src/tide"}]}),
+    ] {
+        serde_json::from_value::<Rows>(line.clone())
+            .unwrap()
+            .validate()
+            .unwrap_or_else(|error| panic!("{line}: {error:?}"));
+    }
+    for line in [
+        json!({"selection":"yesterday","steps":[{"verb":"recall"},{"verb":"read"}]}),
+        json!({"references":["sinex:ev/first"],"steps":[{"verb":"recall"}]}),
+        json!({"selection":"yesterday","steps":[{"verb":"recall"}],"accepted":"01900000-0000-7000-8000-000000000001"}),
+    ] {
+        let rows: Rows = serde_json::from_value(line.clone()).unwrap();
+        assert_eq!(
+            rows.validate().unwrap_err().kind,
+            FailureKind::BadRequest,
+            "{line}"
+        );
+    }
+}

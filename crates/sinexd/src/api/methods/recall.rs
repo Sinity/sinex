@@ -1,84 +1,102 @@
 //! Recall reads its answer at one commit position and presents it from the
 //! rows of that read. An interactive recall stores nothing; its pages
-//! are the query cursor's pages at the same position.
+//! are the query cursor's pages at the same position, under the clock of
+//! the first page, so a relative window (`last 2h`) does not move.
 use super::*;
 use crate::Result;
 
 impl Api {
-    pub(super) async fn recall_request(&self, caller: &Caller, request: Request) -> Result<Reply> {
-        let Request::Recall {
-            around,
-            cwd,
-            page_size,
-            cursor,
-        } = request
-        else {
-            unreachable!("recall request");
-        };
-        let around = around.as_deref().map(str::trim);
-        // A saved recall question is recalled by its name.
+    /// The recall compiler's question for a recall line: a saved recall
+    /// question as itself, otherwise `recall` around the selection.
+    fn recall_question(&self, selection: Option<&str>, cwd: Option<&str>) -> Result<String> {
+        let selection = selection.map(str::trim);
         if let Some(saved) =
-            around.filter(|text| query::saved::is_invocation(text, &self.context()))
+            selection.filter(|text| query::saved::is_invocation(text, &self.context()))
         {
             if cwd.is_some() {
                 return Err(Error::bad_request(
-                    "cwd applies only to recall last; a saved question holds its own filters",
+                    "cwd applies only to the selection last; a saved question holds its own filters",
                 ));
             }
-            return self
-                .recall(
-                    caller,
-                    saved,
-                    Page {
-                        total: false,
-                        size: page_size,
-                        cursor,
-                    },
-                )
-                .await;
+            return Ok(saved.to_owned());
         }
-        let mut text = match around {
+        let mut text = match selection {
             Some(around) if !around.is_empty() => format!("recall {around}"),
             _ => "recall".to_owned(),
         };
         if let Some(cwd) = cwd {
-            if around != Some("last") {
+            if selection != Some("last") {
                 return Err(Error::bad_request(
-                    "cwd applies only to recall last; use a session-field query for other filters",
+                    "cwd applies only to the selection last; use a session-field query for other filters",
                 ));
             }
             text.push_str(" where cwds ^ ");
             text.push_str(&serde_json::to_string(&cwd).expect("strings serialize"));
         }
-        self.recall(
-            caller,
-            &text,
-            Page {
-                total: false,
-                size: page_size,
-                cursor,
-            },
-        )
-        .await
+        Ok(text)
     }
 
-    pub(super) async fn recall(&self, caller: &Caller, text: &str, page: Page) -> Result<Reply> {
-        self.recall_in(caller, text, page, self.context()).await
-    }
-
-    /// Recall under a supplied clock, used when a surface's window is relative
-    /// to the time its first page was read.
-    pub(super) async fn recall_in(
+    /// A recall line: the population is the recall compiler's page and the
+    /// step reply its rendered pack. A next page repeats the same line.
+    pub(super) async fn recall_line(
         &self,
+        request: &sinex_protocol::rows::Rows,
+        recall: &sinex_protocol::rows::Recall,
         caller: &Caller,
-        text: &str,
-        page: Page,
-        ctx: Context,
-    ) -> Result<Reply> {
-        match self.recall_answer(caller, text, page, ctx).await {
-            Ok(answer) => Ok(data(answer)),
-            Err(error) => Err(error.in_query(text)),
+        metadata: &command_surface::RequestContext,
+    ) -> Result<command_surface::Answer<sinex_protocol::rows::RowsReply>> {
+        use sinex_protocol::rows::{RowsReply, StepOutcome, StepReply, StepReport};
+        let text = self.recall_question(request.selection.as_deref(), recall.cwd.as_deref())?;
+        let page = Page {
+            total: request.total,
+            size: request.page_size,
+            cursor: metadata.cursor().map(str::to_owned),
+        };
+        let (mut population, mut pack) = self
+            .recall_answer(caller, &text, page, self.context())
+            .await
+            .map_err(|error| error.in_query(&text))?;
+        if caller.grants.split(',').any(|grant| grant == "sealed") {
+            self.unseal_values(
+                population
+                    .rows
+                    .iter_mut()
+                    .chain(population.recall.as_mut())
+                    .chain([&mut pack]),
+            )
+            .await?;
         }
+        let shown = population.rows.len() as u64;
+        let count = population.total as u64;
+        let cursor = population.page.cursor.clone();
+        let read_as = population.read_as.clone();
+        let mut answer = command_surface::Answer::ok(RowsReply {
+            population: Some(population),
+            references: Vec::new(),
+            steps: vec![StepReport {
+                verb: "recall".into(),
+                outcome: StepOutcome::Done {
+                    reply: StepReply::Recall(pack),
+                },
+            }],
+        });
+        if shown == 0 {
+            answer = command_surface::Answer::empty(answer.value().expect("ok answer").clone());
+        }
+        answer
+            .envelope
+            .notes
+            .push(sinex_protocol::DATA_NOTICE.into());
+        answer.envelope.read_as = Some(read_as);
+        answer.envelope.count = Some(command_surface::Count::exact(count));
+        answer.envelope.shown = Some(shown);
+        if let Some(cursor) = cursor {
+            answer.envelope.next.push(command_surface::Next {
+                label: "next".into(),
+                request: super::surface::read_continuation(metadata, request, Some(cursor))?,
+            });
+        }
+        Ok(answer)
     }
 
     async fn recall_answer(
@@ -87,7 +105,7 @@ impl Api {
         text: &str,
         page: Page,
         ctx: Context,
-    ) -> Result<Value> {
+    ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let mut conn = self.acquire(caller).await?;
         let text = text.trim();
         let selected = sinex_store::query::read_recall(&mut conn, text, &ctx, &page).await?;
@@ -95,7 +113,8 @@ impl Api {
             return self.recall_preview(&mut conn, caller, selected).await;
         }
         let read = selected.answer;
-        let mut answer = serde_json::to_value(&read)?;
+        let answer = serde_json::to_value(&read)?;
+        let mut pack = json!({});
         let parents: Vec<sinex_model::EventId> = read
             .rows
             .iter()
@@ -115,12 +134,12 @@ impl Api {
             crate::recall::sections(&answer),
             4000,
         );
-        answer["machine"] = json!({"read_as":presentation.context.as_of,
+        pack["machine"] = json!({"read_as":presentation.context.as_of,
             "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
-        answer["text"] = json!(presentation.markdown);
-        answer["presentation"] = json!(presentation);
-        answer["producer_versions"] = versions;
-        Ok(answer)
+        pack["text"] = json!(presentation.markdown);
+        pack["presentation"] = json!(presentation);
+        pack["producer_versions"] = versions;
+        Ok((read, pack))
     }
 
     async fn recall_preview(
@@ -128,9 +147,10 @@ impl Api {
         conn: &mut sqlx::PgConnection,
         caller: &Caller,
         selected: sinex_store::query::RecallRead,
-    ) -> Result<Value> {
+    ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
-        let mut answer = serde_json::to_value(&selected.answer)?;
+        let answer = serde_json::to_value(&selected.answer)?;
+        let mut pack = json!({});
         let sections = crate::recall::sections(&answer);
         let day_setting = format!(
             "{} {}",
@@ -157,35 +177,17 @@ impl Api {
             sections,
             4000,
         );
-        answer["historical_preview"] = json!({"materialized":false,
+        pack["historical_preview"] = json!({"materialized":false,
             "reason":"Historical read contexts use an unmaterialized preview because their selected inputs can already be archived.",
             "read_as":selected.answer.resolved.commit_seq,"zone":selected.answer.resolved.zone,
             "day_start":selected.answer.resolved.day_start,"time_setting_version":time_setting_version,
             "grants":caller.grants.split(',').filter(|grant| !grant.is_empty()).collect::<Vec<_>>(),
             "raw_citations":selected.parents.iter().map(|parent| format!("sinex:ev/{parent}")).collect::<Vec<_>>()});
-        answer["text"] = json!(presentation.markdown);
-        answer["machine"] = json!({"read_as":presentation.context.as_of,"historical_preview":true,
+        pack["text"] = json!(presentation.markdown);
+        pack["machine"] = json!({"read_as":presentation.context.as_of,"historical_preview":true,
             "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
-        answer["presentation"] = json!(presentation);
-        answer["producer_versions"] = versions;
-        Ok(answer)
+        pack["presentation"] = json!(presentation);
+        pack["producer_versions"] = versions;
+        Ok((selected.answer, pack))
     }
-}
-
-/// The clock a surface's first page was read at, carried by its cursor.
-pub(super) async fn context_for_page(
-    conn: &mut sqlx::PgConnection,
-    ctx: &Context,
-    page: &Page,
-) -> Result<Context> {
-    let Some(raw) = &page.cursor else {
-        return Ok(ctx.clone());
-    };
-    let seal = sinex_store::query::continuation::seal_key(conn).await?;
-    let authenticated = sinex_store::query::continuation::authenticate(&seal, raw)?;
-    Ok(Context::new(
-        authenticated.context().clock.now,
-        ctx.zone.clone(),
-        ctx.day_start,
-    ))
 }

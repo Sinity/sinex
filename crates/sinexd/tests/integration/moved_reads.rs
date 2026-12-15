@@ -1,0 +1,496 @@
+//! One read contract for every client, through the real CLI, a real MCP
+//! client and the real daemon (whose HTTP routes both use) on a staged
+//! synthetic history:
+//!
+//! - a line is one typed request; the daemon resolves its selection once,
+//!   so every client gets the same rows, count and grants for it;
+//! - a retry with the same request identity returns the committed result and
+//!   writes nothing again, and an MCP call without one gets a stable identity;
+//! - a ready continuation repeats only the read, and the printed CLI form
+//!   runs verbatim with the original connection, deadline and arguments.
+use crate::support::daemon::{self, Process};
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::FileTypeExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
+
+const READ: &str = "moved-reads-read-token";
+const OPERATOR: &str = "moved-reads-operator-token";
+/// 2026-09-14T08:00:00Z, the first synthetic command.
+const FIRST: i64 = 1_789_372_800;
+/// The staged commands' window. Derivations add readings asynchronously,
+/// so each recall names the staged kind.
+const WINDOW: &str =
+    "sinex:window/2026-09-14T07:59:00Z/2026-09-14T08:10:00Z where event_type = command.imported";
+const RELATIVE: &str = "last 36500d where event_type = command.imported";
+
+struct World {
+    process: Process,
+    root: tempfile::TempDir,
+    cli: PathBuf,
+    _db: devkit::pg::TestDatabase,
+    _nats: devkit::nats::TestNats,
+}
+
+impl World {
+    async fn start() -> Self {
+        let binary = PathBuf::from(env!("CARGO_BIN_EXE_sinexd"));
+        let cli = binary.with_file_name("sinexctl");
+        assert!(
+            cli.is_file(),
+            "select -p sinexd -p sinexctl to build both clients"
+        );
+        let db = devkit::pg::test_database().expect("run through xtask test");
+        let nats = devkit::nats::test_nats().expect("run through xtask test");
+        let root = tempfile::tempdir().unwrap();
+        let tokens = root.path().join("tokens");
+        std::fs::create_dir(&tokens).unwrap();
+        std::fs::write(tokens.join("read.token"), READ).unwrap();
+        std::fs::write(tokens.join("operator.token"), OPERATOR).unwrap();
+        let mut process = daemon::daemon(
+            &binary,
+            &db.url(None),
+            &root.path().join("store"),
+            root.path(),
+            &nats,
+        );
+        let limit = Instant::now() + Duration::from_secs(30);
+        while !root
+            .path()
+            .join("api.sock")
+            .metadata()
+            .is_ok_and(|metadata| metadata.file_type().is_socket())
+        {
+            process.running();
+            assert!(Instant::now() < limit, "{}", process.log());
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let world = Self {
+            process,
+            root,
+            cli,
+            _db: db,
+            _nats: nats,
+        };
+        world.stage(
+            "history",
+            &[
+                (0, "synthetic one"),
+                (60, "synthetic two"),
+                (120, "synthetic three"),
+            ],
+        );
+        world
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.root.path().join("api.sock")
+    }
+
+    fn token(&self, token: &str) -> PathBuf {
+        let name = if token == READ { "read" } else { "operator" };
+        self.root.path().join(format!("tokens/{name}.token"))
+    }
+
+    /// Stage zsh history lines, each `seconds` after [`FIRST`].
+    fn stage(&self, name: &str, lines: &[(i64, &str)]) {
+        let history = self.root.path().join(name);
+        let text: String = lines
+            .iter()
+            .map(|(seconds, command)| format!(": {}:0;{command}\n", FIRST + seconds))
+            .collect();
+        std::fs::write(&history, text).unwrap();
+        let staged = daemon::call(
+            &self.socket(),
+            OPERATOR,
+            json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
+        );
+        assert_eq!(staged["result"], "ok", "{staged}");
+    }
+
+    fn cli(&self, token: &str) -> Command {
+        let mut command = Command::new(&self.cli);
+        command
+            .arg("--endpoint")
+            .arg(format!("unix:{}", self.socket().display()))
+            .arg("--token-file")
+            .arg(self.token(token));
+        command
+    }
+
+    /// The typed JSON answer of one CLI line run without a deadline.
+    fn line(&self, token: &str, args: &[&str]) -> Value {
+        let output = self
+            .cli(token)
+            .args(["--json", "--deadline", "none"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.code().is_some_and(|code| code <= 1),
+            "{args:?}: {output:?}: {}",
+            self.process.log()
+        );
+        serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{args:?}: {error}: {output:?}"))
+    }
+
+    /// The structured answers of `sinex_*` tool calls made by one
+    /// `sinexctl mcp` server, in order.
+    fn mcp(&self, token: &str, calls: &[(&str, Value)]) -> Vec<Value> {
+        let mut child = self
+            .cli(token)
+            .arg("mcp")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        let mut stdout = BufReader::new(child.stdout.take().unwrap());
+        let mut send = |message: Value| {
+            writeln!(stdin, "{message}").unwrap();
+            stdin.flush().unwrap();
+        };
+        let mut receive = |id: u64| loop {
+            let mut line = String::new();
+            assert_ne!(stdout.read_line(&mut line).unwrap(), 0, "MCP server closed");
+            let message: Value = serde_json::from_str(&line).unwrap();
+            if message["id"] == id {
+                break message;
+            }
+        };
+        send(
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{
+            "protocolVersion":"2025-06-18","capabilities":{},
+            "clientInfo":{"name":"moved-reads","version":"0"}}}),
+        );
+        receive(1);
+        send(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+        let mut answers = Vec::new();
+        for (index, (tool, arguments)) in calls.iter().enumerate() {
+            let id = index as u64 + 2;
+            send(
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+                "name":tool,"arguments":arguments}}),
+            );
+            let reply = receive(id);
+            answers.push(answer(tool, &reply));
+        }
+        send(json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}));
+        let listed = receive(0);
+        answers.push(listed["result"]["tools"].clone());
+        child.kill().unwrap();
+        child.wait().unwrap();
+        answers
+    }
+}
+
+/// A tool result as the typed answer a CLI line prints: a model reads a
+/// success as the value's JSON followed by notes and `next:` requests, so
+/// the value and each ready request are read back from that text.
+fn answer(tool: &str, reply: &Value) -> Value {
+    let result = &reply["result"];
+    assert_eq!(result["isError"], false, "{tool}: {reply}");
+    let text = result["content"][0]["text"].as_str().unwrap();
+    let value = serde_json::Deserializer::from_str(text)
+        .into_iter::<Value>()
+        .next()
+        .unwrap_or_else(|| panic!("{tool}: {reply}"))
+        .unwrap();
+    let next: Vec<_> = text
+        .lines()
+        .filter(|line| line.starts_with("next: "))
+        .map(|line| {
+            let request: Value = serde_json::from_str(&line[line.find('{').unwrap()..]).unwrap();
+            json!({"request": request})
+        })
+        .collect();
+    json!({"outcome": "ok", "value": value, "next": next})
+}
+
+fn rows(answer: &Value) -> &Value {
+    &answer["value"]["population"]["rows"]
+}
+
+#[devkit::test]
+async fn every_moved_read_command_has_a_line() {
+    let world = World::start().await;
+    let saved = world.line(OPERATOR, &["events", "save", "synthetic-events"]);
+    assert_eq!(saved["outcome"], "ok", "{saved}");
+
+    let recall = |selection: &str| json!({"arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
+    let read = |reference: &str| json!({"arguments":{"selection":reference,"steps":[{"verb":"read"}]},"deadline":null});
+    let operation = |name: &str, arguments: Value| json!({"operation":name,"arguments":arguments,"deadline":null});
+    // `recall` around a window and `context` as a relative window.
+    let window = world.line(READ, &["--page-size", "2", WINDOW, "recall"]);
+    let relative = world.line(READ, &["--page-size", "2", RELATIVE, "recall"]);
+    let first = rows(&window)[0]["id"].as_str().unwrap().to_owned();
+    let reference = format!("sinex:ev/{first}");
+    let shown = world.line(READ, &[&reference, "read"]);
+    let kinds = world.line(READ, &["help", "kinds", "--page-size", "2"]);
+    let fields = world.line(
+        READ,
+        &["help", "fields", "command.executed", "--page-size", "2"],
+    );
+    let listed = world.line(READ, &["help", "saved"]);
+    let completed = world.line(
+        READ,
+        &[
+            "dev",
+            "complete",
+            "events where event_type = command.executed AND payload.dur",
+        ],
+    );
+    let discovered = world.line(READ, &["status", "discover", "--last-plan"]);
+    let answers = world.mcp(
+        READ,
+        &[
+            ("sinex_read", recall(WINDOW)),
+            ("sinex_read", recall(RELATIVE)),
+            ("sinex_read", read(&reference)),
+            ("sinex_read", operation("kinds", json!({"page_size":2}))),
+            (
+                "sinex_read",
+                operation("fields", json!({"kind":"command.executed","page_size":2})),
+            ),
+            ("sinex_read", operation("saved", json!({}))),
+            (
+                "sinex_read",
+                operation(
+                    "complete",
+                    json!({"query":"events where event_type = command.executed AND payload.dur"}),
+                ),
+            ),
+            (
+                "sinex_read",
+                operation("discover", json!({"last_plan":true})),
+            ),
+        ],
+    );
+
+    // Recall lines: the same population page, count and continuation.
+    for (cli, mcp) in [(&window, &answers[0]), (&relative, &answers[1])] {
+        assert_eq!(cli["outcome"], "ok", "{cli}");
+        assert_eq!(rows(cli), rows(mcp), "{cli}\n{mcp}");
+        assert_eq!(cli["value"]["population"]["total"], 3, "{cli}");
+        assert_eq!(rows(cli).as_array().unwrap().len(), 2);
+        assert_eq!(
+            cli["next"][0]["request"]["arguments"],
+            mcp["next"][0]["request"]["arguments"]
+        );
+        assert!(cli["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"].is_string());
+        assert!(mcp["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"].is_string());
+    }
+    // `show` is a read of the reference.
+    let event = &shown["value"]["steps"][0]["outcome"]["reply"]["reply"][0];
+    assert_eq!(event["id"], first, "{shown}");
+    assert_eq!(
+        event["payload"]["command"],
+        rows(&window)[0]["payload"]["command"],
+        "{shown}"
+    );
+    assert_eq!(shown["value"]["steps"], answers[2]["value"]["steps"]);
+    // Declared reads: the same value and the same next request.
+    for (cli, mcp) in [
+        (&kinds, &answers[3]),
+        (&fields, &answers[4]),
+        (&listed, &answers[5]),
+        (&completed, &answers[6]),
+        (&discovered, &answers[7]),
+    ] {
+        assert_eq!(cli["outcome"], "ok", "{cli}");
+        assert_eq!(cli["value"], mcp["value"], "{cli}\n{mcp}");
+        assert_eq!(
+            cli["next"][0]["request"]["arguments"],
+            mcp["next"][0]["request"]["arguments"]
+        );
+    }
+    assert_eq!(kinds["value"]["kinds"].as_array().unwrap().len(), 2);
+    assert!(kinds["next"][0]["request"]["cursor"].is_string(), "{kinds}");
+    assert_eq!(
+        fields["value"]["fields"][0]["kind"]["name"],
+        "command.executed"
+    );
+    // The operator's definition is withheld from a read credential.
+    assert_eq!(listed["value"]["queries"], json!([]), "{listed}");
+    let own = world.line(OPERATOR, &["help", "saved"]);
+    assert_eq!(
+        own["value"]["queries"][0]["name"], "synthetic-events",
+        "{own}"
+    );
+    assert_eq!(
+        completed["value"]["fields"][0]["name"],
+        "payload.duration_ns"
+    );
+    assert!(discovered["value"].get("inputs").is_some(), "{discovered}");
+
+    // The tool list offers none of the removed tools.
+    let tools: Vec<_> = answers[8]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect();
+    for moved in [
+        "recall",
+        "context",
+        "show",
+        "follow",
+        "kinds",
+        "fields",
+        "query-list",
+        "query-complete",
+        "sources-discover",
+    ] {
+        assert!(!tools.contains(&format!("sinex_{moved}")), "{tools:?}");
+    }
+
+    // `follow` is `read --follow`: a later matching row arrives once.
+    let mut follow = world
+        .cli(READ)
+        .args([
+            "--json",
+            "--deadline",
+            "none",
+            "events where event_type = command.imported",
+            "read",
+            "--follow",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let (sender, received) = std::sync::mpsc::channel();
+    let stdout = BufReader::new(follow.stdout.take().unwrap());
+    std::thread::spawn(move || {
+        for line in stdout.lines() {
+            if sender.send(line.unwrap()).is_err() {
+                break;
+            }
+        }
+    });
+    let stderr = BufReader::new(follow.stderr.take().unwrap());
+    let (ready, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in stderr.lines() {
+            let _ = ready.send(line.unwrap());
+        }
+    });
+    // The notice says the stream holds its starting position.
+    let notice = started.recv_timeout(Duration::from_secs(30)).unwrap();
+    assert!(notice.starts_with("# "), "{notice}");
+    world.stage("later", &[(180, "synthetic later")]);
+    let row: Value =
+        serde_json::from_str(&received.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
+    assert!(row.to_string().contains("synthetic later"), "{row}");
+    follow.kill().unwrap();
+    follow.wait().unwrap();
+}
+
+#[devkit::test]
+async fn mcp_retry_without_request_id_writes_once() {
+    let world = World::start().await;
+    let save = json!({"arguments":{"selection":"events","steps":[{"verb":"save","name":"synthetic-retry"}]},"deadline":null});
+    // Two servers, as a client that lost the first reply and retried.
+    let first = world.mcp(OPERATOR, &[("sinex_write", save.clone())]);
+    let retried = world.mcp(OPERATOR, &[("sinex_write", save)]);
+    assert_eq!(first[0]["outcome"], "ok", "{}", first[0]);
+    let receipt = &first[0]["value"]["steps"][0]["outcome"];
+    assert_eq!(receipt["status"], "done", "{}", first[0]);
+    assert_eq!(&retried[0]["value"]["steps"][0]["outcome"], receipt);
+    let saved = world.line(READ, &["events where event_type = query.saved", "read"]);
+    assert_eq!(saved["value"]["population"]["total"], 1, "{saved}");
+}
+
+/// Run a printed `next:` line exactly as shown, with this build's client.
+fn run_printed(cli: &Path, printed: &str) -> Output {
+    let tail = printed
+        .split_once(": sinexctl ")
+        .unwrap_or_else(|| panic!("{printed}"))
+        .1;
+    Command::new("sh")
+        .args([
+            "-c",
+            &format!(
+                "{} {tail}",
+                command_surface::quote_argument(&cli.display().to_string())
+            ),
+        ])
+        .output()
+        .unwrap()
+}
+
+#[devkit::test]
+async fn displayed_next_page_command_reaches_the_next_page() {
+    let world = World::start().await;
+    for (args, rows_of) in [
+        (
+            vec!["--deadline", "60000", "--page-size", "1", WINDOW, "recall"],
+            &["value", "population", "rows"][..],
+        ),
+        (
+            vec![
+                "help",
+                "fields",
+                "command.executed",
+                "--page-size",
+                "1",
+                "--deadline",
+                "60000",
+            ],
+            &["value", "fields"][..],
+        ),
+    ] {
+        let output = world.cli(READ).args(&args).output().unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        let text = String::from_utf8(output.stdout).unwrap();
+        let printed = text
+            .lines()
+            .find(|line| line.starts_with("next: "))
+            .unwrap_or_else(|| panic!("{args:?}: {text}"));
+        let (first, _) = serde_json::Deserializer::from_str(&text)
+            .into_iter::<Value>()
+            .next()
+            .map(|first| (first.unwrap(), ()))
+            .unwrap();
+        // The printed line names this connection, and its request the
+        // original arguments, deadline and the returned cursor.
+        assert!(
+            printed.contains(&world.socket().display().to_string()),
+            "{printed}"
+        );
+        assert!(
+            printed.contains(&world.token(READ).display().to_string()),
+            "{printed}"
+        );
+        let request: Value = serde_json::from_value(first["next"][0]["request"].clone()).unwrap();
+        assert_eq!(request["deadline"], 60000, "{request}");
+        assert!(request["cursor"].is_string(), "{request}");
+        if args.contains(&"recall") {
+            assert_eq!(request["arguments"]["selection"], WINDOW);
+            assert_eq!(request["arguments"]["page_size"], 1);
+        } else {
+            assert_eq!(
+                request["arguments"],
+                json!({"kind":"command.executed","page_size":1})
+            );
+        }
+        let next = run_printed(&world.cli, printed);
+        assert!(next.status.success(), "{printed}: {next:?}");
+        let second: Value = serde_json::Deserializer::from_slice(&next.stdout)
+            .into_iter::<Value>()
+            .next()
+            .unwrap()
+            .unwrap();
+        let pick = |answer: &Value| {
+            rows_of
+                .iter()
+                .fold(answer.clone(), |value, key| value[*key].clone())
+        };
+        assert_eq!(pick(&second).as_array().unwrap().len(), 1, "{second}");
+        assert_ne!(pick(&second), pick(&first), "{second}");
+    }
+}

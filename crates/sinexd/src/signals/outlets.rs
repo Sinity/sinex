@@ -93,7 +93,7 @@ pub(super) fn notice(delivery: &::signals::Delivery, showing: u32) -> Notice {
         summary: format!("{} · {what}", fired.rule_name),
         body: delivery.why(),
         lines: Vec::new(),
-        command_hint: format!("sinexctl show {reference}"),
+        command_hint: format!("sinexctl {reference} read"),
         reference,
         current: fired.current,
         transient: false,

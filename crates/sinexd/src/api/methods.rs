@@ -276,17 +276,8 @@ impl Api {
 
     async fn dispatch(&self, request: Request, caller: &Caller) -> Result<Reply> {
         match request {
-            Request::SourcesDiscover { last_plan } => self.sources_discover(last_plan).await,
             request @ Request::Watch { .. } => self.watch_request(caller, request).await,
-            request @ (Request::Kinds { .. } | Request::Fields { .. }) => {
-                self.kind_fields(caller, request).await
-            }
             request @ Request::Backup { .. } => self.backup(caller, request).await,
-            request @ (Request::QueryComplete { .. }
-            | Request::QueryList
-            | Request::Context { .. }) => self.query_request(caller, request).await,
-            request @ Request::Recall { .. } => self.recall_request(caller, request).await,
-            request @ Request::Show { .. } => self.show(caller, request).await,
             request @ Request::Tombstone { .. } => self.tombstone_request(caller, request).await,
             Request::Resume { operation } => self.resume(caller, &operation).await,
             request @ Request::Replay { .. } => self.replay_request(caller, request).await,
@@ -310,9 +301,6 @@ impl Api {
             | Request::Gaps { .. }
             | Request::AnalysisWhy { .. }
             | Request::Brief { .. }) => self.analysis(caller, request).await,
-            Request::Follow { .. } => Err(Error::bad_request(
-                "follow streams; use the API's follow stream",
-            )),
             request @ Request::Stage { .. } => self.stage_request(caller, request).await,
             Request::StageList { active } => self.stage_list(caller, active.unwrap_or(false)).await,
             Request::StageShow { operation } => self.stage_show(caller, &operation).await,
@@ -371,12 +359,10 @@ impl Api {
     }
 
     /// Return the last discovery plan or inspect input metadata again.
-    async fn sources_discover(&self, last_plan: bool) -> Result<Reply> {
+    pub(super) async fn sources_discover(&self, last_plan: bool) -> Result<Value> {
         if last_plan {
             let plan = self.source_status.lock().unwrap().discovery.clone();
-            return Ok(Reply::Ok {
-                result: json!({"inputs": plan.as_deref()}),
-            });
+            return Ok(json!({"inputs": plan.as_deref()}));
         }
         let context = self.source_config.context(&self.host);
         let (inputs, unimplemented) = tokio::task::spawn_blocking(move || {
@@ -385,8 +371,6 @@ impl Api {
         })
         .await?
         .map_err(Error::internal)?;
-        Ok(Reply::Ok {
-            result: json!({"inputs": inputs, "unimplemented": unimplemented}),
-        })
+        Ok(json!({"inputs": inputs, "unimplemented": unimplemented}))
     }
 }

@@ -117,7 +117,7 @@ impl Definitions for VisibleDefinitions<'_> {
         };
         if candidates.next().is_some() {
             return Err(Error::Invalid(format!(
-                "several authors have saved query {name}; invoke query:{query_name}@AUTHOR using the by value from query-list"
+                "several authors have saved query {name}; invoke query:{query_name}@AUTHOR using the by value from `sinexctl help saved`"
             )));
         }
         Ok(NamedDefinition {

@@ -39,14 +39,9 @@ async fn status_lists_exclusions_and_reasons_without_source_runs(db: devkit::pg:
     assert!(result["read_failures"].is_array());
     assert!(result.get("discovery").is_none());
 
-    let (status, body) = call_unbounded(
-        &world,
-        Some(READ),
-        json!({"method":"sources-discover","last_plan":true}),
-    )
-    .await;
+    let (status, body) = operation(&world, READ, "discover", json!({"last_plan":true}), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let inputs = body["result"]["inputs"].as_array().unwrap();
+    let inputs = body["value"]["inputs"].as_array().unwrap();
     assert!(inputs.iter().any(|input| {
         input["source"] == "desktop.hyprland"
             && input["availability"] == "producer_reported"
@@ -70,19 +65,13 @@ async fn sources_discover_dry_run_lists_states_reasons_and_the_census(
     }}))
     .unwrap();
     let world = world_with_config(db, config).await;
-    let (status, body) = call_unbounded(
-        &world,
-        Some(READ),
-        json!({"method":"sources-discover","last_plan":true}),
-    )
-    .await;
+    let (status, body) = operation(&world, READ, "discover", json!({"last_plan":true}), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["result"].get("inputs"), Some(&Value::Null));
+    assert_eq!(body["value"].get("inputs"), Some(&Value::Null));
 
-    let (status, body) =
-        call_unbounded(&world, Some(READ), json!({"method":"sources-discover"})).await;
+    let (status, body) = operation(&world, READ, "discover", json!({}), None).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    let inputs = body["result"]["inputs"].as_array().unwrap();
+    let inputs = body["value"]["inputs"].as_array().unwrap();
     assert!(
         inputs
             .iter()
@@ -96,5 +85,5 @@ async fn sources_discover_dry_run_lists_states_reasons_and_the_census(
             .any(|input| input["source"] == "forecast.request"
                 && input["availability"] == "on_demand")
     );
-    assert!(body["result"]["unimplemented"].is_array());
+    assert!(body["value"]["unimplemented"].is_array());
 }

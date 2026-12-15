@@ -8,27 +8,56 @@ fn the_cli_is_generated_from_the_table() {
     for c in COMMANDS {
         assert!(app.find_subcommand(c.name).is_some(), "{}", c.name);
     }
-    // Everything after the text starts is text.
-    let m = cli()
-        .try_get_matches_from([
-            "sinexctl",
-            "follow",
-            "commands",
-            "where",
-            "exit_code",
-            "!=",
-            "0",
-        ])
-        .unwrap();
-    let (name, sub) = m.subcommand().unwrap();
-    let request =
-        Request::from_args(name, arguments(sinex_protocol::command(name).unwrap(), sub)).unwrap();
-    assert_eq!(
-        request,
-        Request::Follow {
-            query: "commands where exit_code != 0".into(),
-        }
-    );
+    // The moved reads have no command of their own and no alias.
+    for moved in MOVED_READS {
+        assert!(app.find_subcommand(moved).is_none(), "{moved}");
+        assert!(sinex_protocol::command(moved).is_none(), "{moved}");
+    }
+}
+
+/// The table commands whose reads are now selection lines or declared
+/// operations.
+const MOVED_READS: [&str; 9] = [
+    "recall",
+    "context",
+    "show",
+    "follow",
+    "kinds",
+    "fields",
+    "query-list",
+    "query-complete",
+    "sources-discover",
+];
+
+#[devkit::test]
+fn help_and_tool_list_omit_the_moved_reads() {
+    let help = cli().render_long_help().to_string();
+    let commands: Vec<_> = help
+        .lines()
+        .skip_while(|line| *line != "Commands:")
+        .skip(1)
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.split_whitespace().next())
+        .collect();
+    let tools: Vec<_> = crate::mcp::tools()
+        .into_iter()
+        .map(|tool| tool.name.to_string())
+        .collect();
+    for moved in MOVED_READS {
+        assert!(!commands.contains(&moved), "{moved}: {help}");
+        assert!(
+            !tools.contains(&format!("sinex_{moved}")),
+            "{moved}: {tools:?}"
+        );
+    }
+    // Their replacements are listed: the recall verb and the declared reads.
+    assert!(help.contains("recall"), "{help}");
+    for declared in ["help kinds", "help fields", "help saved", "status discover"] {
+        assert!(
+            help.contains(&format!("sinexctl {declared}")),
+            "{declared}: {help}"
+        );
+    }
 }
 
 #[devkit::test]
@@ -79,96 +108,10 @@ fn stage_takes_several_paths_and_its_options() {
 }
 
 #[devkit::test]
-fn cli_discovery_lists_stage_decisions_and_recall() {
+fn cli_discovery_lists_stage_and_decisions() {
     for name in ["stage", "same", "distinct", "withdraw-decision"] {
         assert!(cli().find_subcommand(name).is_some(), "{name}");
     }
-    let matches = cli()
-        .try_get_matches_from(["sinexctl", "recall", "yesterday"])
-        .unwrap();
-    let (name, args) = matches.subcommand().unwrap();
-    let request = Request::from_args(
-        name,
-        arguments(sinex_protocol::command(name).unwrap(), args),
-    )
-    .unwrap();
-    assert_eq!(
-        request,
-        Request::Recall {
-            around: Some("yesterday".into()),
-            cwd: None,
-            page_size: None,
-            cursor: None
-        }
-    );
-}
-
-#[devkit::test]
-fn recall_cwd_can_follow_last_and_preserves_path_text() {
-    let path = "/src/tide (notes) \" where cwds = /else";
-    for words in [
-        vec!["sinexctl", "recall", "last", "--cwd", path],
-        vec!["sinexctl", "recall", "--cwd", path, "last"],
-    ] {
-        let matches = cli().try_get_matches_from(words).unwrap();
-        let (name, args) = matches.subcommand().unwrap();
-        let request = Request::from_args(
-            name,
-            arguments(sinex_protocol::command(name).unwrap(), args),
-        )
-        .unwrap();
-        assert_eq!(
-            request,
-            Request::Recall {
-                around: Some("last".into()),
-                cwd: Some(path.into()),
-                page_size: None,
-                cursor: None
-            }
-        );
-    }
-    let matches = cli()
-        .try_get_matches_from(["sinexctl", "recall", "2026-09-14", "08:00", "±90s"])
-        .unwrap();
-    let (name, args) = matches.subcommand().unwrap();
-    let request = Request::from_args(
-        name,
-        arguments(sinex_protocol::command(name).unwrap(), args),
-    )
-    .unwrap();
-    assert!(
-        matches!(request, Request::Recall {around: Some(ref s), cwd: None, ..} if s == "2026-09-14 08:00 ±90s")
-    );
-}
-
-#[devkit::test]
-fn schema_field_discovery_uses_the_shared_request_table() {
-    let matches = cli()
-        .try_get_matches_from([
-            "sinexctl",
-            "fields",
-            "--kind",
-            "command.executed",
-            "--page-size",
-            "3",
-        ])
-        .unwrap();
-    let (name, args) = matches.subcommand().unwrap();
-    let request = Request::from_args(
-        name,
-        arguments(sinex_protocol::command(name).unwrap(), args),
-    )
-    .unwrap();
-    assert_eq!(
-        request,
-        Request::Fields {
-            kind: Some("command.executed".into()),
-            page_size: Some(3),
-            cursor: None
-        }
-    );
-    assert!(sinex_protocol::command("fields").unwrap().mcp);
-    assert!(sinex_protocol::command("kinds").unwrap().mcp);
 }
 
 #[devkit::test]
@@ -176,11 +119,11 @@ fn read_deadline_is_global_and_typed_before_the_text() {
     use command_surface::Deadline;
     for (args, expected) in [
         (
-            vec!["sinexctl", "--deadline", "200", "recall", "last"],
+            vec!["sinexctl", "--deadline", "200", "watch", "list"],
             Deadline::Milliseconds(200),
         ),
         (
-            vec!["sinexctl", "recall", "--deadline", "none", "last"],
+            vec!["sinexctl", "watch", "--deadline", "none", "list"],
             Deadline::None,
         ),
         (
@@ -197,13 +140,11 @@ fn read_deadline_is_global_and_typed_before_the_text() {
         let request =
             Request::from_args(name, arguments(sinex_protocol::command(name).unwrap(), sub))
                 .unwrap();
-        assert!(
-            matches!(request, Request::Recall {around: Some(ref around),..} if around == "last")
-        );
+        assert!(matches!(request, Request::Watch {ref action,..} if action == "list"));
     }
     assert!(
         cli()
-            .try_get_matches_from(["sinexctl", "--deadline", "-1", "recall", "last"])
+            .try_get_matches_from(["sinexctl", "--deadline", "-1", "watch", "list"])
             .is_err()
     );
 }
@@ -218,10 +159,10 @@ fn help_starts_with_status_and_names_the_query_units() {
         .take(5)
         .filter_map(|line| line.split_whitespace().next())
         .collect();
-    assert_eq!(
-        first_commands,
-        ["status", "recall", "brief", "context", "show"]
-    );
+    let expected: Vec<_> = std::iter::once("status")
+        .chain(COMMANDS.iter().take(4).map(|command| command.name))
+        .collect();
+    assert_eq!(first_commands, expected);
     for command in COMMANDS {
         let help = sinex_protocol::cli::subcommand(command)
             .render_long_help()

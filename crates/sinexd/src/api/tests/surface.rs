@@ -367,9 +367,7 @@ async fn named_rows_materialize_only_requested_views(db: devkit::pg::TestDatabas
 }
 
 #[devkit::test]
-async fn retry_keeps_expanded_question_and_committed_save_after_predicate_changes(
-    db: devkit::pg::TestDatabase,
-) {
+async fn retry_keeps_accepted_selection_and_committed_steps(db: devkit::pg::TestDatabase) {
     let w = world(db).await;
     admit(&w, &["synthetic first", "synthetic second"], 0).await;
     save_question(
