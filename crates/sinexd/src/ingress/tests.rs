@@ -1207,7 +1207,7 @@ async fn ingress_events_reach_the_confirmed_stream(db: devkit::pg::TestDatabase)
     crate::publisher::ensure_stream(&mut conn, &js, &h.subjects)
         .await
         .unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects)
+    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
         .await
         .unwrap();
     let stream = js.get_stream(h.subjects.confirmed_stream()).await.unwrap();

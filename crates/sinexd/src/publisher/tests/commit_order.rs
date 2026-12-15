@@ -77,7 +77,9 @@ async fn commit_log_and_confirmed_order_survive_lost_stream(db: devkit::pg::Test
         expected.iter().map(|t| t.2).collect::<Vec<_>>(),
         ["event", "event", "archived", "archived", "restored"]
     );
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     assert_eq!(
         read_wire_all(&js, &subjects)
             .await
@@ -116,7 +118,7 @@ async fn commit_log_and_confirmed_order_survive_lost_stream(db: devkit::pg::Test
     );
     assert!(stream_start.requires_snapshot);
     assert_eq!(
-        publish_pending(&mut conn, &js, &subjects)
+        publish_pending(&mut conn, &js, &subjects, false)
             .await
             .unwrap()
             .events,
@@ -126,7 +128,7 @@ async fn commit_log_and_confirmed_order_survive_lost_stream(db: devkit::pg::Test
     let later_id = later.id;
     admit(&mut conn, batch(vec![later])).await;
     assert_eq!(
-        publish_pending(&mut conn, &js, &subjects)
+        publish_pending(&mut conn, &js, &subjects, false)
             .await
             .unwrap()
             .events,
@@ -163,7 +165,9 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
     let mut child = executed("child", "ls", 2, Class::Open);
     child.origin = Origin::Derived { parents: vec![id] };
     admit(&mut conn, batch(vec![child])).await;
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     lifecycle(&mut conn, Act::Archive, vec![id]).await;
     let instance = instance(&js, &subjects).await;
     let consumer = consumer_for(&instance);
@@ -207,7 +211,9 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
             .unwrap(),
         before
     );
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     let expected = internal(&mut conn).await;
     assert_eq!(
         read_wire_all(&js, &subjects)
@@ -221,7 +227,9 @@ async fn partial_position_and_marker_rollback_resume(db: devkit::pg::TestDatabas
     commit_log::set_consumer_position(&mut conn, &consumer, before)
         .await
         .unwrap();
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     assert_eq!(
         read_wire_all(&js, &subjects)
             .await
@@ -245,12 +253,16 @@ async fn empty_database_is_ready_at_zero_and_nonempty_old_contract_is_refused(
     let subjects = Subjects::new(nats.prefix());
     let js = context(async_nats::connect(nats.url()).await.unwrap());
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     assert_eq!(
         read_wire_all(&js, &subjects).await,
         [Confirmed::PositionComplete { commit_seq: 0 }]
     );
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     assert_eq!(read_wire_all(&js, &subjects).await.len(), 1);
     js.delete_stream(subjects.confirmed_stream()).await.unwrap();
     js.create_stream(stream::Config {
@@ -340,7 +352,9 @@ async fn giant_event_metadata_travels_as_a_reference_and_completes(db: devkit::p
         transfer.entries[0].change,
         commit_log::Change::Event(_)
     ));
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     let messages = read_wire_all(&js, &subjects).await;
     let reference = |commit_seq, event| {
         Confirmed::Event(EventReference {
@@ -406,7 +420,9 @@ async fn references_expose_no_source_key_and_route_by_stored_class(db: devkit::p
     let original_key = event.equivalence_key.clone().unwrap().0;
     let id = event.id;
     admit(&mut conn, batch(vec![event])).await;
-    publish_pending(&mut conn, &js, &subjects).await.unwrap();
+    publish_pending(&mut conn, &js, &subjects, false)
+        .await
+        .unwrap();
     let stream = js.get_stream(subjects.confirmed_stream()).await.unwrap();
     let raw = stream.get_raw_message(1).await.unwrap();
     assert_eq!(
@@ -473,7 +489,7 @@ async fn an_older_stream_contract_is_refused_without_erasing_messages(
     .unwrap();
     let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
     assert!(
-        publish_pending(&mut conn, &js, &subjects)
+        publish_pending(&mut conn, &js, &subjects, false)
             .await
             .unwrap_err()
             .to_string()

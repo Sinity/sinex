@@ -554,8 +554,8 @@ fn sinexd_recorded(
     } else {
         Process::new(binary)
     }
-    .args(args)
-    .env("SINEX_BENCH_TIMINGS", "1");
+    .arg("--report-timings")
+    .args(args);
     let measured = bench::measure(&process, &Limit::memory(memory_max))?;
     if let Some(out) = out {
         fs::write(out.join("stage.stdout"), &measured.stdout).map_err(|e| e.to_string())?;

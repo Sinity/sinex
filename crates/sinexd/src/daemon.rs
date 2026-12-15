@@ -203,6 +203,8 @@ pub(crate) struct Options {
     /// The service manager's notification socket: readiness once the API
     /// accepts requests, and the startup phase before that.
     pub notify: Option<crate::notify::Notify>,
+    /// Print writer, read-model and publisher timings on standard error.
+    pub report_timings: bool,
 }
 
 pub(crate) struct ApiOptions {
@@ -363,7 +365,7 @@ async fn serve(
         writer::run_notifying(
             url,
             writer_conn,
-            queues,
+            queues.reporting_timings(o.report_timings),
             dirty_keys,
             Some(writer_store),
             commits_tx,
@@ -400,7 +402,8 @@ async fn serve(
     let reader_conn = connect(&o.database, "sinex.read_models").await?;
     let reader = commit_reader::Reader::open(reader_conn, commit_reader::read_models())
         .await
-        .map_err(|error| error.within("opening read models"))?;
+        .map_err(|error| error.within("opening read models"))?
+        .reporting_timings(o.report_timings);
     let (c, s) = (commits.clone(), stop.clone());
     tasks.spawn("commit-log reader", reader.run(c, read_models_tx, s));
 
@@ -408,8 +411,9 @@ async fn serve(
     let confirmed = subjects.confirmed_stream();
     let publisher_conn = connect(&o.database, "sinex.publisher").await?;
     let (c, s, sj) = (commits.clone(), stop.clone(), subjects.clone());
+    let report_timings = o.report_timings;
     tasks.spawn_with_outcome("publisher", async move {
-        let in_flight = publisher::run(publisher_conn, js, sj, c, s).await?;
+        let in_flight = publisher::run(publisher_conn, js, sj, c, s, report_timings).await?;
         Ok(if in_flight {
             StopOutcome::PublicationDeferred
         } else {

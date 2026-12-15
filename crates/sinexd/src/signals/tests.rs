@@ -170,6 +170,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
             &[],
             sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
         ),
+        false,
     )
     .await
     .unwrap();
@@ -1027,6 +1028,7 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
             &[],
             sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
         ),
+        false,
     )
     .await
     .unwrap();

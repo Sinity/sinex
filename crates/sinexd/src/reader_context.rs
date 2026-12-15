@@ -28,13 +28,22 @@ impl ReaderContext {
             .into_iter()
             .map(Arc::from)
             .collect();
-        Self::open_with_keys(database, store, Registered::new(&keyed, time_settings)).await
+        Self::open_with_keys(
+            database,
+            store,
+            Registered::new(&keyed, time_settings),
+            false,
+        )
+        .await
     }
 
+    /// Open the reader and its writer; with `report_timings` the writer prints
+    /// each admission batch's timings for `cargo xtask bench`.
     pub(crate) async fn open_with_keys(
         database: &str,
         store: &Path,
         keys: Registered,
+        report_timings: bool,
     ) -> Result<Self> {
         let mut read_conn = PgConnection::connect(database).await?;
         sinex_schema::require_current(&mut read_conn).await?;
@@ -48,7 +57,7 @@ impl ReaderContext {
         let task = tokio::spawn(writer::run(
             database.to_owned(),
             writer_conn,
-            queues,
+            queues.reporting_timings(report_timings),
             Arc::new(keys),
             Some(blobs.clone()),
         ));

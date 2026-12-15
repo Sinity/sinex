@@ -120,6 +120,7 @@ pub(crate) async fn run(
     command: Admin,
     class_recipient: Option<std::sync::Arc<sinex_sealing::Recipient>>,
     library_cache: std::path::PathBuf,
+    report_timings: bool,
 ) -> Result<()> {
     match command {
         // `sinexctl` reads the report, or the failure, from standard output.
@@ -131,7 +132,9 @@ pub(crate) async fn run(
                 Err(failure.into())
             }
         },
-        Admin::Table(args) => admin_table(args, class_recipient, library_cache).await,
+        Admin::Table(args) => {
+            admin_table(args, class_recipient, library_cache, report_timings).await
+        }
         Admin::Schema {
             database,
             kind_prefixes,
@@ -265,6 +268,7 @@ async fn admin_table(
     args: Vec<String>,
     class_recipient: Option<std::sync::Arc<sinex_sealing::Recipient>>,
     library_cache: std::path::PathBuf,
+    report_timings: bool,
 ) -> Result<()> {
     use clap::{Arg, value_parser};
     enum LocalRequest {
@@ -390,7 +394,9 @@ async fn admin_table(
         &derivations.keyed,
         sinex_model::time_settings::TimeSettings::from_parts(zone.clone(), day_start),
     );
-    let mut ctx = reader_context::ReaderContext::open_with_keys(database, store, keys).await?;
+    let mut ctx =
+        reader_context::ReaderContext::open_with_keys(database, store, keys, report_timings)
+            .await?;
     ctx.writer.class_recipient = class_recipient;
     // A local command stops only when it ends.
     let (_running, stop) = tokio::sync::watch::channel(false);

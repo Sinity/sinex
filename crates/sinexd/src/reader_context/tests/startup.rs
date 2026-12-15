@@ -49,6 +49,7 @@ async fn refuse_other_version(db: devkit::pg::TestDatabase, derive: bool) {
             crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
+            false,
         )
         .await
         {
@@ -114,6 +115,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
         catalog.clone(),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
+        false,
     )
     .await
     .unwrap();
@@ -143,6 +145,7 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
         catalog,
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
+        false,
     );
     tokio::pin!(startup);
     // The startup is seen queued behind the writer lock, not merely not
@@ -215,7 +218,8 @@ async fn empty_database_needs_explicit_initialization_before_startup(db: devkit:
             None,
             crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
-                .expect("fixture day setting")
+                .expect("fixture day setting"),
+            false,
         )
         .await
         .is_err()
