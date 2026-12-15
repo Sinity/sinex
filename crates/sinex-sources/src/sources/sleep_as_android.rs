@@ -6,9 +6,12 @@
 //!
 //! `Id` is the session start in epoch milliseconds; `From` and `To` are naive
 //! local times. The `Tz` column is unreliable (IANA names beside POSIX-inverted
-//! `GMT-02:00`), so the offset is derived from `From` and `Id`, rounded to a
-//! quarter hour, and recorded. `-1` in `Snore`, `Noise`, `Cycles` and
-//! `DeepSleep` means absent.
+//! `GMT-02:00`), so the start's offset is derived from `From` and `Id`, rounded
+//! to a quarter hour, and recorded. `To` is read in the `Tz` zone when that is
+//! an IANA zone agreeing with the start's offset, so a night across a clock
+//! change ends at its own offset; otherwise nothing tells
+//! a later offset apart, and `To` is read at the start's offset. `-1` in
+//! `Snore`, `Noise`, `Cycles` and `DeepSleep` means absent.
 //!
 //! A session row can be followed by a row whose first 13 cells are empty: the
 //! session's sound-level (noise) samples, not aligned to the header's times.
@@ -30,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "sleep sessions and their phases",
     parser: "sleep-as-android",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
     ..SourceSpec::of_class(Class::Guarded)
@@ -88,14 +91,11 @@ impl Parser for SleepParser {
         let end = if cell(3).is_empty() {
             None
         } else {
-            let to = naive(cell(3))?;
-            Some(
-                Timestamp::from_unix_ns(to.unix_ns() - i128::from(offset_secs) * 1_000_000_000)
-                    .record("To out of range")?,
-            )
+            Some(end_at(naive(cell(3))?, cell(1), start, offset_secs)?)
         };
         let mut values = Map::new();
         values.insert("tz_column".into(), json!(cell(1)));
+
         values.insert("scheduled".into(), json!(cell(4)));
         let num = |s: &str| s.parse::<f64>().ok();
         let present = |s: &str| num(s).filter(|v| *v >= 0.0);
@@ -185,6 +185,44 @@ fn noise(cells: &[String], carry: &Carry) -> Result<(Vec<HealthRecord>, Carry), 
             session: None,
         },
     ))
+}
+
+/// The instant `To` names. `to` is the local time
+/// read as if UTC. The `Tz` zone reads it when it is an IANA zone with the
+/// start's offset at the start; a time the zone repeats is its first
+/// occurrence not before the start, and one it skips moves forward.
+fn end_at(
+    to: Timestamp,
+    tz: &str,
+    start: Timestamp,
+    start_offset: i64,
+) -> Result<Timestamp, RecordError> {
+    let fixed = || {
+        Timestamp::from_unix_ns(to.unix_ns() - i128::from(start_offset) * 1_000_000_000)
+            .record("To out of range")
+    };
+    let Ok(zone) = jiff::tz::TimeZone::get(tz.trim()) else {
+        return fixed();
+    };
+    let instant = |t: Timestamp| jiff::Timestamp::from_nanosecond(t.unix_ns()).ok();
+    let (Some(start_at), Some(civil)) = (instant(start), instant(to)) else {
+        return fixed();
+    };
+    if i64::from(zone.to_offset(start_at).seconds()) != start_offset {
+        return fixed();
+    }
+    let civil = civil.to_zoned(jiff::tz::TimeZone::UTC).datetime();
+    let ambiguous = zone.to_ambiguous_timestamp(civil);
+    let chosen = match ambiguous.offset() {
+        jiff::tz::AmbiguousOffset::Fold { before, after } => [before, after]
+            .into_iter()
+            .filter_map(|o| o.to_timestamp(civil).ok())
+            .find(|t| *t >= start_at)
+            .map_or_else(|| ambiguous.compatible(), Ok),
+        _ => ambiguous.compatible(),
+    }
+    .record_with(|| format!("To {civil} in {tz}"))?;
+    Timestamp::from_unix_ns(chosen.as_nanosecond()).record("To out of range")
 }
 
 /// `D. M. YYYY HH:MM[:SS]` read as if it were UTC.

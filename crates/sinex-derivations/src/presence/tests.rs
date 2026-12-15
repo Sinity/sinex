@@ -113,7 +113,7 @@ fn missing_input_coverage_is_unknown_and_silence_inside_coverage_is_absent() {
 fn play(start: i64, end: i64, n: u64) -> Event {
     record(
         "music.played",
-        json!({"started_at":at(start),"ended_at":at(end),"played_ms":(end - start) * 1000,
+        json!({"history":"extended","occurrence":0,"started_at":at(start),"ended_at":at(end),"played_ms":(end - start) * 1000,
         "track_uri":format!("synthetic:track:{n}"),"track_name":format!("Track {n}"),"artist_name":"Neutral",
         "album_name":null,"episode_uri":null,"episode_name":null,"show_name":null,"audiobook_title":null,
         "audiobook_chapter_title":null,"platform":null,"conn_country":null,"reason_start":null,

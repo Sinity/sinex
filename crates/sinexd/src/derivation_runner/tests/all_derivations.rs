@@ -269,6 +269,7 @@ fn world() -> Vec<Event> {
             &PresenceSpan {
                 scope: None,
                 host: None,
+                database_generation: "fixture-generation".into(),
                 bucket: "aw-watcher-afk_box".into(),
                 row: base,
                 started_at: at(base),
@@ -282,6 +283,7 @@ fn world() -> Vec<Event> {
             &PresenceSpan {
                 scope: None,
                 host: None,
+                database_generation: "fixture-generation".into(),
                 bucket: "aw-watcher-afk_box".into(),
                 row: base + 1,
                 started_at: at(base + 7_200),
@@ -294,6 +296,8 @@ fn world() -> Vec<Event> {
         let track = format!("Track {day}");
         out.push(captured(
             &MusicPlayed {
+                history: "extended".into(),
+                occurrence: 0,
                 started_at: at(base + 300),
                 ended_at: at(base + 500),
                 played_ms: 200_000,
@@ -428,6 +432,7 @@ fn world() -> Vec<Event> {
                 reactions: vec![],
                 message_id: Some(format!("message-{day}")),
                 unsent: false,
+                occurrence: 0,
                 unsent_at: None,
             },
             "communication.messenger",
@@ -436,6 +441,7 @@ fn world() -> Vec<Event> {
         out.push(captured(
             &CalendarEvent {
                 calendar: "synthetic".into(),
+                calendar_name: None,
                 uid: format!("plan-{day}"),
                 recurrence_id: None,
                 summary: Some("Planned reading".into()),

@@ -8,14 +8,24 @@ use serde_json::{Map, Value};
 /// history export. Spotify records when playback stopped (`ts`, or `endTime`
 /// in the older account-data export) and how long it played; the start is
 /// derived from those two.
+///
+/// The two export forms record a play at different precision, so each keeps
+/// its own identity (`history`); relating them is a derivation's work. Plays
+/// an export lists with the same identity are told apart by `occurrence`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "music.played",
-    key = ["ended_at", "played_ms", "track_uri", "episode_uri", "track_name", "artist_name"],
+#[event(version = 4, type = "music.played",
+    key = ["history", "ended_at", "played_ms", "track_uri", "episode_uri", "track_name", "artist_name", "occurrence"],
     replace = repeat,
     time = started_at,
     quality = intrinsic
 )]
 pub struct MusicPlayed {
+    /// Which export form recorded it: `extended` (millisecond `ts`) or
+    /// `account` (the account-data `endTime`, to the minute).
+    pub history: String,
+    /// Among the plays the same export member lists with the same identity
+    /// otherwise, which one this is in file order, from 0.
+    pub occurrence: u32,
     pub started_at: Timestamp,
     pub ended_at: Timestamp,
     pub played_ms: i64,

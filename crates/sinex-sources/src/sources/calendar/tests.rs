@@ -14,7 +14,11 @@ fn read(ics: &str) -> CalendarEvent {
     let parser = CalendarParser {
         zone: jiff::tz::TimeZone::UTC,
     };
-    parser.parse(&ev, &ctx).unwrap().remove(0)
+    parser
+        .parse(&ev, &Carry::default(), &ctx)
+        .unwrap()
+        .0
+        .remove(0)
 }
 
 #[devkit::test]
@@ -117,8 +121,9 @@ fn read_in(ics: &str, zone: &str) -> CalendarEvent {
         zone: jiff::tz::TimeZone::get(zone).unwrap(),
     };
     parser
-        .parse(&ev, &sinex_source_core::RecordContext::none())
+        .parse(&ev, &Carry::default(), &RecordContext::none())
         .unwrap()
+        .0
         .remove(0)
 }
 
@@ -181,7 +186,7 @@ fn an_unknown_zone_is_a_record_failure() {
         zone: jiff::tz::TimeZone::UTC,
     };
     let error = parser
-        .parse(&ev, &sinex_source_core::RecordContext::none())
+        .parse(&ev, &Carry::default(), &RecordContext::none())
         .unwrap_err();
     assert!(error.to_string().contains("unknown TZID"), "{error}");
 }
@@ -239,4 +244,184 @@ fn day_durations_keep_the_clock_time_and_hour_durations_the_elapsed_time() {
     let (start, end) = ends("20250324T120000", "DURATION:P1WT1H");
     assert_eq!(end.unix_ns() - start.unix_ns(), (7 * 24 - 1 + 1) * hour);
     assert_eq!(end, at("2025-03-31T11:00:00Z"));
+}
+
+/// Reads every record of one `.ics` file in order, carrying what earlier
+/// records said, as the drain does.
+fn read_file(path: &str, ics: &str) -> Vec<Result<CalendarEvent, String>> {
+    let manifest = sinex_model::Manifest::from_json(json!({ "path": path }));
+    let ctx = RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let parser = CalendarParser {
+        zone: jiff::tz::TimeZone::UTC,
+    };
+    let (records, covered) = frame(ics.as_bytes());
+    assert_eq!(covered, ics.len());
+    let mut carry = Carry::default();
+    records
+        .into_iter()
+        .map(|(s, e)| {
+            let ev = VEvent::decode(&ics.as_bytes()[s..e]).map_err(|e| e.to_string())?;
+            match parser.parse(&ev, &carry, &ctx) {
+                Ok((mut out, next)) => {
+                    carry = next;
+                    Ok(out.remove(0))
+                }
+                Err(error) => {
+                    carry = parser.failed_record(&carry);
+                    Err(error.to_string())
+                }
+            }
+        })
+        .collect()
+}
+
+const NAMED: &str = "BEGIN:VCALENDAR\r\nPRODID:-//Example//EN\r\nX-WR-CALNAME:Personal\r\nX-WR-TIMEZONE:Europe/Warsaw\r\nBEGIN:VEVENT\r\nUID:one\r\nDTSTART:20240301T090000Z\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:two\r\nDTSTART:20240302T090000Z\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[devkit::test]
+fn a_dated_export_file_is_the_same_calendar() {
+    let first = read_file("personal-calendar-20240301.ics", NAMED);
+    let later = read_file("personal-calendar-20240901.ics", NAMED);
+    for events in [&first, &later] {
+        let calendars: Vec<_> = events
+            .iter()
+            .map(|e| e.as_ref().unwrap().calendar.clone())
+            .collect();
+        assert_eq!(
+            calendars,
+            ["Personal", "Personal"],
+            "every event of the file"
+        );
+    }
+    assert_eq!(
+        first[1].as_ref().unwrap().calendar_name.as_deref(),
+        Some("Personal")
+    );
+    let key = |e: &CalendarEvent| {
+        sinex_model::Event::build(
+            e,
+            SPEC.name,
+            sinex_model::Origin::Record {
+                location: sinex_model::RecordLocation {
+                    material: sinex_model::MaterialId::new(),
+                    record_offset: 0,
+                },
+                output_index: 0,
+            },
+            sinex_model::ReadingOrder(0),
+            [0; 32],
+            sinex_model::Class::Open,
+        )
+        .unwrap()
+        .equivalence_key
+    };
+    assert_eq!(
+        key(first[0].as_ref().unwrap()),
+        key(later[0].as_ref().unwrap())
+    );
+}
+
+#[devkit::test]
+fn the_calendar_id_comes_before_its_name_and_the_file_name_last() {
+    let with_id = NAMED.replace(
+        "X-WR-CALNAME:Personal\r\n",
+        "X-WR-CALNAME:Personal\r\nX-WR-RELCALID:4F1C-ID\r\n",
+    );
+    let events = read_file("export-1.ics", &with_id);
+    let e = events[1].as_ref().unwrap();
+    assert_eq!(e.calendar, "4F1C-ID");
+    assert_eq!(e.calendar_name.as_deref(), Some("Personal"));
+    let unnamed = NAMED.replace("X-WR-CALNAME:Personal\r\n", "");
+    let events = read_file("dir/export-1.ics", &unnamed);
+    assert_eq!(events[1].as_ref().unwrap().calendar, "export-1");
+    assert_eq!(events[1].as_ref().unwrap().calendar_name, None);
+}
+
+#[devkit::test]
+fn a_calendar_header_larger_than_a_read_is_kept_with_the_first_event() {
+    let doc = NAMED.as_bytes();
+    let first_event = NAMED.find("BEGIN:VEVENT").unwrap();
+    let (records, covered) = frame_events(&doc[..first_event + 20], false);
+    assert!(records.is_empty());
+    assert_eq!(covered, 0, "nothing before a second event is covered");
+    let (records, _) = frame_events(doc, true);
+    assert_eq!(records[0].0, 0);
+}
+
+const VTIMEZONE: &str = "BEGIN:VCALENDAR\r\nX-WR-CALNAME:Work\r\nBEGIN:VTIMEZONE\r\nTZID:Central European Standard Time\r\nBEGIN:STANDARD\r\nDTSTART:16010101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=10\r\nEND:STANDARD\r\nBEGIN:DAYLIGHT\r\nDTSTART:16010101T020000\r\nTZOFFSETFROM:+0100\r\nTZOFFSETTO:+0200\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=3\r\nEND:DAYLIGHT\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:/example.org/20240101_1/Asia/Tokyo\r\nEND:VTIMEZONE\r\nBEGIN:VTIMEZONE\r\nTZID:Fixed\r\nBEGIN:STANDARD\r\nDTSTART:19700101T000000\r\nTZOFFSETFROM:+0530\r\nTZOFFSETTO:+0530\r\nEND:STANDARD\r\nEND:VTIMEZONE\r\nBEGIN:VEVENT\r\nUID:winter\r\nDTSTART;TZID=Central European Standard Time:20240115T090000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:summer\r\nDTSTART;TZID=\"Central European Standard Time\":20240715T090000\r\nDTEND;TZID=/example.org/20240101_1/Asia/Tokyo:20240715T180000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:fixed\r\nDTSTART;TZID=Fixed:20240715T090000\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nUID:nowhere\r\nDTSTART;TZID=Pacific Nowhere Time:20240715T090000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+
+#[devkit::test]
+fn a_tzid_is_read_through_the_files_vtimezone() {
+    let events = read_file("work.ics", VTIMEZONE);
+    let winter = events[0].as_ref().unwrap();
+    assert_eq!(winter.start, Some(at("2024-01-15T08:00:00Z")));
+    assert_eq!(winter.zone, "Central European Standard Time", "as written");
+    let summer = events[1].as_ref().unwrap();
+    assert_eq!(
+        summer.start,
+        Some(at("2024-07-15T07:00:00Z")),
+        "daylight rule"
+    );
+    assert_eq!(
+        summer.end,
+        Some(at("2024-07-15T09:00:00Z")),
+        "embedded IANA name"
+    );
+    let fixed = events[2].as_ref().unwrap();
+    assert_eq!(fixed.start, Some(at("2024-07-15T03:30:00Z")));
+    let error = events[3].as_ref().unwrap_err();
+    assert!(
+        error.contains("unknown TZID") && error.contains("no VTIMEZONE"),
+        "{error}"
+    );
+}
+
+#[devkit::test]
+fn a_vtimezone_with_a_history_of_rules_is_not_guessed() {
+    let doc = VTIMEZONE.replace(
+        "END:DAYLIGHT\r\nEND:VTIMEZONE",
+        "END:DAYLIGHT\r\nBEGIN:STANDARD\r\nDTSTART:19960101T030000\r\nTZOFFSETFROM:+0200\r\nTZOFFSETTO:+0100\r\nRRULE:FREQ=YEARLY;BYDAY=-1SU;BYMONTH=9\r\nEND:STANDARD\r\nEND:VTIMEZONE",
+    );
+    let events = read_file("work.ics", &doc);
+    let error = events[0].as_ref().unwrap_err();
+    assert!(error.contains("2 STANDARD observances"), "{error}");
+}
+
+#[devkit::test]
+fn a_calendar_is_carried_per_file() {
+    let parser = CalendarParser {
+        zone: jiff::tz::TimeZone::UTC,
+    };
+    let (records, _) = frame(NAMED.as_bytes());
+    let header = VEvent::decode(&NAMED.as_bytes()[records[0].0..records[0].1]).unwrap();
+    let ctx_for = |path: &str| sinex_model::Manifest::from_json(json!({ "path": path }));
+    let a = ctx_for("a.ics");
+    let (_, carry) = parser
+        .parse(
+            &header,
+            &Carry::default(),
+            &RecordContext {
+                manifest: &a,
+                member: None,
+            },
+        )
+        .unwrap();
+    let plain = VEvent::decode(b"BEGIN:VEVENT\nUID:x\nEND:VEVENT\n").unwrap();
+    let b = ctx_for("other.ics");
+    let (out, _) = parser
+        .parse(
+            &plain,
+            &carry,
+            &RecordContext {
+                manifest: &b,
+                member: None,
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        out[0].calendar, "other",
+        "another file's name is not carried"
+    );
 }
