@@ -769,3 +769,67 @@ fn a_row_the_provider_expired_is_not_reported_removed() {
     assert!(pass.material.is_none(), "expiry stores nothing");
     assert_eq!(state.hashes.len(), 1, "the expired row is forgotten");
 }
+
+#[devkit::test]
+fn a_new_device_number_for_the_same_file_keeps_the_generation() {
+    // btrfs gives a file system a new device number on each mount; a cursor
+    // written under an earlier boot named its generation by that number.
+    let path = db();
+    let d = driver(path.clone());
+    let mut state = RowState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let m = first.material.as_ref().unwrap();
+    let mut cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
+    state.release_admitted(&cursor);
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let earlier_boot = format!("fixture-host:35:{inode}");
+    cursor["database_generation"] = json!(earlier_boot);
+    cursor.as_object_mut().unwrap().remove("database_file");
+    let next = d.poll(&cursor, &mut state).unwrap();
+    assert!(next.material.is_none(), "the same file is not read again");
+    assert_eq!(
+        next.cursor_without_material["database_generation"],
+        json!(earlier_boot)
+    );
+    assert!(next.cursor_without_material["database_file"].is_string());
+
+    // Once the file is recorded, the generation follows it, whatever its
+    // device number was.
+    let again = d.poll(&next.cursor_without_material, &mut state).unwrap();
+    assert!(again.material.is_none());
+    assert_eq!(
+        again.cursor_without_material["database_generation"],
+        json!(earlier_boot)
+    );
+}
+
+#[devkit::test]
+fn a_generation_is_minted_not_derived_from_the_file() {
+    let path = db();
+    let d = driver(path.clone());
+    let first = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let generation = first
+        .material
+        .as_ref()
+        .unwrap()
+        .manifest
+        .detail("database_generation")
+        .clone();
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(&path).unwrap();
+    let generation = generation.as_str().unwrap();
+    assert!(!generation.contains(&metadata.ino().to_string()));
+    // A fresh reader of the same file, with no cursor, starts its own.
+    let other = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    assert_ne!(
+        other
+            .material
+            .as_ref()
+            .unwrap()
+            .manifest
+            .detail("database_generation")
+            .as_str(),
+        Some(generation)
+    );
+}

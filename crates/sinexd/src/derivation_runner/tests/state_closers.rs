@@ -92,6 +92,7 @@ fn presence_span(start: i64, end: i64, status: &str) -> Event {
         &sinex_model::event_types::desktop::PresenceSpan {
             scope: Some("synthetic-compositor".into()),
             host: Some("box".into()),
+            database_generation: "fixture-generation".into(),
             bucket: "synthetic-afk".into(),
             row: start,
             started_at: at(start),

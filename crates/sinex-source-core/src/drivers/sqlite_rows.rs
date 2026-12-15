@@ -103,10 +103,17 @@ pub const ROWS_PER_PART: usize = 50_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
-    /// Observed file identity within the input host. A replacement database
-    /// starts a new row namespace even when its path and row IDs repeat.
+    /// The row namespace: an opaque token minted when the driver first
+    /// reads a database file, kept while it reads the same file. A
+    /// replacement database starts a new namespace even when its path and
+    /// row IDs repeat. Readings key their rows by it, so it must not change
+    /// while the file does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_generation: Option<String>,
+    /// The file the generation belongs to: its file system's stable identity
+    /// and inode ([`DatabaseFile`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_file: Option<String>,
     pub max_rowid: i64,
     pub last_full_pass_ns: i64,
     /// The highest reading order given out, so every later reading is newer:
@@ -447,8 +454,8 @@ pub fn records_removals(manifest: &sinex_model::Manifest, length: u64) -> bool {
             .is_some_and(|records| records.last().map_or(0, |&(_, end)| end as u64) < length)
 }
 
-/// The database file a rows part was read from (host, device, inode). Row
-/// IDs, and so removals, mean something only within one generation.
+/// The row namespace a rows part was read in ([`Cursor::database_generation`]).
+/// Row IDs, and so removals, mean something only within one generation.
 pub fn generation(manifest: &sinex_model::Manifest) -> Option<&str> {
     manifest.detail("database_generation").as_str()
 }
@@ -489,6 +496,47 @@ impl ReplayRemovals {
     }
 }
 
+/// A database file's identity on its host: its file system's stable
+/// identity and its inode. It survives remounts and reboots, which the
+/// device number does not on btrfs; `VACUUM` and in-place writes keep it,
+/// and replacing the file changes it.
+struct DatabaseFile {
+    file_system: u64,
+    inode: u64,
+}
+
+impl DatabaseFile {
+    fn of(facts: &ObservationFacts) -> Self {
+        Self {
+            file_system: facts.device.expect("file system"),
+            inode: facts.inode.expect("file inode"),
+        }
+    }
+
+    /// Whether `cursor` was reading this file, so its generation continues.
+    /// A generation written before the file was recorded was named
+    /// `host:device:inode` by a per-mount device number; it continues when
+    /// the inode matches, which keeps the readings keyed by it.
+    fn continues(&self, cursor: &Cursor) -> bool {
+        let Some(generation) = &cursor.database_generation else {
+            return false;
+        };
+        match &cursor.database_file {
+            Some(file) => *file == self.to_string(),
+            None => generation
+                .rsplit(':')
+                .next()
+                .is_some_and(|inode| inode == self.inode.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for DatabaseFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:x}:{}", self.file_system, self.inode)
+    }
+}
+
 impl SqliteRows {
     fn input(&self) -> InputRef {
         InputRef {
@@ -525,21 +573,21 @@ impl SqliteRows {
             Ok(f) => f,
             Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
         };
-        let generation = format!(
-            "{}:{}:{}",
-            self.host,
-            facts.device.expect("file device"),
-            facts.inode.expect("file inode")
-        );
-        if previous.database_generation.as_deref() != Some(&generation) {
+        let file = DatabaseFile::of(&facts);
+        if !file.continues(&previous) {
             state.hashes.clear();
             state.polled = false;
             previous = Cursor {
-                database_generation: Some(generation.clone()),
+                database_generation: Some(format!("{}:{}", self.host, uuid::Uuid::now_v7())),
                 last_order: previous.last_order,
                 ..Cursor::default()
             };
         }
+        previous.database_file = Some(file.to_string());
+        let generation = previous
+            .database_generation
+            .clone()
+            .expect("a continued cursor has a generation");
         let now = Timestamp::now();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
         let connection = match open_for_read(&self.path) {
@@ -791,6 +839,7 @@ impl SqliteRows {
         let memory = due.then(|| state.memory_with(id, &hashes, &gone));
         let scanned = Cursor {
             database_generation: Some(generation),
+            database_file: previous.database_file.clone(),
             max_rowid,
             last_full_pass_ns: last_full,
             last_order: base.saturating_add(length as i64),

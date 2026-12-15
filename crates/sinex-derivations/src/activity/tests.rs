@@ -231,6 +231,7 @@ fn spans_keep_afk_reports_and_physical_contradictions() {
         &PresenceSpan {
             scope: None,
             host: None,
+            database_generation: "fixture-generation".into(),
             bucket: "afk-box".into(),
             row: 1,
             started_at: at(0),

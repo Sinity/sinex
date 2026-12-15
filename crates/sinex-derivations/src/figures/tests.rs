@@ -470,6 +470,7 @@ fn activity_seconds_use_supported_presence_and_keep_afk_claims_as_inputs_only() 
         &PresenceSpan {
             scope: None,
             host: None,
+            database_generation: "fixture-generation".into(),
             bucket: "afk_box".into(),
             row: 1,
             started_at: at(0),
