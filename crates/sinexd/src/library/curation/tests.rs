@@ -917,7 +917,7 @@ async fn expected_shown_values(w: &mut World) -> Vec<shown::Values> {
     let current = history.current().unwrap();
     let current: Vec<Curation> = all
         .into_iter()
-        .filter(|r| current.contains(&authored::Revision::new(&r.root, &r.rev)))
+        .filter(|r| current.contains(&authored::Revision::new(&r.root, &r.rev).unwrap()))
         .collect();
     shown::values(&current)
 }

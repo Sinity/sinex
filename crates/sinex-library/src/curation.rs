@@ -153,8 +153,8 @@ pub fn slot_digest(slot: &UniqueSlot) -> String {
 }
 
 /// A stored record's revision.
-pub fn revision(record: &Curation) -> Revision {
-    Revision::new(&record.root, &record.rev)
+pub fn revision(record: &Curation) -> Result<Revision> {
+    Revision::new(&record.root, &record.rev).map_err(|e| Error::Identity(record.rev.clone(), e))
 }
 
 /// The shared header of a stored record.
@@ -237,7 +237,7 @@ impl Snapshot {
     pub fn add(&mut self, record: Curation) -> Result<()> {
         let slots = Statement::of(&record).slots();
         self.history.push(header(&record)?, slots);
-        self.records.insert(revision(&record), record);
+        self.records.insert(revision(&record)?, record);
         Ok(())
     }
 
