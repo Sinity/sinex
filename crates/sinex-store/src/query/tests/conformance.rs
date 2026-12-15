@@ -194,6 +194,7 @@ async fn admit_fixture(
             let event = Event::build(
                 &sinex_model::event_types::ShellSession {
                     host: "fixture".into(),
+                    session: None,
                     started_at: at,
                     ended_at: Timestamp::from_unix_secs(BASE + time.end).unwrap(),
                     end_is_lower_bound: false,
