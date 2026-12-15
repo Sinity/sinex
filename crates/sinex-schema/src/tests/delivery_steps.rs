@@ -9,7 +9,10 @@ use sqlx::Executor;
 /// whose request scope names only the operation and its steps, and whose
 /// one plan holds the event scope and its cut.
 async fn before_delivery_steps(conn: &mut PgConnection) -> i32 {
-    let before = VERSION - 3;
+    // The version the first of these steps upgrades from; later steps run too.
+    let before = crate::test_support::version_before(
+        |step| matches!(step, crate::upgrades::Step::Sql { name, .. } if *name == "no_empty_position_log"),
+    );
     conn.execute(format!(
         "UPDATE sinex_schema.applied SET version = {before}, declaration_hash = NULL;
          CREATE TABLE core.commit_log (commit_seq bigint PRIMARY KEY, persisted_at timestamptz DEFAULT now());
