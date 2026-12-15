@@ -116,11 +116,11 @@ So anyone who can read a token file can use the TCP address. Reaching Sinex from
 
 Clients find the daemon through `SINEX_ENDPOINT` (the socket or HTTP address) and `SINEX_TOKEN_FILE`, which the modules set for login shells. Integrations in other languages (Kitty, Neovim) read the one variable the deployment sets for them. Which callers hold which powers is [interfaces.md](interfaces.md).
 
-A producer credential authenticates a transport identity; writes additionally require an explicit [write family](producers.md#producer-identity-and-credentials). Decided target (2026-11-01): credentials become per-host nkeys bound to (component, host), and the `attestedHost` and canonical-publisher options go ([hosts and placement](#hosts-and-placement)). Configure `services.sinex.nats.producers.<name>.writeFamily`, `attestedHost`, `writeSourcePrefixes`, `writeKindPrefixes` and `writeClasses` for the intended capture. The session service’s generated password entry preserves those configured capabilities and grants no write access by itself. A missing grant leaves capture spooling locally with a reported refusal. A file-watch-only producer uses the installed built-in family `sinex`, source `machine.file-watch`, kind `file.changed`, class `guarded` and its own host. Discovery also selects other session sources whose bus or runtime inputs are available. Cover those sources explicitly in the grant, or configure reasoned `services.sinex.exclude.<source>.reason` entries for a deliberately narrower capture plan. Read and canonical-publisher grants remain separate.
+A producer credential authenticates a transport identity; writes additionally require an explicit [write family](producers.md#producer-identity-and-credentials). Credentials are per-host nkeys bound to (component, host) ([hosts and placement](#hosts-and-placement)). Configure `services.sinex.nats.producers.<name>.writeFamily`, `attestedHost`, `writeSourcePrefixes`, `writeKindPrefixes` and `writeClasses` for the intended capture. The session service’s generated password entry preserves those configured capabilities and grants no write access by itself. A missing grant leaves capture spooling locally with a reported refusal. A file-watch-only producer uses the installed built-in family `sinex`, source `machine.file-watch`, kind `file.changed`, class `guarded` and its own host. Discovery also selects other session sources whose bus or runtime inputs are available. Cover those sources explicitly in the grant, or configure reasoned `services.sinex.exclude.<source>.reason` entries for a deliberately narrower capture plan. Read and canonical-publisher grants remain separate.
 
 ## Hosts and placement
 
-Decided target (2026-11-01). Hosts, their producers' public keys and the placement of account inputs are deployment configuration; Sinex records the configured set as a host event at start, and its CLI shows these values and never edits them ([hosts](hosts.md)).
+Hosts, their producers' public keys and the placement of account inputs are deployment configuration; Sinex records the configured set as a host event at start, and its CLI shows these values and never edits them ([hosts](hosts.md)).
 
 ```nix
 services.sinex.hosts = {
@@ -197,12 +197,10 @@ One configurable day boundary per deployment, used by every day- and hour-grain 
 
 ## Status
 
-The decided target folds client diagnostics into `sinex status --offline` and
-`sinex status --verify`; `sinex status --line` is the bar form. Their database
-access and byte checks retain their existing diagnostic implementation. These
-target spellings are not a claim about the currently installed client.
+Client diagnostics are `sinex status --offline` and `sinex status --verify`;
+`sinex status --line` is the bar form.
 
-`sinexctl status` reports the daemon's stored progress, its consumer rates and each
+`sinex status` reports the daemon's stored progress, its consumer rates and each
 source's computed state. The [status view](interfaces.md#the-status-view) owns its
 `verdict`, `reasons`, `consumers`, `sources` and `source_states` fields.
 `sinexctl status --offline` and `sinexctl doctor` read sources through the same

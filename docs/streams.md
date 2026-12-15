@@ -2,15 +2,7 @@
 
 The base-layer streams are Sinex's live captures of the desktop and the machine: the D-Bus buses, evdev input, Wayland selections, the accessibility bus, PipeWire audio, screen video, netlink, journald, Hyprland and the browser. This page states, for each stream, what it captures, the raw format of its spool, the generic event it produces and the checks it must pass, together with the spool format and the segment spool driver they share. The general capture model (sources, inputs, capture survival, gaps and health) is in [sources](sources.md); materials and how spooled bytes become them in [materials](materials.md); the typed events derived from the generic stream events in [derivations](derivations.md); each source family's full-fidelity requirements in [source families](source-families.md); output privacy in [privacy](privacy.md).
 
-**Status.** This page is the decided target. No pcapng spool, segment spool driver or generic bus, input, selection, AT-SPI, netlink or audio/screen stream events (`bus.message`, `input.event`, `selection.offer`, `a11y.event`, `net.flow`, `audio.segment`, `screen.segment`) are built. The current build captures these layers as separate sources in `crates/sinex-sources/src/sources/` that spool text lines on the `LiveStream` driver and parse them into typed kinds directly:
-
-- D-Bus: `busctl --user monitor --json=short` lines on the session bus only (`dbus`), parsed by `notifications` (`notification.shown`, `notification.closed`, `notification.action`) and `mpris`; other bus-derived kinds are not built.
-- Input: the scribe-tap JSON-line log on `AppendFile` (`input_log`), one event per key or pointer record (`pointer.button`, `pointer.moved`, `pointer.scrolled`, `key.pressed`, `key.released`).
-- Selections: `wl-paste --watch` JSON lines (`clipboard`, `clipboard.copied`).
-- Screen and audio: periodic `grim` stills and fixed-length `pw-record` segments on the `Media` driver (`media_capture`, `media.segment`).
-- journald: `journalctl -o json` lines (`journald`, `journal.entry`); udev: `udevadm monitor` plus the export database (`udev`); Hyprland: socket2 lines (`hyprland`).
-
-Gaps are `capture.gap` events in both the current build and the target.
+Gaps are `capture.gap` events.
 
 ## One capture per base layer
 

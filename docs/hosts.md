@@ -2,8 +2,6 @@
 
 Capture from every machine and device the operator uses into the one Sinex record: hosts and the producers that run on them, credentials, sending rules for devices that are often offline, accounts placed on one host, time across hosts, contact and held data, how late data flows through derivations and watches, and a phone as a producer. The producer wire contract is [producers](producers.md); sources and their declarations are [sources](sources.md); the coverage read model this page extends is in [sources](sources.md#completeness); deployment options are in [operations](operations.md#hosts-and-placement).
 
-Decided target (2026-11-01). The capture node (`sinex-capture` sending to the main host's ingress) exists and passed a two-machine spool and forward test; everything else on this page is decided and not built.
-
 ## Purpose
 
 Every machine and device is a capture point into one record, and the record says which device saw what. It stays honest while a device is away: a week without network loses nothing and reads as "held on the phone", never as an empty week or a failure.
@@ -138,8 +136,6 @@ AI apps on the phone are not phone capture: Polylogue's provider sources own the
 - There is no designated publisher per family: with stable keys and per-host producers no host needs to publish summaries for the others.
 
 ## Surfaces
-
-**Decided target client surface:**
 
 ```sh
 sinex hosts

@@ -231,8 +231,12 @@ fn help_starts_with_status_and_names_the_query_units() {
             assert!(help.contains(example), "{example}: {help}");
         }
     }
+    // The root help carries one after-help text; each of its parts is shown.
     let help = cli().render_long_help().to_string();
     for word in [
+        "Selection form: sinexctl 'SELECTION'",
+        "Current selection verbs:",
+        "--request JSON|-",
         "events",
         "commands",
         "shell-sessions",
@@ -245,6 +249,12 @@ fn help_starts_with_status_and_names_the_query_units() {
     ] {
         assert!(help.contains(word), "{word}: {help}");
     }
+    let dev = cli()
+        .find_subcommand_mut("dev")
+        .expect("dev is a command")
+        .render_long_help()
+        .to_string();
+    assert!(dev.contains(&crate::line::sql_help()), "{dev}");
 }
 
 #[devkit::test]

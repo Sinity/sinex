@@ -171,8 +171,8 @@ accepted [acquisition plan](operations.md#adopting-existing-files).
 
 ### One-shot staging
 
-**Decided target client surface:** `sinex stage PATH|URL|-…` uses the existing
-staging operation and inventory. `--parser NAME`, `--account NAME`, `--export-date
+`sinex stage PATH|URL|-…` uses the staging
+operation and inventory. `--parser NAME`, `--account NAME`, `--export-date
 DATE`, `--follow` and `--batch-events N` keep their meanings. Generic staging
 uses the declared acquisition policy for the input. Domain-specific media
 intake and sidecar import are owned by the [library application](library.md#adding-items). URL staging retains
@@ -258,7 +258,7 @@ A staged export is `finished` once read and never polls again; a newer export of
 
 ### Inventory and progress
 
-Decided target (2026-11-01): staging shows what it holds before parsing finishes. Within about two seconds of `stage` on a multipart export (the archive's central directory is read first) it shows the **inventory**: every member or product, its record count, which parser reads it, what was handed to Polylogue by material reference, and what is stored but not interpreted, with candidate parsers. As parsing runs, each product's line carries its **accounting**: new, the same as an earlier export, revised, removed at source, and record failures with the first unreadable form. The accounting is the identity of [completeness](sources.md#completeness), so every number is a sum over it.
+Staging shows what it holds before parsing finishes. Within about two seconds of `stage` on a multipart export (the archive's central directory is read first) it shows the **inventory**: every member or product, its record count, which parser reads it, what was handed to Polylogue by material reference, and what is stored but not interpreted, with candidate parsers. As parsing runs, each product's line carries its **accounting**: new, the same as an earlier export, revised, removed at source, and record failures with the first unreadable form. The accounting is the identity of [completeness](sources.md#completeness), so every number is a sum over it.
 
 ```
 stage op:01J9…  takeout-20261101 (3 parts, 4.7 GiB, stored as received)
@@ -279,7 +279,7 @@ stage op:01J9…  takeout-20261101 (3 parts, 4.7 GiB, stored as received)
 
 ### The parser workbench
 
-Decided target (2026-11-01). Materials come first and parsers whenever, so an agent can add a source without the original file:
+Materials come first and parsers whenever, so an agent can add a source without the original file:
 
 1. stage the file: it is stored as material with no parser and listed as stored, not interpreted;
 2. write the parser in the Sinex repository against a synthetic fixture shaped like the file; private bytes never enter tests;

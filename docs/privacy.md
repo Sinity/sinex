@@ -11,12 +11,10 @@ Privacy in Sinex is an optional output feature the operator configures: field hi
 - **Output rules are opt-in.** With no effective rule or access restriction,
   a caller sees the complete answer. Hints and detector declarations have no
   effect until a rule uses them.
-- **Current build.** The daemon still has source classes, credential grants,
-  admission-time payload rewriting and a whole-material sealing path. Output
-  rules and per-value sealing are target work. Removing rewriting must
-  preserve effective access until the operator chooses different defaults.
-  Agent access to guarded sources and distribution of the operator token
-  remain open decisions.
+- **Changing defaults keeps access.** Moving protection from admission to
+  output preserves effective access until the operator chooses different
+  defaults. Agent access to guarded sources and distribution of the operator
+  token are operator decisions.
 - **Credential and store access come from the deployment.** The service user,
   file permissions and authenticated services define who can read tokens or
   reach storage directly. A field rule controls Sinex output, while the
@@ -24,7 +22,7 @@ Privacy in Sinex is an optional output feature the operator configures: field hi
 
 ## Surface
 
-**Decided target, not built.** Rules are authored through the ordinary note and
+Rules are authored through the ordinary note and
 withdrawal path, while their matcher, class and output semantics remain below:
 
 ```sh

@@ -1,9 +1,6 @@
 # Query
 
-**Decided target surface, not built.** Examples use the selection-first `sinex`
-client described in [interfaces](interfaces.md#cli). The current build's
-`sinexctl --help` and generated catalog describe available commands and fields.
-Query semantics below retain their existing compiler and privacy owners.
+Examples use the `sinex` client described in [interfaces](interfaces.md#cli).
 
 Sinex's query catalog and what its compiler adds: tables and aliases, typed payload
 fields, clocks, the logical day as Sinex uses it, units and fill, joins, read context,
@@ -43,8 +40,7 @@ The same query text runs on every surface. An answer carries its rows, the total
 resolved read context (clock, zone, commit position), a continuation, and `read_as`, the
 question read back as a sentence. A query over events with a time span also carries the
 **coverage facet** for the sources whose kinds it read, and a count over a span whose
-coverage is not complete is marked `lower bound` ([completeness](sources.md#completeness);
-decided target):
+coverage is not complete is marked `lower bound` ([completeness](sources.md#completeness)):
 
 ```sh
 sinex 'commands where cwd ^ /src/tide AND when in last 7d | sort by when desc'
@@ -120,9 +116,9 @@ through its registered bindings.
 | `shapes` | one observed payload shape of a binding over an interval: fields added, removed and retyped against the declaration and the previous shape |
 | `failures` | one refused or failed record: material, record offset, binding, source, reason |
 | `duplicates` | one considered fusion pair and its decision state ([fusion](derivations.md#fusion)) |
-| `coverage` | one source, input and hour in the [coverage vocabulary](sources.md#completeness) (decided target) |
-| `stages` | one stage operation with its inventory and accounting ([staging](materials.md#inventory-and-progress); decided target) |
-| `hosts` | one host and producer with contact, held data, spool and clock offset ([hosts](hosts.md); decided target) |
+| `coverage` | one source, input and hour in the [coverage vocabulary](sources.md#completeness)  |
+| `stages` | one stage operation with its inventory and accounting ([staging](materials.md#inventory-and-progress)) |
+| `hosts` | one host and producer with contact, held data, spool and clock offset ([hosts](hosts.md)) |
 | `saved` | one saved query definition and name |
 | `result:<id>` | a kept result, read as a relation |
 
@@ -134,7 +130,7 @@ readings are available through declared kinds and ordinary queries. The
 describe their views. Every event row carries `recall_class` and `host`.
 Act and span rows carry `agency`.
 
-Sinex's catalog extensions (decided target): `holding at T` and `holding during W`
+Sinex's catalog extensions: `holding at T` and `holding during W`
 select interval rows whose span contains T or overlaps W, served by the span index (the
 order relation `containing` with an instant); `| lanes [L,…]` groups a result's rows into
 named lanes with per-lane counts and continuations; `compare A B` is the relation behind
@@ -164,8 +160,7 @@ Aliases are payload views over registered, produced event types: `commands`,
 `duplicates`, `shell-sessions`, `activity-sessions`, `episodes`, `intervals`, `now`, `figures`,
 `focus`, `visits`, `plays`, `items`, `media`, `curation`, and one for each
 [higher-layer](higher-layer.md) kind once its producer exists. An alias exists only with
-its producer, so an alias never answers from nothing. Decided target, not built:
-every duration column carries its unit in the answer metadata. `sinex kinds` and `sinex help fields KIND` list which aliases expand to which event types.
+its producer, so an alias never answers from nothing. Every duration column carries its unit in the answer metadata. `sinex kinds` and `sinex help fields KIND` list which aliases expand to which event types.
 
 `commands` reads a [fusion family](derivations.md#fusion): its fused commands plus the
 shell records no fused command joins (the shell integration's reports, Atuin and the
@@ -255,8 +250,7 @@ sinex 'commands where when in last 7d | group by day(when), cwd | count | fill |
 - Every bucket carries a coverage state in the shared vocabulary: `complete`,
   `gap(reason)`, `unknown`, `outside_span`, `not_yet`, `excluded`, `unavailable(cause)`,
   and Sinex's `held` ([completeness](sources.md#completeness)). Run lifetime alone never
-  establishes coverage. Decided target (2026-11-01): this vocabulary replaces the current
-  `observed`, `partial`, `recorded_unknown_coverage` and `missing`.
+  establishes coverage.
 - A zero is shown only where the opportunity to observe is established; otherwise the
   aggregates of an unrecorded bucket are unknown.
 - The answer states whether dimension combinations are the observed combinations in the
@@ -429,7 +423,7 @@ sinex saved
 
 ### Shipped saved questions
 
-Decided targets include `unfinished`, `stalled`, `not-captured`, `notices`, `review`,
+Shipped questions include `unfinished`, `stalled`, `not-captured`, `notices`, `review`,
 `reading`, `uncurated`, `resurface`, `spending` and the topic-oriented questions
 owned by their domain pages. A shipped name is advertised only with its producer
 and required tables. Saving a name captured by a command, verb, unit or time is
@@ -467,7 +461,7 @@ condition. What each identity means is in [events](events.md#citations); the for
 | `sinex:key/<source>/<type>/<key>` | the current reading under a source record key (the key encoded reversibly) | follows replay and re-import |
 | `sinex:at/<RFC3339>/<type>` | the live output of a registered spanning type that contains an instant | resolves to the current span; several matches are an error |
 | `sinex:window/<from>/<until>` | a bounded recall question over a half-open absolute window, not an event | a question; mutations and `trace` refuse it |
-| `sinex:sel/<hash>` | the canonical form of any recall [selection](recall.md#selections) (decided target) | a question |
+| `sinex:sel/<hash>` | the canonical form of any recall [selection](recall.md#selections)  | a question |
 | `sinex:material/<id>[@<range>]` | a stored material and optionally a byte, page or record range, with its content hash | stable |
 | `sinex:query/<hash>` | a saved query | stable |
 | `sinex:result/<id>` | a kept result | stable |
