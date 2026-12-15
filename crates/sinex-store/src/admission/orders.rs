@@ -1,5 +1,12 @@
 //! The assignment floor is the greater of the live comparison order and
 //! the counter retained across archives. Only assignments need to read it.
+//!
+//! The counter is keyed by source, kind and a digest of the declared key or
+//! physical output. Offers are processed in frame order, suppressed ones
+//! included, and each distinct subject's counter is raised once per
+//! transaction. Leaving the live set moves the head's order, confirmations
+//! included, into the counter before the live row goes; restore compares from
+//! the restored event's order and leaves the counter alone.
 use super::*;
 use sinex_schema::producer_order_hash;
 use std::collections::{BTreeMap, BTreeSet, HashSet};

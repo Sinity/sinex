@@ -101,7 +101,7 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **backup hold** (`backup hold`, `backup_holds`): a recorded backup boundary (commit position, schema version, protected segment prefixes) that keeps the extents it covers from being punched until it is released ([backup](operations.md#holds-and-the-boundary)).
 - **producer snapshot**: the copied state of one producer in a backup (checkpoint, pending frames, spool bytes), or the reason it could not be copied.
 - **pause publication**: what a producer does during a backup: it stops sending, acknowledging and removing acknowledged spool files while capture continues, until the backup's copy is taken.
-- **planned read**: the commit position and the scopes of readings (a kind selected by the text or array at a payload path) that a write was planned from; admission refuses the write as a conflict when a reading in a scope was admitted, archived or restored after the position ([admission](admission.md#the-transaction)).
+- **planned read**: the commit position and the scopes of readings (a kind selected by the text or array at a payload path) that a write was planned from; admission refuses the write as a conflict when a reading in a scope was admitted, archived or restored after the position ([admission](admission.md#what-one-batch-guarantees)).
 
 ## Producers and transport
 

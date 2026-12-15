@@ -1,5 +1,14 @@
 //! The writer checks the actual record origins and failed records, before
 //! classification can suppress an offer or an order counter can advance.
+//!
+//! Every offered origin, repeats included, and the locations of failed and
+//! removed records must cite a registered live material at a decoded offset
+//! from zero through its length, inclusive; replay also checks every material
+//! in scope. Materials registered in this transaction use the facts just
+//! inserted; other distinct IDs, including repeated registrations, are read in
+//! pages of 256. Derived-parent checks deduplicate IDs before forming arrays
+//! and read class and membership in pages of 256, preserving parent order,
+//! repeats and identities.
 use super::*;
 use crate::Error;
 use sinex_model::{FrameRefusal, MaterialRef, RecordLocation, RecordOutcome, SourceRef};

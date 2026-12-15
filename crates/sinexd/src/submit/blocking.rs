@@ -1,4 +1,6 @@
 //! Owned synchronous work, with a shared worker budget and two batches per submission.
+//! At most one batch is parsed ahead of the batch awaiting its answer, so
+//! memory is bounded by waiting rather than by a cap on input.
 use crate::writer::Priority;
 use crate::{Error, Result};
 use sinex_model::Batch;

@@ -103,7 +103,7 @@ with JetStream carries the ingress queue and confirmed references. Before
 admission, producers retain unacknowledged input and depend on their spool and
 retry state. After admission, PostgreSQL is authoritative. Outside consumers
 commit their own progress and use a fresh snapshot if the broker can no longer
-resume at their completion marker. See [admission.md](admission.md#storage-representation)
+resume at their completion marker. See [admission.md](admission.md#storage)
 and [producers.md](producers.md#the-confirmed-stream).
 
 **Clients and producers.** `sinexctl` is the CLI and the MCP server, a client of the daemon with no store dependency; offline diagnostics invoke the sibling `sinexd admin diagnostics` command while the daemon is stopped. `sinex-session` captures the desktop session as the operator's user, and

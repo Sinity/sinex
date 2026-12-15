@@ -1,5 +1,14 @@
 //! Copies one admission batch into the writer's admission scratch table
 //! with one streaming text COPY in the admission transaction.
+//!
+//! COPY uses a fixed 64 KiB buffer and bounded JSON string fragments, so
+//! payloads and keys stream without a whole-batch or whole-field copy, with
+//! the same compact serialization and escaping; network backpressure yields
+//! inside the stream. The writer session clones `core.admission_stage` into a
+//! temporary table when it claims admission and resets it for every batch. The
+//! shared table stays an empty template for checked SQL and logical restore; a
+//! claim clears any legacy rows once with `DELETE`, which coexists with a dump,
+//! so a dump's snapshot does not accumulate scratch row versions.
 #[cfg(test)]
 use crate::copy_text::{COPY_BYTES, JSON_STRING_BYTES};
 use crate::{Error, Result, copy_text::CopyText};

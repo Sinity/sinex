@@ -317,7 +317,7 @@ Every stored output carries:
 
 - a registered typed payload and its key;
 - three clocks, source and producer version;
-- its [ordered parent IDs](admission.md#storing-parents), complete across per-event and keyed outputs. Multiple readings can refer to the same stored sequence. A lifecycle walk finds every output citing an input, including older revisions, without replaying a producer.
+- its [ordered parent IDs](admission.md#postgresql-and-timescaledb), complete across per-event and keyed outputs. Multiple readings can refer to the same stored sequence. A lifecycle walk finds every output citing an input, including older revisions, without replaying a producer.
 - coverage where the output is a measure: which sources could observe, over which interval, in which state (`observed`, `partial`, `recorded_unknown_coverage`, or `missing` with a reason);
 - for a profile-driven output, the profile name and version and its effective parameters;
 - `provisional: true` on a provisional value while a trailing window may still change.

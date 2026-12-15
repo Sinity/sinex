@@ -7,6 +7,11 @@
 //! starts a new instance. A store that lost only its newest messages keeps its
 //! instance; each publishing session first moves the saved position back to
 //! what the stream still holds ([`position_on_stream`]).
+//! Publication reads only the routing fields of one page's events, in one
+//! batch under the page's snapshot, never a payload; lookup order never
+//! changes feed order or completion markers. A stream instance's metadata
+//! holds its serialized start position and an identity derived from the
+//! store's secret.
 use crate::{Error, Result};
 use async_nats::HeaderMap;
 use async_nats::jetstream::{self, stream};

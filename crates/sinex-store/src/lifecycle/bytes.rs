@@ -2,8 +2,12 @@
 //! A tombstone keeps a skeleton (identity, time, the record's place, why it
 //! left the live set, its parent edges) and clears every place that held the payload: the
 //! event row, its search text, its embedding, its keyed output row and the
-//! bytes it owned beyond its material. Its confirmed-stream messages are
-//! erased by the publisher, which finds them through the skeleton.
+//! bytes it owned beyond its material. Its confirmed-stream references stay:
+//! they carry only skeleton fields.
+//!
+//! On a compressed chunk each DELETE is bounded to one exact ID, because
+//! TimescaleDB picks batches from the bound range before applying `ANY`; only
+//! a known uncompressed chunk takes a set of IDs in one statement.
 use crate::{Error, Result};
 use sinex_model::OperationId;
 use sqlx::{Connection, PgConnection};

@@ -3,6 +3,26 @@
 //! for scalar checkpoints and named gaps for unknown historical metadata.
 //! [`after`] is the event-only view used by internal event derivations.
 //! A tombstone keeps positions and payload-free lifecycle history.
+//!
+//! Positions come from one counter row updated as the first statement of every
+//! admitting or lifecycle transaction; each transaction holds that row lock
+//! until commit, so every change up to the head a snapshot sees is visible in
+//! it. An event's position is on its own row, found through the commit-order
+//! index. Each page captures one database head and applies scalar position
+//! bounds to every branch; categories select bounded keys before payloads are
+//! read, and event pages keep `(commit_seq, id)` pairs for size and payload
+//! reads, scanning each position range once (UUID age is not admission order).
+//! A partial-position cursor still reads that position's remaining changes and
+//! its marker; a completed head returns without reading history once its access
+//! is checked. The publisher reads the same feed with only identity, class and
+//! kind. Compressed batches keep commit-position min/max metadata; while that
+//! sparse index is built, lagged readers wait without advancing.
+//!
+//! Every commit-order reader has one row in `core.consumer_positions`:
+//! `publisher/<instance>`, `read.<name>` and `derivation/<name>`. A
+//! derivation's row also keeps the largest reading order it admitted, which a
+//! version switch keeps while resetting the position. The writer publishes the
+//! latest committed position on a watch channel; readers also poll.
 use crate::event_row::EventRow;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};

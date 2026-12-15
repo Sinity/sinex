@@ -1,5 +1,18 @@
 //! Encoded frame bytes for one authenticated producer frame. Blob names and
 //! lengths describe decoded bytes; frame byte files use the shared frame codec.
+//!
+//! Material bytes, oversized frame JSON and saved fact journals all use this
+//! encoding. A location-free descriptor binds the codec, frame index, encoded
+//! digest and decoded identity; chunk offsets and totals count encoded bytes.
+//! The daemon checks every identity before append and the encoded digest again
+//! while appending, so plaintext never needs a staging file. A local hardlink of
+//! the producer's frozen inode is an optimization; cross-filesystem custody
+//! copies only encoded bytes. Parser snapshots copy encoded bytes and expose a
+//! bounded decoded reader. Custody errors keep the original I/O kind and OS
+//! code; invalid names, mismatched bytes and group or mode violations are
+//! distinct validation errors. The `frame_permissions` example checks
+//! numeric-UID custody when run as root; unprivileged permission tests stay in
+//! the default suite.
 mod permissions;
 
 use hashed_blobs::{EncodedBlob, Hash, Kind, Preparation, Prepared, ReadLimits};

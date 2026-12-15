@@ -11,6 +11,10 @@
 //! the runner, the reader and the publisher, and the API serves reads from its
 //! own pool and writes through the writer. The source tasks and signals are
 //! added here by their lanes.
+//!
+//! The API socket is bound only after NATS acknowledges every producer request
+//! subscription on the connection, so a client's first producer request after
+//! the socket appears is served; subscription failures stop the daemon.
 use crate::api::{self, Api};
 use crate::commit_reader;
 use crate::dirty_keys::Registered;
