@@ -235,7 +235,10 @@ async fn archive_acquisition_separates_effective_privacy_classes(db: devkit::pg:
     )
     .await
     .unwrap();
-    sqlx::query("INSERT INTO privacy.source_classes(source,class,author) VALUES ('google.tasks','guarded','synthetic')").execute(&mut ctx.read_conn).await.unwrap();
+    // Takeout sources declare guarded; raising one to sealed gives the archive
+    // two effective classes, each stored in its own file.
+    sqlx::query("INSERT INTO privacy.source_classes(source,class,author) VALUES ('google.tasks','sealed','synthetic')").execute(&mut ctx.read_conn).await.unwrap();
+    let recipient = sinex_sealing::Identity::generate().to_public();
     let sink = Sink(ctx.blobs.clone());
     let (_stop, stop) = watch::channel(false);
     let mut bindings = readers(&path);
@@ -248,7 +251,10 @@ async fn archive_acquisition_separates_effective_privacy_classes(db: devkit::pg:
         &mut bindings,
         &mut crate::binding_reader::Rounds::default(),
         stop,
-        Access::default(),
+        Access {
+            recipient: Some(&recipient),
+            unlock: None,
+        },
         crate::stage::ReadMode::ToEnd,
         &mut |_, _| {},
     )
@@ -262,7 +268,7 @@ async fn archive_acquisition_separates_effective_privacy_classes(db: devkit::pg:
             .fetch_all(&mut ctx.read_conn)
             .await
             .unwrap();
-    assert_eq!(classes, vec!["guarded"]);
+    assert_eq!(classes, vec!["sealed"]);
     ctx.close().await.unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
 }

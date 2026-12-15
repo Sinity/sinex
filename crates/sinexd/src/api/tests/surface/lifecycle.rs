@@ -170,16 +170,27 @@ async fn typed_lifecycle_moves_material_status_and_uses_hidden_run_identities(
             .await
             .unwrap();
     let selection = format!("materials where id = {material} | fields parser as id");
-    let (_, preview) = rows_as(
+    // Shell history is guarded: an agent without that grant is refused.
+    let (_, refused) = rows_as(
         &w,
         AGENT,
+        move_request("material-agent", &selection, "archive", true, false),
+    )
+    .await;
+    assert!(
+        refused.to_string().contains("current grants do not permit"),
+        "{refused}"
+    );
+    let (_, preview) = rows_as(
+        &w,
+        OPERATOR,
         move_request("material-preview", &selection, "archive", true, false),
     )
     .await;
     assert_eq!(receipt(&preview)["cascade"]["materials"], 1);
     let (_, archived) = rows_as(
         &w,
-        AGENT,
+        OPERATOR,
         move_request("material-archive", &selection, "archive", false, false),
     )
     .await;
@@ -192,7 +203,7 @@ async fn typed_lifecycle_moves_material_status_and_uses_hidden_run_identities(
     assert_eq!(status, "archived");
     let (_, restored) = rows_as(
         &w,
-        AGENT,
+        OPERATOR,
         move_request("material-restore", &selection, "restore", false, false),
     )
     .await;
