@@ -1270,28 +1270,60 @@ pub struct Waiting {
 
 /// The pending keys of `derivation` whose deadline is at or before `now`,
 /// oldest first. Inputs that change a pending key mark it through its reads.
+/// A deadline does not override a hold: a key dirtied at a position a running
+/// operation holds, and every key of a derivation whose version switch is
+/// unfinished, wait as [`dirty`] keys do.
 pub async fn waiting(
     conn: &mut PgConnection,
     derivation: &str,
+    held: &crate::HeldKeys,
     now: time::OffsetDateTime,
 ) -> Result<Vec<Waiting>> {
-    Ok(sqlx::query!(
+    let holds = held.now();
+    let rows = sqlx::query!(
         r#"SELECT w.key, w.since FROM derivation.waiting w
            WHERE w.derivation = $1 AND w.refresh_at <= $2
              AND NOT EXISTS (SELECT 1 FROM derivation.refusals f
                WHERE f.derivation = $1 AND f.input = jsonb_build_object('key', w.key))
+             AND NOT EXISTS (SELECT 1 FROM derivation.dirty d
+               WHERE d.derivation = $1 AND d.key = w.key
+                 AND d.last_dirty_seq = ANY($3::bigint[]))
+             AND NOT EXISTS (SELECT 1 FROM core.operations o
+               WHERE o.kind = 'producer_switch' AND o.result IS NULL
+                 AND o.start_seq IS NOT NULL AND o.scope->>'derivation' = $1)
            ORDER BY w.since, w.key"#,
         derivation,
         now,
+        &holds.positions,
     )
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|r| Waiting {
-        key: r.key,
-        since: Timestamp(r.since),
-    })
-    .collect())
+    .await?;
+    // As in [`dirty`]: a hold committed while the query ran was visible first.
+    let holds = held.now();
+    let mut kept = Vec::with_capacity(rows.len());
+    for row in rows {
+        if !holds.positions.is_empty()
+            && sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM derivation.dirty
+                     WHERE derivation = $1 AND key = $2 AND last_dirty_seq = ANY($3::bigint[])) AS "held!""#,
+                derivation,
+                row.key,
+                &holds.positions,
+            )
+            .fetch_one(&mut *conn)
+            .await?
+        {
+            continue;
+        }
+        kept.push(row);
+    }
+    Ok(kept
+        .into_iter()
+        .map(|r| Waiting {
+            key: r.key,
+            since: Timestamp(r.since),
+        })
+        .collect())
 }
 
 /// The events stored as inputs of `keys`: for each, the events its key

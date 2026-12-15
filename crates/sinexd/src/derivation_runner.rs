@@ -713,7 +713,10 @@ impl DerivationRunner {
             for index in indices {
                 let name = self.keyed[index].name();
                 let (done, mut keys) = touched.remove(&index).unwrap_or_default();
-                for waiting in derivations::waiting(&mut self.read, name, env.now.0).await? {
+                for waiting in
+                    derivations::waiting(&mut self.read, name, self.writer.held_keys(), env.now.0)
+                        .await?
+                {
                     if done.contains(&waiting.key.to_string()) {
                         continue;
                     }

@@ -180,3 +180,46 @@ async fn an_unfinished_switch_holds_its_derivation_without_a_writer(db: devkit::
     ended.sort();
     assert_eq!(ended, ["steady", "switching"]);
 }
+
+/// A pending key whose deadline passed is computed like a dirty key, so it
+/// waits for the same holds: a running operation's position and an
+/// unfinished version switch.
+#[devkit::test]
+async fn a_due_waiting_key_waits_for_holds(db: devkit::pg::TestDatabase) {
+    use sqlx::Connection;
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    sqlx::raw_sql(
+        r#"INSERT INTO derivation.waiting (derivation, key, since, refresh_at) VALUES
+             ('fixture', '"held"', now() - interval '2 hours', now() - interval '1 hour'),
+             ('fixture', '"free"', now() - interval '2 hours', now() - interval '1 hour');
+           INSERT INTO derivation.dirty (derivation, key, first_dirty_seq, last_dirty_seq)
+             VALUES ('fixture', '"held"', 7, 7)"#,
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let held = crate::HeldKeys::default();
+    held.before_commit(&[crate::held_keys::HoldChange::Hold {
+        operation: uuid::Uuid::now_v7(),
+        position: 7,
+    }]);
+    let now = OffsetDateTime::now_utc();
+    let keys = |rows: Vec<Waiting>| rows.into_iter().map(|w| w.key).collect::<Vec<_>>();
+    assert_eq!(
+        keys(waiting(&mut conn, "fixture", &held, now).await.unwrap()),
+        [serde_json::json!("free")]
+    );
+    sqlx::query(
+        r#"INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+           VALUES (uuidv7(), 'producer_switch', 'sinex', '{"derivation": "fixture"}', 1)"#,
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    assert!(
+        waiting(&mut conn, "fixture", &Default::default(), now)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}

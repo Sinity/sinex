@@ -708,3 +708,19 @@ async fn until(observer: &mut sqlx::PgConnection, probe: &str, pid: i32) {
         tokio::time::sleep(POLL).await;
     }
 }
+
+/// A task that fails while the daemon stops (here the writer) makes the stop
+/// a failure, whatever began it; a cancellation does not.
+#[tokio::test]
+async fn shutdown_reports_a_task_that_failed_while_stopping() {
+    let mut tasks = Tasks::default();
+    tasks.spawn("writer", async {
+        Err(Error::internal("the accepted job's commit failed"))
+    });
+    tasks.spawn("held", std::future::pending());
+    let (summary, failure) = tasks.finish_reporting(Duration::from_secs(5)).await;
+    assert_eq!(summary.failed, 1);
+    assert_eq!(summary.cancelled, 1);
+    let failure = failure.expect("the writer's failure is reported");
+    assert!(failure.to_string().contains("commit failed"), "{failure}");
+}

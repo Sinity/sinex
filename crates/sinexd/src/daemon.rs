@@ -74,6 +74,9 @@ struct Tasks {
     running: JoinSet<Result<StopOutcome>>,
     names: HashMap<Id, &'static str>,
     shutdown: ShutdownSummary,
+    /// The first task that failed or panicked once shutdown began; the
+    /// process reports it rather than a clean stop.
+    failure: Option<Error>,
 }
 
 impl Tasks {
@@ -134,11 +137,30 @@ impl Tasks {
     }
 
     async fn join_until(&mut self, grace: Duration) {
-        let _ =
-            tokio::time::timeout(grace, async { while self.join_next().await.is_some() {} }).await;
+        let _ = tokio::time::timeout(grace, async {
+            while let Some(joined) = self.join_next().await {
+                if let Err(error) = joined
+                    && self.failure.is_none()
+                    && !self
+                        .shutdown
+                        .tasks
+                        .last()
+                        .is_some_and(|task| matches!(task.outcome, StopOutcome::Cancelled))
+                {
+                    self.failure = Some(error);
+                }
+            }
+        })
+        .await;
     }
 
-    async fn finish(mut self, grace: Duration) -> ShutdownSummary {
+    async fn finish(self, grace: Duration) -> ShutdownSummary {
+        self.finish_reporting(grace).await.0
+    }
+
+    /// Stop every task, returning the summary and the first task failure
+    /// (an error or a panic; not a cancellation) met while stopping.
+    async fn finish_reporting(mut self, grace: Duration) -> (ShutdownSummary, Option<Error>) {
         self.join_until(grace).await;
         self.shutdown.abort_requested = self.running.len();
         self.running.abort_all();
@@ -151,7 +173,7 @@ impl Tasks {
                 name,
                 outcome: StopOutcome::StillRunning,
             }));
-        self.shutdown
+        (self.shutdown, self.failure)
     }
 }
 
@@ -207,12 +229,17 @@ pub(crate) async fn run(o: Options) -> Result<()> {
         result = serve(o, blobs, stop, &mut tasks) => result,
     };
     stop_tx.send_replace(true);
-    let shutdown = tasks.finish(STOP_GRACE).await;
+    let (shutdown, failure) = tasks.finish_reporting(STOP_GRACE).await;
     eprintln!(
         "sinexd: shutdown {}",
         serde_json::to_string(&shutdown).expect("shutdown result serializes")
     );
-    outcome
+    // A clean signal does not hide a task (the writer finishing an accepted
+    // job) that failed while stopping.
+    match (outcome, failure) {
+        (Ok(()), Some(failure)) => Err(failure),
+        (outcome, _) => outcome,
+    }
 }
 
 async fn serve(
