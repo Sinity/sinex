@@ -114,12 +114,15 @@ async fn deadline_none_waits_and_does_not_inherit_an_earlier_budget(db: devkit::
             .unwrap()
     });
     wait_for_reader(&mut lock).await;
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A read with the earlier budget, started after the unbounded one, times
+    // out: a budget the unbounded read inherited would have ended it first.
+    let (_, bounded) = surface::rows_as(&w, READ, events_read(Some(json!(500)))).await;
+    assert_eq!(bounded["error"]["kind"], "timeout", "{bounded}");
     assert!(
         !request.is_finished(),
         "an explicitly unbounded read must still be waiting"
     );
-    assert!(active_readers(&mut lock).await > 0);
+    assert_eq!(active_readers(&mut lock).await, 1);
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     let reply = request.await.unwrap();
     // The read completed: no events is an empty answer, not a failure.

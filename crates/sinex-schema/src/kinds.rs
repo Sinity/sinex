@@ -518,14 +518,16 @@ pub fn validator(d: &KindDeclaration) -> Result<Option<Arc<jsonschema::Validator
 
 /// Writer startup reads the installed description; only schema apply writes it.
 pub async fn require_bundled(conn: &mut PgConnection) -> Result<(), Error> {
-    let expected = crate::description::Description::current().kinds;
+    // Only the kinds are compared; building the whole schema description
+    // here would cost every writer start its tables and views as well.
+    let expected = sinex_model::event_types::declarations();
     let references: Vec<_> = expected
         .iter()
         .map(|declaration| declaration.kind.clone())
         .collect();
     let saved = load(conn, &references).await?;
     for declaration in expected {
-        if saved.get(&declaration.kind) != Some(&declaration) {
+        if saved.get(&declaration.kind) != Some(declaration) {
             return Err(invalid(format!(
                 "definition_conflict: {} version {}; apply this build's schema before starting the writer",
                 declaration.kind.name, declaration.kind.version

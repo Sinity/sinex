@@ -156,6 +156,8 @@ one changes:
 - Read models rebuilt from events equal the ones maintained incrementally (`search_modes_apply_to_live_indexing_and_its_rebuild`).
 - Lifecycle state order holds after every operation: no live event has a non-live parent (`assert_state_order` in `sinex-store/src/lifecycle/tests.rs`).
 - Archive moves whole chains; restore is refused while another reading is live; replay archives the readings it replaces and a failed replay keeps the old one (`archive_moves_whole_chains`, `restore_refused_while_other_reading_live`, `replay_archives_replaced_readings_of_a_material`, `a_later_material_read_failure_rolls_back_the_entire_replay_sequence`).
+- Derivations are independent of arrival order: any permutation of the same readings, ties in time included, gives the same state intervals, activity windows and spans, and command fusion (`every_arrival_order_lifts_the_same_intervals`, `every_arrival_order_gives_the_same_windows_and_spans`, `every_arrival_order_fuses_alike`).
+- A signal's value or action outlet runs only after its attempt is committed as unknown and removed from the outbox, so a deliverer stopped mid-effect never repeats it (`an_effect_is_committed_as_attempted_before_its_outlet_runs`).
 - A schema version this build has no steps from is refused unchanged, and a forward step records the version it reaches (`a_version_without_steps_to_this_one_is_refused_unchanged`, `a_forward_step_runs_from_its_version_and_records_the_next`).
 
 The lifecycle suite is the core one: whole chains move together, restore is

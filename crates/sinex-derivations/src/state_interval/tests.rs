@@ -4,6 +4,7 @@
 //! so its presence scenarios are span scenarios here.
 use super::*;
 use crate::AnyKeyed as Keyed;
+use proptest::strategy::Strategy;
 use serde_json::json;
 use sinex_model::{
     Class, EquivalenceKey, MaterialId, Origin, ReadingOrder, RecordLocation, ReplaceRule,
@@ -582,4 +583,45 @@ fn open_afk_span_clamped_at_creation() {
         future.wait.as_ref().and_then(|wait| wait.refresh_at),
         Some(at(300))
     );
+}
+
+proptest::proptest! {
+    /// Any arrival order of the same readings, ties in time included, lifts
+    /// to the same intervals for every rule they feed.
+    #[devkit::test]
+    fn every_arrival_order_lifts_the_same_intervals(
+        (events, shuffled) in proptest::collection::vec((0u8..3, 0i64..12, 0usize..3), 1..16)
+            .prop_map(|specs| {
+                specs
+                    .into_iter()
+                    .map(|(kind, step, which)| {
+                        // Five-second steps make equal times common.
+                        let secs = step * 5;
+                        match kind {
+                            0 => focus(secs, ["0xa", "0xb", "0xc"][which], ["a", "b", "c"][which]),
+                            1 => workspace(secs, which as i64 + 1),
+                            _ => presence(secs, secs + 5 * (which as i64 + 1), ["afk", "not-afk", "not-afk"][which]),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .prop_flat_map(|events| {
+                let shuffled = proptest::strategy::Just(events.clone()).prop_shuffle();
+                (proptest::strategy::Just(events), shuffled)
+            })
+    ) {
+        for state in ["desktop.focus", "desktop.workspace", "desktop.activitywatch.afk"] {
+            // Compared as sets: intervals that share a start and subject
+            // have no order of their own.
+            let set = |events: &[Event]| {
+                let mut out: Vec<String> = lift(state, events)
+                    .iter()
+                    .map(|interval| serde_json::to_string(interval).unwrap())
+                    .collect();
+                out.sort();
+                out
+            };
+            proptest::prop_assert_eq!(set(&events), set(&shuffled), "{}", state);
+        }
+    }
 }

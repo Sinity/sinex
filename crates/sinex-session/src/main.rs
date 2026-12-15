@@ -418,6 +418,7 @@ async fn produce(
         producer: run.producer.clone(),
         upload: false,
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+        retry: live::Backoff::PUBLISHING,
     };
     if run.drain {
         return live::drain(
