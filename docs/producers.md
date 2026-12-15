@@ -121,6 +121,11 @@ receipt and an offset through the decoded length, inclusive, qualify.
 | malformed frame | a code defect: refused and reported as an error |
 
 - A fixed parser or kind version can replay the materials that carry record failures.
+  A material whose parser is built into the daemon (the session and capture
+  producers use the daemon's parsers) replays locally; any other needs its
+  producer's [replay](#producer-replay).
+- A failure's source is the source its material's ingress frame named, so it
+  counts in that source's failure figures like a failure of a daemon binding.
 - The refusal rate per source and kind is a status figure ([status](interfaces.md#status)).
 - **There is no dead-letter store.** Attributable failures point to retained bytes. The producer keeps an unresolved malformed frame in its own journal.
 

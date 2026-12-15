@@ -841,10 +841,14 @@ async fn availability(
             sqlx::query_scalar!("SELECT value FROM core.counters WHERE name='query_metadata'")
                 .fetch_one(&mut *conn)
                 .await?;
-        // Neither the small binding directory nor kind declarations are
-        // covered by query_metadata. Only their queried values matter.
+        // Neither the small binding directory, its waiting histories nor kind
+        // declarations are covered by query_metadata. Only their queried
+        // values matter.
         let binding_sources = if reads.binding_sources {
-            let sources = sqlx::query_scalar!(r#"SELECT coalesce(jsonb_object_agg(binding, source), '{}'::jsonb) AS "sources!" FROM raw.bindings"#)
+            let sources = sqlx::query_scalar!(r#"SELECT jsonb_build_object(
+                  'sources', (SELECT coalesce(jsonb_object_agg(binding, source), '{}'::jsonb) FROM raw.bindings),
+                  'waiting', (SELECT coalesce(jsonb_object_agg(binding, existing_bytes), '{}'::jsonb) FROM raw.waiting_histories)
+                ) AS "sources!""#)
                 .fetch_one(&mut *conn).await?;
             Some(cursor::digest(&sources)?)
         } else {

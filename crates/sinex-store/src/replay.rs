@@ -182,9 +182,19 @@ pub struct Stored {
     pub manifest: sinex_model::Manifest,
     pub binding: Option<String>,
     pub host: Option<String>,
+    /// The outside producer that sent the material through the ingress, and
+    /// the source its frame named, if one did.
+    pub sent: Option<Sent>,
     /// `live`, `archived` or `tombstoned`. A tombstoned part's bytes may be
     /// gone, so its sequence restarts after it.
     pub status: String,
+}
+
+/// Who sent a material through the ingress, and as which source.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sent {
+    pub producer: String,
+    pub source: String,
 }
 
 impl Stored {
@@ -241,8 +251,13 @@ pub async fn materials_of(
     sqlx::query!(
         r#"SELECT m.id AS "id!", m.input_id, m.previous_part_id, m.part_index AS "part_index!", m.blob AS "blob!",
                   m.length AS "length!", m.parser, m.parser_version, m.manifest AS "manifest!",
-                  i.binding AS "binding?", i.host AS "host?", m.status AS "status!"
+                  i.binding AS "binding?", i.host AS "host?", m.status AS "status!",
+                  f.producer AS "producer?", f.source_name AS "producer_source?"
            FROM raw.material_state m LEFT JOIN raw.inputs i ON i.id = m.input_id
+           LEFT JOIN LATERAL (
+             SELECT producer, source_name FROM core.ingress_frames
+             WHERE material_id = m.id ORDER BY number LIMIT 1
+           ) f ON true
            WHERE m.input_id = ANY($1) OR m.id = ANY($2)
            ORDER BY m.input_id, m.part_index, m.id"#,
         inputs,
@@ -265,6 +280,10 @@ pub async fn materials_of(
             .map_err(|e| crate::Error::Invalid(format!("material {}: manifest: {e}", r.id)))?,
         binding: r.binding,
         host: r.host,
+        sent: r.producer.map(|producer| Sent {
+            producer,
+            source: r.producer_source.unwrap_or_default(),
+        }),
         status: r.status,
         })
     })

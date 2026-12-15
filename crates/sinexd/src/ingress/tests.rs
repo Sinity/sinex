@@ -1875,12 +1875,31 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
     let rows = serde_json::to_value(answer).unwrap()["rows"].clone();
     assert_eq!(rows.as_array().unwrap().len(), 1);
     assert!(rows.to_string().contains("not.declared"));
+    // The failure belongs to the source its material's frame named.
+    assert_eq!(rows[0]["source"], "session");
+    let counted = sinex_store::query::run(
+        &mut conn,
+        "sources where source = session | fields record_failures,failed_24h",
+        None,
+        &context,
+        &sinex_store::query::Page {
+            size: None,
+            cursor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        serde_json::to_value(counted).unwrap()["rows"],
+        json!([{"record_failures": 1, "failed_24h": 1}])
+    );
     let before: Vec<Value> =
         sqlx::query_scalar("SELECT to_jsonb(e) FROM core.events e ORDER BY id")
             .fetch_all(&mut conn)
             .await
             .unwrap();
-    // Outside producers own replacement readings even when a local parser has the same name.
+    // A material sent as a source the daemon does not declare needs its
+    // producer to replay it, even when a built-in parser has the same name.
     let report = crate::replay::run(
         &mut conn,
         &h.blobs,

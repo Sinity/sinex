@@ -176,14 +176,14 @@ impl ReadDependencies {
         match id {
             FieldId::Event(EventField::Text) => self.search_text = true,
             FieldId::Failure(FailureField::Source) => self.binding_sources = true,
-            FieldId::Source(SourceField::State | SourceField::Reason | SourceField::LastError)
-                if current =>
-            {
-                self.coverage_version = true
-            }
-            FieldId::Source(SourceField::RecordFailures | SourceField::Failed24h) if current => {
+            FieldId::Source(SourceField::State | SourceField::Reason) if current => {
+                self.coverage_version = true;
                 self.binding_sources = true
             }
+            FieldId::Source(SourceField::LastError) if current => self.coverage_version = true,
+            FieldId::Source(
+                SourceField::RecordFailures | SourceField::Failed24h | SourceField::WaitingBytes,
+            ) if current => self.binding_sources = true,
             _ => {}
         }
     }

@@ -161,7 +161,9 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
             FailureField::Id => "{t}.id",
             FailureField::When => "{t}.failed_at",
             FailureField::Source => {
-                "(SELECT b.source FROM raw.bindings b WHERE b.binding={t}_i.binding)"
+                "coalesce((SELECT b.source FROM raw.bindings b WHERE b.binding={t}_i.binding), \
+                  (SELECT f.source_name FROM core.ingress_frames f \
+                   WHERE f.material_id={t}.material_id ORDER BY f.number LIMIT 1))"
             }
             FailureField::Material => "{t}.material_id",
             FailureField::Offset => "{t}.record_offset",
@@ -172,6 +174,7 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
                 SourceField::State => "{t}.state".to_string(),
                 SourceField::Reason => "{t}.reason".to_string(),
                 SourceField::LastError => "{t}.last_error".to_string(),
+                SourceField::WaitingBytes => "{t}.waiting_bytes".to_string(),
                 SourceField::Exclusion => "{t}.exclusion".to_string(),
                 SourceField::Gaps => super::source_views::gaps(),
                 SourceField::Drift => super::source_views::drift(),
@@ -193,11 +196,11 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
                 SourceField::First => "{t}.first_event".to_string(),
                 SourceField::LastEvent => "{t}.last_event".to_string(),
                 SourceField::LastSeen => "{t}.last_seen".to_string(),
-                SourceField::Failed24h => "(CASE WHEN {t}.evaluated_at IS NOT NULL THEN (SELECT count(*) FROM raw.failures sf \
-                  JOIN raw.materials sm ON sm.id = sf.material_id \
-                  JOIN raw.inputs si ON si.id = sm.input_id \
-                  JOIN raw.bindings sb ON sb.binding = si.binding \
-                  WHERE sb.source = {t}.name AND sf.failed_at > {t}.evaluated_at - interval '24 hours') END)"
+                SourceField::Failed24h => format!(
+                    "(CASE WHEN {{t}}.evaluated_at IS NOT NULL THEN (SELECT count(*) FROM raw.failures sf \
+                      WHERE {} AND sf.failed_at > {{t}}.evaluated_at - interval '24 hours') END)",
+                    super::source_views::FAILURE_OF_SOURCE.replace("{f}", "sf")
+                )
                     .to_string(),
             });
         }

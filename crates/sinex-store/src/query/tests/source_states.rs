@@ -650,3 +650,46 @@ async fn answer_times_share_the_context_zone(db: devkit::pg::TestDatabase) {
         ]
     );
 }
+
+#[devkit::test]
+async fn a_source_whose_only_input_waits_whole_is_waiting_with_its_bytes(
+    db: devkit::pg::TestDatabase,
+) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    write_sources(
+        &mut conn,
+        &[
+            source("test.held", Expectation::Export),
+            source("test.absent", Expectation::Export),
+        ],
+    )
+    .await
+    .unwrap();
+    sqlx::raw_sql(
+        "INSERT INTO raw.bindings(binding,source,input,settings) VALUES ('test.held:a','test.held','a','{}');
+         INSERT INTO raw.waiting_histories(binding,existing_bytes,reason) VALUES ('test.held:a',4096,'no boundary');",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let query = "sources | sort by source | fields source,state,reason,waiting_bytes";
+    let first = ask_page(&mut conn, query, Page::first(1)).await;
+    assert_eq!(
+        ask(&mut conn, query).await.rows,
+        [
+            json!({"source":"test.absent","state":"unavailable","reason":"not_present","waiting_bytes":null}),
+            json!({"source":"test.held","state":"waiting","reason":"existing history waits for acceptance","waiting_bytes":4096}),
+        ]
+    );
+    // Accepting the history changes the answer, so a continuation is stale.
+    sqlx::query("DELETE FROM raw.waiting_histories")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    assert!(matches!(
+        run(&mut conn, query, None, &ctx(), &Page::after(&first)).await,
+        Err(Error::StaleCursor)
+    ));
+}

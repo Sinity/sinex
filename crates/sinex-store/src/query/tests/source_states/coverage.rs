@@ -19,7 +19,7 @@ const REPEATED_SOURCES: &str = r#"(
         WHEN f.overdue THEN 'no coverage read within ' || s.every::text
         WHEN f.absent THEN 'not_present'
       END AS reason,
-      c.last_error,
+      c.last_error, NULL::bigint AS waiting_bytes,
       -- Derive the next transition independently from the raw readings.
       -- All comparisons above include the exact boundary in the old state.
       CASE WHEN s.exclusion IS NULL AND NOT coalesce(c.missing OR f.silent OR f.overdue, false)

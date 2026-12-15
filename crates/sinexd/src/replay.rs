@@ -329,7 +329,7 @@ pub(crate) async fn run(
             Err(reason) => {
                 let refusals: Vec<_> = sequence.iter().filter(|m| in_scope.contains(&m.id)).map(|m| {
                     json!({"material":m.id, "parser":m.parser, "parser_version":m.parser_version,
-                        "reason": if m.binding.as_deref().is_some_and(|b| b.starts_with("ingress:")) { "producer_required" } else { "parser_unavailable" },
+                        "reason": if m.sent.is_some() { "producer_required" } else { "parser_unavailable" },
                         "detail":reason.to_string()})
                 }).collect();
                 if !o.compare {
@@ -389,9 +389,11 @@ pub(crate) async fn run(
     Ok(report)
 }
 
-/// Daemon replay uses the saved local binding or its named parser. An `ingress:`
-/// binding belongs to its producer, which supplies replacement readings through
-/// ReplayScopeQuery and ReplaySequence.
+/// Daemon replay uses the saved local binding or its named parser. A material
+/// an outside producer sent is read here when its parser is built in (the
+/// session and capture producers use the daemon's parsers); otherwise only its
+/// producer can supply replacement readings, through ReplayScopeQuery and
+/// ReplaySequence.
 struct LocalReplaySource {
     source: Box<dyn Source>,
     host: Option<String>,
@@ -401,13 +403,6 @@ async fn sources_of(
     read_conn: &mut sqlx::PgConnection,
     sequence: &[Stored],
 ) -> Result<Vec<LocalReplaySource>> {
-    if sequence.iter().any(|m| {
-        m.binding
-            .as_deref()
-            .is_some_and(|b| b.starts_with("ingress:"))
-    }) {
-        return Err(Error::bad_request("producer_required"));
-    }
     let mut out = Vec::with_capacity(sequence.len());
     let mut bound: HashMap<String, sinex_source_core::Binding> = HashMap::new();
     for m in sequence {
@@ -446,10 +441,32 @@ async fn sources_of(
                 parser: parser.to_owned(),
                 ..b
             },
-            None => sources::binding_for_parser(parser, m.host.as_deref().unwrap_or_default())
-                .ok_or_else(|| {
-                    Error::bad_request(format!("material {}: no source has parser {parser}", m.id))
-                })?,
+            // A producer's material is read here only as the built-in source
+            // its frame named, with that source's own parser.
+            None => match &m.sent {
+                Some(sent) => sources::specs()
+                    .into_iter()
+                    .find(|spec| spec.name == sent.source && spec.parser == parser)
+                    .map(|spec| sinex_source_core::Binding {
+                        name: String::new(),
+                        source: spec.name.to_owned(),
+                        parser: spec.parser.to_owned(),
+                        input: Default::default(),
+                        key_input: Default::default(),
+                        part: None,
+                        settings: sinex_source_core::Settings::new(
+                            m.host.as_deref().unwrap_or_default(),
+                        ),
+                    })
+                    .ok_or_else(|| Error::bad_request("producer_required"))?,
+                None => sources::binding_for_parser(parser, m.host.as_deref().unwrap_or_default())
+                    .ok_or_else(|| {
+                        Error::bad_request(format!(
+                            "material {}: no source has parser {parser}",
+                            m.id
+                        ))
+                    })?,
+            },
         };
         out.push(LocalReplaySource {
             source: sources::source_for(&binding)

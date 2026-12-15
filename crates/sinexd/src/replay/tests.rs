@@ -1241,3 +1241,47 @@ async fn a_replay_reads_every_branch_of_a_forked_lineage(db: devkit::pg::TestDat
     .unwrap();
     assert_eq!((compared.materials, compared.archived), (3, 3));
 }
+
+/// A producer's material replays here as the built-in source its frame named;
+/// one sent as a source the daemon cannot read needs its producer.
+#[devkit::test]
+async fn a_producer_material_of_a_built_in_source_replays_locally(db: devkit::pg::TestDatabase) {
+    let mut f = fixture(db).await;
+    let path = history(&f.dir, ": 1:0;ls\n: 2:0;make\n");
+    ingest(&mut f.ctx, &path, &mut AppendState::default()).await;
+    sqlx::query(
+        "INSERT INTO core.ingress_frames (producer, frame, material_id, outcome, source_name)
+         SELECT 'session', 'material-' || id, id, '{}', 'outside.history' FROM raw.materials",
+    )
+    .execute(&mut f.ctx.read_conn)
+    .await
+    .unwrap();
+    let refused = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert_eq!(refused.admitted, 0);
+    assert_eq!(refused.refused.len(), 1);
+    assert_eq!(refused.refused[0]["reason"], "producer_required");
+
+    sqlx::query("UPDATE core.ingress_frames SET source_name = $1")
+        .bind(zsh::SPEC.name)
+        .execute(&mut f.ctx.read_conn)
+        .await
+        .unwrap();
+    let report = run(
+        &mut f.ctx.read_conn,
+        &f.ctx.blobs,
+        &f.ctx.writer,
+        options(whole_binding(), false),
+    )
+    .await
+    .unwrap();
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!((report.archived, report.admitted), (2, 2));
+    assert_eq!(live_commands(&mut f.ctx.read_conn).await, ["ls", "make"]);
+}

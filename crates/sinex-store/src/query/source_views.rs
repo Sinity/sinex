@@ -27,7 +27,8 @@ pub(super) async fn next_change(
 }
 
 // Current health only seeks the newest boundary, missing reading and sighting
-// per visible class. Policy and run metadata are available at the head.
+// per visible class. A source with nothing taken in but a found history that
+// waits for acceptance is waiting, with the bytes that history holds. Policy and run metadata are available at the head.
 // A boundary is inclusive. The change takes effect one PostgreSQL tick later.
 const CURRENT_SQL: &str = r#"(
     SELECT s.*, clock.evaluated_at, coalesce(sc.events, 0) AS events,
@@ -35,6 +36,7 @@ const CURRENT_SQL: &str = r#"(
       CASE
         WHEN s.exclusion IS NOT NULL THEN 'excluded'
         WHEN c.missing OR f.silent OR f.overdue THEN 'stalled'
+        WHEN f.absent AND w.waiting THEN 'waiting'
         WHEN f.absent THEN 'unavailable'
         WHEN f.recent THEN 'capturing'
         ELSE 'quiet'
@@ -44,9 +46,10 @@ const CURRENT_SQL: &str = r#"(
         WHEN c.missing THEN c.last_error
         WHEN f.silent THEN 'no reading within ' || s.silent_after::text
         WHEN f.overdue THEN 'no coverage read within ' || s.every::text
+        WHEN f.absent AND w.waiting THEN 'existing history waits for acceptance'
         WHEN f.absent THEN 'not_present'
       END AS reason,
-      c.last_error,
+      c.last_error, w.waiting_bytes,
       CASE
         WHEN s.exclusion IS NULL AND NOT c.missing
           AND f.silent IS NOT TRUE AND f.overdue IS NOT TRUE THEN
@@ -92,6 +95,11 @@ const CURRENT_SQL: &str = r#"(
       WHERE core.class_visible(allowed.class)
     ) c ON true
     CROSS JOIN LATERAL (
+      SELECT count(*) > 0 AS waiting, sum(wh.existing_bytes)::bigint AS waiting_bytes
+      FROM raw.waiting_histories wh JOIN raw.bindings wb ON wb.binding = wh.binding
+      WHERE wb.source = s.name
+    ) w
+    CROSS JOIN LATERAL (
       SELECT
         CASE WHEN s.expectation = 'continuous' THEN sc.last_seen + s.silent_after END AS silence,
         CASE WHEN s.expectation = 'cadence' THEN c.ended_at + s.every END AS cadence,
@@ -115,6 +123,7 @@ pub(super) const HISTORICAL: &str = r#"(
       NULL::text AS purpose, NULL::text AS expectation, NULL::interval AS silent_after,
       NULL::interval AS every, NULL::interval AS expires_after, NULL::text AS exclusion,
       NULL::text AS state, NULL::text AS reason,
+      NULL::bigint AS waiting_bytes,
       (array_agg(reason ORDER BY commit_seq DESC, id DESC) FILTER (WHERE missing))[1] AS last_error,
       NULL::timestamptz AS evaluated_at,
       count(*) FILTER (WHERE event_live) AS events,
@@ -161,9 +170,20 @@ pub(super) fn drift() -> String {
             AND e.commit_seq <= {{seq}} AND NOT audit.is_archived_at(e.id, {{seq}}))", DRIFT.replace("{t}", "e"))
 }
 
+/// A failure `{f}` belongs to source `{t}.name`: through its binding when the
+/// daemon read it, or through the ingress frame that sent its material when
+/// an outside producer did.
+pub(super) const FAILURE_OF_SOURCE: &str = "(EXISTS (SELECT 1 FROM raw.materials fm
+      JOIN raw.inputs fi ON fi.id = fm.input_id JOIN raw.bindings fb ON fb.binding = fi.binding
+      WHERE fm.id = {f}.material_id AND fb.source = {t}.name)
+    OR EXISTS (SELECT 1 FROM core.ingress_frames ff
+      WHERE ff.material_id = {f}.material_id AND ff.source_name = {t}.name))";
+
 /// The records of a source that failed to parse.
 pub(super) fn record_failures() -> String {
-    "(CASE WHEN {t}.evaluated_at IS NOT NULL THEN (SELECT count(*)
-            FROM raw.failures f JOIN raw.materials m ON m.id=f.material_id JOIN raw.inputs i ON i.id=m.input_id
-            JOIN raw.bindings b ON b.binding=i.binding WHERE b.source={t}.name) END)".into()
+    format!(
+        "(CASE WHEN {{t}}.evaluated_at IS NOT NULL THEN (SELECT count(*) FROM raw.failures f
+            WHERE {}) END)",
+        FAILURE_OF_SOURCE.replace("{f}", "f")
+    )
 }
