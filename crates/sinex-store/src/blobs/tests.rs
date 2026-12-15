@@ -1016,7 +1016,7 @@ async fn a_failed_owner_sync_refuses_the_commit_and_every_resend(db: devkit::pg:
     let blobs = Blobs::open(root.path()).unwrap();
     blobs.recover(&mut conn).await.unwrap();
     let third = blobs.put(b"third admission").unwrap();
-    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
         .await
         .unwrap_err();
@@ -1084,7 +1084,7 @@ async fn an_admission_commit_fails_when_its_owner_record_cannot_be_synced(
     tx.register_unparsed(&material(&name, original.len() as u64))
         .await
         .unwrap();
-    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
     tx.commit().await.unwrap_err();
     let mut resend = writer.begin().await.unwrap();
     let refused = match resend
