@@ -81,4 +81,3 @@ pub(crate) async fn marker_count(conn: &mut PgConnection) -> i64 {
     )
     .await
 }
-pub(crate) mod producer;

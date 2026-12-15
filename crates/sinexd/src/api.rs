@@ -109,8 +109,6 @@ pub(crate) struct Config {
     pub socket: PathBuf,
     pub listen: Option<SocketAddr>,
     pub tokens: Tokens,
-    /// Told once both listeners accept connections.
-    pub readiness: crate::readiness::Readiness,
 }
 
 #[derive(Clone)]
@@ -717,7 +715,6 @@ pub(crate) async fn serve(
         }
         None => None,
     };
-    config.readiness.ready();
     shutdown.await;
     let _ = stop.send(true);
     // No detached copy can keep policy or snapshot ownership past API shutdown.

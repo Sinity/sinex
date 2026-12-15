@@ -178,7 +178,6 @@ impl Tasks {
 }
 
 pub(crate) struct Options {
-    pub readiness: crate::readiness::Readiness,
     pub class_recipient: Option<Arc<sinex_sealing::Recipient>>,
     pub library_cache: PathBuf,
     pub database: String,
@@ -251,8 +250,6 @@ async fn serve(
     stop: watch::Receiver<bool>,
     tasks: &mut Tasks,
 ) -> Result<()> {
-    let readiness = o.readiness.clone();
-    readiness.phase("connecting to NATS");
     let subjects = Subjects::new(o.subject_root.clone());
     let tokens = api::Tokens::load(&o.api.tokens).map_err(|e| Error::file(&o.api.tokens, e))?;
     let client = sinex_source_core::nats::connect(&o.nats, o.nats_password_file.as_deref())
@@ -262,12 +259,10 @@ async fn serve(
 
     let (commits_tx, commits) = watch::channel(0u64);
     let (read_models_tx, read_models) = watch::channel(());
-    readiness.phase("claiming the writer");
     let (mut handle, queues) = writer::channels();
     handle.class_recipient = o.class_recipient.clone();
     let writer_conn = connect(&o.database, "sinex.writer").await?;
     let mut writer_conn = writer::claim(writer_conn).await?;
-    readiness.phase("recovering the store");
     crate::backup::policy::recover(&mut writer_conn).await?;
     blobs.recover(&mut writer_conn).await?;
     // Remove committed extents whose admission left no catalog row.
@@ -280,7 +275,6 @@ async fn serve(
             without_rows.len()
         );
     }
-    readiness.phase("registering sources");
     crate::catalog::install_built_in_sources(&mut writer_conn).await?;
     for grant in o
         .producer_grants
@@ -364,7 +358,6 @@ async fn serve(
         .await
     });
 
-    readiness.phase("starting derivations");
     let runner = derivation_runner::DerivationRunner::start(
         connect(&o.database, "sinex.derivations").await?,
         handle.clone(),
@@ -390,7 +383,6 @@ async fn serve(
         }
     });
 
-    readiness.phase("opening read models");
     let reader_conn = connect(&o.database, "sinex.read_models").await?;
     let reader = commit_reader::Reader::open(reader_conn, commit_reader::read_models())
         .await
@@ -399,7 +391,6 @@ async fn serve(
     let (c, s) = (commits.clone(), stop.clone());
     tasks.spawn("commit-log reader", reader.run(c, read_models_tx, s));
 
-    readiness.phase("starting the publisher");
     let telemetry_js = js.clone();
     let confirmed = subjects.confirmed_stream();
     let publisher_conn = connect(&o.database, "sinex.publisher").await?;
@@ -493,7 +484,6 @@ async fn serve(
         socket: o.api.socket.clone(),
         listen: o.api.listen,
         tokens,
-        readiness: readiness.clone(),
     };
     let (c, mut s) = (commits.clone(), stop.clone());
     let (producer_requests_ready, ready) = tokio::sync::oneshot::channel();
@@ -531,7 +521,6 @@ async fn serve(
     // The configured sources and the telemetry spool, read continuously by
     // the binding runner. A configuration naming an unknown source or format
     // stops the daemon here; the runner plans it again as files appear.
-    readiness.phase("planning bindings");
     binding_runner::plan(&sources, &o.host)?;
     let (read_conn, database, b, w, host, s) = (
         connect(&o.database, "sinex.bindings").await?,
@@ -555,7 +544,6 @@ async fn serve(
         ),
     );
 
-    readiness.phase("subscribing to producers");
     let producer_grants = Arc::new(o.producer_grants);
     let requests = ingress::Requests {
         public_context,

@@ -31,7 +31,6 @@ mod material_access;
 mod public_context;
 mod publisher;
 mod reader_context;
-mod readiness;
 mod recall;
 mod replay;
 mod request_deadline;
@@ -116,10 +115,6 @@ enum Command {
         /// back; `<store>/telemetry` when unset.
         #[arg(long)]
         telemetry_spool: Option<PathBuf>,
-        /// Where startup phases and readiness are announced, in the service
-        /// manager's notification protocol.
-        #[arg(long, env = "NOTIFY_SOCKET", hide = true)]
-        notify_socket: Option<PathBuf>,
     },
     /// Publish every committed event not yet on the confirmed stream, then stop
     /// and report the rate. For a first run and measurement; the running daemon
@@ -422,17 +417,13 @@ async fn run(cli: Cli) -> std::process::ExitCode {
             day_start,
             sources,
             telemetry_spool,
-            notify_socket,
         } => match api_options(socket, listen, tokens, zone, &day_start) {
             Ok(api) => {
                 async {
                     let telemetry_spool =
                         telemetry_spool.unwrap_or_else(|| telemetry::spool(&store));
                     let producer_grants = ingress::fetch::load(producer_grants.as_deref())?;
-                    let readiness = readiness::Readiness::to(notify_socket)
-                        .map_err(|error| Error::from(error).within("NOTIFY_SOCKET"))?;
                     daemon::run(daemon::Options {
-                        readiness,
                         class_recipient,
                         library_cache,
                         producer_grants,

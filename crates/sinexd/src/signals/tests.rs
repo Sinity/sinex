@@ -1028,6 +1028,7 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
             &[],
             sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
         ),
+        false,
     )
     .await
     .unwrap();
