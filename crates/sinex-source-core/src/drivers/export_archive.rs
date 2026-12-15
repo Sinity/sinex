@@ -263,15 +263,42 @@ fn delimited(bytes: &[u8], delimiter: &[u8], eof: bool) -> (Vec<(usize, usize)>,
     }
 }
 
+/// Messages of an mbox file. A message starts at a `From_` line: `From `, the
+/// envelope sender and a ctime date (`Mon Jan  1 00:00:00 2024`), at the start
+/// of the file or after an empty line. Any other line starting with `From `
+/// belongs to the message body. Before `eof`, a candidate line not yet ended
+/// cannot be judged, so the bytes from the last known start are left for the
+/// next part.
 fn mbox(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
     let mut starts = Vec::new();
-    if bytes.starts_with(b"From ") {
-        starts.push(0);
-    }
+    let mut candidate = Some(0).filter(|_| bytes.starts_with(b"From "));
     let mut i = 0;
-    while let Some(p) = find(&bytes[i..], b"\nFrom ") {
-        starts.push(i + p + 1);
-        i += p + 1;
+    loop {
+        if let Some(at) = candidate.take() {
+            match bytes[at..].iter().position(|&b| b == b'\n') {
+                Some(len) if is_from_line(&bytes[at..at + len]) => starts.push(at),
+                Some(_) => {}
+                None if eof => {
+                    if is_from_line(&bytes[at..]) {
+                        starts.push(at);
+                    }
+                }
+                None => break,
+            }
+        }
+        let Some(p) = find(&bytes[i..], b"\nFrom ") else {
+            break;
+        };
+        let at = i + p + 1;
+        i = at;
+        let before = &bytes[..at - 1];
+        if before.is_empty()
+            || before.ends_with(b"\n")
+            || before.ends_with(b"\n\r")
+            || before == b"\r"
+        {
+            candidate = Some(at);
+        }
     }
     let mut out = Vec::new();
     // Bytes before the first separator, or a whole member without one, belong
@@ -292,6 +319,51 @@ fn mbox(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
         Some(&last) => (out, last),
         None => (out, 0),
     }
+}
+
+/// Whether `line` has the mbox `From_` shape: `From `, a sender (possibly
+/// quoted, as `readpst` writes it), then a ctime date with a weekday, month,
+/// day and time.
+fn is_from_line(line: &[u8]) -> bool {
+    const DAYS: [&[u8]; 7] = [b"Mon", b"Tue", b"Wed", b"Thu", b"Fri", b"Sat", b"Sun"];
+    const MONTHS: [&[u8]; 12] = [
+        b"Jan", b"Feb", b"Mar", b"Apr", b"May", b"Jun", b"Jul", b"Aug", b"Sep", b"Oct", b"Nov",
+        b"Dec",
+    ];
+    let Some(rest) = line.strip_prefix(b"From ") else {
+        return false;
+    };
+    if rest.first().is_none_or(|b| b.is_ascii_whitespace()) {
+        return false;
+    }
+    // The date follows the sender: find a weekday and month after a space.
+    (1..rest.len()).any(|at| {
+        if rest[at - 1] != b' ' {
+            return false;
+        }
+        let tail = &rest[at..];
+        let Some(tail) = DAYS.iter().find_map(|d| tail.strip_prefix(*d)) else {
+            return false;
+        };
+        let Some(tail) = tail.strip_prefix(b" ") else {
+            return false;
+        };
+        let Some(tail) = MONTHS.iter().find_map(|m| tail.strip_prefix(*m)) else {
+            return false;
+        };
+        let tail = tail.trim_ascii_start();
+        let digits = tail.iter().take_while(|b| b.is_ascii_digit()).count();
+        if !(1..=2).contains(&digits) {
+            return false;
+        }
+        let time = tail[digits..].trim_ascii_start();
+        time.len() >= 5
+            && time[0].is_ascii_digit()
+            && (time[1] == b':' && time[2..4].iter().all(u8::is_ascii_digit)
+                || time[1].is_ascii_digit()
+                    && time[2] == b':'
+                    && time[3..5].iter().all(u8::is_ascii_digit))
+    })
 }
 
 /// Framers for a source's stored plain-file parts, so a replay finds the

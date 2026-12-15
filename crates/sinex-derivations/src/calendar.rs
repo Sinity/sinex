@@ -3,7 +3,9 @@
 //!
 //! The key is one series, `(calendar, uid)`, and reads every reading of it:
 //! the event itself and its changed instances (those with a recurrence ID).
-//! A changed series recomputes as a whole. The series' rule is expanded in
+//! A changed series recomputes as a whole. Its readings are kept by key as
+//! they are admitted, so one without a time (a cancellation that gives only
+//! its `RECURRENCE-ID`) is read too, and its own time stays unknown. The series' rule is expanded in
 //! its own zone (a floating or whole-day series in the zone it was read in);
 //! `EXDATE` starts are left out and `RDATE` starts added. A changed instance
 //! replaces the instance whose start it names; one naming no start the rule
@@ -153,7 +155,7 @@ fn live(event: &Event) -> Option<CalendarEvent> {
 impl Keyed for Instances {
     type Key = CalendarKey;
     const NAME: &'static str = "calendar.instances";
-    const VERSION: u32 = 2;
+    const VERSION: u32 = 3;
     const INPUTS: &'static [&'static str] = &[CalendarEvent::EVENT_TYPE];
     const OUTPUTS: &'static [&'static str] = &[CalendarInstance::EVENT_TYPE];
 
@@ -171,16 +173,15 @@ impl Keyed for Instances {
         }
     }
 
-    fn inputs(&self, key: &Self::Key, _: &Env) -> Option<InputQuery> {
-        let CalendarKey { calendar, uid } = key;
-        // Every reading of the series, whenever it starts: years 1 to 9999.
-        let earliest = Timestamp::from_unix_secs(-62_135_596_800).ok()?;
-        let latest = Timestamp::from_unix_secs(253_402_300_799).ok()?;
-        Some(
-            InputQuery::window(&[CalendarEvent::EVENT_TYPE], earliest, latest)
-                .only("calendar", json!(calendar))
-                .only("uid", json!(uid)),
-        )
+    /// Every reading of the series is named by its calendar and UID, so the
+    /// store keeps the series' readings by event ID: a cancellation without
+    /// `DTSTART` has no time, and a time window would never read it.
+    fn stores_inputs(&self, _: &Self::Key) -> bool {
+        true
+    }
+
+    fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
+        None
     }
 
     fn compute(&self, _: &Self::Key, inputs: &[Event], _: &Env) -> Computed {

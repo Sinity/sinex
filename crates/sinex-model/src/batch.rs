@@ -245,6 +245,8 @@ pub struct ObservationFacts {
     pub mtime_ns: Option<i128>,
     pub ctime_ns: Option<i128>,
     pub inode: Option<u64>,
+    /// The file system holding the file, by its stable identity (`f_fsid`),
+    /// not `st_dev`, which some file systems assign anew on each mount.
     pub device: Option<u64>,
     /// Whether this look found a change; unchanged looks only advance a counter.
     pub changed: bool,

@@ -159,11 +159,12 @@ pub struct MailAttachment {
 /// (Facebook Messenger, SMS). A message the service gave an ID is that ID
 /// within the service, so two messages one sender sends in one millisecond
 /// stay two. A message without one is the thread (its participants), its
-/// time and its sender.
+/// time, its sender and its occurrence among that sender's messages of the
+/// same time.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 4, type = "conversation.message",
+#[event(version = 5, type = "conversation.message",
     index_text = words_and_trigram,
-    key = ["service", "thread", "sent_at", "sender"],
+    key = ["service", "thread", "sent_at", "sender", "occurrence"],
     key_when_nonempty(field = message_id, fields = ["service", "message_id"]),
     replace = newer,
     time = sent_at,
@@ -179,6 +180,10 @@ pub struct ConversationMessage {
     pub participants: Vec<String>,
     pub sender: String,
     pub sent_at: Timestamp,
+    /// Which of the sender's messages at `sent_at` in the thread this is,
+    /// from 0, in the export's order: photos sent together share a time.
+    #[serde(default)]
+    pub occurrence: u32,
     pub text: Option<String>,
     /// The service's message type (`text`, `media`, `call`).
     pub kind: Option<String>,

@@ -19,7 +19,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "fbmessengerexport",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["conversation.message"],
     framer: Framer::LINES,
     ..SourceSpec::DEFAULT
@@ -60,6 +60,7 @@ impl StatelessParser for MessengerSqliteParser {
             message_id: Some(fields::text(row, "uid")?),
             unsent,
             // The row marks a message taken back, not when.
+            occurrence: 0,
             unsent_at: None,
         }])
     }

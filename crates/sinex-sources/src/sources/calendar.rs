@@ -1,27 +1,39 @@
 //! Calendars (RFC 5545 `.ics`), on `ExportArchive`: a Google Takeout
 //! `Calendar/*.ics` member or any `.ics` export. One record per `VEVENT`, so
-//! each event has its own record location. The calendar is named by its file.
+//! each event has its own record location; the first record also holds the
+//! calendar's own lines before it (`X-WR-*`, `VTIMEZONE`), which the parser
+//! carries to the file's later events.
+//!
+//! The calendar names itself: `X-WR-RELCALID` (a stable ID), else
+//! `X-WR-CALNAME`. Only a calendar that names itself nowhere is named by its
+//! file, so a dated export file (`personal-20260826.ics`) is still the same
+//! calendar.
 //!
 //! Times keep their meaning: a `TZID` is read in that zone, a trailing `Z` is
 //! UTC, a time with neither is floating and read in the configured zone (the
-//! event records which), and a date is a whole day. `DTSTAMP` is when the
-//! export was written, so it is left out of the event and of the record hash,
-//! or every export would revise every event.
+//! event records which), and a date is a whole day. A `TZID` that is not an
+//! IANA name is read through the file's `VTIMEZONE` of that ID: its
+//! `X-LIC-LOCATION` or embedded IANA name, else its one standard and at most
+//! one daylight yearly rule. A zone none of these explains fails the record.
+//! `DTSTAMP` is when the export was written, so it is left out of the event
+//! and of the record hash, or every export would revise every event.
 //!
 //! A repeating event keeps its rule (`RRULE`) and its `EXDATE` and `RDATE`
 //! values as written, and also the starts they name, each read in its own
 //! zone, as is the start a changed instance's `RECURRENCE-ID` names; the
 //! `calendar.instances` derivation expands the series from those.
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::CalendarEvent;
+use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{
-    Framer, RecordContext, RecordError, RecordResult, RecordShape, Stateless, StatelessParser,
-    binding,
+    Framer, Parser, RecordContext, RecordError, RecordResult, RecordShape, binding,
 };
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 pub const SPEC: SourceSpec = SourceSpec {
@@ -30,19 +42,38 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "planned events beside what happened",
     parser: "icalendar",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["calendar.event"],
-    framer: Framer::export(frame, Framing::Delimited(EVENT)),
+    framer: Framer::export(frame, FRAMING),
     ..SourceSpec::DEFAULT
 };
 
 const EVENT: &[u8] = b"BEGIN:VEVENT";
 
-/// One `VEVENT`: its properties in order, lines unfolded.
+/// Records start at each `BEGIN:VEVENT`, except that the first one starts at
+/// the file's first byte, so the calendar's own lines are read with it.
+const FRAMING: Framing = Framing::Custom {
+    name: "icalendar-events",
+    frame: frame_events,
+};
+
+/// One `VEVENT`: its properties in order, lines unfolded, and the calendar
+/// lines around it in its record.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VEvent {
     pub props: Vec<Prop>,
+    /// `X-WR-*` properties of the calendar itself.
+    pub calendar: Vec<Prop>,
+    /// `VTIMEZONE` components in the record, outside the event.
+    pub zones: Vec<VTimezone>,
     revision: blake3::Hash,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct VTimezone {
+    pub props: Vec<Prop>,
+    /// `STANDARD` and `DAYLIGHT` observances: the name and its properties.
+    pub observances: Vec<(String, Vec<Prop>)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -64,9 +95,6 @@ impl Prop {
 impl<'a> RecordShape<'a> for VEvent {
     fn decode(raw: &'a [u8]) -> Result<Self, RecordError> {
         let text = std::str::from_utf8(raw).record("calendar is not UTF-8")?;
-        let mut props = Vec::new();
-        let mut inside = false;
-        let mut depth = 0usize;
         let lines = unfold(text);
         // The complete frame contributes, even lines outside VEVENT and
         // nested components that do not become properties of this event.
@@ -77,25 +105,75 @@ impl<'a> RecordShape<'a> for VEvent {
                 revision.update(b"\n");
             }
         }
+        let mut event = VEvent {
+            props: Vec::new(),
+            calendar: Vec::new(),
+            zones: Vec::new(),
+            revision: blake3::Hash::from_bytes([0; 32]),
+        };
+        // Open components, outermost first; the event's own depth once seen.
+        let mut stack: Vec<String> = Vec::new();
+        let mut event_depth = None;
+        let mut seen_event = false;
+        let mut zone: Option<VTimezone> = None;
+        let mut observance: Option<(String, Vec<Prop>)> = None;
         for line in lines {
             let Some(prop) = prop(&line) else { continue };
-            match (prop.name.as_str(), prop.value.as_str()) {
-                ("BEGIN", "VEVENT") if !inside => inside = true,
-                ("END", "VEVENT") if inside && depth == 0 => break,
-                // A nested component (a `VALARM`) is not the event's own.
-                ("BEGIN", _) if inside => depth += 1,
-                ("END", _) if inside && depth > 0 => depth -= 1,
-                _ if inside && depth == 0 => props.push(prop),
-                _ => {}
+            match prop.name.as_str() {
+                "BEGIN" => {
+                    let name = prop.value.trim().to_ascii_uppercase();
+                    stack.push(name.clone());
+                    match name.as_str() {
+                        "VEVENT" if !seen_event => {
+                            seen_event = true;
+                            event_depth = Some(stack.len());
+                        }
+                        "VTIMEZONE" if event_depth.is_none() => zone = Some(VTimezone::default()),
+                        "STANDARD" | "DAYLIGHT" if zone.is_some() => {
+                            observance = Some((name, Vec::new()));
+                        }
+                        _ => {}
+                    }
+                }
+                "END" => {
+                    let name = prop.value.trim().to_ascii_uppercase();
+                    if event_depth == Some(stack.len()) && name == "VEVENT" {
+                        event_depth = None;
+                    }
+                    match name.as_str() {
+                        "VTIMEZONE" => event.zones.extend(zone.take()),
+                        "STANDARD" | "DAYLIGHT" => {
+                            if let (Some(z), Some(o)) = (zone.as_mut(), observance.take()) {
+                                z.observances.push(o);
+                            }
+                        }
+                        _ => {}
+                    }
+                    stack.pop();
+                }
+                _ => {
+                    if let Some(depth) = event_depth {
+                        // A nested component (a `VALARM`) is not the event's own.
+                        if stack.len() == depth {
+                            event.props.push(prop);
+                        }
+                    } else if let Some((_, props)) = observance.as_mut() {
+                        props.push(prop);
+                    } else if let Some(z) = zone.as_mut() {
+                        z.props.push(prop);
+                    } else if prop.name.starts_with("X-WR-")
+                        && stack.last().is_none_or(|c| c == "VCALENDAR")
+                    {
+                        event.calendar.push(prop);
+                    }
+                }
             }
         }
-        if !inside {
+        if !seen_event {
             return Err(RecordError::new("no VEVENT in the record"));
         }
-        Ok(VEvent {
-            props,
-            revision: revision.finalize(),
-        })
+        event.revision = revision.finalize();
+        Ok(event)
     }
 
     fn revision(self, _bytes: blake3::Hash, _volatile: &[&str]) -> blake3::Hash {
@@ -170,10 +248,195 @@ pub struct CalendarParser {
     pub zone: jiff::tz::TimeZone,
 }
 
+/// What a file's earlier records say about its later events: the member it
+/// belongs to, the calendar's name for itself and its `VTIMEZONE` zones.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Carry {
+    member: Option<(String, Option<u64>)>,
+    calendar: Option<String>,
+    calendar_name: Option<String>,
+    zones: BTreeMap<String, ZoneRule>,
+}
+
+/// How a file's own `VTIMEZONE` is read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ZoneRule {
+    /// The IANA zone it names.
+    Iana(String),
+    /// Its rules, as a POSIX TZ string.
+    Posix(String),
+    /// Why it could not be read.
+    Unreadable(String),
+}
+
+impl ZoneRule {
+    fn of(tzid: &str, zone: &VTimezone) -> Self {
+        let iana = |name: &str| jiff::tz::TimeZone::get(name.trim()).is_ok();
+        if let Some(location) = zone
+            .props
+            .iter()
+            .find(|p| p.name == "X-LIC-LOCATION" && iana(&p.value))
+        {
+            return Self::Iana(location.value.trim().to_owned());
+        }
+        // A globally unique ID (`/mozilla.org/20050126_1/Europe/Warsaw`)
+        // embeds the IANA name it was made from.
+        if tzid.starts_with('/') {
+            let parts: Vec<&str> = tzid.split('/').collect();
+            for i in 1..parts.len() {
+                let name = parts[i..].join("/");
+                if iana(&name) {
+                    return Self::Iana(name);
+                }
+            }
+        }
+        match posix(zone) {
+            Ok(rule) if jiff::tz::TimeZone::posix(&rule).is_ok() => Self::Posix(rule),
+            Ok(rule) => Self::Unreadable(format!("its rules make {rule:?}, not a valid zone")),
+            Err(why) => Self::Unreadable(why),
+        }
+    }
+}
+
+/// A `VTIMEZONE` with one `STANDARD` observance and at most one `DAYLIGHT`
+/// observance, each repeating yearly on a weekday of a month, as a POSIX TZ
+/// string. A zone with a history of rules is not reduced to its latest one.
+fn posix(zone: &VTimezone) -> Result<String, String> {
+    let of = |kind: &str| -> Vec<&Vec<Prop>> {
+        zone.observances
+            .iter()
+            .filter(|(k, _)| k == kind)
+            .map(|(_, p)| p)
+            .collect()
+    };
+    let (standard, daylight) = (of("STANDARD"), of("DAYLIGHT"));
+    let get = |props: &[Prop], name: &str| {
+        props
+            .iter()
+            .find(|p| p.name == name)
+            .map(|p| p.value.trim().to_owned())
+    };
+    let [standard] = standard.as_slice() else {
+        return Err(format!("{} STANDARD observances, not one", standard.len()));
+    };
+    let offset = |props: &[Prop]| -> Result<String, String> {
+        let raw = get(props, "TZOFFSETTO").ok_or("an observance without TZOFFSETTO")?;
+        posix_offset(&raw)
+    };
+    let std_offset = offset(standard)?;
+    let daylight = match daylight.as_slice() {
+        [] => return Ok(format!("<STD>{std_offset}")),
+        [d] => *d,
+        many => return Err(format!("{} DAYLIGHT observances, not one", many.len())),
+    };
+    let dst_offset = offset(daylight)?;
+    let rule = |props: &[Prop]| -> Result<String, String> {
+        let rrule = get(props, "RRULE").ok_or("a daylight-saving observance without RRULE")?;
+        let start = get(props, "DTSTART").ok_or("an observance without DTSTART")?;
+        let (mut month, mut day) = (None, None);
+        for part in rrule.split(';') {
+            match part.split_once('=') {
+                Some(("FREQ", "YEARLY")) => {}
+                Some(("BYMONTH", m)) => {
+                    month = m.parse::<u8>().ok().filter(|m| (1..=12).contains(m))
+                }
+                Some(("BYDAY", d)) => day = Some(d.to_owned()),
+                Some(("UNTIL" | "WKST", _)) => {}
+                _ => return Err(format!("rule {rrule:?} is not a yearly weekday of a month")),
+            }
+        }
+        let month = month.ok_or_else(|| format!("rule {rrule:?} names no month"))?;
+        let day = day.ok_or_else(|| format!("rule {rrule:?} names no weekday"))?;
+        let split = day
+            .len()
+            .checked_sub(2)
+            .ok_or_else(|| format!("BYDAY {day:?}"))?;
+        let (week, weekday) = day.split_at(split);
+        let week = match week.trim_start_matches('+') {
+            "-1" => 5,
+            n => n
+                .parse::<u8>()
+                .ok()
+                .filter(|n| (1..=4).contains(n))
+                .ok_or_else(|| format!("BYDAY {day:?} is not a week of the month"))?,
+        };
+        let weekday = ["SU", "MO", "TU", "WE", "TH", "FR", "SA"]
+            .iter()
+            .position(|d| *d == weekday)
+            .ok_or_else(|| format!("BYDAY {day:?} names no weekday"))?;
+        let time = start
+            .split_once('T')
+            .map(|(_, t)| t)
+            .filter(|t| t.len() >= 6 && t[..6].bytes().all(|b| b.is_ascii_digit()))
+            .ok_or_else(|| format!("DTSTART {start:?} has no time"))?;
+        Ok(format!(
+            "M{month}.{week}.{weekday}/{}:{}:{}",
+            &time[0..2],
+            &time[2..4],
+            &time[4..6]
+        ))
+    };
+    Ok(format!(
+        "<STD>{std_offset}<DST>{dst_offset},{},{}",
+        rule(daylight)?,
+        rule(standard)?
+    ))
+}
+
+/// An iCalendar UTC offset (`+0100`, `-0530`, `+013000`) as a POSIX one,
+/// which counts west of UTC as positive.
+fn posix_offset(raw: &str) -> Result<String, String> {
+    let bad = || format!("invalid UTC offset {raw:?}");
+    let (sign, digits) = match raw.as_bytes().first() {
+        Some(b'+') => ('-', &raw[1..]),
+        Some(b'-') => ('+', &raw[1..]),
+        _ => return Err(bad()),
+    };
+    if !(digits.len() == 4 || digits.len() == 6) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let seconds = if digits.len() == 6 {
+        &digits[4..6]
+    } else {
+        "00"
+    };
+    Ok(format!(
+        "{sign}{}:{}:{seconds}",
+        &digits[0..2],
+        &digits[2..4]
+    ))
+}
+
 /// A date-time property read as an instant: `(instant, zone label, whole day)`.
 type Moment = (Timestamp, String, bool);
 
-impl CalendarParser {
+/// How one record's times are read: the configured zone for floating times
+/// and whole days, and the file's own zones.
+struct Times<'a> {
+    zone: &'a jiff::tz::TimeZone,
+    zones: &'a BTreeMap<String, ZoneRule>,
+}
+
+impl Times<'_> {
+    /// The zone a `TZID` names: an IANA name, else the file's `VTIMEZONE`.
+    fn tz(&self, tzid: &str) -> Result<jiff::tz::TimeZone, String> {
+        if let Ok(tz) = jiff::tz::TimeZone::get(tzid) {
+            return Ok(tz);
+        }
+        match self.zones.get(tzid) {
+            Some(ZoneRule::Iana(name)) => jiff::tz::TimeZone::get(name).map_err(|e| e.to_string()),
+            Some(ZoneRule::Posix(rule)) => {
+                jiff::tz::TimeZone::posix(rule).map_err(|e| e.to_string())
+            }
+            Some(ZoneRule::Unreadable(why)) => Err(format!(
+                "unknown TZID {tzid:?}: its VTIMEZONE cannot be read: {why}"
+            )),
+            None => Err(format!(
+                "unknown TZID {tzid:?}: not an IANA name and no VTIMEZONE defines it"
+            )),
+        }
+    }
+
     fn moment(&self, prop: &Prop) -> Result<Moment, RecordError> {
         self.value(prop, prop.value.trim())
     }
@@ -212,8 +475,9 @@ impl CalendarParser {
             if utc {
                 (dt, jiff::tz::TimeZone::UTC, "UTC".to_owned())
             } else if let Some(tzid) = prop.param("TZID") {
-                let tz = jiff::tz::TimeZone::get(tzid)
-                    .record_with(|| format!("{}: unknown TZID {tzid:?}", prop.name))?;
+                let tz = self
+                    .tz(tzid)
+                    .map_err(|why| RecordError::new(format!("{}: {why}", prop.name)))?;
                 (dt, tz, tzid.to_owned())
             } else {
                 (dt, self.zone.clone(), "floating".to_owned())
@@ -294,22 +558,66 @@ const KNOWN: &[&str] = &[
     "DTSTAMP",
 ];
 
-impl StatelessParser for CalendarParser {
+impl Parser for CalendarParser {
     type Record<'a> = VEvent;
+    type Carry = Carry;
     type Payload = CalendarEvent;
 
     fn parse(
         &self,
         ev: &VEvent,
+        carry: &Carry,
         context: &RecordContext<'_>,
-    ) -> Result<Vec<CalendarEvent>, RecordError> {
-        let calendar = context
-            .path()
-            .map(|p| {
-                let name = p.rsplit('/').next().unwrap_or(p);
-                name.strip_suffix(".ics").unwrap_or(name).to_owned()
-            })
-            .unwrap_or_else(|| "calendar".into());
+    ) -> Result<(Vec<CalendarEvent>, Carry), RecordError> {
+        let member = context.path().map(|path| {
+            let index = context.member.and_then(|m| m.details.u64("member_index"));
+            (path.to_owned(), index)
+        });
+        let mut next = if carry.member == member {
+            carry.clone()
+        } else {
+            Carry {
+                member,
+                ..Carry::default()
+            }
+        };
+        let own = |name: &str| {
+            ev.calendar
+                .iter()
+                .find(|p| p.name == name)
+                .map(|p| unescape(p.value.trim()))
+                .filter(|v| !v.is_empty())
+        };
+        // The calendar's ID names it; its name does only while it gives none.
+        let name = own("X-WR-CALNAME");
+        match own("X-WR-RELCALID") {
+            Some(id) => next.calendar = Some(id),
+            None if next.calendar.is_none() => next.calendar.clone_from(&name),
+            None => {}
+        }
+        if name.is_some() {
+            next.calendar_name = name;
+        }
+        for zone in &ev.zones {
+            if let Some(tzid) = zone.props.iter().find(|p| p.name == "TZID") {
+                let tzid = tzid.value.trim().to_owned();
+                let rule = ZoneRule::of(&tzid, zone);
+                next.zones.insert(tzid, rule);
+            }
+        }
+        let times = Times {
+            zone: &self.zone,
+            zones: &next.zones,
+        };
+        let calendar = next.calendar.clone().unwrap_or_else(|| {
+            context
+                .path()
+                .map(|p| {
+                    let name = p.rsplit('/').next().unwrap_or(p);
+                    name.strip_suffix(".ics").unwrap_or(name).to_owned()
+                })
+                .unwrap_or_else(|| "calendar".into())
+        });
         let get = |name: &str| ev.props.iter().find(|p| p.name == name);
         let all = |name: &'static str| ev.props.iter().filter(move |p| p.name == name);
         let text = |name: &str| {
@@ -318,14 +626,14 @@ impl StatelessParser for CalendarParser {
                 .filter(|v| !v.is_empty())
         };
         let uid = text("UID").record("VEVENT without a UID")?;
-        let start = get("DTSTART").map(|p| self.moment(p)).transpose()?;
+        let start = get("DTSTART").map(|p| times.moment(p)).transpose()?;
         let end = match (get("DTEND"), get("DURATION"), get("DTSTART")) {
-            (Some(p), _, _) => Some(self.moment(p)?.0),
-            (None, Some(d), Some(s)) => Some(self.after(s, d.value.trim())?),
+            (Some(p), _, _) => Some(times.moment(p)?.0),
+            (None, Some(d), Some(s)) => Some(times.after(s, d.value.trim())?),
             _ => None,
         };
         let status = text("STATUS");
-        let last_modified = self.stamp(get("LAST-MODIFIED"))?;
+        let last_modified = times.stamp(get("LAST-MODIFIED"))?;
         let mut extra = Map::new();
         for p in ev
             .props
@@ -339,8 +647,9 @@ impl StatelessParser for CalendarParser {
                 a.push(Value::String(p.value.clone()));
             }
         }
-        Ok(vec![CalendarEvent {
+        let event = CalendarEvent {
             calendar,
+            calendar_name: next.calendar_name.clone(),
             uid,
             recurrence_id: get("RECURRENCE-ID").map(|p| p.value.clone()),
             summary: text("SUMMARY"),
@@ -359,18 +668,19 @@ impl StatelessParser for CalendarParser {
             rrule: get("RRULE").map(|p| p.value.clone()),
             exdates: all("EXDATE").map(|p| p.value.clone()).collect(),
             recurrence_start: get("RECURRENCE-ID")
-                .map(|p| self.moment(p))
+                .map(|p| times.moment(p))
                 .transpose()?
                 .map(|(t, _, _)| t),
-            excluded_starts: self.starts(all("EXDATE"))?,
-            added_starts: self.starts(all("RDATE"))?,
+            excluded_starts: times.starts(all("EXDATE"))?,
+            added_starts: times.starts(all("RDATE"))?,
             organizer: get("ORGANIZER").map(|p| p.value.clone()),
             attendees: all("ATTENDEE").map(|p| p.value.clone()).collect(),
-            created_at: self.stamp(get("CREATED"))?,
+            created_at: times.stamp(get("CREATED"))?,
             last_modified,
             sequence: get("SEQUENCE").and_then(|p| p.value.trim().parse().ok()),
             extra,
-        }])
+        };
+        Ok((vec![event], next))
     }
 }
 
@@ -426,7 +736,31 @@ fn duration(raw: &str) -> Result<(i64, i64), RecordError> {
 }
 
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    Framing::Delimited(EVENT).frame(bytes, true)
+    frame_events(bytes, true)
+}
+
+/// Each `BEGIN:VEVENT` starts a record; the first record starts at the first
+/// byte, so the calendar's lines before it stay with it. Until a second event
+/// starts nothing is covered, so those lines are never dropped as a gap.
+fn frame_events(bytes: &[u8], eof: bool) -> (Vec<(usize, usize)>, usize) {
+    let mut starts = Vec::new();
+    let mut i = 0;
+    while let Some(p) = bytes[i..].windows(EVENT.len()).position(|w| w == EVENT) {
+        starts.push(i + p);
+        i += p + EVENT.len();
+    }
+    let Some(first) = starts.first_mut() else {
+        return (vec![], if eof { bytes.len() } else { 0 });
+    };
+    *first = 0;
+    let mut out: Vec<(usize, usize)> = starts.windows(2).map(|w| (w[0], w[1])).collect();
+    let last = *starts.last().expect("one start");
+    if eof {
+        out.push((last, bytes.len()));
+        (out, bytes.len())
+    } else {
+        (out, last)
+    }
 }
 
 pub fn select(member: &str) -> bool {
@@ -438,7 +772,7 @@ pub fn driver(path: PathBuf, host: String) -> ExportArchive {
         path,
         host,
         select,
-        framing: Framing::Delimited(EVENT),
+        framing: FRAMING,
         part_bytes: PART_BYTES,
     }
 }
@@ -449,9 +783,9 @@ super::input_format! {
     pub FORMAT = "calendar" {
     specs: [SPEC],
     parser: |b| {
-        Stateless(CalendarParser {
+        CalendarParser {
             zone: b.settings.zone()?,
-        })
+        }
     },
     discovery: DiscoverySpec::system(&[
         Location::new("input", "calendar"),

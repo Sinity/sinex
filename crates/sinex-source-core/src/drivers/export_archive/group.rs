@@ -28,7 +28,12 @@ pub struct Cursor {
     pub mtime_ns: i128,
     pub ctime_ns: Option<i128>,
     pub inode: u64,
-    pub device: u64,
+    /// The file system's stable identity ([`crate::drivers::file_system_id`]).
+    /// Cursors written before it was recorded held a per-mount device
+    /// number under another name and leave it unknown; their file is then
+    /// matched by inode, size and times alone.
+    #[serde(default)]
+    pub file_system: Option<u64>,
     /// Archive file member, then the next record within that member.
     pub member: usize,
     pub record: usize,
@@ -162,7 +167,9 @@ impl Cursor {
             && Some(self.mtime_ns) == facts.mtime_ns
             && self.ctime_ns == facts.ctime_ns
             && Some(self.inode) == facts.inode
-            && Some(self.device) == facts.device
+            && self
+                .file_system
+                .is_none_or(|system| Some(system) == facts.device)
     }
 }
 
@@ -278,7 +285,7 @@ pub fn read_input(
                 mtime_ns: context.facts.mtime_ns.unwrap_or(0),
                 ctime_ns: context.facts.ctime_ns,
                 inode: context.facts.inode.unwrap_or(0),
-                device: context.facts.device.unwrap_or(0),
+                file_system: context.facts.device,
                 member: 0,
                 record: 0,
                 order_offset: 0,
@@ -294,7 +301,7 @@ pub fn read_input(
         cursor.mtime_ns = context.facts.mtime_ns.unwrap_or(0);
         cursor.ctime_ns = context.facts.ctime_ns;
         cursor.inode = context.facts.inode.unwrap_or(0);
-        cursor.device = context.facts.device.unwrap_or(0);
+        cursor.file_system = context.facts.device;
         let revision = if route.cursor.is_null() {
             RevisionChange::Snapshot
         } else {

@@ -22,7 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator wrote, voted on, saved and sent at Reddit",
     parser: "reddit-gdpr",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -196,6 +196,7 @@ impl Parser for RedditParser {
                     reactions: vec![],
                     message_id: get("id"),
                     unsent: false,
+                    occurrence: 0,
                     unsent_at: None,
                 })
             }
@@ -214,6 +215,7 @@ impl Parser for RedditParser {
                 reactions: vec![],
                 message_id: get("message_id"),
                 unsent: false,
+                occurrence: 0,
                 unsent_at: None,
             }),
             _ => return Ok((vec![], carry.clone())),

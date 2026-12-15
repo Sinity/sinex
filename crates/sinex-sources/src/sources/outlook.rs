@@ -31,7 +31,7 @@ pub const PST: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["mail.message"],
     framer: Framer::export(frame_mbox, Framing::Mbox),
     ..SourceSpec::DEFAULT

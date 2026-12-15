@@ -103,10 +103,17 @@ pub const ROWS_PER_PART: usize = 50_000;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cursor {
-    /// Observed file identity within the input host. A replacement database
-    /// starts a new row namespace even when its path and row IDs repeat.
+    /// The row namespace: an opaque token minted when the driver first
+    /// reads a database file, kept while it reads the same file. A
+    /// replacement database starts a new namespace even when its path and
+    /// row IDs repeat. Readings key their rows by it, so it must not change
+    /// while the file does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub database_generation: Option<String>,
+    /// The file the generation belongs to: its file system's stable identity
+    /// and inode ([`DatabaseFile`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub database_file: Option<String>,
     pub max_rowid: i64,
     pub last_full_pass_ns: i64,
     /// The highest reading order given out, so every later reading is newer:
@@ -447,8 +454,8 @@ pub fn records_removals(manifest: &sinex_model::Manifest, length: u64) -> bool {
             .is_some_and(|records| records.last().map_or(0, |&(_, end)| end as u64) < length)
 }
 
-/// The database file a rows part was read from (host, device, inode). Row
-/// IDs, and so removals, mean something only within one generation.
+/// The row namespace a rows part was read in ([`Cursor::database_generation`]).
+/// Row IDs, and so removals, mean something only within one generation.
 pub fn generation(manifest: &sinex_model::Manifest) -> Option<&str> {
     manifest.detail("database_generation").as_str()
 }
@@ -489,6 +496,47 @@ impl ReplayRemovals {
     }
 }
 
+/// A database file's identity on its host: its file system's stable
+/// identity and its inode. It survives remounts and reboots, which the
+/// device number does not on btrfs; `VACUUM` and in-place writes keep it,
+/// and replacing the file changes it.
+struct DatabaseFile {
+    file_system: u64,
+    inode: u64,
+}
+
+impl DatabaseFile {
+    fn of(facts: &ObservationFacts) -> Self {
+        Self {
+            file_system: facts.device.expect("file system"),
+            inode: facts.inode.expect("file inode"),
+        }
+    }
+
+    /// Whether `cursor` was reading this file, so its generation continues.
+    /// A generation written before the file was recorded was named
+    /// `host:device:inode` by a per-mount device number; it continues when
+    /// the inode matches, which keeps the readings keyed by it.
+    fn continues(&self, cursor: &Cursor) -> bool {
+        let Some(generation) = &cursor.database_generation else {
+            return false;
+        };
+        match &cursor.database_file {
+            Some(file) => *file == self.to_string(),
+            None => generation
+                .rsplit(':')
+                .next()
+                .is_some_and(|inode| inode == self.inode.to_string()),
+        }
+    }
+}
+
+impl std::fmt::Display for DatabaseFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:x}:{}", self.file_system, self.inode)
+    }
+}
+
 impl SqliteRows {
     fn input(&self) -> InputRef {
         InputRef {
@@ -525,25 +573,25 @@ impl SqliteRows {
             Ok(f) => f,
             Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
         };
-        let generation = format!(
-            "{}:{}:{}",
-            self.host,
-            facts.device.expect("file device"),
-            facts.inode.expect("file inode")
-        );
-        if previous.database_generation.as_deref() != Some(&generation) {
+        let file = DatabaseFile::of(&facts);
+        if !file.continues(&previous) {
             state.hashes.clear();
             state.polled = false;
             previous = Cursor {
-                database_generation: Some(generation.clone()),
+                database_generation: Some(format!("{}:{}", self.host, uuid::Uuid::now_v7())),
                 last_order: previous.last_order,
                 ..Cursor::default()
             };
         }
+        previous.database_file = Some(file.to_string());
+        let generation = previous
+            .database_generation
+            .clone()
+            .expect("a continued cursor has a generation");
         let now = Timestamp::now();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
-        let connection = match open_for_read(&self.path) {
-            Ok(c) => c,
+        let (connection, private_index) = match open_for_read(&self.path) {
+            Ok(opened) => opened,
             Err(e) => return Ok(unavailable(e)),
         };
         let (mutable, full) = match self.changes {
@@ -685,6 +733,14 @@ impl SqliteRows {
         }
         drop(stmt);
         connection.execute_batch("COMMIT").ok();
+        drop(connection);
+        if let Some(before) = &private_index {
+            if LogFacts::of(&self.path).ok().as_ref() != Some(before) {
+                return Ok(unavailable(
+                    "provider changed the log during a private-index read".into(),
+                ));
+            }
+        }
         match file_facts(&self.path) {
             Ok(after) if after.device == facts.device && after.inode == facts.inode => {}
             _ => {
@@ -767,9 +823,11 @@ impl SqliteRows {
         // never below what earlier polls gave out, so a row read again later
         // (in this poll or a later one) is always newer.
         let base = now_ns.max(previous.last_order.saturating_add(1));
-        let mut manifest = sinex_model::Manifest::from_json(
-            json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table, "from": self.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation}),
-        );
+        let mut described = json!({"role": "records", "path": self.path.display().to_string(), "host": self.host, "table": self.table, "from": self.from, "media_type": "application/x-ndjson", "full_pass": full, "read_at_ns": now_ns, "order_base": base, "read_from": "database", "database_generation": generation});
+        if private_index.is_some() {
+            described["wal_index"] = json!("private");
+        }
+        let mut manifest = sinex_model::Manifest::from_json(described);
         if !gone.is_empty() {
             // The pass's closing line is evidence, not a row: the records
             // are listed so a replay frames exactly them.
@@ -798,6 +856,7 @@ impl SqliteRows {
         let memory = due.then(|| state.memory_with(id, &hashes, &gone));
         let scanned = Cursor {
             database_generation: Some(generation),
+            database_file: previous.database_file.clone(),
             max_rowid,
             last_full_pass_ns: last_full,
             last_order: base.saturating_add(length as i64),
@@ -888,20 +947,148 @@ impl SqliteRows {
 /// SQLite owns the committed view, including WAL and rollback-journal rules.
 /// A locked database is unavailable: a stable main file may contain spilled
 /// uncommitted pages, so copying it cannot replace a read transaction.
-fn open_for_read(path: &std::path::Path) -> Result<Connection, String> {
+///
+/// A WAL database whose provider is closed may have a `-wal` with committed
+/// frames and no `-shm` wal-index, in a directory the daemon must not write.
+/// The shared index cannot be created there, so the read falls back to a
+/// private one ([`open_with_private_index`]) and returns the log's facts as
+/// they were before it; the caller compares them after the read.
+fn open_for_read(path: &std::path::Path) -> Result<(Connection, Option<LogFacts>), String> {
+    match open_shared(path) {
+        Ok(c) => Ok((c, None)),
+        Err(e)
+            if e.sqlite_error_code() == Some(rusqlite::ErrorCode::CannotOpen)
+                && LogFacts::needs_private_index(path) =>
+        {
+            let before =
+                LogFacts::of(path).map_err(|e| format!("cannot read the log's file facts: {e}"))?;
+            let c = open_with_private_index(path)?;
+            Ok((c, Some(before)))
+        }
+        Err(e) => Err(describe_open(e)),
+    }
+}
+
+/// The normal read: SQLite's shared wal-index beside the database.
+fn open_shared(path: &std::path::Path) -> rusqlite::Result<Connection> {
     let c = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|e| format!("cannot open read-only: {e}"))?;
-    c.busy_timeout(std::time::Duration::from_secs(2))
-        .map_err(|e| e.to_string())?;
-    c.execute_batch("BEGIN")
-        .map_err(|e| format!("cannot begin committed read: {e}"))?;
+    )?;
+    c.busy_timeout(std::time::Duration::from_secs(2))?;
+    begin_read(&c)?;
+    Ok(c)
+}
+
+fn begin_read(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch("BEGIN")?;
     // Establish the snapshot before inspecting its schema and rows.
     c.query_row("SELECT count(*) FROM sqlite_master", [], |_| Ok(()))
-        .map_err(|e| format!("cannot read committed snapshot: {e}"))?;
+}
+
+fn describe_open(e: rusqlite::Error) -> String {
+    format!("cannot open a committed read-only snapshot: {e}")
+}
+
+/// A read with SQLite's own heap wal-index: the `unix-none` VFS with
+/// `locking_mode=EXCLUSIVE` keeps the index in this connection's memory, so
+/// no `-shm` is created, and SQLite's WAL recovery builds it from the
+/// committed frames only. The connection is read-only and checkpoints
+/// nothing on close, so nothing is written.
+///
+/// Such an index does not coordinate with a writer, so it is used only when
+/// no provider has the database open (a running provider keeps a `-shm`),
+/// and a writer that starts during the read is detected by [`LogFacts`].
+fn open_with_private_index(path: &std::path::Path) -> Result<Connection, String> {
+    let c = Connection::open_with_flags_and_vfs(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        "unix-none",
+    )
+    .map_err(describe_open)?;
+    // Its locks are no-ops, so the close-time checkpoint would not be
+    // refused by a lock; the `-wal` may be writable to the daemon (its ACL
+    // lets a shared index be used), so the checkpoint is switched off.
+    c.set_db_config(
+        rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+        true,
+    )
+    .map_err(describe_open)?;
+    c.execute_batch("PRAGMA locking_mode=EXCLUSIVE")
+        .map_err(describe_open)?;
+    begin_read(&c).map_err(describe_open)?;
     Ok(c)
+}
+
+/// The facts of a database file and its `-wal` that any writer changes:
+/// identity, size, times and the WAL header's salt, and whether a `-shm`
+/// exists. Equal facts before and after a private-index read mean no
+/// provider wrote or reset the log while it was read.
+#[derive(Debug, PartialEq, Eq)]
+struct LogFacts {
+    files: [Option<FileState>; 2],
+    wal_salt: Option<[u8; 8]>,
+    shm: bool,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct FileState {
+    device: u64,
+    inode: u64,
+    length: u64,
+    modified: (i64, i64),
+    changed: (i64, i64),
+}
+
+impl LogFacts {
+    fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    }
+
+    /// A `-wal` exists and the `-shm` does not: no provider has the
+    /// database open, and the shared index could not be created.
+    fn needs_private_index(path: &std::path::Path) -> bool {
+        Self::sibling(path, "-wal").exists()
+            && !Self::sibling(path, "-shm").try_exists().unwrap_or(true)
+    }
+
+    fn of(path: &std::path::Path) -> std::io::Result<Self> {
+        use std::io::Read;
+        use std::os::unix::fs::MetadataExt;
+        let state = |p: &std::path::Path| -> std::io::Result<Option<FileState>> {
+            match std::fs::metadata(p) {
+                Ok(m) => Ok(Some(FileState {
+                    device: m.dev(),
+                    inode: m.ino(),
+                    length: m.len(),
+                    modified: (m.mtime(), m.mtime_nsec()),
+                    changed: (m.ctime(), m.ctime_nsec()),
+                })),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+                Err(e) => Err(e),
+            }
+        };
+        let wal = Self::sibling(path, "-wal");
+        let wal_salt = match std::fs::File::open(&wal) {
+            Ok(mut f) => {
+                let mut header = [0u8; 24];
+                match f.read_exact(&mut header) {
+                    Ok(()) => Some(header[16..24].try_into().expect("eight bytes")),
+                    Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => None,
+                    Err(e) => return Err(e),
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        Ok(Self {
+            files: [state(path)?, state(&wal)?],
+            wal_salt,
+            shm: Self::sibling(path, "-shm").try_exists()?,
+        })
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

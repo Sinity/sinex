@@ -110,6 +110,8 @@ fn link(url: &str, title: &str, secs: f64) -> Event {
 pub(crate) fn spotify(track: &str, artist: &str, from: f64, to: f64) -> Event {
     captured(
         &MusicPlayed {
+            history: "extended".into(),
+            occurrence: 0,
             started_at: at(from),
             ended_at: at(to),
             played_ms: ((to - from) * 1e3) as i64,
