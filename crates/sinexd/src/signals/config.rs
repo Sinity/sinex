@@ -38,6 +38,11 @@ pub(crate) enum ValueTarget {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Notifications {
     pub away_command: Option<Command>,
+    /// Opens a reference the operator opened from a notification: the
+    /// reference is its last argument and the server's activation token is
+    /// in `XDG_ACTIVATION_TOKEN`.
+    #[serde(default)]
+    pub open_command: Option<Command>,
     /// A supplied bus address is used by isolated fixtures and host deployment;
     /// an absent address uses the host session bus.
     pub bus_address: Option<String>,
@@ -77,11 +82,16 @@ impl Config {
         {
             return Err(Error::bad_request("quiet hours must be civil minutes"));
         }
-        for command in self.actions.values().chain(
-            self.notifications
-                .iter()
-                .flat_map(|notifications| notifications.away_command.iter()),
-        ) {
+        for command in self
+            .actions
+            .values()
+            .chain(self.notifications.iter().flat_map(|notifications| {
+                notifications
+                    .away_command
+                    .iter()
+                    .chain(&notifications.open_command)
+            }))
+        {
             if !command.program.is_absolute() {
                 return Err(Error::bad_request(
                     "signal command programs must be absolute paths",

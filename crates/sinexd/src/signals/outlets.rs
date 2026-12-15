@@ -41,6 +41,12 @@ pub(super) async fn notifications(
                 program: command.program.clone(),
                 arguments: command.arguments.clone(),
             }),
+        open_command: notifications
+            .and_then(|notifications| notifications.open_command.as_ref())
+            .map(|command| RouteCommand {
+                program: command.program.clone(),
+                arguments: command.arguments.clone(),
+            }),
         deadline: Duration::from_millis(config.outlet_timeout_ms),
     };
     let deliverer = Deliverer::new(connection, configuration, state);

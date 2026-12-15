@@ -951,3 +951,61 @@ async fn an_upgraded_first_format_checkpoint_loads_and_dispatches_certain_bases_
     assert_eq!(delivered, ["empty", "forwarded", "native"]);
     assert_eq!(state.cancelled, expected_cancelled);
 }
+
+/// A snoozed historical notice has no open delivery; when the host policy
+/// releases it, the notice shown before is owed again as a new showing.
+#[devkit::test]
+fn a_released_snoozed_historical_notice_is_shown_again() {
+    let mut state = state();
+    state.rules.insert("note".into(), rule("note", "notice"));
+    let shown = delivery(
+        PRODUCT,
+        "note",
+        "a",
+        ::signals::Channel::Interrupt,
+        ::signals::Decision::Show { send_away: false },
+        false,
+    );
+    let at = Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    record_output(
+        &config(true),
+        &mut state,
+        output(vec![shown.clone()]),
+        mark(),
+        at,
+    )
+    .unwrap();
+    let Some(Pending::Notice { notice }) = state.outbox.get(shown.id()).cloned() else {
+        panic!("shown delivery owes a notice");
+    };
+    assert!(!state.notifications.begin(notice.clone()).is_empty());
+    drop_begun_notices(&mut state);
+    assert!(state.open.is_empty());
+    let (_, records) = record_output(
+        &config(true),
+        &mut state,
+        ::signals::AdvanceOutput {
+            outcomes: vec![::signals::OutcomeRecord {
+                delivery: shown.id().into(),
+                at: 2,
+                outcome: ::signals::Outcome::Released {
+                    decision: ::signals::Decision::Show { send_away: false },
+                },
+            }],
+            ..Default::default()
+        },
+        mark(),
+        at,
+    )
+    .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        state.outbox.get(shown.id()),
+        Some(&Pending::Notice {
+            notice: ::signals::notifications::Notice {
+                showing: 1,
+                ..notice
+            }
+        })
+    );
+}

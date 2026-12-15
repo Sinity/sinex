@@ -224,7 +224,7 @@ pub async fn public_host_policy(
     Ok(HostPolicyView::Available {
         checkpoint_revision: saved.revision,
         settings_identity: saved.checkpoint.settings_identity,
-        quiet_hours: saved.checkpoint.host.settings.quiet_hours,
+        quiet_hours: saved.checkpoint.host.settings().quiet_hours,
         interrupt_budget: InterruptBudgetView {
             per_hour,
             used,

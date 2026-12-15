@@ -228,19 +228,20 @@ async fn step(
     let settings_changed = state.settings_identity != host.settings_identity;
     if settings_changed {
         state.settings_identity = host.settings_identity.into();
-        state.host.settings = config.host_settings();
+        state.host.set_settings(config.host_settings());
         state.host.budget.per_hour = config.interrupt_budget_per_hour;
     }
     sinex_store::query::initialize_calendar(&mut conn).await?;
     let mut tx = conn.begin().await?;
     sinex_store::query::read_one_snapshot(&mut tx).await?;
     let seq = sinex_store::query::current_seq(&mut tx).await?;
+    // Work the host policy holds that is already due (a snooze ended, a
+    // forwarded firing for an earlier instant) is due now, never dropped.
     let due = state
         .evaluator
         .next_due()
         .into_iter()
         .chain(state.host.next_due())
-        .filter(|due| *due > state.evaluator.now())
         .chain(source_changes.values().copied())
         .min();
     // An incomplete evaluation has no answer yet. The read-model commit
@@ -536,19 +537,27 @@ fn record_output(
                 }
             }
             ::signals::Outcome::Released { decision } if decision.interrupts() && desktop => {
-                if let Some(delivery) = state.open.get(&id) {
-                    let showing = state
-                        .notifications
-                        .attempt(&id)
-                        .map_or(0, |attempt| attempt.notice.showing.saturating_add(1));
-                    let mut released = delivery.clone();
-                    released.decision = decision.clone();
-                    state.outbox.insert(
-                        id.clone(),
-                        Pending::Notice {
-                            notice: outlets::notice(&released, showing),
-                        },
-                    );
+                let shown = state
+                    .notifications
+                    .attempt(&id)
+                    .map(|attempt| &attempt.notice);
+                let showing = shown.map_or(0, |notice| notice.showing.saturating_add(1));
+                // A current-state notice is shown from its delivery with the
+                // new decision; a snoozed historical one as it was shown.
+                let notice = match (state.open.get(&id), shown) {
+                    (Some(delivery), _) => {
+                        let mut released = delivery.clone();
+                        released.decision = decision.clone();
+                        Some(outlets::notice(&released, showing))
+                    }
+                    (None, Some(notice)) => Some(::signals::notifications::Notice {
+                        showing,
+                        ..notice.clone()
+                    }),
+                    (None, None) => None,
+                };
+                if let Some(notice) = notice {
+                    state.outbox.insert(id.clone(), Pending::Notice { notice });
                 }
             }
             _ => {}
@@ -713,12 +722,21 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
     let (revision, mut state) = load(host, &mut conn, at).await?;
     state.notifications = update.state;
     let now = millis(at)?;
+    // Desktop acts are the operator's acts through the host policy: a snooze
+    // holds the notice again and its end wakes the deliverer. They reach only
+    // notices already shown, so they dispatch nothing new here.
     let records = update
         .receipts
         .iter()
-        .flat_map(|receipt| receipt.outcomes(now))
-        .map(|record| outcome(&record.delivery, record.outcome, at))
-        .collect();
+        .flat_map(|receipt| state.host.apply_receipt(receipt, now).outcomes)
+        .map(|record| {
+            Ok(outcome(
+                &record.delivery,
+                record.outcome,
+                timestamp(record.at)?,
+            ))
+        })
+        .collect::<Result<_>>()?;
     persist(
         api,
         &mut conn,

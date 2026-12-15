@@ -832,6 +832,11 @@ because its configured outlet belongs to its own product. Polylogue shows only i
 - **Outlets.** An interrupting decision becomes a desktop notification through the
   common deliverer (`notifications.bus_address`, or the session bus) and, for a notice
   sent away while the operator is away, the configured `notifications.away_command`.
+  Desktop acts go through the host policy: Snooze holds a shown notice for an hour and
+  shows it again (a current-state one only if its condition still holds), Acknowledge
+  acknowledges it, and Open runs the configured `notifications.open_command` with the
+  reference as its last argument and the activation token in `XDG_ACTIVATION_TOKEN`.
+  No Sinex notice carries a rule-supplied action, so no action can be chosen.
   A value is written to its configured file or loopback URL, and an action runs its
   configured command. Each attempt is recorded `unknown` and committed before the
   outlet runs, so an interrupted attempt is never run twice; an outlet still running at

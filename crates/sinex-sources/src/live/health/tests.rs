@@ -151,7 +151,7 @@ fn startup_counts_an_unacknowledged_batch_once_and_then_counts_new_capture() {
     let bytes = serde_json::to_vec(&json!({"frames":[],"position":{"cursor":after,"carry":null,"capture_failures":[]},"sources":[],"mismatch":null,"skip_position":null,"records":0})).unwrap();
     hashed_blobs::Preparation::new(&positions)
         .unwrap()
-        .plain_into(
+        .plain_into_checked(
             std::fs::OpenOptions::new()
                 .create_new(true)
                 .read(true)
@@ -160,6 +160,7 @@ fn startup_counts_an_unacknowledged_batch_once_and_then_counts_new_capture() {
                 .unwrap(),
             bytes.as_slice(),
             3,
+            || Ok::<_, hashed_blobs::Error>(()),
         )
         .unwrap();
     let counter = initialize_binding(&positions, &binding).unwrap();
