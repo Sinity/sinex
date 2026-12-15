@@ -37,6 +37,19 @@ pub(super) async fn tombstone_events(
     )
     .execute(&mut *conn)
     .await?;
+    // The memberships hold the key; keep only its digest and this position,
+    // so a replacement planned before the erasure is stale.
+    sqlx::query!(
+        "INSERT INTO derivation.erased_keys (derivation, key_hash, erased_seq)
+         SELECT DISTINCT derivation, md5(key::text)::uuid, $2::bigint
+         FROM derivation.outputs WHERE event_id = ANY($1)
+         ON CONFLICT (derivation, key_hash)
+         DO UPDATE SET erased_seq = greatest(derivation.erased_keys.erased_seq, EXCLUDED.erased_seq)",
+        events,
+        seq,
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query!(
         "DELETE FROM derivation.outputs WHERE event_id = ANY($1)",
         events

@@ -599,6 +599,10 @@ impl Ingest {
                             .into(),
                     ));
                 }
+                // A tombstone of one of the key's outputs removed its
+                // membership; its erasure position still dates the change.
+                let erased =
+                    sinex_store::admission::replacement::erased_since(conn, &replace).await?;
                 let Some(members) = sinex_store::payloads::within_statement_timeout(
                     conn,
                     crate::writer::PLANNED_READ_CHECK,
@@ -615,7 +619,7 @@ impl Ingest {
                             .into(),
                     ));
                 };
-                let mut changed = false;
+                let mut changed = erased;
                 for member in &members {
                     let owned = write_access::member(&grants, &producer, member)?;
                     if member.live && (!owned || member.shared) {

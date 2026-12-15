@@ -945,7 +945,66 @@ async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
     assert_eq!(h.send("host-a", &winner_frame).await, winner);
     assert_eq!(h.count(live).await, 0);
 
+    // Erasing only the key's output, while the input it cites stays live,
+    // also makes a plan from before the erasure stale.
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let fresh_at = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    let fresh = h
+        .send(
+            "host-a",
+            &offer("fresh", derivation, fresh_at, vec![output("fifth")]),
+        )
+        .await;
+    assert_eq!(fresh.refusal(), None, "{fresh:?}");
+    assert_eq!(h.count(live).await, 1);
+    let before_erasure = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    let erased: uuid::Uuid = sqlx::query_scalar(
+        "SELECT e.id FROM core.events e WHERE e.event_type='example.summary'
+           AND NOT EXISTS(SELECT 1 FROM audit.archived a WHERE a.event_id=e.id)",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    for act in [
+        sinex_model::lifecycle::Act::Archive,
+        sinex_model::lifecycle::Act::Tombstone,
+    ] {
+        let result = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            act,
+            "operator",
+            sinex_model::lifecycle::Scope::Events {
+                events: vec![sinex_model::EventId(erased)],
+                query: None,
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(result, crate::lifecycle::Answer::Done(_)),
+            "{result:?}"
+        );
+    }
+    let output_gone = h
+        .send(
+            "host-a",
+            &offer(
+                "erased-output",
+                derivation,
+                before_erasure,
+                vec![output("sixth")],
+            ),
+        )
+        .await;
+    assert_eq!(
+        output_gone.refusal().map(|r| r.0),
+        Some(FrameRefusal::Conflict),
+        "{output_gone:?}"
+    );
+    assert_eq!(h.count(live).await, 0);
+
     let planned = sinex_store::query::current_seq(&mut conn).await.unwrap();
     for act in [
         sinex_model::lifecycle::Act::Archive,

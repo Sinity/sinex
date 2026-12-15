@@ -217,6 +217,15 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::Sql {
+        name: "erased_keys",
+        statements: || {
+            vec![
+                crate::tables::DERIVATION_ERASED_KEYS
+                    .replace("CREATE TABLE", "CREATE TABLE IF NOT EXISTS"),
+            ]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

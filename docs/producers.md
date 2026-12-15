@@ -255,7 +255,10 @@ or clear after that position conflicts with a later submission prepared from
 the same snapshot, even with no payload scopes. Changes to archived members
 are checked through their retained membership and visibility history. A
 tombstoned member that left the live set after the plan counts conservatively
-under its retained kind and class. The writer gives the membership check its
+under its retained kind and class. A tombstone removes the key's membership
+rows, which hold the key itself; Sinex keeps only a digest of the key and the
+erasure's position, and a plan from before that position is stale whatever
+became of the cited inputs. The writer gives the membership check its
 own 250 ms statement budget. A cited parent archived after the planned read,
 inside or outside the scopes, also makes the plan stale.
 

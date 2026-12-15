@@ -192,6 +192,12 @@ pub(crate) async fn forget_derivation(conn: &mut PgConnection, name: &str) -> Re
     )
     .execute(&mut *conn)
     .await?;
+    sqlx::query!(
+        "DELETE FROM derivation.erased_keys WHERE derivation = $1",
+        name
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query!("DELETE FROM derivation.inputs WHERE derivation = $1", name)
         .execute(&mut *conn)
         .await?;

@@ -500,6 +500,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         WAITING_DUE.into(),
         DERIVATION_INPUTS.into(),
         DERIVATION_INPUTS_EVENT.into(),
+        DERIVATION_ERASED_KEYS.into(),
         DERIVATION_READS.into(),
         DERIVATION_READS_KEY.into(),
         DERIVATION_READS_SPAN.into(),
@@ -835,6 +836,17 @@ pub(crate) const DERIVATION_INPUTS: &str = "CREATE TABLE derivation.inputs (
   key_hash uuid NOT NULL,
   event_id uuid NOT NULL,
   PRIMARY KEY (derivation, key_hash, event_id)
+)";
+
+/// The last position at which a tombstone erased an output of a key. The
+/// erasure removes the key's membership rows, which hold the key; this keeps
+/// only a digest of it, so a replacement planned before the erasure is still
+/// found stale.
+pub(crate) const DERIVATION_ERASED_KEYS: &str = "CREATE TABLE derivation.erased_keys (
+  derivation text NOT NULL,
+  key_hash uuid NOT NULL,
+  erased_seq bigint NOT NULL,
+  PRIMARY KEY (derivation, key_hash)
 )";
 
 /// A tombstone removes the memberships of the erased events.
