@@ -294,6 +294,21 @@ async fn call(
     }
 }
 
+/// Who writes through a bearer token: the operator's token writes as the
+/// operator, an agent token as an agent the token does not name, and a read
+/// token, which cannot write, is unattributed.
+fn http_authorship(access: Access) -> command_surface::Authorship {
+    let author = match access {
+        Access::Operator => command_surface::Author::Operator,
+        Access::Agent => command_surface::Author::UnidentifiedAgent,
+        Access::Read => command_surface::Author::Unattributed,
+    };
+    command_surface::Authorship {
+        author,
+        via: command_surface::Via::Web,
+    }
+}
+
 fn surface_access(access: Access) -> command_surface::Access {
     match access {
         Access::Read => command_surface::Access::Read,
@@ -320,7 +335,9 @@ async fn surface_call(
     };
     let caller = state.api.caller(granted).await;
     let access = surface_access(granted);
-    let caller = command_surface::Caller::authenticated(actor(granted), caller).with_access(access);
+    let caller = command_surface::Caller::authenticated(actor(granted), caller)
+        .with_access(access)
+        .with_authorship(http_authorship(granted));
     let mut request = axum::http::Request::post(uri)
         .body(body.to_vec())
         .expect("accepted URI");

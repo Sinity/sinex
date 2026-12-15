@@ -536,14 +536,47 @@ pub fn shell_line(report: &ShellReport) -> Value {
 /// use: root commits are every root reachable from `HEAD`, sorted,
 /// shallow-clone boundaries left out. None when `cwd` is not in a repository
 /// with a commit, or Git takes longer than `timeout`.
-pub fn git_identity(cwd: &Path, timeout: Duration) -> Option<GitIdentity> {
-    let identity = ::git_identity::observe_within(cwd, timeout).ok()?;
+///
+/// `roots` is a directory of each repository's last known roots, so a
+/// command reported at an unchanged or fast-forwarded HEAD does not walk the
+/// whole history again. The files are disposable derived state: an
+/// unreadable one means a full walk, an unwritable one is skipped.
+pub fn git_identity(cwd: &Path, timeout: Duration, roots: Option<&Path>) -> Option<GitIdentity> {
+    let cache = roots
+        .zip(::git_identity::repository_of(cwd))
+        .map(|(roots, repository)| {
+            let key = blake3::hash(repository.as_os_str().as_encoded_bytes());
+            roots.join(format!("{}.json", &key.to_hex()[..32]))
+        });
+    let known: Option<::git_identity::KnownRoots> = cache
+        .as_ref()
+        .and_then(|path| std::fs::read(path).ok())
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+    let (identity, next) =
+        ::git_identity::observe_reusing(cwd, std::time::Instant::now() + timeout, known.as_ref())
+            .ok()?;
+    if known.as_ref() != Some(&next)
+        && let Some(path) = &cache
+    {
+        let _ = save_roots(path, &next);
+    }
     Some(GitIdentity {
         common_dir: identity.common_dir,
         root_commits: identity.root_commits,
         head: Some(identity.head),
         branch: identity.branch,
     })
+}
+
+/// Replaces the cached roots whole, so a concurrent reader sees the old or
+/// the new set, never part of one.
+fn save_roots(path: &Path, roots: &::git_identity::KnownRoots) -> std::io::Result<()> {
+    let parent = path.parent().expect("a roots file has a directory");
+    std::fs::create_dir_all(parent)?;
+    let mut partial = tempfile::NamedTempFile::new_in(parent)?;
+    std::io::Write::write_all(&mut partial, &serde_json::to_vec(roots)?)?;
+    partial.persist(path).map_err(|error| error.error)?;
+    Ok(())
 }
 
 /// Queue paired Kitty output through the same durable queue as shell
