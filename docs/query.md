@@ -270,7 +270,7 @@ A word or phrase predicate narrows the rows read without changing the answer: th
 
 - A presentation budget is measured in the destination's encoded bytes (or tokens, with
   a declared tokenizer revision), counting notices, metadata, citations and cut markers.
-  It cuts whole items with an omission count and a continuation.
+  It cuts whole items with an omission count and a continuation, and text only on character boundaries.
 - A deadline miss is `timeout` naming a narrower query, never an empty success.
   `--deadline` raises it without limit.
 - Graph walks, source details and `sql` output page or stream at the execution
