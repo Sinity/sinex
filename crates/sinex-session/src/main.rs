@@ -252,10 +252,9 @@ fn report_command(
         shell: report.shell,
         host,
         command: report.command.join(" "),
-        git_identity: report
-            .cwd
-            .as_deref()
-            .and_then(|cwd| session_socket::git_identity(cwd, probe)),
+        git_identity: report.cwd.as_deref().and_then(|cwd| {
+            session_socket::git_identity(cwd, probe, Some(&socket.with_extension("git-roots")))
+        }),
         cwd: report.cwd.map(|cwd| cwd.display().to_string()),
         started_at,
         duration_ns,
