@@ -275,6 +275,12 @@ impl From<Error> for sinex_derivations::ComputationError {
             Error::Io(error) | Error::File { source: error, .. } => {
                 Self::Unavailable(error.to_string())
             }
+            // Bytes that fail their digest stay wrong on every retry: the
+            // input is refused rather than blocking the derivation.
+            Error::Blob(error @ hashed_blobs::Error::Corrupt { .. })
+            | Error::Store(sinex_store::Error::Blob(error @ hashed_blobs::Error::Corrupt { .. })) => {
+                Self::Input(error.to_string())
+            }
             Error::Blob(error) | Error::Store(sinex_store::Error::Blob(error)) => {
                 Self::Unavailable(error.to_string())
             }

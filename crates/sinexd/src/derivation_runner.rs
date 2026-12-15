@@ -583,12 +583,19 @@ impl DerivationRunner {
         } else {
             None
         };
+        let invalid = match inputs {
+            None => invalid_key(&mut snapshot, d, key, env).await?,
+            Some(_) => None,
+        };
         let dirty = sinex_store::query::key_dirty(&mut snapshot, name, key).await?;
         let counts = self.counts.entry(name.to_owned()).or_default();
         counts.read += t.elapsed();
         counts.inputs += inputs.as_ref().map_or(0, Vec::len);
         let t = Instant::now();
-        let result = compute_key(d, key, inputs, env);
+        let result = match invalid {
+            Some(reason) => Computation::Refused(reason),
+            None => compute_key(d, key, inputs, env),
+        };
         counts.compute += t.elapsed();
         if let Some((mut outputs, _)) = cmp.account(dirty, result) {
             let t = Instant::now();
@@ -879,7 +886,7 @@ impl DerivationRunner {
         let mut failed = 0;
         let out = match self.writer.submit(Priority::Derived, batch.clone()).await {
             Ok(out) => out,
-            Err(initial @ WriteError::InvalidData(_)) => {
+            Err(initial) if initial.content_refusal().is_some() => {
                 // No part of the failed batch committed. Retain source order:
                 // a later input cannot move progress over an unhandled write.
                 let RecordOutcome::Events { events, .. } = &batch.records[0] else {
@@ -903,7 +910,9 @@ impl DerivationRunner {
                                     out += &admitted;
                                     continue;
                                 }
-                                Err(error @ WriteError::InvalidData(_)) => error.content_refusal(),
+                                Err(error) if error.content_refusal().is_some() => {
+                                    error.content_refusal()
+                                }
                                 Err(error) => return Err(Error::from(error).within(name)),
                             }
                         };
@@ -1358,6 +1367,27 @@ enum Computation<T> {
     Refused(String),
 }
 
+/// A key the derivation cannot decode reads as having no inputs. Under a
+/// key only earlier versions wrote, that retires an obsolete key shape and
+/// archives its outputs. Under a key this version wrote, it is a defect: the
+/// key is refused and keeps its accepted outputs.
+async fn invalid_key(
+    conn: &mut PgConnection,
+    derivation: &dyn AnyKeyed,
+    key: &Value,
+    env: &Env,
+) -> Result<Option<String>> {
+    let Some(reason) = derivation.key_error(key) else {
+        return Ok(None);
+    };
+    let version = derivation.version_for(&env.time_settings);
+    Ok(
+        derivations::key_has_live_output_of_version(conn, derivation.name(), key, version)
+            .await?
+            .then_some(reason),
+    )
+}
+
 fn compute_key(
     derivation: &dyn AnyKeyed,
     key: &Value,
@@ -1710,7 +1740,7 @@ impl KeyComputation<'_> {
         let mut failed = 0;
         let out = match self.replace(batch.clone()).await {
             Ok(out) => out,
-            Err(initial @ WriteError::InvalidData(_)) => {
+            Err(initial) if initial.content_refusal().is_some() => {
                 // The full transaction rolled back. Diagnose complete keys,
                 // never individual outputs of a key. Ordinary batches retain
                 // one write and do not clone their payloads for this path.
@@ -1755,7 +1785,7 @@ impl KeyComputation<'_> {
                     };
                     match self.replace(Arc::new(unit)).await {
                         Ok(admitted) => out += &admitted,
-                        Err(error @ WriteError::InvalidData(_)) => {
+                        Err(error) if error.content_refusal().is_some() => {
                             admit_refusals(
                                 self.writer,
                                 name,
@@ -2025,9 +2055,16 @@ async fn compute_one(
         Some(read) => (Some(read.events), read.reads, read.refresh_at),
         None => (None, Vec::new(), None),
     };
+    let invalid = match inputs {
+        None => invalid_key(conn, derivation, key, env).await?,
+        Some(_) => None,
+    };
     counts.inputs += inputs.as_ref().map_or(0, Vec::len);
     let t = Instant::now();
-    let mut result = compute_key(derivation, key, inputs, env);
+    let mut result = match invalid {
+        Some(reason) => Computation::Refused(reason),
+        None => compute_key(derivation, key, inputs, env),
+    };
     if let Computation::Outputs((events, _)) = &mut result
         && provenance::stamps(derivation.name())
         && !events.is_empty()

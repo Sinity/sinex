@@ -9,6 +9,7 @@
 //! (punching the extents of bytes a tombstone freed after commit), so live
 //! batches are admitted between an operation's batches.
 use crate::{Error, Result};
+use std::collections::BTreeMap;
 
 use serde_json::Value;
 use sinex_model::event_types::library::FileCopy;
@@ -1291,22 +1292,43 @@ async fn admit_batch(
             if may_record
                 && let Some(reason) = error.content_refusal()
                 && let Some(batch) = batch
-                && let Some(failed) = refused_source(batch, &reason)
+                && refusable_source(batch)
             {
-                check().map_err(|error| WriteError::Refused(error.to_string()))?;
-                let mut tx = connection.begin().await?;
-                let mut outcome = tx.admit(&failed, keys).await?;
-                let reply = save_side_write(
-                    &mut tx,
-                    Some(&failed),
-                    admit.side_write.as_ref(),
-                    &mut outcome,
-                    keys,
-                )
-                .await?;
-                check().map_err(|error| WriteError::Refused(error.to_string()))?;
-                tx.commit().await?;
-                return Ok(Admitted { outcome, reply });
+                // Charge only the records that are refused on their own; the
+                // rest of the batch is admitted with the source's progress.
+                let refused = refused_records(connection, batch, keys).await?;
+                let attempts = [
+                    refused.map(|refused| refused_source(batch, &refused)),
+                    Some(refused_source(batch, &whole_batch(batch, &reason))),
+                ];
+                let mut last = error;
+                for failed in attempts.into_iter().flatten() {
+                    check().map_err(|error| WriteError::Refused(error.to_string()))?;
+                    let mut tx = connection.begin().await?;
+                    let mut outcome = match tx.admit(&failed, keys).await {
+                        Ok(outcome) => outcome,
+                        Err(error) => {
+                            tx.rollback().await?;
+                            last = WriteError::from(error);
+                            if last.content_refusal().is_some() {
+                                continue;
+                            }
+                            return Err(last);
+                        }
+                    };
+                    let reply = save_side_write(
+                        &mut tx,
+                        Some(&failed),
+                        admit.side_write.as_ref(),
+                        &mut outcome,
+                        keys,
+                    )
+                    .await?;
+                    check().map_err(|error| WriteError::Refused(error.to_string()))?;
+                    tx.commit().await?;
+                    return Ok(Admitted { outcome, reply });
+                }
+                return Err(last);
             }
             Err(error)
         }
@@ -1399,32 +1421,122 @@ async fn save_signal_commit(
     Ok(())
 }
 
-fn refused_source(batch: &Batch, reason: &str) -> Option<Batch> {
-    if !matches!(batch.kind, sinex_model::BatchKind::Source(_))
-        || batch.events().any(|event| !event.owned_blobs.is_empty())
-    {
-        // Separately owned files need a material reference before their events can be discarded.
-        return None;
-    }
-    let mut failed = batch.clone();
-    for record in &mut failed.records {
-        if let sinex_model::RecordOutcome::Events { location, events } = record {
+/// Whether a refused source batch may record its records as failures: each
+/// event lies within its record, and none carries separately owned files,
+/// which need a material reference before their events can be discarded.
+fn refusable_source(batch: &Batch) -> bool {
+    matches!(batch.kind, sinex_model::BatchKind::Source(_))
+        && batch.events().all(|event| event.owned_blobs.is_empty())
+        && batch.records.iter().all(|record| match record {
             // Validation can fail before admission checks the event origins.
             // Never charge an unrelated enclosing record for such a refusal.
-            let location = (*location)?;
-            if events
-                .iter()
-                .any(|e| e.location().map(|(l, _)| l) != Some(location))
-            {
-                return None;
+            sinex_model::RecordOutcome::Events { location, events } => {
+                location.is_some_and(|location| {
+                    events
+                        .iter()
+                        .all(|e| e.location().map(|(l, _)| l) == Some(location))
+                })
             }
-            *record = sinex_model::RecordOutcome::Failure {
+            _ => true,
+        })
+}
+
+/// Every event-bearing record of `batch` refused for `reason`.
+fn whole_batch(batch: &Batch, reason: &str) -> BTreeMap<usize, String> {
+    batch
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| matches!(record, sinex_model::RecordOutcome::Events { .. }))
+        .map(|(index, _)| (index, reason.to_owned()))
+        .collect()
+}
+
+/// `batch` with the `refused` records replaced by failures.
+fn refused_source(batch: &Batch, refused: &BTreeMap<usize, String>) -> Batch {
+    let mut failed = batch.clone();
+    for (index, reason) in refused {
+        if let sinex_model::RecordOutcome::Events {
+            location: Some(location),
+            ..
+        } = failed.records[*index]
+        {
+            failed.records[*index] = sinex_model::RecordOutcome::Failure {
                 location,
                 reason: format!("content refused: {reason}"),
             };
         }
     }
-    Some(failed)
+    failed
+}
+
+/// The event-bearing records of `batch` that admission refuses on their own,
+/// with their reasons, found by halving the records in transactions that are
+/// rolled back. `None` when the batch without any records is refused too:
+/// the refusal belongs to the batch, not to a record.
+async fn refused_records(
+    connection: &mut AdmissionContext,
+    batch: &Batch,
+    keys: &dyn DirtyKeys,
+) -> Result<Option<BTreeMap<usize, String>>, WriteError> {
+    let records: Vec<usize> = batch
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(_, record)| matches!(record, sinex_model::RecordOutcome::Events { .. }))
+        .map(|(index, _)| index)
+        .collect();
+    if trial(connection, batch, &[], keys).await?.is_some() {
+        return Ok(None);
+    }
+    let mut refused = BTreeMap::new();
+    let mut pending = vec![records.as_slice()];
+    while let Some(part) = pending.pop() {
+        let Some(reason) = trial(connection, batch, part, keys).await? else {
+            continue;
+        };
+        if let [index] = part {
+            refused.insert(*index, reason);
+        } else {
+            let (left, right) = part.split_at(part.len() / 2);
+            pending.extend([right, left]);
+        }
+    }
+    Ok(Some(refused))
+}
+
+/// The content refusal of admitting `batch` with only the event-bearing
+/// `records`, in a transaction that is always rolled back.
+async fn trial(
+    connection: &mut AdmissionContext,
+    batch: &Batch,
+    records: &[usize],
+    keys: &dyn DirtyKeys,
+) -> Result<Option<String>, WriteError> {
+    let mut part = batch.clone();
+    part.records = batch
+        .records
+        .iter()
+        .enumerate()
+        .filter(|(index, record)| {
+            !matches!(record, sinex_model::RecordOutcome::Events { .. })
+                || records.binary_search(index).is_ok()
+        })
+        .map(|(_, record)| record.clone())
+        .collect();
+    let mut tx = connection.begin().await?;
+    let admitted = tx.admit(&part, keys).await;
+    tx.rollback().await?;
+    match admitted {
+        Ok(_) => Ok(None),
+        Err(error) => {
+            let error = WriteError::from(error);
+            match error.content_refusal() {
+                Some(reason) => Ok(Some(reason)),
+                None => Err(error),
+            }
+        }
+    }
 }
 
 /// A transaction that could not run must remain pending at the producer.

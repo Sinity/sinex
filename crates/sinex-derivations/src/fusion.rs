@@ -1086,6 +1086,12 @@ impl Fusion {
 }
 
 impl AnyKeyed for Fusion {
+    fn key_error(&self, key: &Value) -> Option<String> {
+        self.decode_key(key)
+            .err()
+            .map(|error| error.failure_reason())
+    }
+
     fn spec(&self) -> crate::DerivationSpec {
         crate::DerivationSpec {
             name: self.0.derivation,

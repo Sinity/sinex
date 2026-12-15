@@ -274,7 +274,13 @@ manifest metadata remains an explicit null entry with its event count.
 ## Refused inputs
 
 A deterministic payload failure stops that input or complete key, rather than
-stopping the daemon or treating its result as an empty output set. Other inputs
+stopping the daemon or treating its result as an empty output set. Every
+admission content refusal counts: invalid data, a violated constraint, a
+sealed class over an unsealed derived payload, a refused citation. Stored
+bytes that fail their digest refuse the input that reads them; an unreadable
+store stays retryable. A key the current version cannot decode is refused
+when this version wrote outputs under it; under a key only earlier versions
+wrote, it is an obsolete key shape whose outputs are archived. Other inputs
 continue, and a refused key keeps its previous accepted products. Status reports
 the producer, current refusal count and a diagnosis without rejected values.
 Per-event progress advances only after its refusal is durable. Restart does not

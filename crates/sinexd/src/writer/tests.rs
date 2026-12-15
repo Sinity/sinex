@@ -561,6 +561,31 @@ async fn source_content_refusals_keep_material_failures_and_advance_the_cursor(
     assert!(reason.contains("database refused invalid data"), "{reason}");
     assert!(!reason.contains("private"));
     assert!(blobs.contains(&mut reader, &blob).await.unwrap());
+    // One refused record among several: only it is charged; the valid
+    // records of the same batch are admitted with the cursor.
+    let mut mixed = source("valid first", 9, 15);
+    for (record_offset, command) in [(10, "refused"), (11, "valid last")] {
+        let mut record = source(command, record_offset, 15).records.remove(0);
+        if command == "refused"
+            && let RecordOutcome::Events { events, .. } = &mut record
+        {
+            events[0].payload["command"] = serde_json::json!("private\0value");
+        }
+        mixed.records.push(record);
+    }
+    let outcome = handle
+        .submit_source(Priority::Live, mixed, Arc::new(|| Ok(())), None)
+        .await
+        .unwrap();
+    assert_eq!((outcome.admitted, outcome.failures), (2, 1));
+    let charged: Vec<i64> = sqlx::query_scalar(
+        "SELECT record_offset FROM raw.failures WHERE material_id=$1 AND record_offset BETWEEN 9 AND 11",
+    )
+    .bind(material.0)
+    .fetch_all(&mut reader)
+    .await
+    .unwrap();
+    assert_eq!(charged, [10]);
     assert_eq!(
         handle
             .submit_source(

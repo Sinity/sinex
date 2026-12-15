@@ -98,3 +98,22 @@ fn wrapped_startup_refusals_keep_their_no_restart_exit_codes() {
         FailureKind::Refused.exit_code()
     );
 }
+
+#[test]
+fn corrupt_stored_bytes_are_a_refused_input_and_io_stays_retryable() {
+    let corrupt = Error::Blob(hashed_blobs::Error::Corrupt {
+        segment: "segment".into(),
+        offset: 0,
+        len: 1,
+        what: "digest mismatch".into(),
+    });
+    assert!(matches!(
+        sinex_derivations::ComputationError::from(corrupt),
+        sinex_derivations::ComputationError::Input(_)
+    ));
+    let io = Error::Blob(hashed_blobs::Error::Io(std::io::Error::other("busy")));
+    assert!(matches!(
+        sinex_derivations::ComputationError::from(io),
+        sinex_derivations::ComputationError::Unavailable(_)
+    ));
+}

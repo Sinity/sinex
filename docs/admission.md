@@ -43,7 +43,11 @@ The writer uses one admission transaction for checked and plain batches,
 source cursors and stage accounting, durable request steps and their replies,
 and watch decisions with their checkpoints. A source content refusal may
 record failed records and advance its cursor in a fresh transaction once the
-original admission rolls back. A watch decision can commit a checkpoint by
+original admission rolls back. Only the records refused on their own are
+recorded as failures: the writer halves the batch's records in transactions
+it rolls back until each refused record is found, then admits the remaining
+records with the failures and the cursor. A refusal that remains without any
+record belongs to the batch, which records every record as failed. A watch decision can commit a checkpoint by
 itself, or commit a report and its delivery readings with that checkpoint.
 The decision still checks its observed position and checkpoint revision.
 Delivery attempts and acknowledgments keep their own durable state.

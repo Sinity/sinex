@@ -1356,6 +1356,34 @@ pub struct OutputValue {
     pub payload: Value,
 }
 
+/// Whether `version` of `derivation` produced a live output under `key`. A
+/// key the current version cannot decode is an obsolete shape to retire when
+/// only other versions wrote under it, and a defect to refuse when this
+/// version did.
+pub async fn key_has_live_output_of_version(
+    conn: &mut PgConnection,
+    derivation: &str,
+    key: &Value,
+    version: u32,
+) -> Result<bool> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM derivation.outputs o
+             JOIN core.events e ON e.id = o.event_id
+             JOIN core.runs r ON r.id = e.run_id
+             JOIN core.manifests m ON m.id = r.manifest_id
+             WHERE o.derivation = $1 AND o.key = $2 AND o.selected IS NOT FALSE
+               AND m.version = $3
+               AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = o.event_id)
+           ) AS "owned!""#,
+        derivation,
+        key,
+        version.to_string(),
+    )
+    .fetch_one(conn)
+    .await?)
+}
+
 pub async fn key_output_values(
     conn: &mut PgConnection,
     derivation: &str,

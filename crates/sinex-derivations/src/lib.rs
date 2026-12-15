@@ -289,6 +289,10 @@ pub trait AnyKeyed: Send + Sync {
     }
     fn compute(&self, key: &Value, inputs: &[Event], env: &Env) -> Computed;
     fn key_state(&self, key: &Value, env: &Env) -> KeyState;
+    /// Why `key` is not a key of this version, as a refusal diagnosis. The
+    /// input selectors read such a key as having no inputs; the runner
+    /// decides whether that retires an obsolete key or refuses a broken one.
+    fn key_error(&self, key: &Value) -> Option<String>;
 }
 
 impl<K: Keyed> AnyKeyed for K {
@@ -351,6 +355,11 @@ impl<K: Keyed> AnyKeyed for K {
     fn key_state(&self, key: &Value, env: &Env) -> KeyState {
         serde_json::from_value::<K::Key>(key.clone())
             .map_or(KeyState::Closed, |key| Keyed::key_state(self, &key, env))
+    }
+    fn key_error(&self, key: &Value) -> Option<String> {
+        serde_json::from_value::<K::Key>(key.clone())
+            .err()
+            .map(|error| sinex_model::BuildError::Key(error.to_string()).failure_reason())
     }
 }
 

@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fault modes: 0 produces valid output, 1 injects invalid JSONB after the
 /// native builder (the writer's final boundary), 2 exercises the real fallible
-/// native builder. The input population, keys and producer version stay fixed.
+/// native builder, 3 derives an unsealed payload under the sealed class. The input population, keys and producer version stay fixed.
 struct Refusing<const V: u32, const KEEP: bool> {
     mode: Arc<AtomicUsize>,
     calls: Arc<AtomicUsize>,
@@ -58,6 +58,11 @@ impl<const V: u32, const KEEP: bool> Keyed for Refusing<V, KEEP> {
             |mut event| {
                 if bad && mode == 1 {
                     event.payload["command"] = json!("private\0value");
+                }
+                if bad && mode == 3 {
+                    // What a sealed input passes on: a sealed class over a
+                    // payload nothing sealed.
+                    event.class = Class::Sealed;
                 }
                 event
             },
@@ -765,4 +770,156 @@ async fn queued_computation_rechecks_refusal_after_acquiring_the_lock(
     assert_eq!(counts.failed, 1);
     assert_eq!(products(&world).await, ["good=1"]);
     assert_eq!(diagnosis(&world).await[0].failed, 1);
+}
+
+/// Keys outputs by the command string.
+struct Named;
+impl Keyed for Named {
+    type Key = String;
+    const NAME: &'static str = "test.typed";
+    const VERSION: u32 = 1;
+    const INPUTS: &'static [&'static str] = &["command.imported"];
+    const OUTPUTS: &'static [&'static str] = &["command.fused"];
+    fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<String> {
+        input.payload["command"]
+            .as_str()
+            .map(str::to_owned)
+            .into_iter()
+            .collect()
+    }
+    fn inputs(&self, key: &String, _: &Env) -> Option<InputQuery> {
+        Some(InputQuery::window(Self::INPUTS, at(-86_400), at(86_400)).only("command", json!(key)))
+    }
+    fn compute(&self, key: &String, inputs: &[Event], _: &Env) -> Computed {
+        if inputs.is_empty() {
+            return Computed::default();
+        }
+        counted_as(Self::NAME, key, inputs)
+    }
+}
+
+fn counted_as(name: &str, key: &str, inputs: &[Event]) -> Computed {
+    Computed {
+        error: None,
+        outputs: vec![fused_output(
+            name,
+            key,
+            format!("{key}={}", inputs.len()),
+            inputs,
+        )],
+        wait: None,
+    }
+}
+
+/// The same derivation with a numeric key type: version 1 is a defect that
+/// changed the key representation without a new version, version 2 a
+/// deliberate change of key shape.
+struct Numbered<const V: u32>;
+impl<const V: u32> Keyed for Numbered<V> {
+    type Key = u32;
+    const NAME: &'static str = "test.typed";
+    const VERSION: u32 = V;
+    const INPUTS: &'static [&'static str] = &["command.imported"];
+    const OUTPUTS: &'static [&'static str] = &["command.fused"];
+    fn keys_for(&self, _: &KeyView<'_>, _: &Env) -> Vec<u32> {
+        vec![]
+    }
+    fn inputs(&self, _: &u32, _: &Env) -> Option<InputQuery> {
+        None
+    }
+    fn compute(&self, _: &u32, _: &[Event], _: &Env) -> Computed {
+        Computed::default()
+    }
+}
+
+async fn typed_products(world: &World) -> Vec<String> {
+    let mut conn = PgConnection::connect(&world.url).await.unwrap();
+    sqlx::query_scalar("SELECT payload->>'command' FROM core.events e WHERE source='test.typed' AND EXISTS (SELECT 1 FROM core.live_equivalence l WHERE l.event_id=e.id)")
+        .fetch_all(&mut conn).await.unwrap()
+}
+
+#[devkit::test]
+async fn an_undecodable_key_of_the_current_version_is_refused_not_emptied(
+    db: devkit::pg::TestDatabase,
+) {
+    let world = World::with_keys(db, vec![Box::new(Named)]).await;
+    world.admit(vec![zsh("good", 0, 0)]).await;
+    let mut named = world.driver_with(vec![Box::new(Named)], vec![]).await;
+    named.catch_up().await.unwrap();
+    named.end_runs().await.unwrap();
+    assert_eq!(typed_products(&world).await, ["good=1"]);
+
+    let mut broken = world
+        .driver_with(vec![Box::new(Numbered::<1>)], vec![])
+        .await;
+    let compared = broken.compare("test.typed", None, 1).await.unwrap();
+    assert_eq!(
+        (compared.keys, compared.refused, compared.removed),
+        (1, 1, 0),
+        "a comparison does not present a decode failure as a removal"
+    );
+    broken.recompute_all("test.typed", None).await.unwrap();
+    broken.catch_up().await.unwrap();
+    assert_eq!(
+        typed_products(&world).await,
+        ["good=1"],
+        "the key keeps its accepted output"
+    );
+    let failed = diagnosis(&world).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].derivation, "test.typed");
+    assert_eq!(failed[0].latest_reason, "invalid_derivation_key");
+}
+
+#[devkit::test]
+async fn a_new_version_retires_keys_of_an_earlier_shape(db: devkit::pg::TestDatabase) {
+    let world = World::with_keys(db, vec![Box::new(Named)]).await;
+    world.admit(vec![zsh("good", 0, 0)]).await;
+    let mut named = world.driver_with(vec![Box::new(Named)], vec![]).await;
+    named.catch_up().await.unwrap();
+    named.end_runs().await.unwrap();
+
+    let mut next = world
+        .driver_with(vec![Box::new(Numbered::<2>)], vec![])
+        .await;
+    let compared = next.compare("test.typed", None, 1).await.unwrap();
+    assert_eq!(
+        (compared.keys, compared.refused, compared.removed),
+        (1, 0, 1)
+    );
+    next.switch("test.typed", compared.id.unwrap(), "fixture")
+        .await
+        .unwrap();
+    next.catch_up().await.unwrap();
+    assert!(typed_products(&world).await.is_empty());
+    assert!(diagnosis(&world).await.is_empty());
+}
+
+#[devkit::test]
+async fn a_sealed_refusal_of_one_key_is_isolated_and_the_runner_continues(
+    db: devkit::pg::TestDatabase,
+) {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let world = World::with_keys(db, vec![producer::<1, false>(&mode, &calls)]).await;
+    world
+        .admit(vec![zsh("bad", 0, 0), zsh("good", 1, 10)])
+        .await;
+    let mut runner = world
+        .driver_with(vec![producer::<1, false>(&mode, &calls)], vec![])
+        .await;
+    runner.catch_up().await.unwrap();
+    mode.store(3, Ordering::SeqCst);
+    world
+        .admit(vec![zsh("bad", 2, 20), zsh("good", 3, 30)])
+        .await;
+    runner
+        .catch_up()
+        .await
+        .expect("a refusal other than invalid data does not fail the pass");
+    assert_eq!(products(&world).await, ["bad=1", "good=2"]);
+    let failed = diagnosis(&world).await;
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].failed, 1);
+    assert_eq!(runner.pass().await.unwrap(), 0, "the refusal is durable");
 }
