@@ -488,9 +488,13 @@ impl AppendFile {
         }
         let mut file =
             std::fs::File::open(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        // A waiting history is checked by content even when the file was
+        // replaced: a writer that rewrites the whole file (bash without
+        // `histappend`) keeps the waiting bytes as its prefix and adds new
+        // records after them, and those records are read like an append.
         let kept = if !cursor.is_null()
             && !rewritten_in_place
-            && previous.inode == inode
+            && (previous.inode == inode || previous.history_waits)
             && previous.offset <= size
         {
             let prefix = Prefix::read(&mut file, previous.offset)?;

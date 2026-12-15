@@ -175,6 +175,10 @@ pub(crate) const STEPS: &[Step] = &[
     },
     Step::SignalCheckpoints,
     Step::Sql {
+        name: "player_report_intervals",
+        statements: crate::live_intervals::player_report_intervals,
+    },
+    Step::Sql {
         name: "no_empty_position_log",
         statements: || vec!["DROP TABLE IF EXISTS core.commit_log".into()],
     },

@@ -122,3 +122,41 @@ fn an_offset_with_other_than_four_digits_is_unreadable() {
     assert_eq!(offset("UTC+a\u{20ac}"), None);
     assert_eq!(offset("UTC++130"), None);
 }
+
+#[devkit::test]
+fn a_daily_row_starts_at_local_midnight_of_its_day_time() {
+    let manifest = sinex_model::Manifest::from_json(
+        json!({"path": "com.samsung.shealth.step_daily_trend.20300101000000.csv"}),
+    );
+    let ctx = RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let (_, c) = SamsungParser
+        .parse(
+            &&b"com.samsung.shealth.step_daily_trend,6315001,3\n"[..],
+            &Carry::default(),
+            &ctx,
+        )
+        .unwrap();
+    let (_, c) = SamsungParser
+        .parse(
+            &&b"day_time,time_offset,datauuid,create_time,count\n"[..],
+            &c,
+            &ctx,
+        )
+        .unwrap();
+    // 2030-01-02 as Samsung marks a day: its midnight UTC in milliseconds.
+    let (out, _) = SamsungParser
+        .parse(
+            &&b"1893542400000,UTC+0200,d1,2030-01-02 21:15:00.000,4200\n"[..],
+            &c,
+            &ctx,
+        )
+        .unwrap();
+    assert_eq!(
+        out[0].start,
+        fields::rfc3339("2030-01-01T22:00:00Z").ok(),
+        "the day began at local midnight, not when the row was written"
+    );
+}

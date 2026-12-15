@@ -128,3 +128,31 @@ fn only_declared_boolean_options_convert_strings() {
     assert_eq!(settings.option("kind"), Some("false"));
     assert!(settings.boolean("bad").is_err());
 }
+
+#[devkit::test]
+fn a_walk_follows_a_directory_link_once_and_a_link_back_up_does_not_loop() {
+    let root = tempfile::tempdir().unwrap();
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::fs::write(elsewhere.path().join("linked.txt"), "x").unwrap();
+    std::fs::create_dir(root.path().join("a")).unwrap();
+    std::fs::write(root.path().join("a/own.txt"), "x").unwrap();
+    std::os::unix::fs::symlink(root.path(), root.path().join("a/up")).unwrap();
+    std::os::unix::fs::symlink(elsewhere.path(), root.path().join("linked")).unwrap();
+    let found = files(root.path(), true, any);
+    assert_eq!(
+        found,
+        vec![
+            root.path().join("a/own.txt"),
+            root.path().join("linked/linked.txt")
+        ]
+    );
+    let without = files_without_links(root.path(), true, any);
+    assert_eq!(
+        without,
+        vec![
+            root.path().join("a/own.txt"),
+            root.path().join("a/up"),
+            root.path().join("linked"),
+        ]
+    );
+}

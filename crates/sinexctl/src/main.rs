@@ -159,6 +159,13 @@ fn status_command() -> Command {
                 .long("database")
                 .help("database URL, for --offline"),
         )
+        .arg(
+            Arg::new("sources")
+                .long("sources")
+                .value_parser(clap::value_parser!(PathBuf))
+                .default_value("/etc/sinex/sources.json")
+                .help("the daemon's sources configuration, for --offline: which derivations are turned off (read when it exists)"),
+        )
 }
 
 /// A command's arguments as the JSON object its request is built from.
@@ -387,7 +394,14 @@ async fn status(matches: &ArgMatches, sub: &ArgMatches) -> ExitCode {
         .unwrap_or(false);
     let read = if offline {
         match sub.try_get_one::<String>("database").ok().flatten() {
-            Some(database) => diagnostics::run("status", database, None).await,
+            Some(database) => {
+                let sources = sub
+                    .try_get_one::<PathBuf>("sources")
+                    .ok()
+                    .flatten()
+                    .filter(|path| path.exists());
+                diagnostics::run_with("status", database, None, sources.map(PathBuf::as_path)).await
+            }
             None => {
                 return fail(
                     &local(FailureKind::BadRequest, "status --offline needs --database"),
@@ -434,7 +448,14 @@ async fn typed_status(client: &Client) -> Result<Value, Failure> {
 /// Status when the daemon cannot answer it: why, with the local capture
 /// report, which stays readable without the daemon.
 fn status_error(failure: &Failure, state: Option<&std::path::Path>, json: bool) -> ExitCode {
-    let mut status = json!({"daemon": {"unavailable": failure.message, "error": failure}});
+    // A daemon that answered too late is running; only one that could not
+    // be reached is unavailable.
+    let daemon = if failure.kind == FailureKind::Timeout {
+        "timed_out"
+    } else {
+        "unavailable"
+    };
+    let mut status = json!({"daemon": {daemon: failure.message, "error": failure}});
     capture_health::attach(&mut status, state);
     print_status(&status, json);
     ExitCode::from(failure.kind.exit_code())

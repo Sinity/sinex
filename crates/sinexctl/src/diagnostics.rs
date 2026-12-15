@@ -8,6 +8,17 @@ pub(crate) async fn run(
     database: &str,
     store: Option<&Path>,
 ) -> Result<Value, Failure> {
+    run_with(command, database, store, None).await
+}
+
+/// `sources` names the daemon's sources configuration, which offline status
+/// reads for the derivations it turns off.
+pub(crate) async fn run_with(
+    command: &str,
+    database: &str,
+    store: Option<&Path>,
+    sources: Option<&Path>,
+) -> Result<Value, Failure> {
     let broken = |message: String| Failure::new(FailureKind::Io, message);
     let executable = std::env::current_exe()
         .map_err(|e| broken(e.to_string()))?
@@ -16,6 +27,9 @@ pub(crate) async fn run(
     process.args(["admin", "diagnostics", command, "--database", database]);
     if let Some(store) = store {
         process.arg("--store").arg(store);
+    }
+    if let Some(sources) = sources {
+        process.arg("--sources").arg(sources);
     }
     let output = process
         .output()

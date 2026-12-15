@@ -526,6 +526,9 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
         subjects,
         producer: "synthetic".into(),
         upload: false,
+        // The fake ingress never answers until it is made available; a short
+        // wait reaches the timeout without the production 30 seconds.
+        ack_wait: Duration::from_millis(200),
     };
     let task_positions = positions.clone();
 
@@ -616,6 +619,7 @@ async fn unavailable_connection_does_not_delay_capture_start() {
             subjects: Subjects::sinex(),
             producer: "synthetic".into(),
             upload: false,
+            ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
         },
         &store,
         &dir.path().join("positions"),
@@ -676,6 +680,7 @@ async fn a_source_failure_restarts_capture_while_the_bus_is_unavailable() {
             subjects: Subjects::sinex(),
             producer: "synthetic".into(),
             upload: false,
+            ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
         },
         &store,
         &dir.path().join("positions"),
@@ -716,6 +721,7 @@ async fn an_unwritable_spool_is_a_local_fault_that_ends_the_session() {
             subjects: Subjects::sinex(),
             producer: "synthetic".into(),
             upload: false,
+            ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
         },
         &store,
         &dir.path().join("positions"),
@@ -777,6 +783,7 @@ async fn backlogged_bindings_publish_materials_in_alternating_order() {
                 subjects,
                 producer: "synthetic".into(),
                 upload: false,
+                ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
             },
             &store,
             &positions,
@@ -925,6 +932,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
         subjects: subjects.clone(),
         producer: "synthetic".into(),
         upload: false,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
 
     let mut running = Running(tokio::spawn(async move {
@@ -1181,6 +1189,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
                 subjects,
                 producer: "synthetic".into(),
                 upload: false,
+                ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
             },
             &store,
             &task_positions,
@@ -1266,6 +1275,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
                 subjects,
                 producer: "synthetic".into(),
                 upload: false,
+                ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
             },
             &store,
             &task_positions,

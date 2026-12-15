@@ -32,6 +32,54 @@ async fn put_then_read_range(db: devkit::pg::TestDatabase) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A batch's names are checked together, committed and pending alike, and a
+/// segment that no longer holds a committed extent's bytes reports it.
+#[devkit::test]
+async fn first_missing_checks_a_selection(db: devkit::pg::TestDatabase) {
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let blobs = Blobs::open(dir.path()).unwrap();
+    let first = blobs.put(b"first committed").unwrap();
+    let second = blobs.put(b"second committed").unwrap();
+    for name in [&first, &second] {
+        sqlx::query("INSERT INTO core.blobs(hash,size,status) VALUES($1,16,'present')")
+            .bind(name)
+            .execute(&mut conn)
+            .await
+            .unwrap();
+    }
+    commit_pending_extents(&mut conn, &blobs, &[first.clone(), second.clone()])
+        .await
+        .unwrap();
+    let pending = blobs.put(b"still pending").unwrap();
+    let absent = format!("blake3:{}", blake3::hash(b"absent").to_hex());
+    let held = vec![
+        first.clone(),
+        pending.clone(),
+        second.clone(),
+        first.clone(),
+    ];
+    assert_eq!(blobs.first_missing(&mut conn, &held).await.unwrap(), None);
+    let mut with_absent = held.clone();
+    with_absent.insert(2, absent.clone());
+    assert_eq!(
+        blobs.first_missing(&mut conn, &with_absent).await.unwrap(),
+        Some(absent)
+    );
+    // Shorten the shared segment to end inside the second committed extent.
+    let located = blobs.locate(&mut conn, &second).await.unwrap();
+    let extent = located.extents().unwrap().remove(0);
+    let segment = std::fs::OpenOptions::new()
+        .write(true)
+        .open(dir.path().join(&extent.segment))
+        .unwrap();
+    segment.set_len(extent.end() - 1).unwrap();
+    assert_eq!(
+        blobs.first_missing(&mut conn, &held).await.unwrap(),
+        Some(second)
+    );
+}
+
 #[devkit::test]
 async fn plain_copy_and_stored_reader_keep_exact_bytes(db: devkit::pg::TestDatabase) {
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
@@ -968,7 +1016,7 @@ async fn a_failed_owner_sync_refuses_the_commit_and_every_resend(db: devkit::pg:
     let blobs = Blobs::open(root.path()).unwrap();
     blobs.recover(&mut conn).await.unwrap();
     let third = blobs.put(b"third admission").unwrap();
-    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&third))
         .await
         .unwrap_err();
@@ -1036,7 +1084,7 @@ async fn an_admission_commit_fails_when_its_owner_record_cannot_be_synced(
     tx.register_unparsed(&material(&name, original.len() as u64))
         .await
         .unwrap();
-    super::FAIL_OWNER_SYNC.store(true, Ordering::Release);
+    super::faults::FAIL_OWNER_SYNC.store(true, Ordering::Release);
     tx.commit().await.unwrap_err();
     let mut resend = writer.begin().await.unwrap();
     let refused = match resend

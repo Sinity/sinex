@@ -1,6 +1,14 @@
 //! Staging through the API: an agent stages, a reader reads the stage.
 use super::*;
 
+/// A temporary directory spelled without links: an agent's roots must be
+/// reached without any, and a test's temporary directory may sit under one.
+fn real_tempdir() -> tempfile::TempDir {
+    tempfile::Builder::new()
+        .tempdir_in(std::fs::canonicalize(std::env::temp_dir()).unwrap())
+        .unwrap()
+}
+
 /// A world whose operator lets agents stage from `root`.
 async fn staging_from(db: devkit::pg::TestDatabase, root: &std::path::Path) -> World {
     let mut config = crate::binding_runner::Config::default();
@@ -10,7 +18,7 @@ async fn staging_from(db: devkit::pg::TestDatabase, root: &std::path::Path) -> W
 
 #[devkit::test]
 async fn stage_is_offered_through_the_api(db: devkit::pg::TestDatabase) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = real_tempdir();
     let w = staging_from(db, dir.path()).await;
     let history = dir.path().join("history");
     std::fs::write(&history, ": 1600000000:0;synthetic staged command\n").unwrap();
@@ -62,7 +70,7 @@ async fn stage_is_offered_through_the_api(db: devkit::pg::TestDatabase) {
 
 #[devkit::test]
 async fn a_stage_answers_with_its_inventory_before_it_reads(db: devkit::pg::TestDatabase) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = real_tempdir();
     let w = staging_from(db, dir.path()).await;
     let unknown = dir.path().join("unknown.bin");
     std::fs::write(&unknown, b"synthetic bytes no parser declares").unwrap();
@@ -142,7 +150,7 @@ async fn a_stage_of_nothing_readable_is_refused(db: devkit::pg::TestDatabase) {
 /// operator's staging roots; the operator stages any path the daemon reads.
 #[devkit::test]
 async fn an_agent_stages_only_under_the_allowed_roots(db: devkit::pg::TestDatabase) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = real_tempdir();
     let home = dir.path().join("home");
     let secret = home.join(".ssh/id_synthetic");
     std::fs::create_dir_all(secret.parent().unwrap()).unwrap();
@@ -190,7 +198,7 @@ async fn an_agent_stages_only_under_the_allowed_roots(db: devkit::pg::TestDataba
 
 #[devkit::test]
 async fn library_add_outside_declared_roots_refused(db: devkit::pg::TestDatabase) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = real_tempdir();
     let allowed = dir.path().join("allowed");
     let outside = dir.path().join("outside");
     std::fs::create_dir(&allowed).unwrap();
@@ -217,7 +225,7 @@ async fn library_add_outside_declared_roots_refused(db: devkit::pg::TestDatabase
 
 #[devkit::test]
 async fn background_stage_writer_failure_ends_stopped_early(db: devkit::pg::TestDatabase) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = real_tempdir();
     let w = staging_from(db, dir.path()).await;
     let mut completed = sqlx::postgres::PgListener::connect_with(&w.reads)
         .await

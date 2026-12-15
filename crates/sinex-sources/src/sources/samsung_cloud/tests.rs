@@ -236,3 +236,18 @@ fn malformed_call_fields_fail_instead_of_becoming_unknown() {
         assert!(call("synthetic-id".into(), &row).is_err(), "{field}");
     }
 }
+
+#[devkit::test]
+fn a_daily_row_written_to_the_minute_starts_at_local_midnight() {
+    let out = run(
+        "/x/samsungcloud_synthetic_20300101_access/Step Daily/Step Daily(1).csv",
+        &[
+            b"day_time,time_offset,create_time,count,datauuid\n",
+            b"2030-01-02 00:00,7200000,2030-01-02 21:15,4200,d1\n",
+        ],
+    );
+    let SamsungEvent::Health(h) = &out[0] else {
+        panic!()
+    };
+    assert_eq!(h.start, fields::rfc3339("2030-01-01T22:00:00Z").ok());
+}

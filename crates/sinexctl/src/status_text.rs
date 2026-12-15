@@ -9,6 +9,9 @@ pub(crate) fn render(status: &Value) -> String {
     if let Some(unavailable) = status["daemon"]["unavailable"].as_str() {
         let _ = writeln!(out, "daemon: unavailable: {unavailable}");
     }
+    if let Some(timeout) = status["daemon"]["timed_out"].as_str() {
+        let _ = writeln!(out, "status: timed out: {timeout}");
+    }
     if let Some(state) = status["verdict"]["state"].as_str() {
         match status["verdict"]["reason"].as_str() {
             Some(reason) => {
@@ -25,7 +28,12 @@ pub(crate) fn render(status: &Value) -> String {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
-    if reasons.len() > 1 {
+    // A single reason already printed as the verdict's is not repeated.
+    if reasons.len() > 1
+        || reasons
+            .first()
+            .is_some_and(|r| Some(*r) != status["verdict"]["reason"].as_str())
+    {
         out.push_str("reasons:\n");
         for reason in reasons {
             let _ = writeln!(out, "  {reason}");
@@ -40,10 +48,24 @@ pub(crate) fn render(status: &Value) -> String {
                 consumer["state"].as_str().unwrap_or("unknown")
             );
             if let Some(behind) = consumer["behind"].as_i64() {
-                let _ = write!(line, ", {behind} behind");
+                let bound = if consumer["behind_at_least"] == true {
+                    "at least "
+                } else {
+                    ""
+                };
+                let _ = write!(line, ", {bound}{behind} behind");
             }
+            if let Some(held) = consumer["held_keys"].as_i64() {
+                let _ = write!(line, ", holding {held} keys");
+            }
+            // The rate is in the unit of `behind`: worked off per second,
+            // net of new work.
             if let Some(rate) = consumer["rate"].as_f64() {
-                let _ = write!(line, ", {rate:.1}/s");
+                if rate >= 0.0 {
+                    let _ = write!(line, ", reducing {rate:.1}/s");
+                } else {
+                    let _ = write!(line, ", growing {:.1}/s", -rate);
+                }
             }
             if let Some(seconds) = consumer["estimate_seconds"].as_f64().filter(|s| *s > 0.0) {
                 let _ = write!(line, ", about {}s to catch up", seconds.round() as i64);
@@ -66,7 +88,7 @@ pub(crate) fn render(status: &Value) -> String {
     }
     let mut facts = Vec::new();
     if let Some(seq) = status["commit_seq"].as_i64() {
-        facts.push(format!("commit {seq}"));
+        facts.push(format!("commit position {seq}"));
     }
     if let Some(version) = status["schema_version"].as_i64() {
         facts.push(format!("schema {version}"));
@@ -96,6 +118,17 @@ pub(crate) fn render(status: &Value) -> String {
                 pending.join(", ")
             );
         }
+        let off: Vec<_> = versions
+            .iter()
+            .filter(|v| v["state"] == "turned_off")
+            .filter_map(|v| v["name"].as_str())
+            .collect();
+        if !off.is_empty() {
+            let _ = writeln!(out, "derivations turned off: {}", off.join(", "));
+        }
+    }
+    if let Some(age) = status["telemetry"]["newest_sample_age_seconds"].as_f64() {
+        let _ = writeln!(out, "newest telemetry sample {}s old", age.round() as i64);
     }
     if let Some(waiting) = status["waiting_histories"]
         .as_array()

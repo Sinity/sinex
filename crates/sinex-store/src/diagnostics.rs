@@ -184,13 +184,18 @@ pub async fn located_file_paths(conn: &mut PgConnection) -> Result<Vec<LocatedFi
 pub struct DerivationRefusal {
     pub derivation: String,
     pub failed: i64,
+    /// Refusals recorded in the last 24 hours: new failures, as opposed to
+    /// long-standing ones status lists without treating them as news.
+    pub failed_24h: i64,
     pub latest_reason: String,
 }
 
 pub async fn derivation_refusals(conn: &mut PgConnection) -> Result<Vec<DerivationRefusal>> {
     Ok(sqlx::query_as!(DerivationRefusal,
-        r#"SELECT n.derivation AS "derivation!",n.failed AS "failed!",latest.reason AS "latest_reason!" FROM
-           (SELECT derivation,count(*) AS failed FROM derivation.refusals GROUP BY derivation) n
+        r#"SELECT n.derivation AS "derivation!",n.failed AS "failed!",n.failed_24h AS "failed_24h!",latest.reason AS "latest_reason!" FROM
+           (SELECT derivation,count(*) AS failed,
+                   count(*) FILTER (WHERE refused_at > now() - interval '24 hours') AS failed_24h
+            FROM derivation.refusals GROUP BY derivation) n
            CROSS JOIN LATERAL (SELECT reason FROM derivation.refusals r WHERE r.derivation=n.derivation ORDER BY refused_at DESC,input LIMIT 1) latest
            ORDER BY n.derivation"#
     ).fetch_all(conn).await?)

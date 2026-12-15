@@ -83,7 +83,16 @@ fn utc_context() -> sinex_query::Context {
 }
 
 /// What the database holds, without the daemon.
-async fn status(database: &str) -> Result<Value> {
+async fn status(database: &str, sources: Option<&Path>) -> Result<Value> {
+    let turned_off = match sources {
+        Some(path) => crate::binding_runner::Config::load(path)?
+            .derivations
+            .into_iter()
+            .filter(|(_, runs)| !runs)
+            .map(|(name, _)| name)
+            .collect(),
+        None => Default::default(),
+    };
     let mut conn = diagnostics::connect(database).await?;
     let s = diagnostics::snapshot(&mut conn).await?;
     let context = utc_context();
@@ -101,7 +110,9 @@ async fn status(database: &str) -> Result<Value> {
     } else {
         (Vec::new(), Vec::new(), Vec::new())
     };
-    let mut status = crate::api::status_fields(&samples, &sources, &context)?;
+    // Offline status reads no daemon-only problem.
+    let mut status =
+        crate::api::status_fields(&samples, &sources, &context, &turned_off, Vec::new())?;
     status.as_object_mut().expect("status object").extend(
         json!({
             "commit_seq": s.commit_seq, "schema_version": s.schema_version,
@@ -271,6 +282,9 @@ pub(crate) enum Command {
     Status {
         #[arg(long)]
         database: String,
+        /// The daemon's sources configuration, for the derivations it turns off.
+        #[arg(long)]
+        sources: Option<std::path::PathBuf>,
     },
     /// Read every stored blob and check it against its name.
     VerifyStore {
@@ -283,7 +297,7 @@ pub(crate) enum Command {
 pub(crate) async fn run(command: Command) -> Result<()> {
     let value = match command {
         Command::Doctor { database, store } => doctor(&database, &store).await,
-        Command::Status { database } => status(&database).await?,
+        Command::Status { database, sources } => status(&database, sources.as_deref()).await?,
         Command::VerifyStore { database, store } => verify_store(&database, &store).await?,
     };
     crate::admin::emit(&format!("{value}\n"));

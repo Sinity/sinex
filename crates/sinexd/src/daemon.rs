@@ -100,13 +100,10 @@ impl Tasks {
     async fn join_next(&mut self) -> Option<Result<&'static str>> {
         let (id, outcome, error) = match self.running.join_next_with_id().await? {
             Ok((id, Ok(outcome))) => (id, outcome, None),
+            // The task's own error, typed, so a refusal keeps its exit status.
             Ok((id, Err(error))) => {
                 self.shutdown.failed += 1;
-                (
-                    id,
-                    StopOutcome::Failed,
-                    Some(Error::internal(error.to_string())),
-                )
+                (id, StopOutcome::Failed, Some(error))
             }
             Err(error) => {
                 let outcome = if error.is_cancelled() {
@@ -321,7 +318,7 @@ async fn serve(
     let url = o.database.clone();
     let writer_store = blobs.clone();
     tasks.spawn("writer", async move {
-        writer::run_notifying(
+        match writer::run_notifying(
             url,
             writer_conn,
             queues,
@@ -329,8 +326,14 @@ async fn serve(
             Some(writer_store),
             commits_tx,
         )
-        .await;
-        Ok(())
+        .await
+        {
+            Some(message) => Err(Error::Failure(
+                command_surface::Failure::new(command_surface::FailureKind::Refused, message)
+                    .with_code(sinex_store::failure::SEGMENT_AHEAD),
+            )),
+            None => Ok(()),
+        }
     });
 
     let runner = derivation_runner::DerivationRunner::start(
@@ -389,6 +392,7 @@ async fn serve(
         .await
         .map_err(|e| Error::from(e).within("read pool"))?;
     let source_status = crate::binding_runner::SourceStatus::default();
+    let sampler = telemetry::SamplerStatus::default();
     let reader_api = Api {
         backup_copy: Default::default(),
         backup_producers: Some((
@@ -402,6 +406,7 @@ async fn serve(
         )),
         source_config: Arc::new(sources.clone()),
         source_status: source_status.clone(),
+        sampler: sampler.clone(),
         running_stages: Default::default(),
         sql_cursors: Default::default(),
         stop: stop.clone(),
@@ -483,6 +488,7 @@ async fn serve(
                 telemetry_js,
                 confirmed,
                 sampled_derivations,
+                sampler,
                 stop.clone(),
             ),
         );

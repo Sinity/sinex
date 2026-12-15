@@ -417,6 +417,7 @@ async fn produce(
         subjects: sinex_protocol::Subjects::new(run.subject_root.clone()),
         producer: run.producer.clone(),
         upload: false,
+        ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
     };
     if run.drain {
         return live::drain(

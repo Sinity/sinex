@@ -59,8 +59,13 @@ impl AdmissionContext {
                     .execute(&mut connection)
                     .await;
                 let closed = connection.close().await;
-                released?;
-                closed?;
+                // The refusal is what the caller acts on (an upgrade, a
+                // foreign segment); a failure to release on the way out
+                // must not replace it. Closing the connection releases the
+                // session lock in any case.
+                if let Err(release) = released.map(drop).and(closed) {
+                    eprintln!("sinex: releasing the refused writer claim: {release}");
+                }
                 return Err(error);
             }
         };
