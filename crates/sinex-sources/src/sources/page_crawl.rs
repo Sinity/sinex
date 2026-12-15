@@ -458,6 +458,24 @@ impl StatelessParser for PageParser {
     type Record<'a> = &'a [u8];
     type Payload = PageFetched;
 
+    /// Each fetch is its own response observation, even when two responses
+    /// carry equal bytes (a 429 and the later 200 can): the attempt's URL,
+    /// status, outcome and time distinguish it, so admission does not take
+    /// the later attempt for a repeat of the earlier one.
+    fn contextualize_hash(
+        &self,
+        hash: blake3::Hash,
+        context: &sinex_source_core::RecordContext<'_>,
+    ) -> blake3::Hash {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(hash.as_bytes());
+        for field in ["url", "status", "outcome", "error", "fetched_at_ns"] {
+            hasher.update(context.manifest.detail(field).to_string().as_bytes());
+            hasher.update(&[0]);
+        }
+        hasher.finalize()
+    }
+
     fn parse(
         &self,
         body: &&[u8],
