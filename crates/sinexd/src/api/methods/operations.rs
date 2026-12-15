@@ -387,6 +387,11 @@ impl Api {
                 self.resume_stage(caller, operation).await
             }
             Some("replay") => {
+                // A replay started with the unlock reads sealed materials; its
+                // resume needs the same authority, checked again now.
+                let sealed = sinex_store::replay::scope_of(&mut conn, operation)
+                    .await?
+                    .is_some_and(|scope| scope["sealed"] == serde_json::Value::Bool(true));
                 drop(conn);
                 self.replay(
                     caller,
@@ -398,7 +403,7 @@ impl Api {
                         unlock: None,
                     },
                     false,
-                    false,
+                    sealed,
                 )
                 .await
             }

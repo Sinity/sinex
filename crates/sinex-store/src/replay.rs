@@ -45,20 +45,34 @@ pub async fn begin(
     Ok(())
 }
 
-/// Mark a sequence replayed, in the sequence's own transaction.
-pub async fn sequence_done(
+/// Claim a sequence for this operation, in the transaction that replaces its
+/// readings: `false` when an earlier run already replayed it, and that run's
+/// readings stand. The claim commits or rolls back with the replacement, so
+/// two runs resuming one operation replace each sequence once.
+pub async fn claim_sequence(
     conn: &mut PgConnection,
     operation: OperationId,
     root: Uuid,
-) -> Result<()> {
-    sqlx::query!(
+) -> Result<bool> {
+    Ok(sqlx::query!(
         "INSERT INTO core.replayed_sequences (operation_id, first_part) VALUES ($1, $2) ON CONFLICT DO NOTHING",
         operation.0,
         root,
     )
     .execute(&mut *conn)
-    .await?;
-    Ok(())
+    .await?
+    .rows_affected()
+        == 1)
+}
+
+/// The last archive change so far, taken inside a sequence's transaction
+/// before it archives anything: [`diff`] compares only what comes after.
+pub async fn last_archive_change(conn: &mut PgConnection) -> Result<i64> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT coalesce(max(change_seq), 0) AS "seq!" FROM audit.archive_changes"#
+    )
+    .fetch_one(&mut *conn)
+    .await?)
 }
 
 /// Sequences an earlier run of this operation already replayed.
@@ -102,12 +116,15 @@ pub struct Diff {
     pub removed: Vec<Change>,
 }
 
-/// Compare the readings `operation` archived with the new readings `admitted`
-/// that are live now. Run inside the replay's transaction, before commit or
-/// rollback.
+/// Compare the readings `operation` archived after archive change `after`
+/// (this sequence's) with the new readings `admitted` that are live now. Run
+/// inside the replay's transaction, before commit or rollback. Earlier
+/// sequences of the operation archived their own readings and are not this
+/// sequence's removals.
 pub async fn diff(
     conn: &mut PgConnection,
     operation: OperationId,
+    after: i64,
     admitted: &[Uuid],
 ) -> Result<Diff> {
     let rows = sqlx::query_as!(Change,
@@ -116,7 +133,7 @@ pub async fn diff(
                coalesce(e.equivalence_key, e.material_id::text || ':' || e.record_offset || ':' || e.output_index) AS record,
                e.payload
              FROM audit.archived a JOIN core.events e ON e.id = a.event_id
-             WHERE a.operation_id = $1 AND a.reason = 'replay'),
+             WHERE a.operation_id = $1 AND a.reason = 'replay' AND a.change_seq > $3),
            new AS (
              SELECT e.source, e.event_type,
                coalesce(e.equivalence_key, e.material_id::text || ':' || e.record_offset || ':' || e.output_index) AS record,
@@ -133,6 +150,7 @@ pub async fn diff(
            ORDER BY 1, 2"#,
         operation.0,
         admitted,
+        after,
     )
     .fetch_all(&mut *conn)
     .await?;

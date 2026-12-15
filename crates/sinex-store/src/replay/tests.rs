@@ -105,7 +105,7 @@ async fn diff_names_changed_added_removed_and_counts_unchanged(db: devkit::pg::T
         .unwrap();
     assert_eq!((out.replay_archived, out.admitted), (3, 3));
     let ids: Vec<Uuid> = out.admitted_ids.iter().map(|i| i.0).collect();
-    let diff = diff(&mut tx, operation, &ids).await.unwrap();
+    let diff = diff(&mut tx, operation, 0, &ids).await.unwrap();
     assert_eq!(diff.unchanged, 1);
     // Records are named by their equivalence key, a hash of the key fields.
     let id = |v: &Option<serde_json::Value>| v.as_ref().unwrap()["native_id"].clone();
