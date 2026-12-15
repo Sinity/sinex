@@ -563,10 +563,7 @@ impl Reader for Rows {
                 DriverError::Read("a stored row part exceeds the address space".into())
             })?
         ];
-        material
-            .bytes
-            .read_exact_at(0, &mut bytes)
-            .map_err(DriverError::from)?;
+        material.bytes.read_exact_at(0, &mut bytes)?;
         self.state.remember_rows(material.reference.id, &bytes);
         Ok(true)
     }

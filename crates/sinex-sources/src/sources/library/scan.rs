@@ -321,16 +321,13 @@ impl ScanState {
         bytes: &dyn sinex_source_core::drain::RecordRead,
         admitted: u64,
     ) -> Result<(), DriverError> {
-        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)
-            .map_err(DriverError::from)?;
+        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)?;
         for (start, end) in ranges.into_iter().rev() {
             if end as u64 > admitted {
                 continue;
             }
             let mut line = vec![0; end - start];
-            bytes
-                .read_exact_at(start as u64, &mut line)
-                .map_err(DriverError::from)?;
+            bytes.read_exact_at(start as u64, &mut line)?;
             let line: ScanLine = serde_json::from_slice(&line)
                 .map_err(|e| DriverError::Cursor(format!("stored scan line: {e}")))?;
             let d = match line {

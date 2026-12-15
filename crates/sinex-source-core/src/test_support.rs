@@ -8,3 +8,5 @@ pub fn body(material: &NewMaterial) -> &[u8] {
         _ => &material.bytes,
     }
 }
+
+pub mod notes;

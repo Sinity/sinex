@@ -17,9 +17,7 @@ impl Planner<'_> {
                 ));
             };
             let resolved =
-                query_language::time::resolve(self.scalar(value, at)?, &self.ctx.clock()?)
-                    .map_err(QueryError::from)?
-                    .value;
+                query_language::time::resolve(self.scalar(value, at)?, &self.ctx.clock()?)?.value;
             match mode.as_str() {
                 "at" => (resolved.start(), None),
                 "during" => {

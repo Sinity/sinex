@@ -218,7 +218,7 @@ impl DirSnapshot {
             .collect();
 
         let id = MaterialId::new();
-        let mut bundle = tar::Archive::new(tempfile::tempfile().map_err(DriverError::from)?);
+        let mut bundle = tar::Archive::new(tempfile::tempfile()?);
         let mut length = 0usize;
         let mut next_files = state.files.clone();
         let mut next_locations = state.locations.clone();
@@ -537,9 +537,7 @@ impl DirSnapshot {
             material: Some(NewMaterial {
                 id,
                 bytes: Vec::new(),
-                stored: Some(StoredBytes::FramedFile(Arc::new(
-                    bundle.into_inner().map_err(DriverError::from)?,
-                ))),
+                stored: Some(StoredBytes::FramedFile(Arc::new(bundle.into_inner()?))),
                 records,
                 part_index,
                 previous_part,

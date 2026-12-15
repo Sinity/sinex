@@ -32,19 +32,83 @@ fn rfc_identity_labels_attachments_and_provider_metadata_are_separate() {
 }
 
 #[test]
-fn malformed_raw_and_known_fields_fail_with_secret_free_errors() {
-    for (key, value) in [
-        ("raw", json!("%%%")),
-        ("internalDate", json!("wrong")),
-        ("labelIds", json!([1])),
+fn malformed_raw_and_known_fields_fail_with_their_reason() {
+    for (key, value, reason) in [
+        (
+            "raw",
+            json!("%%%"),
+            "Gmail message has invalid base64url bytes",
+        ),
+        (
+            "internalDate",
+            json!("wrong"),
+            "invalid Gmail internal date",
+        ),
+        ("labelIds", json!([1]), "invalid Gmail record fields"),
     ] {
         let mut record = message_record();
         record.get_mut("response").unwrap()[key] = value;
-        assert!(parse_record(&record).is_err());
+        let error = parse_record(&record).unwrap_err().0;
+        assert_eq!(error.split(": ").next(), Some(reason), "{key}: {error}");
     }
     let mut record = message_record();
     record.insert("kind".into(), json!("unknown"));
-    assert!(parse_record(&record).is_err());
+    assert_eq!(
+        parse_record(&record).unwrap_err(),
+        RecordError::new("unknown Gmail record kind")
+    );
+}
+
+/// A provider or token-service failure whose underlying error quotes what
+/// Gmail sent back is reported by its kind alone.
+#[test]
+fn an_incoming_gmail_error_is_reported_without_the_values_it_quotes() {
+    const PRIVATE: &str = "synthetic-private-mailbox-value";
+    fn quoting() -> Option<oauth::Cause> {
+        let error = serde_json::from_value::<u64>(json!(PRIVATE)).unwrap_err();
+        assert!(error.to_string().contains(PRIVATE));
+        oauth::Cause::of(error)
+    }
+    struct Failing(api::Error);
+    impl api::Transport for Failing {
+        fn get(&self, path: &str, _: &[(&str, &str)]) -> Result<Value, api::Error> {
+            assert_eq!(path, "/profile");
+            Err(self.0.clone())
+        }
+    }
+    for (incoming, reported) in [
+        (
+            api::Error::InvalidResponse(quoting()),
+            "Gmail response invalid",
+        ),
+        (
+            api::Error::Unavailable(quoting()),
+            "Gmail transport unavailable",
+        ),
+        (
+            api::Error::OAuth(oauth::Error::InvalidResponse(quoting())),
+            "Gmail OAuth token response invalid or missing full Gmail scope",
+        ),
+        (
+            api::Error::OAuth(oauth::Error::Unavailable(quoting())),
+            "Gmail OAuth service unavailable",
+        ),
+    ] {
+        let mut reader = GmailReader::new(
+            Failing(incoming),
+            "owner@example.test".into(),
+            "test-host".into(),
+        );
+        let error = reader.poll(&Value::Null).err().unwrap();
+        assert_eq!(error.to_string(), reported);
+        let mut chain = format!("{error:?}");
+        let mut source = std::error::Error::source(&error);
+        while let Some(cause) = source {
+            chain.push_str(&format!(" {cause} {cause:?}"));
+            source = cause.source();
+        }
+        assert!(!chain.contains(PRIVATE), "{chain}");
+    }
 }
 
 #[test]

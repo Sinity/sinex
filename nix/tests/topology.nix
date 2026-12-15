@@ -36,8 +36,9 @@ self: {
         exports = "/var/lib/sinex/store *(rw,no_subtree_check,sync)";
       };
     };
-    satellite = { ... }: {
+    satellite = { pkgs, ... }: {
       imports = [ self.nixosModules.default ];
+      environment.systemPackages = [ (import ./nats-probe.nix pkgs) ];
       virtualisation.memorySize = 1024;
       networking.firewall.enable = false;
       environment.etc."sinex-test/nats".text = "satellite-secret";
@@ -74,20 +75,25 @@ self: {
     with subtest("a change on the satellite is admitted on the server with the satellite's host"):
         # The watch starts after the unit does, so a change made before it
         # is only the starting state: change the file until one arrives.
-        admitted = "test $(sudo -u postgres psql -d sinex -tAc \"select count(*) from core.events where event_type = 'file.changed' and payload::text like '%x.txt%'\") -gt 0"
+        select = "select distinct source, producer_identity, producer_host from core.events where event_type = 'file.changed' and payload->>'path' = '/srv/watched/x.txt'"
+        query = f"sudo -u postgres psql -d sinex -tAF '|' -c \"{select}\""
         for _ in range(36):
             satellite.succeed("echo from-satellite >> /srv/watched/x.txt")
-            if server.execute(admitted)[0] == 0:
+            observed = server.succeed(query).strip()
+            if observed:
                 break
             time.sleep(5)
         else:
             raise Exception("no change from the satellite was admitted")
+        assert observed == "machine.file-watch|capture-satellite|satellite", observed
 
     with subtest("the capture does not run as root"):
         satellite.succeed("test $(systemctl show -p User --value sinex-capture.service) = sinex-capture")
 
     with subtest("the satellite's credentials allow only its own subjects"):
-        server.succeed("grep -q 'capture-satellite' /run/sinex-nats/nats.conf")
-        server.succeed("grep -q 'sinex.ingress.capture-satellite' /run/sinex-nats/nats.conf")
+        probe = "nats-probe server:4222 capture-satellite /etc/sinex-test/nats"
+        assert satellite.succeed(f"{probe} _INBOX.capture-satellite.probe") == ""
+        refused = satellite.succeed(f"{probe} sinex.ingress.capture-server").strip()
+        assert refused == "-ERR 'Permissions Violation for Publish to \"sinex.ingress.capture-server\"'", refused
   '';
 }

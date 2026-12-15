@@ -60,13 +60,15 @@ async fn sixty_five_thousand_outputs_get_one_verified_ack(db: devkit::pg::TestDa
         .await
         .unwrap();
     let mut committed = PgConnection::connect(&h.url).await.unwrap();
-    tokio::time::timeout(Duration::from_secs(30),async {
-        loop {
-            let present=sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.ingress_frames WHERE producer='kitty' AND frame='bulk-outputs') AS "present!""#).fetch_one(&mut committed).await.unwrap();
-            if present {break;}
-            tokio::time::sleep(Duration::from_millis(10)).await;
+    // Admitting 65,538 outputs takes tens of seconds on four loaded cores;
+    // the per-test deadline is the hang bound, not a budget for this step.
+    loop {
+        let present=sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM core.ingress_frames WHERE producer='kitty' AND frame='bulk-outputs') AS "present!""#).fetch_one(&mut committed).await.unwrap();
+        if present {
+            break;
         }
-    }).await.expect("admission commits with no ack subscriber");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     let (_, probe) = h.material_frame("after-bulk", b"next capture\n");
     assert_eq!(h.send("kitty", &probe).await.refusal(), None);
     let mut acks = h.client.subscribe(h.subjects.ack("kitty")).await.unwrap();

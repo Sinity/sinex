@@ -92,6 +92,6 @@
   },
   {
     "record_offset": 418,
-    "failure": "invalid time \"not-a-date\": the 'year' component could not be parsed"
+    "failure": "invalid time \"not-a-date\""
   }
 ]

@@ -1,0 +1,36 @@
+{
+  "about": "Synthetic chat lines and graded relevance judgments for word search. Judgments were written from the text alone, before running the ranker: a higher grade must come before a lower one, equal grades are unordered, and only graded documents may match. Minutes are offsets from 2026-09-14T08:00Z; padding prepends that many filler words so the text is split into pieces.",
+  "documents": [
+    {"label": "identifier-passing", "minute": 0, "text": "deploy note: kq7relay came up in passing between other topics"},
+    {"label": "identifier-subject", "minute": 1, "text": "kq7relay restart failed; kq7relay restarted; kq7relay healthy"},
+    {"label": "identifier-near-miss", "minute": 2, "text": "kq7relayx is a different host entirely"},
+    {"label": "pair-both-repeated", "minute": 3, "text": "solar inverter fault; solar inverter reset"},
+    {"label": "pair-both-once", "minute": 4, "text": "solar panel cleaned and the inverter looked fine"},
+    {"label": "pair-one-word", "minute": 5, "text": "solar weather only"},
+    {"label": "accent-once", "minute": 6, "text": "meeting at the café by the station"},
+    {"label": "accent-subject", "minute": 7, "text": "café review: café crème and café au lait"},
+    {"label": "excluded-strong", "minute": 8, "text": "lantern lantern broken lantern"},
+    {"label": "exclusion-weak", "minute": 9, "text": "lantern lit at dusk"},
+    {"label": "exclusion-strong", "minute": 10, "text": "lantern lantern lantern fuel refilled"},
+    {"label": "guarded-subject", "minute": 11, "class": "guarded", "text": "harbor harbor harbor tide table"},
+    {"label": "open-repeated", "minute": 12, "text": "harbor harbor ferry schedule"},
+    {"label": "open-passing", "minute": 13, "text": "walked past the harbor"},
+    {"label": "split-subject", "minute": 14, "padding": 4200, "text": "glacierkey survey; glacierkey core; glacierkey melt"},
+    {"label": "split-passing", "minute": 15, "text": "glacierkey once in a short line"},
+    {"label": "repeat-weak", "minute": 16, "text": "beaconword alone here"},
+    {"label": "repeat-first", "minute": 17, "text": "beaconword beaconword signal"},
+    {"label": "repeat-second", "minute": 18, "text": "beaconword beaconword signal"}
+  ],
+  "queries": [
+    {"query": "events where kq7relay", "grades": {"identifier-subject": 2, "identifier-passing": 1}},
+    {"query": "kq7relay", "grades": {"identifier-subject": 2, "identifier-passing": 1}},
+    {"query": "events where solar inverter", "grades": {"pair-both-repeated": 2, "pair-both-once": 1}},
+    {"query": "events where CAFÉ", "grades": {"accent-subject": 2, "accent-once": 1}},
+    {"query": "events where café", "grades": {"accent-subject": 2, "accent-once": 1}},
+    {"query": "events where lantern AND NOT broken", "grades": {"exclusion-strong": 2, "exclusion-weak": 1}},
+    {"query": "events where harbor", "grades": {"open-repeated": 2, "open-passing": 1}},
+    {"query": "events where harbor", "grants": "guarded", "grades": {"guarded-subject": 3, "open-repeated": 2, "open-passing": 1}},
+    {"query": "events where glacierkey", "grades": {"split-subject": 2, "split-passing": 1}},
+    {"query": "events where beaconword", "grades": {"repeat-first": 2, "repeat-second": 2, "repeat-weak": 1}}
+  ]
+}

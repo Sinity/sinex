@@ -175,7 +175,7 @@ pub(super) fn capture(
             }
         }
     };
-    node.extended_attributes = extensions(output, fields).map_err(DriverError::from)?;
+    node.extended_attributes = extensions(output, fields)?;
     let mut header = header(
         length,
         before.mode(),
@@ -184,9 +184,7 @@ pub(super) fn capture(
         before.mtime().max(0) as u64,
     )?;
     if node.sparse.is_some() {
-        header
-            .set_path("GNUSparseFile/data")
-            .map_err(DriverError::from)?;
+        header.set_path("GNUSparseFile/data")?;
     }
     header.set_cksum();
     let offset = position(output)?
@@ -194,9 +192,7 @@ pub(super) fn capture(
         .ok_or_else(|| DriverError::Read("tar offset exceeds addressable size".into()))?;
     if located.is_some() {
         // Keep a distinct tar coordinate for each zero-length listing record.
-        output
-            .append(&header, std::io::empty())
-            .map_err(DriverError::from)?;
+        output.append(&header, std::io::empty())?;
         return match input.metadata() {
             Ok(after) if same_file(&before, &after) => Ok(Ok(Some(Captured {
                 offset,
@@ -258,33 +254,21 @@ pub(super) fn marker(output: &mut Archive, name: &str, bytes: &[u8]) -> Result<u
     extensions(
         output,
         BTreeMap::from([(b"path".to_vec(), name.as_bytes().to_vec())]),
-    )
-    .map_err(DriverError::from)?;
+    )?;
     let header = header(bytes.len() as u64, 0o600, 0, 0, 0)?;
     let offset = position(output)? + 512;
-    output.append(&header, bytes).map_err(DriverError::from)?;
+    output.append(&header, bytes)?;
     Ok(offset)
 }
 
 pub(super) fn position(output: &mut Archive) -> Result<usize, DriverError> {
-    usize::try_from(
-        output
-            .get_mut()
-            .stream_position()
-            .map_err(DriverError::from)?,
-    )
-    .map_err(|_| DriverError::Read("tar exceeds addressable size".into()))
+    usize::try_from(output.get_mut().stream_position()?)
+        .map_err(|_| DriverError::Read("tar exceeds addressable size".into()))
 }
 
 pub(super) fn rewind(output: &mut Archive, at: usize) -> Result<(), DriverError> {
-    output
-        .get_mut()
-        .set_len(at as u64)
-        .map_err(DriverError::from)?;
-    output
-        .get_mut()
-        .seek(SeekFrom::Start(at as u64))
-        .map_err(DriverError::from)?;
+    output.get_mut().set_len(at as u64)?;
+    output.get_mut().seek(SeekFrom::Start(at as u64))?;
     Ok(())
 }
 
@@ -323,7 +307,7 @@ fn header(
     mtime: u64,
 ) -> Result<tar::Header, DriverError> {
     let mut header = tar::Header::new_ustar();
-    header.set_path("file").map_err(DriverError::from)?;
+    header.set_path("file")?;
     header.set_entry_type(tar::EntryType::Regular);
     header.set_size(length);
     header.set_mode(mode & 0o7777);

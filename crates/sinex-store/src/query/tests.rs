@@ -1196,6 +1196,8 @@ async fn commands_show_each_occurrence_once(db: devkit::pg::TestDatabase) {
 #[cfg(test)]
 mod search;
 
+mod ranking;
+
 mod gaps;
 
 mod conformance;

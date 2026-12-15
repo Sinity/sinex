@@ -302,8 +302,7 @@ async fn step(
         state.evaluator.advance(at, calendar, &mut state.host)
     } else {
         state.evaluator.resume(at, calendar, &mut state.host)
-    }
-    .map_err(Error::from)?;
+    }?;
     let (deliveries, mut records) = record_output(config, &mut state, output, read_mark, now)?;
     state
         .cancelled
