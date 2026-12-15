@@ -21,10 +21,10 @@ A producer sends typed frames on its own ingress subject and receives typed repl
 
 | Frame | Carries | Sinex does |
 |---|---|---|
-| `hello` and kind registration | protocol version, producer identity, the producer's kind declarations and versions (each with its [recall class](recall.md#recall-classes)); decided target: a clock sample `{wall, monotonic}` | refuses mismatches here; validates the kinds against the registry ([kind registration](#kind-registration)); replies with its receive and send times, which give the [clock offset](hosts.md#time-across-hosts) |
+| `hello` and kind registration | protocol version, producer identity, the producer's kind declarations and versions (each with its [recall class](recall.md#recall-classes)); a clock sample `{wall, monotonic}` | refuses mismatches here; validates the kinds against the registry ([kind registration](#kind-registration)); replies with its receive and send times, which give the [clock offset](hosts.md#time-across-hosts) |
 | material | material bytes and their description (input, observation, digest), in as many frames as the material needs | checks the bytes against their digest, stores them and records the material; acknowledges |
 | events | readings located at records of acknowledged materials, with producer version and keys | admits them through the one admission function; replies with each event's outcome |
-| progress | the producer's position in its own inputs; decided target: a capture report per input (`captured_through`, held records and bytes, free spool space, capture state) and the same clock timestamps as `hello` | records it with the work it covers; the capture report feeds [contact and held coverage](hosts.md#contact-held-data-and-coverage) |
+| progress | the producer's position in its own inputs; a capture report per input (`captured_through`, held records and bytes, free spool space, capture state) and the same clock timestamps as `hello` | records it with the work it covers; the capture report feeds [contact and held coverage](hosts.md#contact-held-data-and-coverage) |
 | gap | a `capture.gap` interval the producer knows it missed | admits it as a gap of that input |
 | `have` | a list of frame identities | replies which of them are recorded, with their outcomes |
 | producer replay | a replay scope and the new readings for it | see [producer replay](#producer-replay) |
@@ -63,7 +63,7 @@ registration's own source and version.
 
 ### Producer identity and credentials
 
-Each producer identity has its own credential and its own frame namespace. A product running on several hosts is several producer identities (one per host) under one kind family; convergence through stable source record keys holds whichever host sends a reading. Decided target (2026-11-01): an identity is the pair (component, host), its credential is an NATS nkey whose private half never leaves the host and whose public half is in configuration, and a frame's host is its credential's host; a host named inside a payload is a claim ([hosts](hosts.md#producer-identity-credentials-and-sending)). This replaces per-producer passwords and the separate attested-host option. A producer credential may publish to its own ingress subject and read its own acknowledgment subject and inboxes; it cannot read another producer's subjects.
+Each producer identity has its own credential and its own frame namespace. A product running on several hosts is several producer identities (one per host) under one kind family; convergence through stable source record keys holds whichever host sends a reading. An identity is the pair (component, host), its credential is an NATS nkey whose private half never leaves the host and whose public half is in configuration, and a frame's host is its credential's host; a host named inside a payload is a claim ([hosts](hosts.md#producer-identity-credentials-and-sending)). This replaces per-producer passwords and the separate attested-host option. A producer credential may publish to its own ingress subject and read its own acknowledgment subject and inboxes; it cannot read another producer's subjects.
 
 ### The ingress stream
 
@@ -102,7 +102,7 @@ The producer client is the Rust implementation of this contract, in the `sinex-t
 - **Fetch by ID.** The client fetches material bytes and ranges, and events in pages by ID (`FetchEvents`), each under the caller's grants ([privacy](privacy.md#output-parity)). A page answers each ID in request order: the complete event, its tombstone skeleton, or a typed refusal (`denied`, `missing`, `locked`, `unavailable`) for that event alone; a caller with no read grant, or a malformed request, is refused as a whole.
 - **Transfer classes and connect on demand** for producers on metered or battery-powered hosts ([hosts](hosts.md#producer-identity-credentials-and-sending)).
 
-**One client, one conformance kit** (decided target, 2026-11-01). The client lives in `sinex-transport` with an API of wire types only; Polylogue uses it and keeps no producer client of its own. The contract's test is a conformance kit in devkit: any producer in any language runs it against a test Sinex, and it covers resend, crash at every step, refusal, outage and `have`. Sinex's own producers, Polylogue and any third-language producer (a phone app through a generated binding) pass it.
+**One client, one conformance kit.** The client lives in `sinex-transport` with an API of wire types only; Polylogue uses it and keeps no producer client of its own. The contract's test is a conformance kit in devkit: any producer in any language runs it against a test Sinex, and it covers resend, crash at every step, refusal, outage and `have`. Sinex's own producers, Polylogue and any third-language producer (a phone app through a generated binding) pass it.
 
 ## Refusals
 

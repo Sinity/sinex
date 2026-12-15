@@ -1,4 +1,5 @@
 use super::*;
+use proptest::strategy::Strategy;
 use sinex_model::event_types::communication::MailMessage;
 use sinex_model::event_types::duplicate::{Decision, Duplicate};
 use sinex_model::event_types::fused::{CommandFused, MailFused};
@@ -1272,3 +1273,45 @@ fn equal_mail_without_message_ids_remains_separate() {
 }
 
 mod gmail;
+
+proptest::proptest! {
+    /// Commands seen by Atuin and zsh within a few seconds of each other,
+    /// equal commands and equal times included, fuse alike whatever order
+    /// the readings arrive in and whatever their reading IDs.
+    #[devkit::test]
+    fn every_arrival_order_fuses_alike(
+        (inputs, shuffled) in proptest::collection::vec((proptest::bool::ANY, 0usize..3, 0u32..20), 1..12)
+            .prop_map(|specs| {
+                specs
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (from_atuin, command, half_seconds))| {
+                        let command = ["ls", "make", "git status"][command];
+                        let secs = H + 10.0 + f64::from(half_seconds) / 2.0;
+                        if from_atuin {
+                            atuin_row(&format!("row{index}"), command, secs, 0)
+                        } else {
+                            zsh(command, secs)
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .prop_flat_map(|inputs| {
+                let shuffled = proptest::strategy::Just(inputs.clone()).prop_shuffle();
+                (proptest::strategy::Just(inputs), shuffled)
+            })
+    ) {
+        let mut shuffled = shuffled;
+        for event in &mut shuffled {
+            event.id = EventId::new();
+        }
+        let sorted = |values: Vec<Value>| {
+            let mut out: Vec<String> = values.iter().map(Value::to_string).collect();
+            out.sort();
+            out
+        };
+        proptest::prop_assert_eq!(sorted(fuse(commands(), &inputs)), sorted(fuse(commands(), &shuffled)));
+        proptest::prop_assert_eq!(sorted(duplicates(commands(), &inputs)), sorted(duplicates(commands(), &shuffled)));
+        proptest::prop_assert_eq!(occurrences(commands(), &inputs), occurrences(commands(), &shuffled));
+    }
+}

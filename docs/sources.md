@@ -10,13 +10,11 @@ Scope is every input that is not an AI session: shell and terminal, desktop stat
 
 ## Reading source state
 
-**Decided target surface:** `sinex sources` is the coverage grid; `sinex inputs`
+`sinex sources` is the coverage grid; `sinex inputs`
 lists discovered inputs, `sinex gaps` their gaps, and `sinex stalled` and
 `sinex not-captured` are shipped saved questions over those relations. `sinex
 status` summarizes states, rates and positions; `sinex status --offline` reads
-stored state through the existing diagnostic owner. `sinex 'sources where
-host:server'` narrows the grid. The current client remains `sinexctl`; generated
-help owns its current discovery and status options. A saved question is exposed
+stored state. `sinex 'sources where host:server'` narrows the grid. A saved question is exposed
 only when its underlying relation and observations exist.
 
 ## Capture by default
@@ -115,7 +113,7 @@ Each source has one declaration in Rust, with its parser and event kinds beside 
 | settings | a typed struct of what a deployment varies: accounts, capture devices and regions, poll intervals, and supported capture or interpretation scope; canonical provider locations remain discovery facts |
 | acceptance query | at least one question the source answers, written in the [query language](query.md); it is the source's acceptance test |
 
-Decided target (2026-11-01): `expect` and `expires_after` replace the separate health-expectation and coverage rows, because both answer one question, when this source should have something. The current `SourceSpec` fields `excisable` (excision is gone; the [lifecycle](lifecycle.md) is the one way to remove data) and the per-source privacy `class` (privacy is field hints plus the operator's output rules) are removed. Capture scope is explicit deployment configuration, not a parser's guess about valuable content. Sources do not invent host-specific path lists or journal message filters. Sampling, debouncing and changing event granularity require their own design; they are not implied by capture-scope selection.
+`expect` and `expires_after` are one declaration, because health expectation and coverage answer one question, when this source should have something. A source declares no excision flag (the [lifecycle](lifecycle.md) is the one way to remove data) and no privacy class (privacy is field hints plus the operator's output rules). Capture scope is explicit deployment configuration, not a parser's guess about valuable content. Sources do not invent host-specific path lists or journal message filters. Sampling, debouncing and changing event granularity require their own design; they are not implied by capture-scope selection.
 
 - **Settings are what a deployment varies.** Per-process plumbing (resource limits, instance counts, batch sizes, bind mounts) is not a setting; it is fixed in the code or the module. Source options are typed and reject unknown fields at start.
 - **Per-user facts are configuration; vendor facts are declaration.** Account names and personal paths come from the deployment's configuration, never from source code. How a vendor writes its data belongs to the declaration: Wykop's timestamps are Warsaw local time because that is how Wykop writes them. Machine-independent setup (units, the access bridge, spool layout, journal capture, device rules) lives in Sinex's own module ([operations](operations.md#deployment)); a deployment supplies only host values.
@@ -224,7 +222,7 @@ A database Sinex polls is captured as rows read in one committed read transactio
 - The database is opened read-only, never with the create flag, never with `immutable=1`, and never by copying the main file, WAL or `-shm`. A locked database reports `busy` for that poll and is retried without advancing the cursor.
 - Row values keep SQLite's value types: BLOBs stay bytes, integers keep their precision, and null differs from a missing column. Unknown columns and new tables are captured.
 - Mutable tables are read as open keys plus a periodic full pass. Reading a table as append-only needs a documented provider guarantee and a generation or reset check.
-- Rows deleted in the source are found by comparing keys and row hashes, because a cursor cannot see a deletion. This is the shape's declared change model, run at the source's `deletion_check` cadence (default daily); it is part of reading the source, not a repair pass. In the current build the comparison is each completed full pass (the first read after a start, then at the reader's full-pass interval): a row the reader stored that the pass does not return gets a removed-at-source reading at its stored line, and the pass's material ends with one line naming the rows it found missing, outside its records. A read that is not a full pass, a pass cut short and an unavailable database infer nothing. A source whose provider expires its own rows (Chromium history) records nothing for a missing row. A replay of a rows binding reads those closing lines again and re-issues each removal for the reading the replay offered from that row (matched by the stored line's row ID within one database generation), so a replay never revives a row the source deleted. A tombstoned part splits a binding's parts into separate replay sequences; a removal recorded after the tombstone is not applied to readings replayed from the sequence before it, so a replay of the earlier sequence can bring such a row back as present.
+- Rows deleted in the source are found by comparing keys and row hashes, because a cursor cannot see a deletion. This is the shape's declared change model, run at the source's `deletion_check` cadence (default daily); it is part of reading the source, not a repair pass. The comparison is each completed full pass (the first read after a start, then at the reader's full-pass interval): a row the reader stored that the pass does not return gets a removed-at-source reading at its stored line, and the pass's material ends with one line naming the rows it found missing, outside its records. A read that is not a full pass, a pass cut short and an unavailable database infer nothing. A source whose provider expires its own rows (Chromium history) records nothing for a missing row. A replay of a rows binding reads those closing lines again and re-issues each removal for the reading the replay offered from that row (matched by the stored line's row ID within one database generation), so a replay never revives a row the source deleted. A tombstoned part splits a binding's parts into separate replay sequences; a removal recorded after the tombstone is not applied to readings replayed from the sequence before it, so a replay of the earlier sequence can bring such a row back as present.
 
 ### Imports kept as received
 
@@ -316,7 +314,7 @@ Every interval in which a stream may have missed data is one `capture.gap` event
 | `capture_failed` | a capture program did not start, exited with a failure or wrote nothing for one interval (a screen still, an audio segment); the gap's stored record holds its exit status and error output |
 | `provider` | an expired sync token, a failed or partial page, a history 404 |
 | `sequence` | a gap in the source's own sequence numbers |
-| `stalled` | a continuous source silent past its `silent_after` (decided target) |
+| `stalled` | a continuous source silent past its `silent_after` |
 
 - Sequence numbers are assigned before enqueueing, so omissions stay countable. `bus.connection` events hold connection start and end only.
 - Numbered lake envelopes compare valid records of the same host, lane and declared boot or session generation. A gap shown this way is a `capture.gap` event with reason `sequence`, located at the later source record. `sequence.first_missing` and `sequence.last_missing` are inclusive; their difference plus one is the missing count. A parse failure makes the interval through the next valid record unknown. An unqualified decrease leaves the generation unknown; an explicit generation change starts a new baseline. Committed parser carry preserves comparisons across restarts of the binding. A new rotated binding begins with unknown continuity rather than inferring loss before its first record.
@@ -335,7 +333,7 @@ Status keeps these facts per source; [interfaces](interfaces.md#status) presents
 
 A registered command or a live process does not establish capture; only admitted records do.
 
-- **Read outcomes are one current coverage reading per binding.** Each binding on each host, and each input discovery finds unreadable, has one live `source.coverage` reading: in the current build observed, partial, recorded with unknown coverage, or missing with the error; as decided target, a coverage state of the shared vocabulary. A read admits a newer reading when its state or reason changes. A scheduled source also refreshes its successful read time after half its expected interval, so an input with no changes stays healthy. Reads between these updates write nothing. A read in which the reader held off (a provider's backoff after a refusal, its own interval between requests) looked at nothing and records no outcome, so a failed request stays the binding's current outcome until a request succeeds. Earlier readings stay in history as archived readings. A restarted daemon continues from stored readings of the current `source.coverage` kind version; client output masking does not hide its own binding state from the reader. Older kind versions remain historical evidence and do not supply the current binding state; a malformed reading of the current version is reported as an error. An explicit one-time read (`backfill`, `stage`) records its own outcome. These readings are inputs of the [coverage read model](#completeness), which states coverage in the shared vocabulary.
+- **Read outcomes are one current coverage reading per binding.** Each binding on each host, and each input discovery finds unreadable, has one live `source.coverage` reading: a coverage state of the shared vocabulary. A read admits a newer reading when its state or reason changes. A scheduled source also refreshes its successful read time after half its expected interval, so an input with no changes stays healthy. Reads between these updates write nothing. A read in which the reader held off (a provider's backoff after a refusal, its own interval between requests) looked at nothing and records no outcome, so a failed request stays the binding's current outcome until a request succeeds. Earlier readings stay in history as archived readings. A restarted daemon continues from stored readings of the current `source.coverage` kind version; client output masking does not hide its own binding state from the reader. Older kind versions remain historical evidence and do not supply the current binding state; a malformed reading of the current version is reported as an error. An explicit one-time read (`backfill`, `stage`) records its own outcome. These readings are inputs of the [coverage read model](#completeness), which states coverage in the shared vocabulary.
 - **Not present yet is not missing.** An input that does not exist yet (an export never staged, a device never attached) is `unavailable(not_present)`, waiting for input: status shows it as such, and it writes no coverage reading. An input that exists but cannot be read is missing, with the reason; once it can be looked at again, a newer reading replaces the missing one.
 - **A binding the plan no longer names is not failing.** When discovery on a host
   still plans a source but no longer names one of its bindings or inputs (the
@@ -394,10 +392,7 @@ found at that check. Read-attempt timestamps record when Sinex looked and
 do not establish temporal coverage. A failed subtree cannot establish that
 its members disappeared.
 
-The full state vocabulary also includes decided targets that the current build
-does not yet produce: `backlogged`, `held`, `finished`, and unavailable causes
-other than `not_present`. These need cursor, producer or completion facts that are
-not stored yet:
+The input states:
 
 | State | Meaning |
 |---|---|
@@ -411,13 +406,13 @@ not stored yet:
 | `excluded(reason)` | the operator's exclusion |
 | `finished` | a one-shot stage that read everything |
 
-The state itself is never stored. The current build uses exclusions, current coverage
-readings, last-seen time and the declared expectation. The remaining states need the
-facts named above.
+The state itself is never stored; it is computed from exclusions, current
+coverage readings, cursor and producer facts, last-seen time and the declared
+expectation.
 
 ## Completeness
 
-Decided target (2026-11-01). Three questions always have an exact answer: what does Sinex hold, how is it known to be complete, and how did each fact get here. A quiet source and a dead one look different everywhere, and missing data is visible as missing in every answer, not only on a status page.
+Three questions always have an exact answer: what does Sinex hold, how is it known to be complete, and how did each fact get here. A quiet source and a dead one look different everywhere, and missing data is visible as missing in every answer, not only on a status page.
 
 **Coverage** is, for each `(source, input, interval)`, one of `complete`, `gap(reason)`, `unknown`, `outside_span`, `not_yet` (its next opportunity has not come), `excluded`, `unavailable(cause)`, or Sinex's own `held` ([hosts](hosts.md)). The other seven states are the vocabulary shared with Polylogue and with `fill` ([query-language](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md)). It is computed from expectations, cursors, material time spans, export spans, gaps and producers' capture reports.
 

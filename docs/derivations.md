@@ -217,28 +217,25 @@ restates them in reverse.
 
 ## Versions
 
-**Decided target client surface:** a derivation is a selection and `replay` owns
-version work. `sinex derivation:NAME replay --dry-run` previews changes without
+A derivation is a selection and `replay` owns version work. `sinex derivation:NAME replay --dry-run` previews changes without
 writing any request, run or trial. `sinex derivation:NAME replay --trial` explicitly
 retains the comparison as `trial:ID`, queried through `trials`.
 `sinex derivation:NAME replay --switch ID` consumes that trial, whatever inputs
-arrived since it was made. Library comparisons retain their separate rating
-meaning. The current build still exposes `sinexctl recompute --compare` and
-`--switch`; its stored comparison and switch validation described below is the
-surviving mechanism.
+arrived since it was made. Library comparisons keep their separate rating
+meaning.
 
 Configured derivations and their document/OCR reader versions are initialized once at daemon start. Execution, comparisons and status share those same objects, so an available version identifies the reader actually running.
 
 Every event records the producer version of the parser or derivation that made it ([producer versions](events.md#producer-versions-runs-and-manifests)). For derivations that version governs history as follows.
 
 - **The selection is the version.** The store holds one selected version per derivation. A build that declares the selected version runs it, whichever build selected it: `recompute DERIVATION`, with or without a time range, marks its keys, and every key computes. The build that ran is recorded on each run's manifest, on each comparison and on the switch operation, never in the selection, so a deploy that changes no version changes no selection. A derivation's author changes its version when its outputs can change.
-- **A new version is tried before it switches.** `recompute DERIVATION --compare` runs the new version against the live outputs on real data and stores what would change (counts per key, examples, keys added and removed) as a comparison, leaving the selected outputs in place.
+- **A new version is tried before it switches.** `replay --trial` runs the new version against the live outputs on real data and stores what would change (counts per key, examples, keys added and removed) as a comparison, leaving the selected outputs in place.
 - **Examples are references.** A comparison outlives the readings it describes and is read with fewer grants than the producer computed with. An example keeps the old output's event ID, and each side's class and payload hash, never a payload; the summary shows the same. Reading a comparison resolves each old output through the reader's visibility, so a guarded payload is withheld from a caller without the grant, and a tombstoned output has no payload. Switching is a separate, attributed operation recorded in the [operations log](lifecycle.md#operations-and-actors).
 - **Each derivation declares what a switch does to history.** `recompute` replays its whole history through the dirty-key path, archiving the old outputs as a set with their chains; `keep_history` keeps outputs made by the old version and applies the new one from the switch onward. Readers see the producer version on every output, and an answer spanning outputs of several versions says so.
 - **Nothing recomputes at daemon start.** A build carrying a new version computes only new and dirty keys with it, and answers spanning both versions disclose the mix. History is recomputed, for `recompute` derivations, only by the switch, after its compare. Status shows each derivation's pending switch and its compare result.
 - **A changed setting is a new version.** A change to anything a derivation reads as configuration (a profile parameter, the logical-day boundary, a fusion rule file) is a version change of that derivation and follows the same rules.
 
-`recompute DERIVATION --compare` stores a comparison ID tied to the build that made it, its declaration and its logical-day settings. A comparison is a trial of that build's code on the data as it stands, and it holds nothing still: capture and the runner continue while it runs.
+`replay --trial` stores a comparison ID tied to the build that made it, its declaration and its logical-day settings. A comparison is a trial of that build's code on the data as it stands, and it holds nothing still: capture and the runner continue while it runs.
 
 - **Each key is compared in one snapshot.** The new version's outputs are computed from the key's inputs, and the key's stored outputs are read, in the same snapshot, so both sides saw the same inputs. Different keys are compared at different commit positions; the comparison records the positions it ran between.
 - **A key behind its inputs is counted.** A key that was dirty in its snapshot has stored outputs older than its newest inputs, so its difference may come from those inputs and not from the version. The same holds for a per-event input after the derivation's saved position. Such keys are compared like the others, and the comparison reports how many there were.
@@ -498,9 +495,6 @@ daily producer is required for these bounded reads.
 
 ### Documents and citable chunks
 
-Decided target: `document.parsed` and `document.chunk` are not built yet. The current build derives `document.text` from library copies (`sinexd/src/document_text.rs`); the rules below describe the target.
-
-
 - `document.parsed` and `document.chunk` derive from admitted note text, extracted document text (`document.text` over stored bytes: PDF pages, plain text, Markdown, HTML, DOCX, ODT) and captured terminal output. DOCX and ODT text is read from the archive member in pieces, never decompressed whole into memory; the PDF reader may run for a minute plus ten seconds per MiB of the document, after which it is stopped and that document is a failed input. A command with no captured output produces no chunks.
 - JSON, JSONL, NDJSON, CSV and TSV are structured data, not generic document text. Library capture keeps their bytes and typed copy facts; document extraction excludes them before fetching content, including older copies labeled `text/plain`. The document reader version changes through the usual compare/switch operation, which withdraws obsolete generic readings before replay.
 - Computation reads the stored record, never the original path; a moved or vanished file changes nothing. A library copy's bytes are its content-store blob; a captured document's bytes are its member of the directory capture its record cites. A located file or a removal has no stored bytes and gives no text.
@@ -517,9 +511,93 @@ Decided target: `document.parsed` and `document.chunk` are not built yet. The cu
 - Tags on events, the operator's [library tags](library.md) and inferred classifications are different records with explicit authorship.
 - A classification names its label set, method and version. An unmatched item is classified `unknown`; classified time reports classified, total and unknown seconds. No label ships without its construct declaration ([principles](#principles)).
 
+### Window-title classification
+
+The opt-in `tag.applier` derivation classifies window focus records by the
+rules in `services.sinex.tags`, also read from `tags` in the sources JSON
+configuration. ActivityWatch’s derived `window.span` events carry `app` and `title`;
+the compositor's focus intervals are `state.interval` records with
+`state_kind = "desktop.focus"` and the window in `attributes.class` and
+`attributes.title`. A rule names one event type, so classifying both sources
+takes a rule for each. It applies the same rules to other registered event
+types.
+
+| Field | Meaning |
+| --- | --- |
+| `tag` | The label to assign |
+| `event_type` | The registered event type to read |
+| `source` | Optional exact producer name |
+| `enabled` | Whether this declaration participates; defaults to true |
+| `when` | Conditions that must all match, or absent to match the whole type |
+| `when[].field` | A JSON pointer into the payload, such as `/app` or `/title` |
+| `is` | Exact JSON value equality |
+| `contains`, `starts_with`, `ends_with` | Literal text comparisons, with both sides lowercased |
+| `exists` | Present and not null, or absent or null |
+
+For example, these rules label a recorded editor window:
+
+```nix
+services.sinex.derivations."tag.applier".enable = true;
+services.sinex.tags = [{
+  tag = "editor";
+  event_type = "window.span";
+  when = [
+    { field = "/app"; is = "kitty"; }
+    { field = "/title"; contains = "nvim"; }
+  ];
+}];
+```
+
+A missing title cannot match a text comparison. A non-string value does not
+match a text comparison. Multiple rules assigning one label produce one
+assignment listing every matching declaration in `rules`; other labels stay
+separate. Unmatched text has no classification and remains queryable as the
+original focus. There are no inferred projects, regular expressions or model
+calls. The default rule list is empty.
+
+Each `tag.applied` event names the input record, label, matching rules and
+original time, with the input reading as parent and the same class and time
+quality. Unknown time stays unknown. Rule order has no effect. A changed
+rule list changes the producer version. New and dirty inputs use it; existing
+history stays selected until a `replay --trial` of `tag.applier` is followed by
+`replay --switch` of that trial ([versions](#versions)). The switch archives the old
+assignments and their chains, then reprocesses inputs through the usual
+per-event runner, including when no rule matches any more.
+Hiding or replacing an input removes its per-event outputs; unhiding it
+computes them again. Assignments use the query language.
+
+The input fields of a `window.span` are `bucket`, `span_id`, `started_at`,
+`ended_at`, `app`, `title`, `host` and `scope`; rules inspect the payload
+fields they name, and a rule over compositor focus names
+`/attributes/class` and `/attributes/title`. Output fields are `tag`, `record` (the typed source, kind and input
+record identity), `event_type`, `rules` and `at`. The event envelope supplies
+the exact parent reading, producer version, class and time quality.
+
+For these worked examples, A, B and C name declarations for explanation; they
+are not configuration fields:
+
+| Declaration | Conditions | Tag |
+| --- | --- | --- |
+| A | `app is "kitty"` and `title contains "nvim"` | `editor` |
+| B | `title ends_with ".rs"` | `rust` |
+| C | `title contains "notes"` | `editor` |
+
+| Recorded input | Expected result |
+| --- | --- |
+| `app="kitty", title="nvim main.rs"` | Two assignments: `editor` citing A, and `rust` citing B |
+| `app="kitty", title="nvim notes.rs"` | Two assignments: one `editor` citing both A and C, and `rust` citing B |
+| `app="browser", title="Documentation"` | Unmatched: no `tag.applied` output; the original focus remains queryable |
+| `app="kitty", title=null` | Unmatched: no text condition succeeds |
+
+All matching declarations contribute; there is no first-match precedence.
+Reversing A, B and C changes neither assignments nor the producer version.
+Removing C changes that version. After a full comparison and switch,
+`app="browser", title="notes"` loses its old `editor` assignment while its
+original focus and archived assignment remain citable.
+
 ## Model features
 
-### Current state
+### Off by default
 
 Derivations that call a model provider are off (default; open operator question). No provider is constructed or probed at start, no weights are downloaded, and no request is made.
 

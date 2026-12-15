@@ -1,5 +1,6 @@
 use super::*;
 use crate::AnyKeyed as Keyed;
+use proptest::strategy::Strategy;
 use sinex_model::event_types::activity::{ActivitySession, ActivitySpan, ActivityWindow, Agency};
 use sinex_model::event_types::desktop::{PresenceSpan, WindowSpan};
 use sinex_model::event_types::input::KeyPressed;
@@ -906,4 +907,41 @@ fn playback_lasts_until_the_same_players_next_report() {
             .any(|n| n.per == Some("player") && n.kinds[0].event_type == "player.changed"),
         "an hour reads each player's next report after it"
     );
+}
+
+proptest::proptest! {
+    /// Windows and spans over an hour of key presses from two hosts, some
+    /// synthetic, do not depend on the order the readings arrive in, and
+    /// windows not on their reading IDs.
+    #[devkit::test]
+    fn every_arrival_order_gives_the_same_windows_and_spans(
+        (events, shuffled) in proptest::collection::vec((0i64..3600, proptest::bool::ANY, proptest::bool::ANY), 1..40)
+            .prop_map(|specs| {
+                specs
+                    .into_iter()
+                    .map(|(seconds, other_host, physical)| {
+                        key(i128::from(seconds) * SECOND, if other_host { "other" } else { "box" }, physical)
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .prop_flat_map(|events| {
+                let shuffled = proptest::strategy::Just(events.clone()).prop_shuffle();
+                (proptest::strategy::Just(events), shuffled)
+            })
+    ) {
+        // Spans cite the readings behind their agency, so only windows are
+        // also compared across new reading IDs.
+        let mut reread = shuffled.clone();
+        for event in &mut reread {
+            event.id = sinex_model::EventId::new();
+        }
+        let sorted = |mut values: Vec<String>| {
+            values.sort();
+            values
+        };
+        let encode = |items: Vec<ActivityWindow>| sorted(items.iter().map(|i| serde_json::to_string(i).unwrap()).collect());
+        let encode_spans = |items: Vec<ActivitySpan>| sorted(items.iter().map(|i| serde_json::to_string(i).unwrap()).collect());
+        proptest::prop_assert_eq!(encode(windows(&events, 0)), encode(windows(&reread, 0)));
+        proptest::prop_assert_eq!(encode_spans(spans(&events, 0)), encode_spans(spans(&shuffled, 0)));
+    }
 }

@@ -22,7 +22,7 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **stage**: to hand bytes to Sinex as material; the one way anything enters, whether once (`stage PATH`) or continuously (a binding) ([staging](materials.md#staging)).
 - **inventory**: what a stage holds, known before any record is parsed: every member of every staged file once, read, failed or stored and not interpreted, with per-product accounting ([inventory and accounting](materials.md#inventory-and-accounting)).
 - **accounting**: what became of every record a material framed and of every reading those records made; it balances by construction, and a mismatch is a defect ([inventory and accounting](materials.md#inventory-and-accounting)).
-- **stored, not interpreted**: bytes kept as material that no parser reads yet, with the candidate parsers when several would; they wait in the parser backlog, and `sinex mat:ID replay --parser NAME --dry-run` tries an interpretation without writing (decided target) ([staging before a parser exists](materials.md#staging-before-a-parser-exists)).
+- **stored, not interpreted**: bytes kept as material that no parser reads yet, with the candidate parsers when several would; they wait in the parser backlog, and `sinex mat:ID replay --parser NAME --dry-run` tries an interpretation without writing ([staging before a parser exists](materials.md#staging-before-a-parser-exists)).
 - **observation**: the recorded facts of one look at an input (size, time, whether it changed).
 - **revision**: an input's content as of an observation that found a change.
 - **spool**: a live capture's local directory of segment files, written before anything is sent; binary spools are pcapng ([streams](streams.md#spools)).
@@ -180,8 +180,8 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **selection**: the first argument, a query, time, path, URL, reference, terminal row number, saved name or stdin references, resolved with its read context; `sinex:sel/<hash>` ([selections](recall.md#selections)).
 - **recall**: build a pack about a selection from what Sinex already holds; the one verb for time questions ([recall](recall.md)).
 - **note**: an authored statement anchored at an instant or on targets, with text or a form value; the one kind for moment notes, notes on events and items, and self-reports ([notes](recall.md#notes)).
-- **form**: a declared, short self-report question set, answered with `note VALUE --as FORM` (decided target surface; stored instrument kinds keep their declared identity).
-- **tripwire**: a note with a trigger query, a watch whose delivery is the note itself; it returns the note when the trigger first holds (decided target).
+- **form**: a declared, short self-report question set, answered with `note VALUE --as FORM` (stored instrument kinds keep their declared identity).
+- **tripwire**: a note with a trigger query, a watch whose delivery is the note itself; it returns the note when the trigger first holds.
 - **lane**: a timeline row defined by a query, with a render and a grouping ([lanes](recall.md#lanes)).
 - **open loop**: an unfinished thing gathered for Today: a failing check with no later pass, a wait, an unanswered thread, a tripwire note.
 - **here pack**: the pack for a working directory, Sinex's machine section in an agent's brief.
@@ -194,11 +194,10 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **held firing**: a firing the shared decision function keeps until quiet hours, the interrupt budget or a forwarded current-state check allow its release; status lists them as held notices.
 - **notice**: a delivery's content, **passive** (inbox, Today, status bar) or **interrupting** (a desktop notification, under the interrupt budget); the **inbox** is the list of notices. A stall raises a **stall notice**.
 - **status**: what Sinex holds, what it failed to read and what it has not processed.
-- **live read**: a resumable read of new matching events, `read --follow` in the decided surface.
+- **live read**: a resumable read of new matching events, `read --follow`.
 - **Today**: the view Sinex opens with ([web](web.md#today)).
 
-The following surface names are decided targets; current generated help and
-catalogs describe which have shipped:
+Surface names:
 
 - **continue**: continue an operation from its committed position (`op:ID continue`).
 - **resume**: reopen work where it stopped, an episode or item, not a lifecycle move.

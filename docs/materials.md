@@ -171,8 +171,8 @@ accepted [acquisition plan](operations.md#adopting-existing-files).
 
 ### One-shot staging
 
-**Decided target client surface:** `sinex stage PATH|URL|-…` uses the existing
-staging operation and inventory. `--parser NAME`, `--account NAME`, `--export-date
+`sinex stage PATH|URL|-…` uses the staging
+operation and inventory. `--parser NAME`, `--account NAME`, `--export-date
 DATE`, `--follow` and `--batch-events N` keep their meanings. Generic staging
 uses the declared acquisition policy for the input. Domain-specific media
 intake and sidecar import are owned by the [library application](library.md#adding-items). URL staging retains
@@ -233,6 +233,64 @@ stage 0190…  ok
 
 `stage` answers with the operation and the inventory as soon as the stage is recorded and reads on in the daemon; with `--follow` it answers when the stage ends, with the final inventory and accounting. `sinex stages` and `sinex op:OPERATION read` read them later in the target surface. A binding is read by one stage at a time, and a path the daemon reads continuously is not staged again. A stage that stopped early, or whose daemon stopped while it read, ends `stopped_early` or without a result and is continued with `sinex op:OPERATION continue`: it plans the recorded scope again, keeps the accounting of the files it finished and the materials it stored, and each binding continues from its committed cursor. Each batch's transaction also saves the binding's accounting so far under the stage's `checkpoints`, and a resumed binding starts from it, so a product interrupted partway accounts for everything read before and after the interruption. The part of a material committed before the interruption counts its committed records as framed, because a resumed driver frames only the records after the cursor; everything else counts the driver's own framing. A stage that ended ok is not resumed.
 
+### Held file revisions
+
+A file explicitly given to a stage becomes a **held revision** once its bytes
+commit: the material holds the bytes, and the observation records the path,
+size and [metadata](#metadata) as found. Sinex never writes to, moves or
+removes the staged original. Afterwards the original and the held revision are
+independent:
+
+| At the source, later | The held revision | What a later capture records |
+|---|---|---|
+| unchanged | readable by its material, unchanged | a re-stage reads nothing new ([re-staging](#re-staging-identical-content)) |
+| overwritten | readable by its material, unchanged | a new stage is a new revision of the same input; its readings are admitted by [record key](events.md#what-admission-does-with-a-key) |
+| renamed | readable by its material, unchanged; its observation keeps the old path | a stage of the new path is another input that shares the stored bytes |
+| deleted | readable by its material, unchanged | nothing, unless a directory capture observes the removal |
+
+Reads, replay and backup resolve the committed material, never the source
+path. A [located file](#located-files) is the other mode: its listing holds
+facts about content Sinex does not hold, and a removal is a new listing
+observation while the earlier listing stays readable. The two modes are not
+mixed for one observation: a held revision's material is its bytes; a located
+observation's material is its listing.
+
+**Acquisition.** A file stored with no parser is opened once and read from
+that descriptor; its metadata is read before and after the bytes, and a file
+whose length or file facts moved during the read has no consistent revision:
+the stage fails that input with the acquisition problem and stores nothing for
+it, so it can be staged again. Source readers of parsed files still reopen
+their planned paths by name (sxnext-1n33); they are to read the same checked
+descriptor under the same rule. Material and observation
+rows commit only after the bytes are durable ([bytes before rows](#bytes-before-rows)),
+and the committed material is checked against its own digest and length.
+
+**Representation.** Current builds write held bytes through the ordinary
+segment path. Sharing filesystem blocks with the original (cloning into a
+stored-as-is frame on the same copy-on-write filesystem) is planned, not built
+(sxnext-9zw.69); both representations read back through one material
+contract, and where the store and the history live on different drives is an
+open decision (sxnext-9zw.92). Byte-identical content shares stored bytes;
+each observation keeps its own path and time.
+
+**Choosing what to hold.** The existing entry is the one-shot stage of a file
+or a tree; nothing is held automatically and no root is selected by default.
+Selecting existing roots for intake, and who may authorize further selections,
+is an operator decision (sxnext-57b.15); applying one is a separate operation
+(sxnext-57b.16). Before an approved bulk intake, its plan states for each
+selection the custody mode (held or located), input size, expected physical
+writes and row growth, and backup impact, and the stage inventory then
+accounts for every member. Verification reads each held original back through
+the installed client and compares digest, size and metadata.
+
+**Restoring.** A held revision restores its exact bytes, and its recorded
+path and metadata, into a location the operator names; it never overwrites a
+path silently. Current builds expose this for library items
+(`library-open` writes the stored bytes out); a general per-material restore
+with recorded metadata is part of the custody rollout. Retiring an original
+path after verification is a separate operator action, never a consequence of
+staging.
+
 ### Staging before a parser exists
 
 When detection finds no parser, or more than one, the file is stored byte for byte as material with no parser, its candidates listed in its manifest. Staging takes observations from the open file and records the captured byte length. A file that changes during capture fails the stage for that input and can be retried. A candidate that requires sealed material needs an explicit parser for staging.
@@ -258,7 +316,7 @@ A staged export is `finished` once read and never polls again; a newer export of
 
 ### Inventory and progress
 
-Decided target (2026-11-01): staging shows what it holds before parsing finishes. Within about two seconds of `stage` on a multipart export (the archive's central directory is read first) it shows the **inventory**: every member or product, its record count, which parser reads it, what was handed to Polylogue by material reference, and what is stored but not interpreted, with candidate parsers. As parsing runs, each product's line carries its **accounting**: new, the same as an earlier export, revised, removed at source, and record failures with the first unreadable form. The accounting is the identity of [completeness](sources.md#completeness), so every number is a sum over it.
+Staging shows what it holds before parsing finishes. Within about two seconds of `stage` on a multipart export (the archive's central directory is read first) it shows the **inventory**: every member or product, its record count, which parser reads it, what was handed to Polylogue by material reference, and what is stored but not interpreted, with candidate parsers. As parsing runs, each product's line carries its **accounting**: new, the same as an earlier export, revised, removed at source, and record failures with the first unreadable form. The accounting is the identity of [completeness](sources.md#completeness), so every number is a sum over it.
 
 ```
 stage op:01J9…  takeout-20261101 (3 parts, 4.7 GiB, stored as received)
@@ -279,7 +337,7 @@ stage op:01J9…  takeout-20261101 (3 parts, 4.7 GiB, stored as received)
 
 ### The parser workbench
 
-Decided target (2026-11-01). Materials come first and parsers whenever, so an agent can add a source without the original file:
+Materials come first and parsers whenever, so an agent can add a source without the original file:
 
 1. stage the file: it is stored as material with no parser and listed as stored, not interpreted;
 2. write the parser in the Sinex repository against a synthetic fixture shaped like the file; private bytes never enter tests;

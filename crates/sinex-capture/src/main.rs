@@ -87,6 +87,7 @@ async fn run(
         producer: cli.producer.clone(),
         upload: cli.upload,
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+        retry: live::Backoff::PUBLISHING,
     };
     use sinex_sources::discovery::{self, CapturedBy, Configuration};
     let configuration = cli

@@ -27,6 +27,24 @@ pub struct Connection {
     /// How long to wait for each frame's acknowledgment
     /// ([`sinex_source_core::drivers::producer::ACK_WAIT`] in production).
     pub ack_wait: std::time::Duration,
+    /// How long publishing waits after a failure before trying again
+    /// ([`Backoff::PUBLISHING`] in production).
+    pub retry: Backoff,
+}
+
+/// A doubling retry delay between `first` and `ceiling`.
+#[derive(Clone, Copy, Debug)]
+pub struct Backoff {
+    pub first: Duration,
+    pub ceiling: Duration,
+}
+
+impl Backoff {
+    /// Publishing retries from one second, doubling to thirty.
+    pub const PUBLISHING: Backoff = Backoff {
+        first: Duration::from_secs(1),
+        ceiling: Duration::from_secs(30),
+    };
 }
 
 impl Connection {
@@ -48,22 +66,31 @@ impl Connection {
     }
 }
 
-#[derive(Default)]
 struct Retry {
+    backoff: Backoff,
     failure: Option<&'static str>,
     delay: Duration,
     after: Option<Instant>,
 }
 
 impl Retry {
+    fn new(backoff: Backoff) -> Self {
+        Self {
+            backoff,
+            failure: None,
+            delay: Duration::ZERO,
+            after: None,
+        }
+    }
+
     fn failed(&mut self, name: &str, state: &'static str, error: &dyn std::fmt::Display) {
         if self.failure != Some(state) {
             eprintln!("{name}: publishing {state}: {error}; capture continues");
         }
         self.failure = Some(state);
         self.delay = (self.delay * 2)
-            .max(Duration::from_secs(1))
-            .min(Duration::from_secs(30));
+            .max(self.backoff.first)
+            .min(self.backoff.ceiling);
         self.after = Some(Instant::now() + self.delay);
     }
 
@@ -148,6 +175,7 @@ fn start(
     positions: &Path,
     failed: tokio::sync::mpsc::UnboundedSender<String>,
     context: &DiscoveryContext,
+    backoff: Backoff,
 ) -> Result<Live, String> {
     let capture = k.capture.expect("live formats capture");
     // An unwritable spool is a local fault; reconnecting cannot repair it.
@@ -223,7 +251,7 @@ fn start(
         health,
         binding,
         reader,
-        retry: Retry::default(),
+        retry: Retry::new(backoff),
         capture: CaptureTask {
             stop,
             thread: Some(thread),
@@ -261,6 +289,7 @@ where
     };
     let first_failed = failed.clone();
     let first_context = context.clone();
+    let backoff = connection.retry;
     let mut lives = tokio::task::spawn_blocking(move || {
         plan.bindings
             .into_iter()
@@ -271,6 +300,7 @@ where
                     &state_positions,
                     first_failed.clone(),
                     &first_context,
+                    backoff,
                 )
             })
             .collect::<Result<Vec<_>, _>>()
@@ -377,6 +407,7 @@ fn extend(
     positions: &Path,
     failed: &tokio::sync::mpsc::UnboundedSender<String>,
     context: &DiscoveryContext,
+    backoff: Backoff,
 ) -> Result<bool, String> {
     let before = lives.len();
     lives.retain(|live| !plan.exclude.contains(&live.binding.source));
@@ -396,9 +427,16 @@ fn extend(
                 continue;
             }
             existing.capture.stop();
-            *existing = start(format, binding, positions, failed.clone(), context)?;
+            *existing = start(format, binding, positions, failed.clone(), context, backoff)?;
         } else {
-            lives.push(start(format, binding, positions, failed.clone(), context)?);
+            lives.push(start(
+                format,
+                binding,
+                positions,
+                failed.clone(),
+                context,
+                backoff,
+            )?);
         }
         changed = true;
     }
@@ -450,7 +488,7 @@ where
             .map(|live| live.binding.clone())
             .collect::<Vec<_>>(),
     ));
-    let mut retry = Retry::default();
+    let mut retry = Retry::new(connection.retry);
     let mut configuration_error = None;
     loop {
         if selected_at.elapsed() >= Duration::from_secs(60) {
@@ -460,7 +498,7 @@ where
             };
             match select() {
                 Ok(plan) => {
-                    if extend(lives, plan, positions, &failed, context)? {
+                    if extend(lives, plan, positions, &failed, context, connection.retry)? {
                         health_bindings.send_replace(monitored(lives));
                         backup_responder = None;
                         producer = None;

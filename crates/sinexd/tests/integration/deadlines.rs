@@ -108,7 +108,23 @@ async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    tokio::time::sleep(Duration::from_secs(1)).await;
+    // A read bounded by the longest class default, started after the
+    // unbounded one, times out; a default applied to `none` would have
+    // ended the unbounded read first.
+    let mut longest = cli(&client, root.path(), "500");
+    let longest = tokio::task::spawn_blocking(move || longest.output().unwrap())
+        .await
+        .unwrap();
+    assert_eq!(longest.status.code(), Some(7), "{longest:?}");
+    sqlx::query("SELECT pg_stat_clear_snapshot()")
+        .execute(&mut lock)
+        .await
+        .unwrap();
+    let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='sinex.api' AND state='active' AND wait_event_type='Lock'").fetch_one(&mut lock).await.unwrap();
+    assert_eq!(
+        waiting, 1,
+        "the unbounded CLI read is still waiting on the lock"
+    );
     assert!(!unbounded.is_finished());
     let names: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT application_name FROM pg_stat_activity WHERE datname=current_database()",

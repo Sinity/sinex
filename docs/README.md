@@ -3,7 +3,7 @@
 These pages are the design of record: what Sinex does, its model and formats,
 and the reasons behind the choices. They describe
 Sinex as designed. CLI help, MCP tool schemas and module documentation
-describe the current build; the work between design and code is tracked
+describe the build; the work between design and code is tracked
 outside the repository. The generated
 [source and derivation catalog](../nix/catalog.json) is a module and
 discovery input, produced by `sinexd admin catalog` and kept current by a
@@ -24,7 +24,7 @@ test.
 | [hosts.md](hosts.md) | capture from other hosts and devices: hosts, producer identity, placement, time across hosts, held data, a phone as a producer |
 | [streams.md](streams.md) | the base-layer streams and their spools |
 | [source-families.md](source-families.md) | every source family at full fidelity, and the catalog of sources |
-| [derivations.md](derivations.md) | the derivation model, fusion, intervals, documents and tags, model features |
+| [derivations.md](derivations.md) | the derivation model, fusion, intervals, documents, tags and window-title classification, model features |
 | [higher-layer.md](higher-layer.md) | presence, agency, activity, attention, project attribution, episodes and the resume card, figures, descriptions, packs and narratives |
 | [evidence.md](evidence.md) | personal analysis application: constructs and metrics, figure cells, studies, experiments, forecasts and track records, places, money, retiring Lynchpin |
 | [query.md](query.md) | the query surface: tables, clocks and units, joins, paging, saved queries, kept results, citation forms, read, trace, related |
@@ -33,10 +33,8 @@ test.
 | [web.md](web.md) | Today, the reader web, keys and counterparts |
 | [library.md](library.md) | media library application: items with any locator, encounters, page captures, curation, rankings, the link to Polylogue |
 | [operations.md](operations.md) | deployment, the NixOS and Home Manager modules, configuration, backup and restore |
-| [testing.md](testing.md) | the test database, the synthetic world, the properties tested, crash, VM and fuzz tests, benchmarks |
+| [testing.md](testing.md) | the test database, the synthetic world, the properties tested, crash tests, the private history acceptance test, VM and fuzz tests, benchmarks |
 | [development.md](development.md) | building, the dev shell, xtask, CI, the test database |
-| [private-history-test.md](private-history-test.md) | the opt-in acceptance test over a prepared private Atuin snapshot |
-| [window-title-rules.md](window-title-rules.md) | the opt-in rules that classify window focus records by app and title |
 | [vocabulary.md](vocabulary.md) | each concept and its one name |
 
 Shared mechanics (the segment container, the query grammar, references and
@@ -55,9 +53,8 @@ How Polylogue uses Sinex is in Polylogue's
   carries no session identifiers or project history, because these pages are
   public. Everything unlabelled is the design. A default the operator may
   still change is marked "(default; open operator question)".
-- **Decided targets.** A section marked *decided target* states a decision
-  (including the reviewed command surface) that the code does not implement yet. Its
-  acceptance and the work is tracked outside the repository. Unmarked text
-  is the design as the code is meant to hold it.
+- **Target only.** A page describes the design, not the state of the code;
+  generated help describes the build, and the work between them is tracked
+  outside the repository.
 - **Generated artifacts** are changed through their declarations, not by
   hand.
