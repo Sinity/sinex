@@ -144,3 +144,101 @@ pub async fn check_receipt_grants(
     let members: Vec<_> = refusals.iter().map(|refusal| refusal.member).collect();
     materials(conn, &members).await
 }
+
+/// Refuse a producer's selection unless the producer produced every subject:
+/// each selected reading carries its identity, each material arrived in one of
+/// its frames and a named operation was its own. The cascade from those
+/// subjects follows the lifecycle's whole-chain rule under the grants check.
+pub async fn check_scope_owner(
+    conn: &mut PgConnection,
+    scope: &Scope,
+    position: i64,
+    producer: &str,
+) -> Result<()> {
+    let owned =
+        match scope {
+            Scope::Events { events, .. } => {
+                let ids: Vec<Uuid> = events.iter().map(|id| id.0).collect();
+                sqlx::query_scalar!(
+                    r#"SELECT NOT EXISTS (
+                     SELECT 1 FROM unnest($1::uuid[]) n(id)
+                     LEFT JOIN core.events e ON e.id = n.id
+                     WHERE e.producer_identity IS DISTINCT FROM $2
+                   ) AS "owned!""#,
+                    &ids,
+                    producer,
+                )
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Scope::Materials { materials } => {
+                let ids: Vec<Uuid> = materials.iter().map(|id| id.0).collect();
+                sqlx::query_scalar!(
+                    r#"SELECT NOT EXISTS (
+                     SELECT 1 FROM unnest($1::uuid[]) n(id)
+                     WHERE NOT EXISTS (
+                       SELECT 1 FROM core.ingress_frames f
+                       WHERE f.material_id = n.id AND f.producer = $2 AND f.refusal IS NULL)
+                   ) AND NOT EXISTS (
+                     SELECT 1 FROM core.events WHERE material_id = ANY($1) AND commit_seq <= $3
+                       AND producer_identity IS DISTINCT FROM $2
+                   ) AS "owned!""#,
+                    &ids,
+                    producer,
+                    position,
+                )
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Scope::Run { run } => sqlx::query_scalar!(
+                r#"SELECT EXISTS (SELECT 1 FROM core.events WHERE run_id = $1 AND commit_seq <= $3)
+                 AND NOT EXISTS (
+                   SELECT 1 FROM core.events WHERE run_id = $1 AND commit_seq <= $3
+                     AND producer_identity IS DISTINCT FROM $2
+                 ) AS "owned!""#,
+                run.0,
+                producer,
+                position,
+            )
+            .fetch_one(&mut *conn)
+            .await?,
+            Scope::Source {
+                source,
+                after,
+                before,
+            } => {
+                sqlx::query_scalar!(
+                    r#"SELECT NOT EXISTS (
+                 SELECT 1 FROM core.events WHERE source = $1 AND commit_seq <= $2
+                   AND ($3::timestamptz IS NULL OR ts_orig >= $3)
+                   AND ($4::timestamptz IS NULL OR ts_orig < $4)
+                   AND producer_identity IS DISTINCT FROM $5
+               ) AS "owned!""#,
+                    source,
+                    position,
+                    after.map(|time| time.0),
+                    before.map(|time| time.0),
+                    producer,
+                )
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Scope::Operation { operation } => {
+                sqlx::query_scalar!(
+                    r#"SELECT EXISTS (
+                 SELECT 1 FROM core.operations WHERE id = $1 AND actor = 'producer:' || $2
+               ) AS "owned!""#,
+                    operation.0,
+                    producer,
+                )
+                .fetch_one(&mut *conn)
+                .await?
+            }
+            Scope::MaterialOnly { .. } => false,
+        };
+    if owned {
+        Ok(())
+    } else {
+        Err(Error::LifecycleOwner)
+    }
+}

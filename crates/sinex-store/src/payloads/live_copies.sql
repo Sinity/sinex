@@ -14,6 +14,6 @@ CROSS JOIN LATERAL (
 CROSS JOIN LATERAL (
   SELECT e.payload, e.commit_seq FROM core.events e
   WHERE e.id = f.event_id AND e.source = live.source AND e.event_type = $3
-    AND e.payload->>$1::text = ANY($2::text[]) LIMIT 1
+    AND e.payload->>$1::text = ANY($2::text[]) AND core.class_visible(e.class) LIMIT 1
 ) reading
 ORDER BY reading.commit_seq

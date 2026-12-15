@@ -394,7 +394,7 @@ async fn admin_table(
     ctx.writer.class_recipient = class_recipient;
     // A local command stops only when it ends.
     let (_running, stop) = tokio::sync::watch::channel(false);
-    let reads = sqlx::postgres::PgPoolOptions::new()
+    let reads = sinex_store::query::read_pool()
         .max_connections(4)
         .connect_with(
             database

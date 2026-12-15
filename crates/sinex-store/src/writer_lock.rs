@@ -18,10 +18,14 @@ pub async fn try_claim(conn: &mut PgConnection) -> Result<bool> {
 /// waits here until the server ends the old session; `false` means another
 /// writer still holds the lock when the wait ends.
 pub async fn claim_waiting(conn: &mut PgConnection, wait: std::time::Duration) -> Result<bool> {
+    // PostgreSQL reads a zero lock_timeout as "wait forever"; no wait is a try.
+    if wait.is_zero() {
+        return try_claim(conn).await;
+    }
     let mut tx = sqlx::Connection::begin(&mut *conn).await?;
     sqlx::query(&format!(
         "SET LOCAL lock_timeout = '{}ms'",
-        wait.as_millis()
+        wait.as_millis().max(1)
     ))
     .execute(&mut *tx)
     .await?;

@@ -74,6 +74,19 @@ pub async fn set_grants(conn: &mut PgConnection, grants: &str) -> sqlx::Result<(
     Ok(())
 }
 
+/// Clear a session's grants before its pooled connection serves another
+/// caller, which then sees only what its own [`set_grants`] allows.
+pub async fn reset_grants(conn: &mut PgConnection) -> sqlx::Result<()> {
+    set_grants(conn, "").await
+}
+
+/// Read connections that forget the previous holder's grants when released.
+/// A connection whose reset fails is closed rather than reused.
+pub fn read_pool() -> sqlx::postgres::PgPoolOptions {
+    sqlx::postgres::PgPoolOptions::new()
+        .after_release(|conn, _| Box::pin(async move { Ok(reset_grants(conn).await.is_ok()) }))
+}
+
 /// Identify the task owning a database connection, including after reconnect.
 pub async fn name_connection(conn: &mut PgConnection, task: &str) -> sqlx::Result<()> {
     sqlx::query_scalar!("SELECT set_config('application_name', $1, false)", task)

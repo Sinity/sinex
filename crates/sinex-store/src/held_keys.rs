@@ -51,6 +51,13 @@ impl HeldKeys {
         holds
     }
 
+    /// Release what `operation` held after its driver stopped without ending
+    /// it: its positions' keys are computed now, as after a restart. Run by
+    /// the writer after any batch the driver had already queued.
+    pub fn release(&self, operation: Uuid) {
+        self.0.lock().expect("held keys").remove(&operation);
+    }
+
     /// Before the commit, so the hold is visible no later than the rows.
     pub(crate) fn before_commit(&self, changes: &[HoldChange]) {
         let mut held = self.0.lock().expect("held keys");

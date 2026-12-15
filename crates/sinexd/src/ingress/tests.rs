@@ -1523,6 +1523,68 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
         "{tombstone:?}"
     );
 
+    // A producer moves only what it produced, compared or not.
+    for compare in [true, false] {
+        let foreign = h
+            .lifecycle(
+                "kitty",
+                &Lifecycle {
+                    act: Act::Archive,
+                    scope: Scope::Materials {
+                        materials: vec![other],
+                    },
+                    compare,
+                },
+            )
+            .await;
+        assert!(
+            matches!(&foreign, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("produced")),
+            "{foreign:?}"
+        );
+    }
+    assert_eq!(h.count(&live("phone")).await, 1);
+
+    // Nor a reading outside the classes its credential grants.
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    // Event rows are immutable; a fixture reclassifies one past that guard.
+    sqlx::query("SET session_replication_role = replica")
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let reading: uuid::Uuid =
+        sqlx::query_scalar("SELECT id FROM core.events WHERE source = 'kitty'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE core.events SET class = 'sealed' WHERE id = $1")
+        .bind(reading)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+    let sealed = h
+        .lifecycle(
+            "kitty",
+            &Lifecycle {
+                act: Act::Archive,
+                scope: Scope::Events {
+                    events: vec![sinex_model::EventId(reading)],
+                    query: None,
+                },
+                compare: false,
+            },
+        )
+        .await;
+    assert!(
+        matches!(&sealed, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("grants")),
+        "{sealed:?}"
+    );
+    assert_eq!(h.count(&live("kitty")).await, 1);
+    sqlx::query("UPDATE core.events SET class = 'open' WHERE id = $1")
+        .bind(reading)
+        .execute(&mut conn)
+        .await
+        .unwrap();
+
     let archived = h
         .lifecycle(
             "kitty",

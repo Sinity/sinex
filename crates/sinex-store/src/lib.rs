@@ -110,6 +110,8 @@ pub enum Error {
     PrivacyChangeRefused(String),
     #[error("current grants do not permit this lifecycle selection or its effects")]
     LifecycleGrant,
+    #[error("a producer may move only readings, materials and operations it produced")]
+    LifecycleOwner,
     /// A named record (an event, an operation, a rule) that does not exist
     /// or is not visible to the caller.
     #[error("{0}")]

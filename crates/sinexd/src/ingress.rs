@@ -1439,34 +1439,68 @@ impl Requests {
             .collect()
     }
 
-    /// Answer a lifecycle request as the same CLI request is
-    /// answered, with the producer as the actor. Tombstoning is reserved to
-    /// the operator, as on the API.
+    /// Answer a lifecycle request as the same CLI request is answered, with
+    /// the producer as the actor. Tombstoning is reserved to the operator, as
+    /// on the API. A producer moves only what it produced, and sees and moves
+    /// only the classes its credential grants: its read classes and the
+    /// classes it may write, never sealed. The operation runs in its own task,
+    /// so a requester that stops waiting for the reply does not abandon it
+    /// between batches.
     async fn lifecycle(&self, producer: &str, request: Lifecycle) -> sinex_protocol::Reply {
-        if let Err(error) = write_access::write(&self.read_grants, producer) {
-            return sinex_protocol::Reply::failed(error);
-        }
+        let write = match write_access::write(&self.read_grants, producer) {
+            Ok(write) => write,
+            Err(error) => return sinex_protocol::Reply::failed(error),
+        };
         if request.act == sinex_model::lifecycle::Act::Tombstone && !request.compare {
             return sinex_protocol::Reply::failed(Error::refused(
                 "tombstoning is reserved to the operator; a producer may compare it",
             ));
         }
-        let actor = format!("producer:{producer}");
-        let answer = async {
-            let mut conn = self.reads.acquire().await?;
-            crate::lifecycle::run(
+        let mut classes: Vec<sinex_model::Class> = write.classes.clone();
+        if let Some(grant) = self.read_grants.get(producer) {
+            classes.extend(grant.classes.iter().copied());
+        }
+        let mut grants: Vec<String> = classes
+            .into_iter()
+            .filter(|class| !matches!(class, sinex_model::Class::Open | sinex_model::Class::Sealed))
+            .map(|class| {
+                serde_json::to_value(class)
+                    .expect("classes serialize")
+                    .as_str()
+                    .expect("class string")
+                    .to_owned()
+            })
+            .collect();
+        grants.sort();
+        grants.dedup();
+        let grants = grants.join(",");
+        let (requests, producer) = (self.clone(), producer.to_owned());
+        let task = tokio::spawn(async move {
+            let actor = format!("producer:{producer}");
+            let mut conn = requests.reads.acquire().await?;
+            sinex_store::query::set_grants(&mut conn, &grants).await?;
+            let op = sinex_store::lifecycle::begin(&mut conn, request.act, &actor, request.scope)
+                .await?;
+            sinex_store::lifecycle::check_scope_owner(
                 &mut conn,
-                &self.writer,
-                request.act,
-                &actor,
-                request.scope,
-                request.compare,
+                &op.scope,
+                op.start_seq,
+                &producer,
             )
-            .await
-        };
-        match answer.await {
-            Ok(answer) => answer.reply(),
-            Err(error) => sinex_protocol::Reply::failed(error),
+            .await?;
+            sinex_store::lifecycle::check_scope_grants(&mut conn, &op.scope, op.start_seq).await?;
+            if request.compare {
+                crate::lifecycle::preview_granted(&mut conn, &op).await
+            } else {
+                crate::lifecycle::retry(&mut conn, &requests.writer, &op, &grants).await
+            }
+        });
+        match task.await {
+            Ok(Ok(answer)) => answer.reply(),
+            Ok(Err(error)) => sinex_protocol::Reply::failed(error),
+            Err(error) => sinex_protocol::Reply::failed(Error::internal(format!(
+                "lifecycle request task: {error}"
+            ))),
         }
     }
 

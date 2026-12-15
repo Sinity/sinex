@@ -323,3 +323,43 @@ fn relation_rows(node: &Value, relation: &str) -> f64 {
         .map(|child| relation_rows(child, relation))
         .sum::<f64>()
 }
+
+/// Library reads (item, collection, rank, curation planning) use these
+/// helpers on a caller's connection: a guarded payload is returned only when
+/// the connection's grants lift `guarded`.
+#[devkit::test]
+async fn payload_reads_apply_the_connection_grants(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    let kind = "fixture.item";
+    sqlx::query(
+        "WITH readings AS (
+           INSERT INTO core.events (id,event_type,source,run_id,material_id,record_offset,ts_quality,commit_seq,payload,reading_order,record_hash,class)
+           SELECT uuidv7(),$1,'fixture.items',uuidv7(),uuidv7(),n,'unknown',n,
+             jsonb_build_object('item','i'||n,'tags',jsonb_build_array('t')),1,decode(repeat('01',32),'hex'),
+             CASE WHEN n=2 THEN 'guarded' ELSE 'open' END
+           FROM generate_series(1,2)n RETURNING id
+         ) INSERT INTO core.live_equivalence (source,event_type,equivalence_key,event_id,reading_order,record_hash)
+         SELECT 'fixture.items',$1,core.encode_equivalence_key(id::text),id,1,decode(repeat('01',32),'hex') FROM readings",
+    )
+    .bind(kind)
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let values = ["i1".to_owned(), "i2".to_owned()];
+    let tags = ["t".to_owned()];
+    for (grants, expected) in [("", 1), ("guarded", 2)] {
+        crate::query::set_grants(&mut conn, grants).await.unwrap();
+        let read = [
+            live_where(&mut conn, kind, &["item"], &values, RecordStates::Any)
+                .await
+                .unwrap(),
+            live_containing(&mut conn, kind, &["tags"], &tags, RecordStates::Any)
+                .await
+                .unwrap(),
+            live_all(&mut conn, kind, RecordStates::Any).await.unwrap(),
+        ];
+        for rows in read {
+            assert_eq!(rows.len(), expected, "grants {grants:?}: {rows:?}");
+        }
+    }
+}

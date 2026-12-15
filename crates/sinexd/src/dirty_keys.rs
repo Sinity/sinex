@@ -77,6 +77,9 @@ impl DirtyKeys for Registered {
             .get(derivation)
             .is_some_and(|d| d.stores_inputs(key))
     }
+    fn computes(&self, derivation: &str) -> bool {
+        self.by_name.contains_key(derivation)
+    }
     fn input_types(&self, derivation: &str) -> &'static [&'static str] {
         self.by_name
             .get(derivation)

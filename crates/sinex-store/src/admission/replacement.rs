@@ -37,7 +37,7 @@ pub async fn members(conn: &mut PgConnection, replace: &FrameReplacement) -> Res
                   COALESCE(e.class, t.class, 'sealed') AS "class!",
                   m.live AS "live!", t.event_id IS NOT NULL AS "tombstoned!",
                   (m.live AND EXISTS (SELECT 1 FROM derivation.outputs other
-                     WHERE other.event_id=m.event_id
+                     WHERE other.event_id=m.event_id AND other.selected IS NOT FALSE
                        AND (other.derivation, other.key) <> ($1, $2))) AS "shared!",
                   (m.changed OR e.commit_seq > $3) AS "changed!"
            FROM (
@@ -88,6 +88,7 @@ pub(super) async fn check_classified(
            SELECT 1 FROM unnest($1::uuid[]) target(id)
            WHERE EXISTS (
                SELECT 1 FROM derivation.outputs o WHERE o.event_id=target.id
+                 AND o.selected IS NOT FALSE
                  AND ($2::text IS NULL OR (o.derivation, o.key) <> ($2, $3::jsonb))
            ) OR ($2 IS NOT NULL AND NOT EXISTS (
                SELECT 1 FROM derivation.outputs o WHERE o.event_id=target.id

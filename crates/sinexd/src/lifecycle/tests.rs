@@ -636,3 +636,65 @@ async fn removed_source_archive_resumes_while_read_waits(db: devkit::pg::TestDat
     drop(writer);
     task.await.unwrap().unwrap();
 }
+
+/// A driver that fails after committing a batch (here its root stream fails)
+/// leaves the operation resumable but must not keep the dirty keys of its
+/// committed batches held until the daemon restarts.
+#[devkit::test]
+async fn a_failed_driver_releases_what_its_batches_held(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let connection = <PgConnection as sqlx::Connection>::connect(&url)
+        .await
+        .unwrap();
+    let mut read = <PgConnection as sqlx::Connection>::connect(&url)
+        .await
+        .unwrap();
+    let (writer, queues) = channels();
+    let task = tokio::spawn(writer_run(
+        url,
+        claim(connection).await.unwrap(),
+        queues,
+        Arc::new(sinex_store::NoDerivations),
+        None,
+    ));
+    let readings: Vec<Event> = (0..300).map(|k| reading(k, k)).collect();
+    let mut ids: Vec<uuid::Uuid> = readings.iter().map(|event| event.id.0).collect();
+    ids.sort();
+    writer
+        .submit(Priority::Live, batch(&mut read, readings).await)
+        .await
+        .unwrap();
+    let op = lifecycle::begin(
+        &mut read,
+        Act::Archive,
+        "agent:t",
+        Scope::Source {
+            source: "ops".into(),
+            after: None,
+            before: None,
+        },
+    )
+    .await
+    .unwrap();
+    let roots: SourceRoots<'static> =
+        Box::pin(futures::stream::iter(ids.into_iter().map(Ok).chain([Err(
+            sinex_store::Error::Invalid("the root stream failed".into()),
+        )])));
+    let failed = drive(&writer, &op, Progress::default(), Some(roots), None).await;
+    assert!(failed.is_err(), "{failed:?}");
+    assert!(
+        live(&mut read).await < 300,
+        "the first batch committed before the stream failed"
+    );
+    let mut released = false;
+    for _ in 0..500 {
+        if writer.held_keys().now().positions.is_empty() {
+            released = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(released, "the committed batch's positions stay held");
+    drop(writer);
+    task.await.unwrap().unwrap();
+}

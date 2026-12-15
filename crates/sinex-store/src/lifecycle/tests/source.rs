@@ -571,3 +571,36 @@ async fn restore_refuses_two_readings_of_one_physical_slot_across_sources(
     assert!(matches!(ended, Ended::Refused(r) if r == preview.refusals));
     assert_eq!(crate::commit_log::latest(&mut conn).await.unwrap(), before);
 }
+
+/// Archival keeps a reading's input memberships for its restore; a
+/// tombstone removes the reading for good, and its memberships with it.
+#[devkit::test]
+async fn tombstone_removes_input_memberships(db: devkit::pg::TestDatabase) {
+    let mut conn = context(&db).await;
+    let [erased, kept] = [1, 2].map(|n| source_reading("inputs", n, "01800000-0000-7000-8000-"));
+    admit(&mut conn, &batch(vec![erased.clone(), kept.clone()])).await;
+    for reading in [&erased, &kept] {
+        sqlx::query(
+            "INSERT INTO derivation.inputs (derivation, key_hash, event_id)
+             VALUES ('fixture', md5('\"k\"')::uuid, $1)",
+        )
+        .bind(reading.id.0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    }
+    operate(&mut conn, Act::Archive, events(&[&erased]), 16).await;
+    let memberships = "SELECT count(*) FROM derivation.inputs WHERE derivation = 'fixture'";
+    assert_eq!(
+        count(&mut conn, memberships).await,
+        2,
+        "archival keeps them"
+    );
+    operate(&mut conn, Act::Tombstone, events(&[&erased]), 16).await;
+    let left: Vec<Uuid> =
+        sqlx::query_scalar("SELECT event_id FROM derivation.inputs WHERE derivation = 'fixture'")
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+    assert_eq!(left, [kept.id.0]);
+}

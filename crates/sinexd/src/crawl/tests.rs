@@ -90,6 +90,10 @@ async fn crawl_never_records_history_urls_in_binding_settings(db: devkit::pg::Te
             "{answer:?}"
         );
     }
+    // The API runs a crawl on the operator's connection, which lifts `guarded`.
+    sinex_store::query::set_grants(&mut ctx.read_conn, "guarded")
+        .await
+        .unwrap();
     let selected = history_urls(&mut ctx.read_conn).await.unwrap();
     assert_eq!(selected, [visits[2].2.clone(), visits[3].2.clone()]);
     // A zero limit exercises the public command path without making network requests.

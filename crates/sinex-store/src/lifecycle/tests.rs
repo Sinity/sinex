@@ -1481,6 +1481,16 @@ async fn restore_rederives_aggregates(db: devkit::pg::TestDatabase) {
     )
     .await;
 
+    // A key that withdrew the aggregate keeps its membership as history; the
+    // restore must not schedule that key again.
+    sqlx::query(
+        r#"INSERT INTO derivation.outputs (derivation, key, event_id, selected)
+           VALUES ('test.sum', '{"day": "withdrawn"}', $1, false)"#,
+    )
+    .bind(old.id.0)
+    .execute(&mut *conn)
+    .await
+    .unwrap();
     operation(&operate(&mut conn, Act::Archive, events(&[&a]), 16).await);
     assert_eq!(
         state(&mut conn, &old).await,
@@ -1500,6 +1510,15 @@ async fn restore_rederives_aggregates(db: devkit::pg::TestDatabase) {
     for (event, expected) in [(&a, "live"), (&b, "live"), (&old, "archived")] {
         assert_eq!(state(&mut conn, event).await, expected);
     }
+    assert_eq!(
+        count(
+            &mut conn,
+            r#"SELECT count(*) FROM derivation.dirty WHERE key = '{"day": "withdrawn"}'"#
+        )
+        .await,
+        0,
+        "a withdrawn membership is not dirtied by the restore"
+    );
     let (dirty_seq, end_seq): (i64, Option<i64>) = sqlx::query_as(
         "SELECT d.last_dirty_seq, o.end_seq FROM derivation.dirty d, core.operations o
          WHERE d.derivation = 'test.sum' AND d.key = $1 AND o.id = $2",

@@ -375,7 +375,7 @@ async fn serve(
     });
 
     // Readers never use the writer's connection.
-    let reads = sqlx::postgres::PgPoolOptions::new()
+    let reads = sinex_store::query::read_pool()
         .max_connections(16)
         .connect_with(
             o.database

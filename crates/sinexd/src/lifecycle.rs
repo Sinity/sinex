@@ -325,6 +325,10 @@ async fn drive(
     } else {
         FIRST_ROOTS
     };
+    let mut unended = Unended {
+        writer: Some(writer.clone()),
+        op: op.clone(),
+    };
     let ended = lifecycle::drive(
         &mut ThroughWriter { writer, grants },
         op,
@@ -333,6 +337,9 @@ async fn drive(
         source,
     )
     .await?;
+    // Every `Ended` either released the holds in its last batch, held none or
+    // recorded the stop, which released them.
+    unended.writer = None;
     Ok(match ended {
         lifecycle::Ended::Ok {
             progress, counts, ..
@@ -354,6 +361,35 @@ async fn drive(
             report(op, &progress, &counts, &refusals),
         ),
     })
+}
+
+/// Holds the positions an operation's committed batches hold until its
+/// driver ends it. A driver that returns an error or is dropped (a caller
+/// that went away, a failed root stream) releases them through the writer
+/// after any batch it already queued, so the held keys are computed as after
+/// a restart; the operation itself stays resumable.
+struct Unended {
+    writer: Option<WriterHandle>,
+    op: Operation,
+}
+
+impl Drop for Unended {
+    fn drop(&mut self) {
+        let Some(writer) = self.writer.take() else {
+            return;
+        };
+        let op = self.op.clone();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                if let Err(error) = writer.lifecycle_release(&op).await {
+                    eprintln!(
+                        "sinexd: releasing the holds of operation {}: {error}",
+                        op.id.0
+                    );
+                }
+            });
+        }
+    }
 }
 
 fn report(op: &Operation, progress: &Progress, moved: &Counts, refusals: &[Refusal]) -> Value {

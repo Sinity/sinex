@@ -1345,3 +1345,40 @@ async fn recall_selects_intervals_crossing_into_the_window_at_head_and_at_an_old
     assert_eq!(continued.rows, current.rows[1..2]);
     assert_eq!(continued.recall, current.recall);
 }
+
+/// Grants are session settings: a pooled connection released by one caller
+/// must not carry them into the next caller's reads.
+#[devkit::test]
+async fn a_released_read_connection_forgets_its_grants(db: devkit::pg::TestDatabase) {
+    let pool = super::read_pool()
+        .max_connections(1)
+        .connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut first = pool.acquire().await.unwrap();
+    super::set_grants(&mut first, "guarded").await.unwrap();
+    drop(first);
+    let mut next = pool.acquire().await.unwrap();
+    let visible: bool = sqlx::query_scalar("SELECT core.class_visible('guarded')")
+        .fetch_one(&mut *next)
+        .await
+        .unwrap();
+    assert!(!visible, "the next caller inherited the guarded grant");
+}
+
+/// A zero wait for the writer lock is a try: PostgreSQL reads a zero
+/// `lock_timeout` as no timeout at all, which would block forever.
+#[devkit::test]
+async fn a_zero_writer_lock_wait_does_not_block(db: devkit::pg::TestDatabase) {
+    let mut holder = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    assert!(crate::writer_lock::try_claim(&mut holder).await.unwrap());
+    let mut other = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let claimed = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        crate::writer_lock::claim_waiting(&mut other, std::time::Duration::ZERO),
+    )
+    .await
+    .expect("a zero wait returned")
+    .unwrap();
+    assert!(!claimed);
+}

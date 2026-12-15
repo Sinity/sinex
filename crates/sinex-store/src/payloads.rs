@@ -68,6 +68,9 @@ pub async fn live_derived(
     )
 }
 
+// Every payload read here applies the connection's grants: the caller sees
+// only the classes its `sinex.grants` lift, as through `core.visible_events`.
+
 /// Live payloads of `event_type` whose text at `field` (a payload path) is
 /// one of `values`, in commit order.
 pub async fn live_where(
@@ -77,40 +80,17 @@ pub async fn live_where(
     values: &[String],
     state: RecordStates,
 ) -> Result<Vec<Value>> {
-    live_where_matching(conn, event_type, field, values, state, false).await
-}
-
-/// Live matching payloads visible under the connection's grants.
-pub async fn live_where_visible(
-    conn: &mut PgConnection,
-    event_type: &str,
-    field: &[&str],
-    values: &[String],
-    state: RecordStates,
-) -> Result<Vec<Value>> {
-    live_where_matching(conn, event_type, field, values, state, true).await
-}
-
-async fn live_where_matching(
-    conn: &mut PgConnection,
-    event_type: &str,
-    field: &[&str],
-    values: &[String],
-    state: RecordStates,
-    require_grant: bool,
-) -> Result<Vec<Value>> {
     Ok(sqlx::query_scalar!(
         r#"SELECT e.payload AS "payload!"
            FROM core.events e JOIN core.live_equivalence le ON le.event_id = e.id
            WHERE e.event_type = $1 AND e.payload #>> $2::text[] = ANY($3::text[])
              AND (NOT $4 OR e.record_state = 'present')
-             AND (NOT $5 OR core.class_visible(e.class))
+             AND core.class_visible(e.class)
            ORDER BY e.commit_seq"#,
         event_type,
         &path(field),
         values,
         state.present_only(),
-        require_grant
     )
     .fetch_all(&mut *conn)
     .await?)
@@ -130,6 +110,7 @@ pub async fn live_containing(
            FROM core.events e JOIN core.live_equivalence le ON le.event_id = e.id
            WHERE e.event_type = $1 AND (e.payload #> $2::text[]) ?| $3::text[]
              AND (NOT $4 OR e.record_state = 'present')
+             AND core.class_visible(e.class)
            ORDER BY e.commit_seq"#,
         event_type,
         &path(field),
@@ -150,30 +131,10 @@ pub async fn live_all(
         r#"SELECT e.payload AS "payload!"
            FROM core.events e JOIN core.live_equivalence le ON le.event_id = e.id
            WHERE e.event_type = $1 AND (NOT $2 OR e.record_state = 'present')
+             AND core.class_visible(e.class)
            ORDER BY e.commit_seq"#,
         event_type,
         state.present_only()
-    )
-    .fetch_all(&mut *conn)
-    .await?)
-}
-
-/// Every reading of `event_type` with `field` equal to `value`, live and
-/// archived, in commit order: a record's history.
-pub async fn history(
-    conn: &mut PgConnection,
-    event_type: &str,
-    field: &[&str],
-    value: &str,
-) -> Result<Vec<Value>> {
-    Ok(sqlx::query_scalar!(
-        r#"SELECT e.payload AS "payload!"
-           FROM core.events e
-           WHERE e.event_type = $1 AND e.payload #>> $2::text[] = $3
-           ORDER BY e.commit_seq"#,
-        event_type,
-        &path(field),
-        value
     )
     .fetch_all(&mut *conn)
     .await?)

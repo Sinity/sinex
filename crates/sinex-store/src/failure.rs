@@ -154,6 +154,7 @@ impl From<Error> for Failure {
             Error::Unsealed(_)
             | Error::PrivacyChangeRefused(_)
             | Error::LifecycleGrant
+            | Error::LifecycleOwner
             | Error::MaterialSource
             | Error::KeyOwnership => Failure::new(FailureKind::Refused, error.to_string()),
             Error::SegmentAhead { .. } => {

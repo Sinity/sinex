@@ -39,7 +39,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 mod grants;
-pub use grants::{check_receipt_grants, check_scope_grants};
+pub use grants::{check_receipt_grants, check_scope_grants, check_scope_owner};
 mod bytes;
 mod materials;
 mod owned_blobs;
@@ -1304,8 +1304,12 @@ async fn apply(
         Phase::Restore => {
             let selected = selected_members(&planned.members);
             counts.restored = restore_at(conn, &selected, seq, op.id.0, keys).await?;
+            // Only keys that still select the restored output and that this
+            // daemon computes: a withdrawn membership is history, and an
+            // outside producer's key would stay dirty for good.
             let output_keys = sqlx::query!(
-                "SELECT DISTINCT derivation, key FROM derivation.outputs WHERE event_id = ANY($1)",
+                "SELECT DISTINCT derivation, key FROM derivation.outputs
+                 WHERE event_id = ANY($1) AND selected IS NOT FALSE",
                 &planned.derived_again
             )
             .fetch_all(&mut *conn)
@@ -1314,6 +1318,7 @@ async fn apply(
                 conn,
                 output_keys
                     .into_iter()
+                    .filter(|r| keys.computes(&r.derivation))
                     .map(|r| (r.derivation, r.key))
                     .collect(),
                 seq,

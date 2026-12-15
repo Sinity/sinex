@@ -179,6 +179,10 @@ enum WriterJob {
         refusals: Vec<Refusal>,
         reply: Reply<()>,
     },
+    LifecycleRelease {
+        operation: OperationId,
+        reply: Reply<()>,
+    },
     ReleaseOwnedBlob(Box<OwnedBlobRelease>, Reply<ReleasedBlob>),
     RecordReplay {
         operation: OperationId,
@@ -779,6 +783,28 @@ impl WriterHandle {
         .await
     }
 
+    /// Release the holds of an operation whose driver stopped without
+    /// ending it, after any batch it queued on the same queue.
+    pub(crate) async fn lifecycle_release(
+        &self,
+        operation: &lifecycle::Operation,
+    ) -> Result<(), WriteError> {
+        let priority = if matches!(
+            operation.scope,
+            sinex_model::lifecycle::Scope::MaterialOnly { .. }
+        ) {
+            Priority::Bulk
+        } else {
+            Priority::Derived
+        };
+        let id = operation.id;
+        self.ask(priority, |reply| WriterJob::LifecycleRelease {
+            operation: id,
+            reply,
+        })
+        .await
+    }
+
     async fn ask<R>(
         &self,
         priority: Priority,
@@ -1040,6 +1066,10 @@ pub(crate) async fn run_notifying(
                         .await
                         .map(drop)
                 );
+            }
+            WriterJob::LifecycleRelease { operation, reply } => {
+                queues.held_keys.release(operation.0);
+                answer!(reply, Ok::<(), WriteError>(()));
             }
             WriterJob::ReleaseOwnedBlob(release, reply) => {
                 answer!(
@@ -1432,9 +1462,10 @@ impl From<sinex_store::Error> for WriteError {
         match error {
             Error::SegmentAhead { .. } => Self::SegmentAhead(error.to_string()),
             Error::RequestConflict => Self::RequestConflict,
-            Error::KeyOwnership | Error::LifecycleGrant | Error::MaterialSource => {
-                Self::Unauthorized(error.to_string())
-            }
+            Error::KeyOwnership
+            | Error::LifecycleGrant
+            | Error::LifecycleOwner
+            | Error::MaterialSource => Self::Unauthorized(error.to_string()),
             Error::StaleCheckpoint => Self::Stale("signal checkpoint changed".into()),
             Error::ArchiveFirst(outputs) => Self::ArchiveFirst(outputs),
             Error::Blob(hashed_blobs::Error::Refused(_) | hashed_blobs::Error::Corrupt { .. }) => {

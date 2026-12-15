@@ -69,6 +69,11 @@ pub trait DirtyKeys: Send + Sync {
     fn input_types(&self, _derivation: &str) -> &'static [&'static str] {
         &[]
     }
+    /// Whether this daemon computes `derivation`'s keys. A dirty mark for a
+    /// derivation it does not compute (an outside producer's) is never cleared.
+    fn computes(&self, _derivation: &str) -> bool {
+        true
+    }
 }
 
 /// No keyed derivations registered.

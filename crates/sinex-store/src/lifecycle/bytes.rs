@@ -43,6 +43,14 @@ pub(super) async fn tombstone_events(
     )
     .execute(&mut *conn)
     .await?;
+    // Archival keeps input memberships so a restore reads the same inputs;
+    // a tombstoned input is gone for good.
+    sqlx::query!(
+        "DELETE FROM derivation.inputs WHERE event_id = ANY($1)",
+        events
+    )
+    .execute(&mut *conn)
+    .await?;
     sqlx::query!(
         "DELETE FROM core.library_copy_fields WHERE event_id = ANY($1)",
         events
