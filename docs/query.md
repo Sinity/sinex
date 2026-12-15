@@ -260,6 +260,7 @@ sinex 'commands where when in last 7d | group by day(when), cwd | count | fill |
 ## Joins and relations
 
 - The conditions `near (Q)`, `before (Q)`, `after (Q)`, `during (Q)` and `containing (Q)` retain an outer row when any inner match exists. An omitted distance is unbounded.
+- A condition picks its nearest inner match; of two equally near matches it picks the earlier, then the lower identity.
 - `| join near (Q) within 5m` and the other order joins return one row per matching pair. Inner output fields appear as `match.FIELD`; an inner projection defines which fields are available. `| join (Q) on F = G` pairs equal exact keys.
 - `at start` and `at when` select the outer row's start, while `at end` selects its end. The inner relation supplies its own point or span. An unknown required endpoint stays unknown.
 - Point-in-span and span overlap are distinct. Open intervals are provisional;
