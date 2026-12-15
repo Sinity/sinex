@@ -518,7 +518,8 @@ They stay off until the features are redesigned purpose first: search ranking, O
 
 Local OCR runs. It calls no provider and spends nothing, so the off switch above does not cover it.
 
-- It is a deterministic-tool derivation of `screen.text` from stored frames, and runs by default when the engine is installed. Its producer version includes the engine and the engine's version.
+- It is a deterministic-tool derivation of `screen.text` from stored frames, and runs by default when the engine is installed. Its producer version includes the engine, the engine's version and the configured languages (`screen_text.languages`, the operator's languages in the engine's names; default `eng`).
+- The engine runs in its own process group under the document reader's policy: a minute plus ten seconds per MiB of the still. At that deadline, or at daemon shutdown, the group is stopped and reaped and the segment is a failed input under the ordinary retry rules; a failed run never reads as empty text.
 - `screen.text` is searchable.
 - One segment has one shown `screen.text` reading. Captured accessibility text, including observed empty text, takes precedence; an explicitly selected and validated recorded OCR binding comes next, followed by the configured local engine. Ambiguous requested bindings report unavailable until selected rather than choosing a reading by arrival time.
 - A versioned screen reading distinguishes available text (`Some("")` is observed empty) from typed unavailable status with no text, regions or effect claims. A new unavailable reading replaces stale text under the same segment key. Historical positive readings remain available historical evidence. Requested missing or archived target references are unavailable status, not verified evidence or fabricated parents.

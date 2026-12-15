@@ -158,20 +158,24 @@ impl crate::EventPayload for CommandImported {
     }
 }
 
-/// A run of shell commands on one host with no gap longer than the session
-/// rule's gap between one command's end and the next command's start. Derived
-/// from fused commands; identified by host and start (its end moves as it
-/// grows; its start does not), so a session that grows replaces its earlier reading.
+/// A run of shell commands in one terminal session on one host with no gap
+/// longer than the session rule's gap between one command's end and the next
+/// command's start. Derived from fused commands; identified by host, captured
+/// session identity and start (its end moves as it grows; its start does not),
+/// so a session that grows replaces its earlier reading.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3,
+#[event(version = 4,
     type = "shell.session",
-    key = ["host", "started_at"],
+    key = ["host", "session", "started_at"],
     replace = newer,
     time = started_at,
     quality = intrinsic
 )]
 pub struct ShellSession {
     pub host: String,
+    /// The shell's or terminal's own session identity shared by every member
+    /// command; absent when the commands recorded none.
+    pub session: Option<String>,
     pub started_at: Timestamp,
     /// The latest recorded end of any member command (a command without a
     /// duration counts as a point).

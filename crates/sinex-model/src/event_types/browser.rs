@@ -9,7 +9,7 @@ use serde_json::{Map, Value};
 /// its duration when the page is left, so a newer reading replaces the live
 /// one.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "browser.visit",
+#[event(version = 4, type = "browser.visit",
     key = ["profile", "database_generation", "visit_id"],
     replace = newer,
     time = visited_at,
@@ -31,6 +31,17 @@ pub struct BrowserVisit {
     /// Chromium's page transition as stored: the core type in the low byte,
     /// transition flags above it.
     pub transition: i64,
+    /// The core type decoded from `transition` (`link`, `typed`, `reload`,
+    /// ...); `None` for a value Chromium does not define.
+    pub transition_core: Option<String>,
+    /// The qualifier bits set in `transition`, by Chromium's names
+    /// (`chain_start`, `server_redirect`, ...), in bit order. Unknown bits
+    /// stay only in `transition`.
+    pub transition_qualifiers: Vec<String>,
+    /// The browser reached this page by a server or client redirect rather
+    /// than by the user's own navigation; counts of pages the user opened
+    /// leave it out, while the visit itself stays recorded.
+    pub redirect_hop: bool,
     /// How long the page stayed open; `None` while it is still open (0).
     pub duration_us: Option<i64>,
     /// Columns this parser does not know yet, kept by name.
@@ -121,3 +132,51 @@ pub struct ReadingStackChanged {
     #[serde(default, skip_serializing_if = "Map::is_empty")]
     pub extra: Map<String, Value>,
 }
+
+/// Chromium's core transition types (`ui::PageTransition`, low byte).
+const TRANSITION_CORES: &[&str] = &[
+    "link",
+    "typed",
+    "auto_bookmark",
+    "auto_subframe",
+    "manual_subframe",
+    "generated",
+    "auto_toplevel",
+    "form_submit",
+    "reload",
+    "keyword",
+    "keyword_generated",
+];
+
+/// Chromium's transition qualifier bits, by name.
+const TRANSITION_QUALIFIERS: &[(u32, &str)] = &[
+    (0x0080_0000, "blocked"),
+    (0x0100_0000, "forward_back"),
+    (0x0200_0000, "from_address_bar"),
+    (0x0400_0000, "home_page"),
+    (0x0800_0000, "from_api"),
+    (0x1000_0000, "chain_start"),
+    (0x2000_0000, "chain_end"),
+    (0x4000_0000, "client_redirect"),
+    (0x8000_0000, "server_redirect"),
+];
+
+/// A Chromium `transition` value decoded: core type, qualifier names and
+/// whether the visit is a redirect hop. The stored integer is 32 bits wide;
+/// a value written sign-extended reads the same.
+pub fn decode_transition(transition: i64) -> (Option<String>, Vec<String>, bool) {
+    let bits = transition as u32;
+    let core = TRANSITION_CORES
+        .get((bits & 0xff) as usize)
+        .map(|name| (*name).to_owned());
+    let qualifiers: Vec<String> = TRANSITION_QUALIFIERS
+        .iter()
+        .filter(|(bit, _)| bits & bit != 0)
+        .map(|(_, name)| (*name).to_owned())
+        .collect();
+    let hop = bits & 0xc000_0000 != 0;
+    (core, qualifiers, hop)
+}
+
+#[cfg(test)]
+mod tests;

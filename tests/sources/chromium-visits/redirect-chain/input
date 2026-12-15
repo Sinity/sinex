@@ -1,0 +1,4 @@
+{"rowid": 201, "id": 201, "url": 21, "_url": "https://example.org/typed", "_title": "Typed", "visit_time": 13350000000000000, "from_visit": 0, "transition": 805306369, "visit_duration": 1000000}
+{"rowid": 202, "id": 202, "url": 22, "_url": "https://example.org/click", "_title": null, "visit_time": 13350000010000000, "from_visit": 201, "transition": 268435456, "visit_duration": 0}
+{"rowid": 203, "id": 203, "url": 23, "_url": "https://example.org/moved", "_title": null, "visit_time": 13350000010100000, "from_visit": 202, "transition": -2147483648, "visit_duration": 0}
+{"rowid": 204, "id": 204, "url": 24, "_url": "https://example.org/landing", "_title": "Landing", "visit_time": 13350000010200000, "from_visit": 203, "transition": 1610612736, "visit_duration": 5000000}

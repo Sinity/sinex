@@ -316,6 +316,7 @@ async fn spanning_session(conn: &mut crate::AdmissionContext) {
     let event = Event::build(
         &sinex_model::event_types::ShellSession {
             host: "synthetic-list".into(),
+            session: None,
             started_at: Timestamp::from_unix_secs(BASE - 86400).unwrap(),
             ended_at: Timestamp::from_unix_secs(BASE + 3600).unwrap(),
             end_is_lower_bound: false,

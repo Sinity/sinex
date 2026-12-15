@@ -241,10 +241,10 @@ pub struct ScreenText {
 }
 
 /// A page from browser history, fetched by the forward crawl. The stored
-/// material is the response body; a later fetch of the same URL is a newer
-/// reading.
+/// material is the response body as received (possibly partial); a later
+/// fetch of the same URL is a newer reading, and every attempt stays citable.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "page.fetched", key = ["url"], replace = newer, time = fetched_at, quality = captured)]
+#[event(version = 3, type = "page.fetched", key = ["url"], replace = newer, time = fetched_at, quality = captured)]
 pub struct PageFetched {
     pub url: String,
     pub final_url: String,
@@ -253,4 +253,13 @@ pub struct PageFetched {
     pub content_type: Option<String>,
     pub bytes: u64,
     pub title: Option<String>,
+    /// What the attempt established: `complete` (a whole response the server
+    /// did not ask to retry), `retry` (a whole 429 or 5xx response),
+    /// `incomplete` (the body ended early; `bytes` is what arrived),
+    /// `unavailable` (no response, or robots.txt could not be read) or
+    /// `blocked` (robots.txt disallows it; nothing was requested). Only
+    /// `complete` and `blocked` end a URL's eligibility for the crawl.
+    pub outcome: String,
+    /// The transport or body error, when there was one.
+    pub error: Option<String>,
 }

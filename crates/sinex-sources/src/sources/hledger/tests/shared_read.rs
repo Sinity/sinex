@@ -56,6 +56,7 @@ fn pass(
             device: Some(3),
             ..Default::default()
         },
+        None,
         Arc::new(AtomicBool::new(false)),
         vec![driver.route(seen.cursor.clone(), Class::Guarded)],
         sink,

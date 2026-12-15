@@ -65,20 +65,29 @@ pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> Sourc
     }
 }
 pub const JSON: SourceSpec = SourceSpec {
-    parser_version: 2,
+    parser_version: 3,
     ..spec("transcript-json", JSON_FRAMING, framing::frame_json)
 };
 pub const WHISPER: SourceSpec = SourceSpec {
-    parser_version: 2,
+    parser_version: 3,
     ..spec("whisper-json", WHISPER_FRAMING, framing::frame_whisper)
 };
-pub const TEXT: SourceSpec = spec(
-    "transcript-text",
-    Framing::Lines,
-    sinex_source_core::drivers::export_archive::frame_lines,
-);
-pub const WEBVTT: SourceSpec = spec("webvtt", CUE_FRAMING, framing::whole);
-pub const SRT: SourceSpec = spec("srt", CUE_FRAMING, framing::whole);
+pub const TEXT: SourceSpec = SourceSpec {
+    parser_version: 3,
+    ..spec(
+        "transcript-text",
+        Framing::Lines,
+        sinex_source_core::drivers::export_archive::frame_lines,
+    )
+};
+pub const WEBVTT: SourceSpec = SourceSpec {
+    parser_version: 3,
+    ..spec("webvtt", CUE_FRAMING, framing::whole)
+};
+pub const SRT: SourceSpec = SourceSpec {
+    parser_version: 3,
+    ..spec("srt", CUE_FRAMING, framing::whole)
+};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Carry {
@@ -191,11 +200,16 @@ impl TranscriptParser {
                         .record("invalid recording_started_at")
                     })
                     .transpose()?;
+                // Whisper writes Python floats (3.4600000000000004), so a
+                // written offset finer than a nanosecond rounds to the nearest
+                // nanosecond and the cue records that it was rounded.
                 let offset_ns = if self.format == Format::Whisper {
-                    payload
-                        .start_seconds
-                        .as_deref()
-                        .and_then(|text| offset(text).ok()?.exact_scaled_i128(9))
+                    payload.start_seconds.as_deref().and_then(|text| {
+                        let value = offset(text).ok()?;
+                        let exact = value.exact_scaled_i128(9);
+                        payload.at_rounded = exact.is_none();
+                        exact.or_else(|| value.scaled_i128(9))
+                    })
                 } else {
                     payload.start_ms.map(|ms| i128::from(ms) * 1_000_000)
                 };
@@ -205,6 +219,7 @@ impl TranscriptParser {
                         .checked_add(ns)
                         .and_then(|ns| Timestamp::from_unix_ns(ns).ok());
                 }
+                payload.at_rounded &= payload.at.is_some();
                 payload.extra = object;
             }
             Format::Text => {

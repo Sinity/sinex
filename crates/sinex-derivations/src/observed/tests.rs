@@ -65,6 +65,9 @@ fn chromium(url: &str, secs: f64) -> Event {
             visited_at: at(secs),
             from_visit: None,
             transition: 1,
+            transition_core: Some("typed".into()),
+            transition_qualifiers: vec![],
+            redirect_hop: false,
             duration_us: None,
             extra: Default::default(),
         },
@@ -317,4 +320,45 @@ fn every_family_kind_is_registered() {
             );
         }
     }
+}
+
+#[devkit::test]
+fn a_click_through_two_redirects_counts_one_visit() {
+    let hop = |url: &str, secs: f64, transition: i64| {
+        let (transition_core, transition_qualifiers, redirect_hop) =
+            sinex_model::event_types::browser::decode_transition(transition);
+        captured(
+            &BrowserVisit {
+                database_generation: "fixture-host:1:10".into(),
+                profile: "google-chrome/Default".into(),
+                visit_id: secs as i64,
+                url: Some(url.into()),
+                title: None,
+                visited_at: at(secs),
+                from_visit: None,
+                transition,
+                transition_core,
+                transition_qualifiers,
+                redirect_hop,
+                duration_us: None,
+                extra: Default::default(),
+            },
+            "browser.chromium-visits",
+            Class::Open,
+        )
+    };
+    // A link click (chain start), a server redirect, then a client redirect
+    // that ends the chain.
+    let visits = [
+        hop("https://example.org/click", H, 0x1000_0000),
+        hop("https://example.org/r1", H + 0.1, 0x8000_0000),
+        hop(
+            "https://example.org/final",
+            H + 0.2,
+            0x4000_0000 | 0x2000_0000,
+        ),
+    ];
+    let counted: Vec<_> = visits.iter().filter_map(|e| VISITS.read(e)).collect();
+    assert_eq!(counted.len(), 1);
+    assert_eq!(counted[0]["url"], "https://example.org/click");
 }

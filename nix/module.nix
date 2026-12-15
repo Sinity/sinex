@@ -322,6 +322,13 @@ in
       description = "Observed prior days required before estimating a rhythm deviation.";
     };
 
+    screen_text.languages = mkOption {
+      type = types.nonEmptyListOf types.str;
+      default = [ "eng" ];
+      example = [ "eng" "pol" ];
+      description = "Languages the local OCR engine reads screen stills in, by the engine's names. A change recomputes screen text.";
+    };
+
     project_attribution.projects = mkOption {
       type = types.listOf (types.attrsOf types.anything);
       default = [ ];
@@ -525,7 +532,7 @@ in
         signals = cfg.signals;
         derivations = mapAttrs (_: d: d.enable) cfg.derivations;
         staging_roots = cfg.stagingRoots;
-        inherit (cfg) tags activity project_attribution rhythm;
+        inherit (cfg) tags activity project_attribution rhythm screen_text;
       });
       environment.etc."sinex/system-sources.json".text = builtins.toJSON (sourceConfiguration {
         spool = "${cfg.stateDir}/spool";

@@ -114,6 +114,7 @@ fn each_steering_table_is_its_own_binding() {
         host: "h".into(),
         zone: None,
         options: Value::Null,
+        export_date: None,
     };
     let planned =
         (STEERING_FORMAT.plan.unwrap())(std::path::Path::new("/s.sqlite"), &settings).unwrap();
@@ -211,6 +212,7 @@ impl Log {
             host: "h".into(),
             zone: Some("Europe/Warsaw".into()),
             options: Value::Null,
+            export_date: None,
         };
         let binding = (RAW_LOG_FORMAT.plan.unwrap())(path, &settings)
             .unwrap()

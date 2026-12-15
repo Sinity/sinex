@@ -260,6 +260,7 @@ async fn named_rows_materialize_only_requested_views(db: devkit::pg::TestDatabas
     let child = Event::build(
         &sinex_model::event_types::ShellSession {
             host: "synthetic".into(),
+            session: None,
             started_at: at,
             ended_at: at,
             end_is_lower_bound: false,

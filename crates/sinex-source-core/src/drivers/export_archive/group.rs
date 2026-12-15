@@ -206,6 +206,7 @@ pub fn read_input(
     blob: String,
     length: u64,
     facts: ObservationFacts,
+    export_order: Option<i64>,
     stop: Arc<AtomicBool>,
     routes: Vec<Route>,
     sink: &dyn MaterialSink,
@@ -244,7 +245,10 @@ pub fn read_input(
         blob,
         length,
         container: opened.container,
-        reading_order_base: i64::try_from(facts.mtime_ns.unwrap_or(0)).unwrap_or(i64::MAX),
+        // The stated export date orders an export; an undated one falls back
+        // to the file's modification time.
+        reading_order_base: export_order
+            .unwrap_or_else(|| i64::try_from(facts.mtime_ns.unwrap_or(0)).unwrap_or(i64::MAX)),
     };
     let mut context = Context {
         capture,

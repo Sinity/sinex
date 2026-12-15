@@ -467,6 +467,11 @@ pub const ALIASES: &[Alias] = &[
         phrase: "recorded shell command groups",
         fields: &[
             f("host", FieldType::Text, "host"),
+            f(
+                "session",
+                FieldType::Text,
+                "captured terminal session identity",
+            ),
             f("start", FieldType::Time, "first recorded command start"),
             f(
                 "observed_until",

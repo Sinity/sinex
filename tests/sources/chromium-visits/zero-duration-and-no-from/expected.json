@@ -16,6 +16,9 @@
           "visited_at": "2024-01-17T21:22:00Z",
           "from_visit": null,
           "transition": 1,
+          "transition_core": "typed",
+          "transition_qualifiers": [],
+          "redirect_hop": false,
           "duration_us": null,
           "database_generation": "golden-host:7:11"
         }

@@ -108,6 +108,9 @@ const EVERY_LEVEL_EVERY: u32 = 8;
 pub(crate) struct Catalog {
     pub keyed: Vec<Arc<dyn AnyKeyed>>,
     pub per_event: Vec<Arc<dyn AnyPerEvent>>,
+    /// Set at shutdown: a running local reader is stopped and its input
+    /// fails, so the pass ends and the runner reaches its shutdown check.
+    pub readers_stop: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Catalog {
@@ -140,13 +143,22 @@ impl Catalog {
             ));
         }
         per_event.push(Box::new(crate::document_text::DocumentText { pdf_reader }));
-        per_event.push(Box::new(crate::screen_text::ScreenText { engine }));
+        let readers_stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        per_event.push(Box::new(crate::screen_text::ScreenText {
+            engine,
+            languages: configuration
+                .screen_text
+                .engine_languages()
+                .map_err(Error::bad_value)?,
+            stop: readers_stop.clone(),
+        }));
         Ok(Self {
             keyed: crate::analysis::keyed_with(configuration)
                 .into_iter()
                 .map(Arc::from)
                 .collect(),
             per_event: per_event.into_iter().map(Arc::from).collect(),
+            readers_stop,
         })
     }
 
@@ -186,6 +198,7 @@ impl Catalog {
                 .filter(|d| include(d.name()))
                 .cloned()
                 .collect(),
+            readers_stop: self.readers_stop.clone(),
         }
     }
 }
@@ -251,7 +264,9 @@ impl DerivationRunner {
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
-        let Catalog { keyed, per_event } = active;
+        let Catalog {
+            keyed, per_event, ..
+        } = active;
         let catalog: Vec<Derivation> = keyed
             .iter()
             .map(|d| Derivation {
@@ -481,7 +496,9 @@ impl DerivationRunner {
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
-        let Catalog { keyed, per_event } = catalog.select(|candidate| candidate == name);
+        let Catalog {
+            keyed, per_event, ..
+        } = catalog.select(|candidate| candidate == name);
         let (version, emits) = if let Some(d) = keyed.first() {
             (d.version_for(&time_settings), d.output_types())
         } else if let Some(d) = per_event.first() {

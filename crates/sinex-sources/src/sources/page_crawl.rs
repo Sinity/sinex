@@ -1,13 +1,14 @@
 //! The forward crawl: pages from browser history fetched again so their content
-//! is kept. It is opt-in per domain: only URLs whose host is on the operator's
-//! allow list are fetched. It is polite: each host's `robots.txt` is honoured
-//! for this user agent, one request at a time with a pause between requests to
-//! the same host.
+//! is kept. Every visited and saved HTTP(S) URL is eligible; no host list
+//! defines scope. It is polite: each host's `robots.txt` is honoured for this
+//! user agent, one request at a time with a pause between requests to the same
+//! host, and a server's `Retry-After` on 429 or 503 delays that host's work.
 //!
-//! Each fetch is one stored material, the response body as received, with
+//! Each attempt is one stored material, the response body as received, with
 //! the request and response facts in its manifest; the parser turns it into
-//! `page.fetched`. A failed fetch is a fact too: it is stored with status 0
-//! and the error, so the page is not silently missing.
+//! `page.fetched` with its outcome. A failed, rate-limited or incomplete fetch
+//! is a fact too and stays eligible for retry; a URL robots.txt disallows is
+//! recorded as blocked without a request, apart from an unavailable one.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::event_types::session::PageFetched;
@@ -33,23 +34,26 @@ pub const SPEC: SourceSpec = SourceSpec {
         sinex_source_core::drivers::media::whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    parser_version: 2,
+    parser_version: 3,
     ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const USER_AGENT: &str = "sinex-crawl/0.1 (personal archive of the operator's own browsing)";
 
-/// Whether `host` is on the allow list: an entry matches itself and its
-/// subdomains.
-pub fn allowed(host: &str, allow: &[String]) -> bool {
-    let host = host.trim_end_matches('.').to_ascii_lowercase();
-    allow.iter().any(|a| {
-        let a = a.trim_start_matches('.').to_ascii_lowercase();
-        host == a || host.ends_with(&format!(".{a}"))
-    })
+/// Retries of one URL within one crawl after the server asked to come back;
+/// later work waits for the next crawl, where the URL is still eligible.
+const RETRIES_PER_CRAWL: u32 = 3;
+/// The longest `Retry-After` a crawl waits for; a longer one leaves the URL
+/// to the next crawl.
+const LONGEST_WAIT: Duration = Duration::from_secs(600);
+
+/// Whether a reading's outcome ends the URL's eligibility for the crawl.
+pub fn settled(outcome: &str) -> bool {
+    matches!(outcome, "complete" | "blocked")
 }
 
-/// The scheme and host of an `http(s)` URL, and its path with query.
+/// The scheme and host (with any port) of an `http(s)` URL, and its path
+/// with query.
 pub fn split(url: &str) -> Option<(String, String, String)> {
     let (scheme, rest) = url.split_once("://")?;
     if scheme != "http" && scheme != "https" {
@@ -59,12 +63,12 @@ pub fn split(url: &str) -> Option<(String, String, String)> {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
     };
-    let host = user_host_port
-        .rsplit('@')
-        .next()?
-        .split(':')
-        .next()?
-        .to_owned();
+    // The host with its port, if any: robots.txt and the pause belong to the
+    // origin that serves the page.
+    let host = user_host_port.rsplit('@').next()?.to_owned();
+    if host.is_empty() {
+        return None;
+    }
     let path = path.split('#').next().unwrap_or("/");
     Some((
         scheme.to_owned(),
@@ -116,12 +120,6 @@ impl Robots {
         Self { rules }
     }
 
-    fn disallow_all() -> Self {
-        Self {
-            rules: vec![(false, "/".into())],
-        }
-    }
-
     pub(crate) fn permits(&self, path: &str) -> bool {
         self.rules
             .iter()
@@ -134,12 +132,15 @@ impl Robots {
 pub struct Crawl {
     pub urls: Vec<String>,
     initial_material: Option<Option<MaterialId>>,
-    pub allow: Vec<String>,
+    /// Retries already queued per URL in this crawl.
+    retries: BTreeMap<String, u32>,
     /// Pause between two requests to the same host.
     pub pause: Duration,
     pub host: String,
     robots: Mutex<BTreeMap<String, Robots>>,
     last: Mutex<BTreeMap<String, Instant>>,
+    /// A host's work waits until then, after it asked for a pause.
+    backoff: Mutex<BTreeMap<String, Instant>>,
     agent: ureq::Agent,
 }
 
@@ -152,7 +153,7 @@ pub struct Cursor {
 }
 
 impl Crawl {
-    pub fn new(urls: Vec<String>, allow: Vec<String>, pause: Duration, host: String) -> Self {
+    pub fn new(urls: Vec<String>, pause: Duration, host: String) -> Self {
         let agent = ureq::Agent::config_builder()
             .user_agent(USER_AGENT)
             .timeout_global(Some(Duration::from_secs(60)))
@@ -162,11 +163,12 @@ impl Crawl {
         Self {
             urls,
             initial_material: None,
-            allow,
+            retries: BTreeMap::new(),
             pause,
             host,
             robots: Mutex::new(BTreeMap::new()),
             last: Mutex::new(BTreeMap::new()),
+            backoff: Mutex::new(BTreeMap::new()),
             agent,
         }
     }
@@ -180,13 +182,21 @@ impl Crawl {
     }
 
     fn wait_turn(&self, host: &str) {
-        let wait = self
+        let pause = self
             .last
             .lock()
             .expect("lock")
             .get(host)
             .map(|t| self.pause.saturating_sub(t.elapsed()))
             .unwrap_or_default();
+        let backoff = self
+            .backoff
+            .lock()
+            .expect("lock")
+            .get(host)
+            .map(|until| until.saturating_duration_since(Instant::now()))
+            .unwrap_or_default();
+        let wait = pause.max(backoff);
         std::thread::sleep(wait);
         self.last
             .lock()
@@ -194,14 +204,17 @@ impl Crawl {
             .insert(host.to_owned(), Instant::now());
     }
 
-    fn robots(&self, scheme: &str, host: &str) -> Robots {
+    /// The host's rules, or why they could not be read: an unreadable file
+    /// leaves the host's URLs unavailable rather than blocked.
+    fn robots(&self, scheme: &str, host: &str) -> Result<Robots, String> {
         if let Some(r) = self.robots.lock().expect("lock").get(host) {
-            return r.clone();
+            return Ok(r.clone());
         }
         self.wait_turn(host);
         // RFC 9309: a file that is unavailable (4xx, or redirects that do not
         // end) sets no rules; one that is unreachable (5xx, a failed
-        // connection or body) disallows everything. That failure is not
+        // connection or body) disallows everything, so nothing on the host
+        // is fetched and its URLs are unavailable. That failure is not
         // remembered, so a later URL on the host asks again.
         let robots = match self
             .agent
@@ -210,17 +223,91 @@ impl Crawl {
         {
             Ok(mut r) if r.status().is_success() => match r.body_mut().read_to_string() {
                 Ok(text) => Robots::parse(&text),
-                Err(_) => return Robots::disallow_all(),
+                Err(error) => return Err(format!("robots.txt body: {error}")),
             },
             Ok(r) if !r.status().is_server_error() => Robots::default(),
-            _ => return Robots::disallow_all(),
+            Ok(r) => return Err(format!("robots.txt answered {}", r.status())),
+            Err(error) => return Err(format!("robots.txt: {error}")),
         };
         self.robots
             .lock()
             .expect("lock")
             .insert(host.to_owned(), robots.clone());
-        robots
+        Ok(robots)
     }
+
+    /// One request for `url`: status, final URL, content type, the body as
+    /// far as it arrived, the error and the outcome.
+    fn fetch(&mut self, url: &str, host: &str) -> Attempt {
+        let mut attempt = Attempt {
+            status: 0,
+            final_url: url.to_owned(),
+            content_type: None,
+            body: Vec::new(),
+            error: None,
+            outcome: "unavailable",
+        };
+        let mut response = match self.agent.get(url).call() {
+            Ok(response) => response,
+            Err(error) => {
+                attempt.error = Some(error.to_string());
+                return attempt;
+            }
+        };
+        use std::io::Read;
+        use ureq::ResponseExt;
+        attempt.final_url = response.get_uri().to_string();
+        attempt.content_type = response
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        attempt.status = response.status().as_u16();
+        let retry_after = response
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(Duration::from_secs);
+        // Read into a buffer that keeps what arrived when the body fails.
+        let read = response
+            .body_mut()
+            .with_config()
+            .limit(u64::MAX)
+            .reader()
+            .read_to_end(&mut attempt.body);
+        let asked_to_retry = attempt.status == 429 || response.status().is_server_error();
+        attempt.outcome = match read {
+            Err(error) => {
+                attempt.error = Some(error.to_string());
+                "incomplete"
+            }
+            Ok(_) if asked_to_retry => "retry",
+            Ok(_) => "complete",
+        };
+        if asked_to_retry || attempt.outcome == "incomplete" {
+            let wait = retry_after.unwrap_or(self.pause);
+            let tries = self.retries.entry(url.to_owned()).or_default();
+            if wait <= LONGEST_WAIT && *tries < RETRIES_PER_CRAWL {
+                *tries += 1;
+                self.backoff
+                    .lock()
+                    .expect("lock")
+                    .insert(host.to_owned(), Instant::now() + wait);
+                self.urls.push(url.to_owned());
+            }
+        }
+        attempt
+    }
+}
+
+struct Attempt {
+    status: u16,
+    final_url: String,
+    content_type: Option<String>,
+    body: Vec<u8>,
+    error: Option<String>,
+    outcome: &'static str,
 }
 
 impl sinex_source_core::Reader for Crawl {
@@ -238,36 +325,52 @@ impl sinex_source_core::Reader for Crawl {
         } else {
             previous.next
         };
-        while let Some(url) = self.urls.get(index) {
+        while let Some(url) = self.urls.get(index).cloned() {
             index += 1;
-            let Some((scheme, host, path)) = split(url) else {
+            let Some((scheme, host, path)) = split(&url) else {
                 continue;
             };
-            if !allowed(&host, &self.allow) || !self.robots(&scheme, &host).permits(&path) {
-                continue;
-            }
-            self.wait_turn(&host);
-            let fetched_at = Timestamp::now();
-            let (status, final_url, content_type, body, error) = match self.agent.get(url).call() {
-                Ok(mut r) => {
-                    use ureq::ResponseExt;
-                    let final_url = r.get_uri().to_string();
-                    let ct = r
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .map(str::to_owned);
-                    let status = r.status().as_u16();
-                    match r.body_mut().with_config().limit(u64::MAX).read_to_vec() {
-                        Ok(b) => (status, final_url, ct, b, None),
-                        Err(e) => (status, final_url, ct, Vec::new(), Some(e.to_string())),
+            let fetched_at;
+            let attempt = match self.robots(&scheme, &host) {
+                Ok(robots) if !robots.permits(&path) => {
+                    fetched_at = Timestamp::now();
+                    Attempt {
+                        status: 0,
+                        final_url: url.clone(),
+                        content_type: None,
+                        body: Vec::new(),
+                        error: None,
+                        outcome: "blocked",
                     }
                 }
-                Err(e) => (0, url.clone(), None, Vec::new(), Some(e.to_string())),
+                Ok(_) => {
+                    self.wait_turn(&host);
+                    fetched_at = Timestamp::now();
+                    self.fetch(&url, &host)
+                }
+                Err(error) => {
+                    fetched_at = Timestamp::now();
+                    Attempt {
+                        status: 0,
+                        final_url: url.clone(),
+                        content_type: None,
+                        body: Vec::new(),
+                        error: Some(error),
+                        outcome: "unavailable",
+                    }
+                }
             };
+            let Attempt {
+                status,
+                final_url,
+                content_type,
+                body,
+                error,
+                outcome,
+            } = attempt;
             let manifest = sinex_model::Manifest::from_json(json!({
                 "url": url, "final_url": final_url, "status": status, "content_type": content_type,
-                "error": error, "fetched_at_ns": fetched_at.unix_ns().to_string(),
+                "error": error, "outcome": outcome, "fetched_at_ns": fetched_at.unix_ns().to_string(),
                 "read_at_ns": i64::try_from(fetched_at.unix_ns()).unwrap_or(i64::MAX),
                 "media_type": content_type.clone().unwrap_or_else(|| "application/octet-stream".into()),
             }));
@@ -369,17 +472,36 @@ impl StatelessParser for PageParser {
         let content_type = s("content_type");
         let html = content_type.as_deref().is_some_and(|c| c.contains("html"));
         let url = s("url").record("fetch has no URL")?;
+        let status = m
+            .u64("status")
+            .and_then(|n| u16::try_from(n).ok())
+            .unwrap_or(0);
+        let error = s("error");
+        // Materials stored before outcomes were recorded say only status and
+        // error; the outcome follows from them the same way.
+        let outcome = s("outcome").unwrap_or_else(|| {
+            match (status, &error) {
+                (0, _) => "unavailable",
+                (_, Some(_)) => "incomplete",
+                (429 | 500..=599, None) => "retry",
+                _ => "complete",
+            }
+            .into()
+        });
         Ok(vec![PageFetched {
             final_url: s("final_url").unwrap_or_else(|| url.clone()),
             url,
             fetched_at,
-            status: m
-                .u64("status")
-                .and_then(|n| u16::try_from(n).ok())
-                .unwrap_or(0),
+            status,
             content_type,
             bytes: body.len() as u64,
-            title: if html { title(body) } else { None },
+            title: if html && outcome == "complete" {
+                title(body)
+            } else {
+                None
+            },
+            outcome,
+            error,
         }])
     }
 }

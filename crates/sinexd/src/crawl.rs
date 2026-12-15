@@ -1,6 +1,6 @@
-//! The `crawl` command: fetch pages from stored browser history whose host is
-//! on the allow list and that have not been fetched yet. The allow list is the
-//! opt-in: nothing is fetched without one.
+//! The `crawl` command: fetch visited pages from stored browser history that
+//! have no settled fetch yet. Every HTTP(S) URL is eligible; a rate-limited,
+//! failed or incomplete attempt leaves its URL eligible for the next crawl.
 use crate::stage::Totals;
 use crate::writer::WriterHandle;
 use crate::{Error, Result};
@@ -46,16 +46,10 @@ pub(crate) async fn run(
     blobs: &Blobs,
     writer: &WriterHandle,
     host: &str,
-    allow: Vec<String>,
     urls: Vec<String>,
     limit: Option<usize>,
     pause: Duration,
 ) -> Result<Totals> {
-    if allow.is_empty() {
-        return Err(Error::bad_request(
-            "nothing is crawled without an allow list (--allow DOMAIN)",
-        ));
-    }
     let _crawl = CRAWL_LOCK
         .try_lock()
         .map_err(|_| Error::conflict("a crawl is running"))?;
@@ -63,6 +57,11 @@ pub(crate) async fn run(
         payloads::live_all(read_conn, "page.fetched", RecordStates::Any)
             .await?
             .into_iter()
+            .filter(|p| {
+                p.get("outcome")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(sinex_sources::sources::page_crawl::settled)
+            })
             .filter_map(|p| {
                 p.get("url")
                     .and_then(serde_json::Value::as_str)
@@ -74,17 +73,16 @@ pub(crate) async fn run(
     } else {
         urls
     };
-    let todo = select_urls(wanted, &fetched, &allow, limit);
+    let todo = select_urls(wanted, &fetched, limit);
     let format = sources::format("page-crawl")
         .ok_or_else(|| Error::not_configured("page-crawl format is not registered"))?;
     let mut settings = Settings::new(host);
-    settings.options = serde_json::json!({"allow":allow, "pause":pause.as_secs(), "limit":limit});
+    settings.options = serde_json::json!({"pause":pause.as_secs(), "limit":limit});
     let spec = (format.specs)()
         .into_iter()
         .next()
         .ok_or_else(|| Error::not_configured("crawl format has no source"))?;
-    let reader =
-        sinex_sources::sources::page_crawl::Crawl::new(todo, allow, pause, host.to_owned());
+    let reader = sinex_sources::sources::page_crawl::Crawl::new(todo, pause, host.to_owned());
     let binding = Binding::of(spec, std::path::Path::new("page-crawl"), settings);
     crate::binding_reader::once(
         read_conn,
@@ -99,20 +97,11 @@ pub(crate) async fn run(
     .await
 }
 
-fn select_urls(
-    urls: Vec<String>,
-    fetched: &BTreeSet<String>,
-    allow: &[String],
-    limit: Option<usize>,
-) -> Vec<String> {
+fn select_urls(urls: Vec<String>, fetched: &BTreeSet<String>, limit: Option<usize>) -> Vec<String> {
     let mut todo: Vec<String> = urls
         .into_iter()
         .filter(|u| !fetched.contains(u))
-        .filter(|url| {
-            sinex_sources::sources::page_crawl::split(url).is_some_and(|(_, host, _)| {
-                sinex_sources::sources::page_crawl::allowed(&host, allow)
-            })
-        })
+        .filter(|url| sinex_sources::sources::page_crawl::split(url).is_some())
         .collect();
     if let Some(limit) = limit {
         todo.truncate(limit);

@@ -74,6 +74,7 @@ pub(crate) struct Config {
     #[serde(default)]
     pub project_attribution: sinex_derivations::attribution::AttributionProfile,
     pub rhythm: sinex_derivations::portfolio::rhythm::RhythmProfile,
+    pub screen_text: sinex_derivations::ScreenTextProfile,
     pub signals: Option<crate::signals::Config>,
     /// Directories the operator lets agents stage from, besides the declared
     /// source locations.
@@ -141,6 +142,7 @@ impl Config {
             activity: self.activity.clone(),
             project_attribution: self.project_attribution.clone(),
             rhythm: self.rhythm.clone(),
+            screen_text: self.screen_text.clone(),
         }
     }
 }

@@ -12,8 +12,9 @@ use sinex_derivations::{Env, Input, PerEvent, Reads};
 use sinex_model::event_types::session::ScreenText as ScreenTextPayload;
 use sinex_model::{Class, Event, Origin, ReadingOrder};
 use std::process::{Command, Stdio};
-
-const LANGUAGES: &str = "eng+pol";
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 /// The engine's version line, recorded with each output.
 pub(crate) fn engine() -> Result<String> {
@@ -32,35 +33,93 @@ pub(crate) fn engine() -> Result<String> {
     Ok(text.lines().next().unwrap_or("tesseract").trim().to_owned())
 }
 
-fn ocr(image: &[u8]) -> Result<String> {
-    use std::io::Write;
+/// How long the engine may read one still of `len` bytes: the document
+/// reader's policy, a minute plus ten seconds per MiB. A reader still running
+/// after that is stuck on this still, and the segment is a failed input.
+fn ocr_time(len: usize) -> Duration {
+    crate::document_text::pdf_time(len)
+}
+
+fn ocr(image: &[u8], languages: &str, stop: &AtomicBool) -> Result<String> {
     // At idle priority: reading text off stills is background work and must
     // not take the machine from the operator.
-    let mut child = Command::new("nice")
-        .args([
-            "-n",
-            "19",
-            "tesseract",
-            "stdin",
-            "stdout",
-            "-l",
-            LANGUAGES,
-            "--psm",
-            "3",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
-    child.stdin.take().expect("piped").write_all(image)?;
-    let out = child.wait_with_output()?;
-    if !out.status.success() {
-        return Err(Error::internal(format!(
-            "tesseract exited with {}",
-            out.status
-        )));
+    let command = [
+        "nice",
+        "-n",
+        "19",
+        "tesseract",
+        "{input}",
+        "{output}",
+        "-l",
+        languages,
+        "--psm",
+        "3",
+    ];
+    read_within(image, &command, ocr_time(image.len()), stop)
+}
+
+/// Runs `command` on `image` in its own process group, with `{input}` and
+/// `{output}` replaced by file paths (the engine appends `.txt` to the
+/// output). Input and output are files, so waiting never depends on draining
+/// a pipe. The group is stopped and reaped at the deadline or when `stop` is
+/// set, and the input fails rather than reading as empty text.
+fn read_within(
+    image: &[u8],
+    command: &[&str],
+    limit: Duration,
+    stop: &AtomicBool,
+) -> Result<String> {
+    let dir = tempfile::tempdir()?;
+    let input = dir.path().join("still");
+    let output = dir.path().join("text");
+    std::fs::write(&input, image)?;
+    let args: Vec<std::ffi::OsString> = command
+        .iter()
+        .map(|arg| match *arg {
+            "{input}" => input.clone().into_os_string(),
+            "{output}" => output.clone().into_os_string(),
+            other => other.into(),
+        })
+        .collect();
+    let (program, args) = args.split_first().expect("a command");
+    let mut child = sinex_process::Child::spawn(
+        Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null()),
+    )
+    .map_err(|e| Error::from(e).within("tesseract"))?;
+    let control = child.control();
+    let waiter = std::thread::spawn(move || child.wait());
+    let deadline = Instant::now() + limit;
+    while !waiter.is_finished() {
+        let stopped = stop.load(Ordering::Relaxed);
+        if stopped || Instant::now() >= deadline {
+            control.kill();
+            let _ = waiter.join();
+            return Err(Error::internal(if stopped {
+                "the OCR engine was stopped at shutdown".to_owned()
+            } else {
+                format!(
+                    "the OCR engine did not finish a {} byte still within {} s",
+                    image.len(),
+                    limit.as_secs()
+                )
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
-    String::from_utf8(out.stdout)
+    let status = waiter
+        .join()
+        .map_err(|_| Error::internal("the OCR waiter panicked"))?
+        .map_err(|e| Error::from(e).within("tesseract"))?;
+    if !status.success() {
+        return Err(Error::internal(format!("tesseract exited with {status}")));
+    }
+    let text = std::fs::read(output.with_extension("txt"))
+        .map_err(|e| Error::from(e).within("tesseract output"))?;
+    String::from_utf8(text)
         .map(|text| text.trim().to_owned())
         .map_err(|_| Error::internal("tesseract returned text that is not UTF-8"))
 }
@@ -78,9 +137,14 @@ fn text_for(
     Ok((engine.into(), read_image()?))
 }
 
-/// Screen text, bound to the engine found at start.
+/// Screen text, bound to the engine found at start and the configured
+/// languages.
 pub(crate) struct ScreenText {
     pub engine: Option<String>,
+    /// The engine's `-l` argument (`eng+pol`).
+    pub languages: String,
+    /// Set at shutdown; stops a running engine.
+    pub stop: Arc<AtomicBool>,
 }
 
 impl PerEvent for ScreenText {
@@ -92,7 +156,13 @@ impl PerEvent for ScreenText {
     const READS: Reads = Reads::Material;
 
     fn version(&self) -> u32 {
-        let definition = format!("{}:{}:{:?}", Self::NAME, Self::VERSION, self.engine);
+        let definition = format!(
+            "{}:{}:{:?}:{}",
+            Self::NAME,
+            Self::VERSION,
+            self.engine,
+            self.languages
+        );
         let hash = blake3::hash(definition.as_bytes());
         (u32::from_le_bytes(hash.as_bytes()[..4].try_into().expect("four bytes")) >> 2) + 1
     }
@@ -131,9 +201,13 @@ impl ScreenText {
             .payload_as::<sinex_model::event_types::session::MediaSegment>()
             .ok_or_else(|| Error::internal("not a valid media segment"))?;
         let (engine, text) = text_for(&metadata, self.engine.as_deref(), || {
-            ocr(input
-                .bytes
-                .ok_or_else(|| Error::internal("the screen still's bytes were not read"))?)
+            ocr(
+                input
+                    .bytes
+                    .ok_or_else(|| Error::internal("the screen still's bytes were not read"))?,
+                &self.languages,
+                &self.stop,
+            )
         })?;
         let started_at = metadata.started_at;
         let payload = ScreenTextPayload {

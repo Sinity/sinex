@@ -403,7 +403,7 @@ impl<P: PerEvent> AnyPerEvent for P {
     }
 }
 
-/// What the configuration declares for derivations: the tag rules.
+/// What the configuration declares for derivations.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Configuration {
     #[serde(default)]
@@ -414,6 +414,45 @@ pub struct Configuration {
     pub project_attribution: attribution::AttributionProfile,
     #[serde(default)]
     pub rhythm: portfolio::rhythm::RhythmProfile,
+    #[serde(default)]
+    pub screen_text: ScreenTextProfile,
+}
+
+/// How the local OCR engine reads screen stills: the operator's languages,
+/// in the engine's names (`eng`, `pol`). A change is a new reader version.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScreenTextProfile {
+    pub languages: Vec<String>,
+}
+
+impl Default for ScreenTextProfile {
+    fn default() -> Self {
+        Self {
+            languages: vec!["eng".into()],
+        }
+    }
+}
+
+impl ScreenTextProfile {
+    /// The engine's `-l` argument; refuses an empty list or a name that is
+    /// not a plain language identifier.
+    pub fn engine_languages(&self) -> Result<String, String> {
+        if self.languages.is_empty() {
+            return Err("screen_text.languages must name at least one language".into());
+        }
+        if let Some(bad) = self.languages.iter().find(|name| {
+            name.is_empty()
+                || !name
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        }) {
+            return Err(format!(
+                "screen_text.languages: invalid language name {bad:?}"
+            ));
+        }
+        Ok(self.languages.join("+"))
+    }
 }
 
 /// Every keyed derivation, in dependency order.

@@ -329,6 +329,12 @@ async fn serve(
             .or_default()
             .push(o.telemetry_spool.clone());
     }
+    let (readers_stop, mut s) = (catalog.readers_stop.clone(), stop.clone());
+    tasks.spawn("reader stop", async move {
+        let _ = s.wait_for(|stopped| *stopped).await;
+        readers_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    });
     let active_derivations = catalog.select(|name| sources.runs(name) == Some(true));
     let sampled_derivations = capture_telemetry.then(|| {
         active_derivations

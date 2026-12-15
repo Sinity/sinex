@@ -1,21 +1,12 @@
 use super::*;
 
 #[devkit::test]
-fn allow_list_matches_hosts_and_subdomains_only() {
-    let allow = vec!["wikipedia.org".to_owned()];
-    assert!(allowed("en.wikipedia.org", &allow));
-    assert!(allowed("wikipedia.org", &allow));
-    assert!(!allowed("notwikipedia.org", &allow));
-    assert!(!allowed("example.com", &allow));
-}
-
-#[devkit::test]
 fn urls_split_into_scheme_host_and_path() {
     assert_eq!(
         split("https://user@en.wikipedia.org:443/wiki/X?a=1#frag"),
         Some((
             "https".into(),
-            "en.wikipedia.org".into(),
+            "en.wikipedia.org:443".into(),
             "/wiki/X?a=1".into()
         ))
     );
@@ -57,7 +48,6 @@ fn a_new_crawl_starts_its_url_list_again_and_keeps_the_material_sequence() {
     };
     let mut reader = Crawl::new(
         vec!["file:///first".into(), "file:///second".into()],
-        vec!["allowed.test".into()],
         Duration::ZERO,
         "synthetic".into(),
     );
@@ -104,28 +94,28 @@ fn robots_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomi
 }
 
 fn crawl() -> Crawl {
-    Crawl::new(Vec::new(), Vec::new(), Duration::ZERO, "synthetic".into())
+    Crawl::new(Vec::new(), Duration::ZERO, "synthetic".into())
 }
 
 #[devkit::test]
 fn an_unavailable_robots_file_disallows_everything_until_it_is_read() {
     let (host, count) = robots_server(vec![503, 200]);
     let crawl = crawl();
-    assert!(!crawl.robots("http", &host).permits("/public"));
+    assert!(crawl.robots("http", &host).is_err());
     // The failure is not remembered: the next look fetches again.
-    let rules = crawl.robots("http", &host);
+    let rules = crawl.robots("http", &host).unwrap();
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
     assert!(rules.permits("/public"));
     assert!(!rules.permits("/private/x"));
     // A read file is remembered.
-    assert!(crawl.robots("http", &host).permits("/public"));
+    assert!(crawl.robots("http", &host).unwrap().permits("/public"));
     assert_eq!(count.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[devkit::test]
 fn a_missing_robots_file_permits_everything() {
     let (host, _) = robots_server(vec![404]);
-    assert!(crawl().robots("http", &host).permits("/private/x"));
+    assert!(crawl().robots("http", &host).unwrap().permits("/private/x"));
 }
 
 #[devkit::test]
@@ -133,5 +123,144 @@ fn an_unreachable_host_disallows_everything() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let host = listener.local_addr().unwrap().to_string();
     drop(listener);
-    assert!(!crawl().robots("http", &host).permits("/public"));
+    assert!(crawl().robots("http", &host).is_err());
+}
+
+/// A fixture site: robots.txt disallows `/private`; each `/page` request
+/// takes the next scripted response. Records each request's path and time.
+#[allow(clippy::type_complexity)]
+fn site(responses: Vec<&'static str>) -> (String, std::sync::Arc<Mutex<Vec<(String, Instant)>>>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let log = std::sync::Arc::new(Mutex::new(Vec::new()));
+    let seen = log.clone();
+    std::thread::spawn(move || {
+        let mut responses = responses.into_iter();
+        for stream in listener.incoming() {
+            let mut stream = stream.unwrap();
+            let mut buffer = [0; 4096];
+            let n = stream.read(&mut buffer).unwrap_or(0);
+            let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+            let path = request.split(' ').nth(1).unwrap_or("").to_owned();
+            seen.lock().unwrap().push((path.clone(), Instant::now()));
+            let response = if path == "/robots.txt" {
+                "HTTP/1.1 200 OK\r\ncontent-length: 33\r\nconnection: close\r\n\r\nUser-agent: *\nDisallow: /private\n"
+            } else {
+                responses.next().unwrap_or(OK)
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    (address, log)
+}
+
+const OK: &str = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 24\r\nconnection: close\r\n\r\n<title>Synthetic</title>";
+
+/// Poll until the reader has nothing more, parsing each attempt.
+fn attempts(reader: &mut Crawl) -> Vec<(PageFetched, usize)> {
+    use sinex_source_core::Reader;
+    let mut cursor = Value::Null;
+    let mut out = Vec::new();
+    loop {
+        let acquired = reader.poll(&cursor).unwrap();
+        let Some(material) = acquired.material else {
+            return out;
+        };
+        let manifest = material.manifest.clone();
+        let context = RecordContext {
+            manifest: &manifest,
+            member: None,
+        };
+        let mut page = PageParser
+            .parse(&material.bytes.as_slice(), &context)
+            .unwrap();
+        out.push((page.remove(0), material.bytes.len()));
+        cursor = (material.cursor_at)(material.bytes.len()).unwrap();
+    }
+}
+
+#[devkit::test]
+fn any_visited_host_is_fetched_politely() {
+    let (address, log) = site(vec![OK, OK]);
+    let mut reader = Crawl::new(
+        vec![
+            format!("http://{address}/one"),
+            format!("http://{address}/private/two"),
+            format!("http://{address}/three"),
+        ],
+        Duration::from_millis(300),
+        "synthetic".into(),
+    );
+    let pages = attempts(&mut reader);
+    let outcomes: Vec<_> = pages.iter().map(|(p, _)| p.outcome.as_str()).collect();
+    assert_eq!(outcomes, ["complete", "blocked", "complete"]);
+    assert_eq!(pages[0].0.title.as_deref(), Some("Synthetic"));
+    let log = log.lock().unwrap();
+    let paths: Vec<_> = log.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(
+        paths,
+        ["/robots.txt", "/one", "/three"],
+        "the blocked page is never requested"
+    );
+    for pair in log.windows(2) {
+        assert!(
+            pair[1].1 - pair[0].1 >= Duration::from_millis(250),
+            "{pair:?}"
+        );
+    }
+}
+
+#[devkit::test]
+fn a_rate_limited_host_is_delayed_and_its_work_completes() {
+    let limited =
+        "HTTP/1.1 429 Too Many\r\nretry-after: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n";
+    let (address, log) = site(vec![limited, OK]);
+    let url = format!("http://{address}/page");
+    let mut reader = Crawl::new(vec![url], Duration::ZERO, "synthetic".into());
+    let pages = attempts(&mut reader);
+    let outcomes: Vec<_> = pages.iter().map(|(p, _)| p.outcome.as_str()).collect();
+    assert_eq!(outcomes, ["retry", "complete"], "{:?}", pages[0].0.error);
+    assert_eq!(pages[0].0.status, 429);
+    let log = log.lock().unwrap();
+    assert!(
+        log[2].1 - log[1].1 >= Duration::from_millis(900),
+        "Retry-After is honoured"
+    );
+}
+
+#[devkit::test]
+fn an_incomplete_body_is_kept_as_partial_and_retried() {
+    // The server promises 100 bytes and closes after 10.
+    let cut = "HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 100\r\nconnection: close\r\n\r\n<title>Syn";
+    let (address, _) = site(vec![cut, OK]);
+    let mut reader = Crawl::new(
+        vec![format!("http://{address}/page")],
+        Duration::ZERO,
+        "synthetic".into(),
+    );
+    let pages = attempts(&mut reader);
+    assert_eq!(pages[0].0.outcome, "incomplete");
+    assert_eq!(pages[0].0.status, 200);
+    assert_eq!(pages[0].1, 10, "the partial body is retained");
+    assert!(pages[0].0.error.is_some());
+    assert!(pages[0].0.title.is_none());
+    assert_eq!(pages[1].0.outcome, "complete");
+    assert_eq!(pages[1].1, 24);
+}
+
+#[devkit::test]
+fn an_unreadable_robots_file_is_unavailable_not_blocked() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let mut reader = Crawl::new(
+        vec![format!("http://{address}/page")],
+        Duration::ZERO,
+        "synthetic".into(),
+    );
+    let pages = attempts(&mut reader);
+    assert_eq!(pages.len(), 1);
+    assert_eq!(pages[0].0.outcome, "unavailable");
+    assert!(!settled(&pages[0].0.outcome));
 }

@@ -280,6 +280,7 @@ impl Request {
         if let Some(account) = &self.account {
             settings.options = json!({ "account": account });
         }
+        settings.export_date.clone_from(&self.export_date);
         settings
     }
 

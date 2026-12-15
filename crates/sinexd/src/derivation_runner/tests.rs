@@ -26,7 +26,11 @@ impl DerivationRunner {
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
-        let active = Catalog { keyed, per_event };
+        let active = Catalog {
+            keyed,
+            per_event,
+            readers_stop: Default::default(),
+        };
         let mut built = Catalog::declared().built_names();
         built.extend(active.names());
         Self::start(read, writer, active, &built, host, time_settings, build).await

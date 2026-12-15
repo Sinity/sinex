@@ -527,6 +527,7 @@ async fn typed_lifecycle_denies_a_protected_cascade_at_the_writer(db: devkit::pg
     let child = Event::build(
         &sinex_model::event_types::ShellSession {
             host: "synthetic".into(),
+            session: None,
             started_at: at,
             ended_at: at,
             end_is_lower_bound: false,
