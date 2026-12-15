@@ -1,8 +1,7 @@
 //! Shared compiler cases through the ordinary paged PostgreSQL reader.
 //!
 //! Every shared case is classified: it runs and must reproduce the shared
-//! expected rows, it must be refused as not built, or its fixture has no Sinex
-//! representation. A case added to the shared crate fails here until it is
+//! expected rows, or it must be refused as not built. A case added to the shared crate fails here until it is
 //! classified, so this runner stays the before/after oracle for compiler
 //! changes.
 use super::*;
@@ -39,7 +38,8 @@ enum Shape {
 enum Disposition {
     Run(Shape),
     Refused,
-    Unrepresentable(&'static str),
+    /// In neither set: fails the run.
+    Unclassified,
 }
 
 /// Shared aggregate columns the Sinex reader does not produce: the shared
@@ -51,8 +51,6 @@ const NOT_PRODUCED: &[(&str, &str)] = &[
     ("ql.group.relation", "count"),
     ("ql.group.relation", "unknown_exit_code"),
 ];
-
-const NO_COARSE_TIME: &str = "Sinex records no coarse-precision occurrence time";
 
 fn has_condition(case: &Case, kind: impl Fn(&ConditionKind) -> bool) -> bool {
     matches!(&case.query.source, Source::Unit { condition: Some(condition), .. }
@@ -89,7 +87,10 @@ fn disposition(case: &Case) -> Disposition {
         // precise pairs still run.
         "ql.order.join-grain" => Run(Shape::Pairs),
         "ql.order.semijoin" => Run(Shape::Events),
-        "ql.order.coarse" => Unrepresentable(NO_COARSE_TIME),
+        // The query is an ordinary order condition, so Sinex runs it. A
+        // coarse fixture row has no Sinex representation and is left out with
+        // its expected rows; the precise rows are still compared.
+        "ql.order.coarse" => Run(Shape::Events),
         "ql.rank.membership"
             if has_transform(case, |kind| matches!(kind, TransformKind::Combine { .. })) =>
         {
@@ -104,7 +105,7 @@ fn disposition(case: &Case) -> Disposition {
         | "ql.rank.unranked-kept"
         | "ql.match-order"
         | "ql.order.steps" => Refused,
-        _ => Unrepresentable("unclassified shared case"),
+        _ => Unclassified,
     }
 }
 
@@ -250,7 +251,15 @@ fn representable(expected: &Answer, identities: &HashMap<String, String>) -> Ans
     let rows: Vec<Row> = expected
         .rows
         .iter()
-        .filter(|row| row.matches.iter().all(|id| admitted.contains(id)))
+        .filter(|row| {
+            (row.id.starts_with("group:")
+                || row
+                    .id
+                    .split(':')
+                    .next()
+                    .is_some_and(|id| admitted.contains(&id.to_owned())))
+                && row.matches.iter().all(|id| admitted.contains(id))
+        })
         .cloned()
         .collect();
     Answer {
@@ -371,9 +380,7 @@ async fn shared_compiler_cases(db: devkit::pg::TestDatabase) {
     cases.extend(compiler_cases::path_prefix_cases(&v, "cwd"));
     let unclassified: Vec<_> = cases
         .iter()
-        .filter(|case| {
-            disposition(case) == Disposition::Unrepresentable("unclassified shared case")
-        })
+        .filter(|case| disposition(case) == Disposition::Unclassified)
         .map(|case| case.name.as_str())
         .collect();
     assert!(unclassified.is_empty(), "unclassified: {unclassified:?}");
@@ -488,8 +495,5 @@ async fn shared_refusal_cases(db: devkit::pg::TestDatabase) {
 fn an_unlisted_shared_case_is_unclassified() {
     let mut case = compiler_cases::cases(&vocabulary()).remove(0);
     case.name = "ql.not-yet-listed".into();
-    assert_eq!(
-        disposition(&case),
-        Disposition::Unrepresentable("unclassified shared case")
-    );
+    assert_eq!(disposition(&case), Disposition::Unclassified);
 }
