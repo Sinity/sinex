@@ -257,7 +257,7 @@ establishes file facts independently of an older byte-copying `#directory`
 binding. Video and audio are identified from their first 4,096 bytes and hashed
 as a stream. Their listing members retain file metadata and media type but
 have zero data bytes; other files retain their usual member bytes. Unchanged
-files reuse admitted facts after restart. See [located files](materials.md#located-files).
+files reuse admitted facts after restart. See [located files](materials.md#held-and-located-files).
 
 The library source's `ollama_blobs_metadata` option lists root-relative Ollama
 blob directories. Only direct regular-file children named `sha256-` followed by

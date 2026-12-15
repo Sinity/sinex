@@ -222,7 +222,7 @@ Doctor also reports `located_files` as information: the number of retained live
 located contents with no current recorded path available on this machine.
 It reads directory listing facts and checks file presence only when doctor is
 requested; ordinary status does not recount or inspect these files. The count
-does not verify external byte hashes. See [located files](materials.md#located-files).
+does not verify external byte hashes. See [located files](materials.md#held-and-located-files).
 
 ## Backup and restore
 

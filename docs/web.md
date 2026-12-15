@@ -116,7 +116,7 @@ Every view has a data contract: the operation it calls and what it must show. Ev
 | Notes (`/notes`) | notes by time and author with anchors, values and triggers; instruments; revisions |
 | Sources (`/sources`) | one row per source (grouped by host), one cell per day in the coverage vocabulary, the state with its reason; derivation lag, failures, stored-unparsed materials, disk runway; missing is never drawn as zero |
 | Inputs (`/inputs/ID`) | `sources NAME` per-input accounting: records read, new, the same as another export, revised, removed at source, failures with the first unreadable form ([sources relation](interfaces.md#the-sources-relation)) |
-| Stage (`/stage`) | a drop zone and the list of stage operations, each opening to its inventory with per-product accounting, what paces it, and the stored-but-not-interpreted section with candidate parsers ([inventory](materials.md#inventory-and-progress)) |
+| Stage (`/stage`) | a drop zone and the list of stage operations, each opening to its inventory with per-product accounting, what paces it, and the stored-but-not-interpreted section with candidate parsers ([inventory](materials.md#inventory-and-accounting)) |
 | Material (`/materials/ID`) | manifest, part sequence, a record strip (record offsets with their readings, live or archived, coloured by run), a byte view of any record range (escapes never executed), the runs that read it, and replay with a no-write preview |
 | Hosts (`/hosts/NAME`) | contact, clock offset, spool and inputs with transfer classes ([hosts](hosts.md#surfaces)) |
 | Backed | Polylogue on Sinex, from both sides ([status](interfaces.md#polylogue-on-sinex)) |

@@ -117,7 +117,7 @@ through its registered bindings.
 | `failures` | one refused or failed record: material, record offset, binding, source, reason |
 | `duplicates` | one considered fusion pair and its decision state ([fusion](derivations.md#fusion)) |
 | `coverage` | one source, input and hour in the [coverage vocabulary](sources.md#completeness)  |
-| `stages` | one stage operation with its inventory and accounting ([staging](materials.md#inventory-and-progress)) |
+| `stages` | one stage operation with its inventory and accounting ([staging](materials.md#inventory-and-accounting)) |
 | `hosts` | one host and producer with contact, held data, spool and clock offset ([hosts](hosts.md)) |
 | `saved` | one saved query definition and name |
 | `result:<id>` | a kept result, read as a relation |
