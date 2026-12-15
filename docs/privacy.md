@@ -114,6 +114,9 @@ A rule is an insert-only, versioned row with author and time:
 | `seal` | the value is stored encrypted ([sealing](#sealing)) |
 
 A query alias shows the same withheld marker in each promoted payload field.
+A reading whose class the caller is not granted reads as the payload
+`{"withheld": <class>}`; no kind may declare or store a top-level `withheld`
+field, so that payload is never a real reading.
 Selection, ordering, grouping, ranking, totals and snippets must respect the
 values visible under the caller's grants. A caller cannot recover a protected
 value through predicates or counts.

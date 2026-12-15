@@ -59,3 +59,24 @@ fn source_and_inherited_time_rules_check_both_declared_fields() {
             .contains("absent")
     );
 }
+
+#[test]
+fn a_kind_cannot_declare_the_withheld_marker_field() {
+    let mut declaration = sinex_model::KindDeclaration::schemaless(
+        sinex_model::KindRef {
+            name: "fixture.marker".into(),
+            version: 1,
+        },
+        "fixture".into(),
+    );
+    declaration.payload_schema =
+        Some(serde_json::json!({"type":"object","properties":{"value":{"type":"string"}}}));
+    assert!(crate::kinds::check(&declaration).is_ok());
+    declaration.payload_schema =
+        Some(serde_json::json!({"type":"object","properties":{"withheld":{"type":"string"}}}));
+    assert!(
+        crate::kinds::check(&declaration)
+            .unwrap_err()
+            .contains("reserved")
+    );
+}

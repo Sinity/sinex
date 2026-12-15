@@ -349,20 +349,20 @@ fn a_long_interval_dirties_every_day_it_covers() {
 }
 
 #[devkit::test]
-fn seconds_ask_for_the_interval_running_at_the_day_start() {
+fn seconds_read_every_interval_running_into_the_day() {
     let q = HourlyMetrics
         .inputs(&key("focus.seconds"), &env(0))
         .unwrap();
-    let before: Vec<_> = q
-        .before
-        .iter()
-        .map(|n| n.kinds[0].event_type.as_str())
-        .collect();
-    assert_eq!(before, ["state.interval", "window.span"]);
+    let overlapping: Vec<_> = q.intervals.iter().map(|k| k.event_type).collect();
+    assert_eq!(overlapping, ["state.interval", "window.span"]);
+    assert!(
+        q.before.is_empty(),
+        "the latest earlier interval is not enough"
+    );
     let q = HourlyMetrics
         .inputs(&key("shell.commands"), &env(0))
         .unwrap();
-    assert!(q.before.is_empty());
+    assert!(q.intervals.is_empty() && q.before.is_empty());
 }
 
 #[devkit::test]

@@ -27,7 +27,7 @@ use crate::derived_event::derived;
 use crate::fusion::Family as FusionFamily;
 use crate::keys::MetricDayKey;
 use crate::observed::{FOCUS, Family, PLAYS, VISITS};
-use crate::{Computed, Env, InputQuery, KeyState, KeyView, Keyed, Kind, Neighbour};
+use crate::{Computed, Env, InputQuery, KeyState, KeyView, Keyed, Kind};
 use serde_json::{Value, json};
 use sinex_model::event_types::MetricFigure;
 use sinex_model::{Event, EventPayload, Timestamp};
@@ -588,14 +588,12 @@ impl Keyed for HourlyMetrics {
                 .ok()?,
         );
         if let Calculation::Seconds { .. } = m.calculation {
-            // The interval of each source kind that may still run when the
-            // day starts.
-            q.before.extend(kinds.into_iter().map(|kind| Neighbour {
-                kinds: vec![kind],
-                per: None,
-                count: 1,
-                lifetime: None,
-            }));
+            // Every earlier interval still running into the day, not only the
+            // latest one: shell sessions and state intervals overlap, so a
+            // short interval started yesterday can follow a long one that
+            // still covers today.
+            let types: Vec<&str> = kinds.iter().map(|kind| kind.event_type.as_str()).collect();
+            q.intervals = crate::overlapping(&types);
         }
         Some(q)
     }
