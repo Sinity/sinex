@@ -19,7 +19,8 @@ fn double_encoded_values() {
         )
         .unwrap();
     let m = &out[0];
-    assert_eq!(m.message_id.as_deref(), Some("639"));
+    // A phone database row ID, reused across phones, is not the service's ID.
+    assert_eq!(m.message_id, None);
     assert_eq!(m.sender, "4860");
     assert_eq!(m.kind.as_deref(), Some("received"));
     assert_eq!(m.text.as_deref(), Some("Hi\n"));

@@ -44,6 +44,7 @@ Discovery gives every input one availability before any record is read: **captur
 - **Staging without a parser keeps the bytes.** When no parser matches, or more than one does, the bytes are stored as material with no parser and the candidates are listed; nothing is guessed and nothing is refused. Status shows such material as stored, not interpreted, and [replay](lifecycle.md#replay) with `--parser NAME` reads it later.
 - **Live streams are staged as they arrive**, as material chunks in their spools, never only parsed in flight ([streams](streams.md)).
 - **Storage sharing preserves acquisitions.** A new stage can share bytes with an earlier material. A repeated source record is suppressed at admission, and continuation keeps the existing stage. See [re-staging](materials.md#re-staging-identical-content).
+- **A record's readings must not silently collapse.** Two outputs of one record with the same kind and key but different payloads fail the record, naming the key, rather than admitting one and losing the other; equal outputs are one observation.
 - **Replay is how stored data gets a new interpretation.** A changed parser replays the materials it reads; wiping the store is never the route for a parser change.
 
 ## One declaration per source
