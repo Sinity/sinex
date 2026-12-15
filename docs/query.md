@@ -1,7 +1,5 @@
 # Query
 
-Examples use the `sinex` client described in [interfaces](interfaces.md#cli).
-
 Sinex's query catalog and what its compiler adds: tables and aliases, typed payload
 fields, clocks, the logical day as Sinex uses it, units and fill, joins, read context,
 paging and budgets, saved queries and kept results, citation forms, and `read`, `trace`
@@ -9,27 +7,11 @@ and `related`. The grammar, spelling, AST semantics, three-valued logic, time
 expressions, sealed cursors and the shared query semantics belong to the common
 [`query-language`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md)
 crate; how the CLI, MCP and HTTP carry a query is in [interfaces](interfaces.md); what a
-record and a citation identify is in [events](events.md#identity).
+record and a citation identify is in [events](events.md#identity). Examples use the `sinex` client described in [interfaces](interfaces.md#cli).
 
-For a text read the parsed relation supplies both the question identity
-and the executable template. A continuation binds that template against
-its pinned declaration snapshot and clock. Text and structured templates
-use common's checked tree and scopes. Sinex plans PostgreSQL extraction
-from the kinds that can reach each branch and stage. Projected columns
-keep their physical types when grouped, joined, or selected through
-`match.*`. Follow adds its captured commit interval to the bound read.
-Recall accounts use the same row filters and ordering as the displayed
-selection, including filters on projected fields.
+Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison.
 
-Relation transforms use explicit pipes: `commands where since:7d | group by cwd | agg sum(duration) as elapsed | sort by elapsed desc`. `F:VALUE` uses the field's declared natural match, while `F = VALUE` is exact comparison. A timestamp written to a minute or second compares for equality across
-that whole half-open period. Fractions compare to an instant at nanosecond
-precision. PostgreSQL timestamp columns store whole microseconds. An instant
-between two stored ticks compares strictly between them and equals neither
-one. Unknown timestamps still give unknown comparisons, including under
-negation. Computed timestamps preserve nanoseconds through projection,
-comparison and sorting. For example, `(when + 0.000000001s) - when` is one
-nanosecond for a known `when`. Lifecycle question scopes and watches
-use the same comparisons.
+- **Timestamps compare at their written precision.** A timestamp written to a minute or second equals that whole half-open period; a fraction is an instant at nanosecond precision. Stored times are whole microseconds, so an instant between two stored ticks compares strictly between them and equals neither. Computed timestamps keep nanoseconds through projection, comparison and sorting: `(when + 0.000000001s) - when` is one nanosecond for a known `when`. Unknown timestamps give unknown comparisons, including under negation. Lifecycle scopes and watches use the same comparisons.
 Use `F:known` and `F:unknown` for presence tests, and `(A | B)` for a set of values. `glob(text, pattern)` performs case-sensitive whole-text matching with `*` as its only wildcard; `%`, `_` and backslash are literal. For example, `events where glob(source, "terminal.*") = true` selects that source family, while `source = "terminal.*"` names that exact source.
 
 `| group by F | first N` selects the first N original rows in each group, preserving the incoming order and each row's identity and provenance. It keeps the original row fields for later filters and projections.
@@ -48,27 +30,7 @@ sinex 'shell-sessions where cwds ^ /src/tide | sort by start desc'
 sinex 'rate limit'
 ```
 
-A page reads its registry definitions once in the same database snapshot as
-the answer. Each body must match its stored hash. An exact match with the
-executable's declarations shares the prepared query vocabulary and payload
-types. Additional kinds extend those types, including when several versions
-declare the same path. A partial or different registry supplies its own
-vocabulary. An explicitly supplied first-page catalog stands on its own.
-
-A sealed query cursor carries a digest of the ordered definition hashes and
-the kind versions added to or omitted from the executable's set. The reader
-authenticates this selection before parsing the question, reopens just those
-versions, and checks the digest. A later registration cannot change the types
-of an earlier page. If a different executable cannot reconstruct that set,
-restart the query. Accepted questions store their full version and hash list
-with the expanded template, so they can reopen it independently of the
-current executable's set.
-
-The search worker maintains the word and trigram indexes and its checkpoint in
-one transaction. Its foreground GIN cleanup uses the session's maintenance
-memory budget, capped at 512 MiB per cleanup. This setting lasts only for the
-search transaction; commit or rollback restores the connection's ordinary
-query budget. Other consumers and query connections retain their settings.
+**Types are fixed by the first page.** A page reads the kind declarations in force in its own snapshot, and a continuation reopens exactly the kind versions its first page used, so a later registration cannot change the types of an earlier page. A continuation that a different executable cannot reconstruct is refused, and the query restarts. An accepted question keeps its full declaration list and expanded template, so it reopens independently of the current executable.
 
 ## Selections
 
@@ -104,23 +66,25 @@ through its registered bindings.
 
 | Table | One row is |
 |---|---|
-| `events` | one live reading: `id`, `event_type`, `source`, `host`, `when`, `time_quality`, `seen`, `written`, `origin`, `material`, `offset`, `output`, `parents`, `producer`, `producer_version`, `run`, `text`, `key`, `class`, `commit_seq`, `written_by`, `payload` |
-| `archive` | an archived reading: the event fields plus `archived`, `reason`, `operation`, `archived_seq`; history is implicit, so there is no pointer to a replacing reading |
-| `tombstones` | a tombstone skeleton: event ID, source, type, `ts_orig`, time, reason, operation, material and record offset |
-| `materials` | a stored material: `id`, `binding`, `parser`, `parser_version`, `hash`, `size`, `status` (`live`, `archived`, `tombstoned`), `origin_path`, `host`, `part`, `previous_part`, `events`, `first`, `last` |
-| `runs` | an execution, qualified as producer or query; producer fields: `id`, `producer`, `producer_version`, `host`, `started`, `ended`, `status`, `events`, `failed`, `refused` |
-| `operations` | a user act: `id`, `kind`, `author`, `via`, `scope`, `started`, `outcome`, `affected` |
+| `events` | one live reading, with its three clocks, origin, producer, run, class, commit position, author and payload |
+| `archive` | an archived reading, with when, why and by which operation it was archived; history is implicit, so there is no pointer to a replacing reading |
+| `tombstones` | a tombstone skeleton ([tombstone](lifecycle.md#tombstone)) |
+| `materials` | a stored material, with its binding, parser, digest, size, status, origin, part sequence and event span |
+| `runs` | an execution, qualified as producer or query |
+| `operations` | a user act ([operations and actors](lifecycle.md#operations-and-actors)) |
 | `sources` | one source and binding, with the [status fields](interfaces.md#the-sources-relation) and its [input state](sources.md#input-states) |
 | `inputs` | one input of a binding (a file, an export, an archive member): records read, events made, suppressed, matched to another input, record errors with the first unparsed form |
-| `gaps` | Recorded capture gaps visible at the query position. Fields are `source`, `stream`, `run` (the admitting run), `start`, `end`, and `reason`. Unknown bounds are null. |
+| `gaps` | a recorded capture gap visible at the query position; unknown bounds are null |
 | `shapes` | one observed payload shape of a binding over an interval: fields added, removed and retyped against the declaration and the previous shape |
 | `failures` | one refused or failed record: material, record offset, binding, source, reason |
 | `duplicates` | one considered fusion pair and its decision state ([fusion](derivations.md#fusion)) |
-| `coverage` | one source, input and hour in the [coverage vocabulary](sources.md#completeness)  |
+| `coverage` | one source, input and hour in the [coverage vocabulary](sources.md#completeness) |
 | `stages` | one stage operation with its inventory and accounting ([staging](materials.md#inventory-and-accounting)) |
 | `hosts` | one host and producer with contact, held data, spool and clock offset ([hosts](hosts.md)) |
 | `saved` | one saved query definition and name |
 | `result:<id>` | a kept result, read as a relation |
+
+The fields of every table are declared once, in [`sinex-query/src/tables.rs`](../crates/sinex-query/src/tables.rs), which the parser, compiler, read-back and every surface share; `sinex fields` lists them.
 
 Core units include `packs`, `notes` and `lanes` ([recall](recall.md)),
 and `watches`, `deliveries` and `prompts` ([watches](interfaces.md#watches)).
@@ -138,15 +102,7 @@ the compare recipe, rows of `(lane, measure, a, b, unit, a_coverage, b_coverage)
 `day_of_year(when)` and `anniversary(DATE)` match the same calendar day, under the day setting, across
 years (29 February matches only 29 February and answers "no such day" in other years).
 
-Archived visibility is a relation and read-context choice: `events` excludes
-readings archived at the selected position; `archive` exposes archive history.
-An event query at the head of its database snapshot excludes current archive
-members with an anti join. An earlier position, including a continued page
-after another commit, reads the recorded transitions through that position.
-`| as of POSITION` selects historical visibility at that exact commit. It does
-not make every archived reading part of the default `events`, and current privacy
-and tombstone policy still applies. There is no separate `archived` table name
-or global include-archived switch.
+Archived visibility is a relation and read-context choice: `events` excludes readings archived at the selected position, and `archive` exposes archive history. `| as of POSITION` selects historical visibility at that exact commit; it does not make every archived reading part of the default `events`, and current privacy and tombstone policy still applies. There is no separate `archived` table name or global include-archived switch.
 
 ```sh
 sinex 'gaps where source = desktop.hyprland | sort by start'
@@ -271,26 +227,9 @@ sinex 'commands where when in last 7d | group by day(when), cwd | count | fill |
 - Sequences (`seq`), `exists` subqueries, attached child relations and `distinct` over
   declared identity behave as the shared crate states.
 
-SQL date functions use intervals produced by the same shared `DaySetting` as
-recall and stored day products. The trusted compiler prepares calendar boundaries
-in an operation-local temporary relation under the input snapshot, streaming
-unbounded operands in batches. Grouped time fields are prepared from their
-preceding relation. Boundaries retain nanoseconds, including seconds in the day
-start; folds use the first shared boundary and gaps use the shared transition.
-The temporary relations hold calendar boundaries and UTC offset spans from the
-daemon's zone rules, and are cleared before the next outer read snapshot.
-`hour()` names the local clock hour, from 0 to 23; both occurrences of a repeated
-autumn hour have the same number.
+Date functions use the same shared `DaySetting` as recall and stored day products, keeping nanoseconds, including seconds in the day start. `hour()` names the local clock hour, from 0 to 23; both occurrences of a repeated autumn hour have the same number.
 
-Required word or phrase predicates before relation-changing stages select keys
-from the full-text index before fetching event rows. The full predicate and
-class visibility still apply to those rows, including historical visibility;
-ranking, snippets and final ordering use the same selected events. The indexed
-path authorizes each candidate once and carries its search tuple and computed
-rank through page evaluation, rather than repeating history lookups for the
-predicate, snippet and cursor keys. A word under
-`OR` or `NOT` alone cannot narrow the source, and filters after a limit or grouping
-keep their original position.
+A word or phrase predicate narrows the rows read without changing the answer: the full predicate and class visibility still apply, including historical visibility, and ranking, snippets and ordering use the same selected events. A word under `OR` or `NOT` alone cannot narrow the read, and filters after a limit or grouping keep their position.
 
 ## Read context, paging and budgets
 
@@ -315,40 +254,10 @@ keep their original position.
   grouped results retain their complete group identity even when fields hide a key.
   The seal key belongs to the database and is unavailable through public read-only SQL.
   Paging Open records works while sealed payload classes are locked.
-- A continuation retains the event position, query clock, declarations and
-  every dependency that affected the first result, including projections or
-  mutable metadata reached through a join, predicate or ranking. Reopen
-  the same dependency versions where supported. If a required version has
-  changed and cannot be reopened, report `stale_cursor` before returning rows
-  at a different version. An unrelated change leaves the cursor usable.
-  A tombstone or a grant change can invalidate a cursor even at a fixed
-  event position. Stored recall continuations cite one immutable pack and a
-  row coordinate.
-- The bound plan identifies reads of search text, supplied vectors and
-  mutable metadata throughout the expanded question. Text and vector
-  positions are independent and stop at the pinned event cut. Indexing
-  later events leaves a complete cut usable. Catch-up within it or a rebuild
-  of a used index requires a fresh query. Ordinary event fields still see
-  the full event cut during indexing, including under `OR` and `NOT`.
-- Mutable relations share a write epoch, so a write to another relation
-  in that epoch can require a restart. Only rows that change advance it. A run's host, producer and producer version are
-  fixed before its events, so event fields read through the run depend on
-  the event cut alone, and a run's event count moves only with a commit
-  position. Failure attribution also depends on binding ownership. Current source health uses the coverage declaration
-  and the original query clock, including for `failed_24h`. Explicit historical
-  source reads use recorded evidence independently of current policy.
-  Retained subjects fix membership and order. For a grouped result, Sinex
-  keeps the final group keys and their order. It recomputes aggregate values
-  from the original input stages, including filters, limits and per-group
-  `first` before the last aggregation. Later filters and limits have already
-  selected the retained groups. A missing group is reported as unavailable.
-- A mixed request's own save can advance the shared epoch. For a paged
-  selection that reads mutable metadata, the reader seals a digest of the
-  ordered answer, including the hidden keys used to find the next page.
-  This covers retained subjects, projected event fields and joined rows.
-  When metadata inputs change the reader recomputes the digest at the
-  original event position. A changed visible status or seek key requires
-  a fresh read. An unrelated update leaves the cursor usable.
+- **A continuation answers the same question or refuses.** It retains the event position, query clock, declarations and every dependency that affected the first result, including projections or mutable metadata reached through a join, predicate or ranking. If a required version changed and cannot be reopened, it reports `stale_cursor` before returning rows at a different version; an unrelated change leaves it usable. A tombstone or a grant change can invalidate a cursor even at a fixed event position. Stored recall continuations cite one immutable pack and a row coordinate.
+- **Indexes are read at the pinned cut.** Search text and supplied vectors are read up to the pinned event position, so indexing later events leaves a complete cut usable; catching up within the cut, or rebuilding an index the question used, requires a fresh query. Ordinary event fields always see the full cut.
+- **Mutable relations share a write epoch**, so a write to another relation in that epoch can require a restart; only rows that change advance it. A run's host, producer and producer version are fixed before its events, so event fields read through a run depend on the event cut alone. Current source health uses the coverage declaration and the original query clock; explicit historical source reads use recorded evidence.
+- **Retained answers recompute, they do not drift.** Retained subjects fix membership and order; for a grouped result Sinex keeps the final group keys and their order and recomputes aggregates from the original input stages, reporting a missing group as unavailable. For a paged selection that reads mutable metadata, a changed visible status or seek key requires a fresh read, and an unrelated update leaves the cursor usable.
 
 - **Four budgets stay apart:**
 

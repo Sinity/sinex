@@ -3,6 +3,20 @@
 //! unknown value is unknown, never true. Every query reads events live at one
 //! commit position, so the pages of one answer agree with each other and
 //! `as of` is the same rule at an earlier position.
+//!
+//! A text read's parsed relation is both the question identity and the
+//! executable template; a continuation binds it against its pinned
+//! declaration snapshot and clock. Extraction is planned from the kinds that
+//! can reach each branch and stage, and projected columns keep their physical
+//! types when grouped, joined or selected through `match.*`. At the head of
+//! its snapshot an event query excludes current archive members with an anti
+//! join; an earlier position reads the recorded transitions. Calendar
+//! boundaries and UTC offset spans are prepared in an operation-local
+//! temporary relation under the input snapshot, streamed in batches and
+//! cleared before the next outer snapshot. Required word or phrase
+//! predicates before relation-changing stages select keys from the full-text
+//! index before fetching rows, authorizing each candidate once and carrying
+//! its search tuple and rank through page evaluation.
 use super::fields;
 use super::sql::{Param, SqlFragment};
 use crate::{Error, Result};
