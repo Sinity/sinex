@@ -287,11 +287,13 @@ async fn capture(
         live.seconds,
     )));
     let task_stop = stop.clone();
-    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
+    let context = resolved(
+        live.sources.as_deref(),
         "localhost",
         live.spool.clone(),
         environment,
-    );
+        &[],
+    )?;
     let mut task = tokio::task::spawn_blocking(move || capture_source(live, &context, &task_stop));
     let result = tokio::select! {
         result = &mut task => result.map_err(|e| e.to_string())?,
@@ -309,28 +311,7 @@ fn capture_source(
     context: &sinex_source_core::discovery::DiscoveryContext,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> Result<u64, String> {
-    use sinex_sources::discovery::{self, Configuration};
-    let configuration = live
-        .sources
-        .as_deref()
-        .map(Configuration::load)
-        .transpose()?
-        .unwrap_or_default();
-    let mut environment = context.environment.clone();
-    environment.extend(configuration.discovery.environment.clone());
-    let runtime = sinex_source_core::discovery::DiscoveryContext::from_environment(
-        &context.host,
-        live.spool.clone(),
-        environment,
-    );
-    let mut context = configuration.context(&context.host);
-    context.environment = runtime.environment;
-    context.home = context.home.or(runtime.home);
-    context.data_home = context.data_home.or(runtime.data_home);
-    context.config_home = context.config_home.or(runtime.config_home);
-    context.runtime_dir = context.runtime_dir.or(runtime.runtime_dir);
-    context.spool = live.spool.clone();
-    discovery::validate(&context)?;
+    sinex_sources::discovery::validate(context)?;
     let format = sinex_sources::sources::format(&live.format)
         .filter(|format| format.capture.is_some())
         .ok_or_else(|| format!("{}: not a live source", live.format))?;
@@ -371,29 +352,34 @@ fn capture_source(
     (format.capture.expect("live formats capture"))(&binding, &context, stop)
 }
 
+/// The rendered configuration a producer runs with, resolved once at start:
+/// the unit restarts when the rendered file changes.
+fn resolved(
+    sources: Option<&std::path::Path>,
+    host: &str,
+    spool: PathBuf,
+    environment: std::collections::BTreeMap<String, String>,
+    watch: &[PathBuf],
+) -> Result<sinex_source_core::discovery::DiscoveryContext, String> {
+    let configuration = sources
+        .map(sinex_sources::discovery::Configuration::load)
+        .transpose()?
+        .unwrap_or_default();
+    Ok(configuration.resolve(host, spool, environment, watch))
+}
+
 fn requested(
     run: &Run,
     context: &sinex_source_core::discovery::DiscoveryContext,
 ) -> Result<sinex_sources::discovery::CapturePlan, String> {
-    use sinex_sources::discovery::{self, CapturedBy, Configuration};
-    let configuration = run
-        .sources
-        .as_deref()
-        .map(Configuration::load)
-        .transpose()?
-        .unwrap_or_default();
-    let mut context = context.clone();
-    context.sources = configuration.sources;
-    context.exclude = configuration.exclude;
-    context.watch = run.watch.clone();
-    context.watch.extend(configuration.discovery.watch);
+    use sinex_sources::discovery::{self, CapturedBy};
     if run.drain {
         return Ok(discovery::CapturePlan {
-            bindings: discovery::spools(&context, CapturedBy::Session)?,
+            bindings: discovery::spools(context, CapturedBy::Session)?,
             ..Default::default()
         });
     }
-    discovery::captures(&context, CapturedBy::Session)
+    discovery::captures(context, CapturedBy::Session)
 }
 
 /// Capture threads write spools; the shared loop produces what they wrote.
@@ -403,11 +389,13 @@ async fn produce(
 ) -> Result<(), String> {
     use sinex_source_core::drivers::producer::Store;
 
-    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
+    let context = resolved(
+        run.sources.as_deref(),
         &run.host,
         run.state.join("spool"),
         environment,
-    );
+        &run.watch,
+    )?;
     let desktop_notifications = context.environment.contains_key("DBUS_SESSION_BUS_ADDRESS");
     let plan = requested(&run, &context)?;
     let store = Store::open(&run.store).map_err(|e| format!("content store: {e}"))?;

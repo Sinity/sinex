@@ -807,6 +807,8 @@ in
         source ${self}/integrations/shell/sinex.fish
       '';
       systemd.user.services.sinex-session = mkIf (cfg.session.user != "") {
+        # The session resolves its rendered source plan once at start.
+        restartTriggers = [ config.environment.etc."sinex/session-sources.json".source ];
         description = "Sinex session sources";
         wantedBy = cfg.session.wantedBy;
         partOf = cfg.session.wantedBy;
@@ -849,6 +851,8 @@ in
       };
       users.groups.${node.group} = { };
       systemd.services.sinex-capture = {
+        # The node resolves its rendered source plan once at start.
+        restartTriggers = [ config.environment.etc."sinex/capture-sources.json".source ];
         description = "Sinex capture-only node";
         after = [ "network-online.target" "remote-fs.target" ];
         wants = [ "network-online.target" ];

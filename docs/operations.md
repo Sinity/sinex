@@ -86,8 +86,9 @@ receives `/etc/sinex/system-sources.json`.
 
 Standalone `sinex-session capture FORMAT --sources CONFIG` loads source
 configuration before applying explicit `--option` overrides. The generated
-system configuration supplies continuous journal defaults; the capture service
-restarts when that configuration changes.
+system configuration supplies continuous journal defaults. Each producer
+resolves its rendered file once at start, and its unit (the journal capture,
+the session service and the capture node) restarts when that file changes.
 
 The daemon checks generic staging roots. The current daemon's library additions
 and sidecar imports use those roots as well, and the operator may select any
@@ -96,7 +97,7 @@ and producer boundaries.
 
 **What deployment configuration holds:** the logical day, the API's listen address and authentication, desktop notifications and the optional away command ([the host deliverer](interfaces.md#the-host-deliverer)), the database and NATS endpoints, the content store location, this host's name, and per-user facts such as account names on each service. Settings any author may change at run time (quiet hours, the interrupt budget, briefing switches) are the changeable catalog of [architecture.md](architecture.md#configuration-and-clocks), not deployment configuration.
 
-The session and capture binaries take one snapshot of their process environment for discovery. XDG directories, the session socket and desktop notification availability come from that snapshot. The current daemon resolves its library cache at startup as
+The session and capture binaries take one snapshot of their process environment for discovery. The rendered file's home, XDG paths, roots, inputs, layout and environment values win over it; an XDG path the file leaves empty derives from its configured home, and the snapshot fills only what the file says nothing about. The command line's host and spool are used as given, and `--watch` roots replace the configured ones. Desktop notification availability comes from the resolved environment; shell report commands find the session socket from their own environment. The current daemon resolves its library cache at startup as
 `XDG_CACHE_HOME/sinex/library`, or `HOME/.cache/sinex/library` when XDG cache is
 unset. Cache setup moves with the library application. The current
 `SINEX_CLASS_KEY_FILE` supplies the optional public age recipient for material
