@@ -38,13 +38,12 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(1),
     purpose: "work episodes, project attribution and recall",
-    // Paths name projects, people and documents.
-    class: Class::Guarded,
     parser: "file-watch",
     parser_version: 2,
     event_types: &["file.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Paths name projects, people and documents.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Defaults applied when capture options omit the skip list.

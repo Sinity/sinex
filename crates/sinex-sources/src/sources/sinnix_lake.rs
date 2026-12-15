@@ -37,6 +37,7 @@ pub struct MaterialOnly {
 
 const fn spec(
     name: &'static str,
+    class: Class,
     parser: &'static str,
     purpose: &'static str,
     event_types: &'static [&'static str],
@@ -47,14 +48,11 @@ const fn spec(
         // Lanes sampled while their capture runs; event-driven lanes override it.
         expect: Expectation::continuous_days(2),
         purpose,
-        // The class of each lane is the operator's to choose; minimum classes raise it
-        // without a code change.
-        class: Class::Open,
         parser,
         parser_version: 4,
         event_types,
         framer: sinex_source_core::Framer::LINES,
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(class)
     }
 }
 
@@ -67,6 +65,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             parser_version: 5,
             ..spec(
                 "desktop.clipboard",
+                Class::Guarded,
                 "sinnix-lake:desktop.clipboard",
                 "recall, prompt provenance",
                 &["lake.observed", "capture.gap"],
@@ -86,6 +85,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             parser_version: 6,
             ..spec(
                 "desktop.notifications",
+                Class::Guarded,
                 "sinnix-lake:desktop.notifications",
                 "recall, interruption analysis",
                 &["lake.observed", "capture.gap"],
@@ -98,6 +98,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "desktop.media",
+            Class::Guarded,
             "sinnix-lake:desktop.media",
             "listening and attention timeline",
             &["lake.observed", "capture.gap"],
@@ -109,6 +110,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "desktop.a11y",
+            Class::Guarded,
             "sinnix-lake:desktop.a11y",
             "what was on screen, recall",
             &["lake.observed", "capture.gap"],
@@ -123,6 +125,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             expect: Expectation::continuous_days(30),
             ..spec(
                 "desktop.idle-inhibitor",
+                Class::Open,
                 "sinnix-lake:desktop.idle-inhibitor",
                 "presence and AFK state",
                 &["lake.observed", "capture.gap"],
@@ -135,6 +138,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "media.screen",
+            Class::Guarded,
             "sinnix-lake:media.screen",
             "screen recall and OCR",
             &["lake.observed", "capture.gap"],
@@ -146,6 +150,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "media.audio",
+            Class::Guarded,
             "sinnix-lake:media.audio",
             "audio recall, speech index, device state",
             &["lake.observed", "capture.gap"],
@@ -161,6 +166,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "browser.navigation",
+            Class::Guarded,
             "sinnix-lake:browser.navigation",
             "browsing trails, recall",
             &["link.followed", "capture.gap"],
@@ -172,6 +178,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "browser.chromium-history-api",
+            Class::Guarded,
             "sinnix-lake:browser.chromium-history-api",
             "visits reported by the Chromium history API",
             &["lake.observed", "capture.gap"],
@@ -186,6 +193,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             expect: Expectation::continuous_days(30),
             ..spec(
                 "reading.stack",
+                Class::Guarded,
                 "sinnix-lake:reading.stack",
                 "reading queue",
                 &["reading_stack.changed", "capture.gap"],
@@ -198,6 +206,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "desktop.display",
+            Class::Open,
             "sinnix-lake:desktop.display",
             "machine state timeline",
             &["display.sampled", "capture.gap"],
@@ -211,6 +220,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
             parser_version: 5,
             ..spec(
                 "network.netflow",
+                Class::Guarded,
                 "sinnix-lake:network.netflow",
                 "network flows by connection",
                 &["lake.observed", "capture.gap"],
@@ -227,6 +237,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "machine.peripheral",
+            Class::Open,
             "sinnix-lake:machine.peripheral",
             "battery and audio device state",
             &["battery.sampled", "bluetooth_audio.sampled", "capture.gap"],
@@ -242,6 +253,7 @@ const LAKE_SOURCES: &[LakeSource] = &[
     LakeSource {
         spec: spec(
             "environment.awair",
+            Class::Open,
             "sinnix-lake:environment.awair",
             "room air, sleep and focus analysis",
             &["air.sampled", "capture.gap"],

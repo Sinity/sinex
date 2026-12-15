@@ -21,12 +21,11 @@ pub const REQUEST: SourceSpec = SourceSpec {
     intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "moment marks and saved queries",
-    class: Class::Guarded,
     parser: "query-request",
     parser_version: 2,
     event_types: &["operator.mark", "query.saved"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 #[derive(Serialize, Deserialize)]

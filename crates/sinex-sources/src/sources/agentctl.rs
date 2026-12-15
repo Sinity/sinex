@@ -11,6 +11,7 @@
 //! job's start and end from them.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::{event_types::work::AgentctlEvent, json::JsonExt};
 use sinex_source_core::{
     Expectation, Framer, Intake, RecordContext, RecordError, Shape, SourceSpec, Stateless,
@@ -27,7 +28,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "agentctl-events",
     event_types: &["agentctl.event"],
     framer: Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 /// Fields read into the event's own; the rest go to `extra`.

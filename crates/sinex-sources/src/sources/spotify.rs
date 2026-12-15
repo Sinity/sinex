@@ -8,6 +8,7 @@
 //! start would shift every play by its length.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::media::MusicPlayed;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -28,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["music.played"],
     framer: Framer::export(frame_json_array, Framing::JsonArray("")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const EXTENDED: &[&str] = &[

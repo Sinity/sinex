@@ -13,6 +13,7 @@
 //! zone, as is the start a changed instance's `RECURRENCE-ID` names; the
 //! `calendar.instances` derivation expands the series from those.
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::CalendarEvent;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -33,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 4,
     event_types: &["calendar.event"],
     framer: Framer::export(frame, Framing::Delimited(EVENT)),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const EVENT: &[u8] = b"BEGIN:VEVENT";

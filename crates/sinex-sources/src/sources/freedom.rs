@@ -16,11 +16,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::Export,
     purpose: "domain usage reported by Freedom, for attention analysis",
-    class: Class::Guarded,
     parser: "freedom-daily-domains",
     event_types: &["domain.usage"],
     framer: Framer::export(frame, FRAMING),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct FreedomParser;

@@ -1,5 +1,6 @@
 //! Source reader outcomes stored as JSON-line materials.
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange,
     event_types::coverage::{CoverageState, SourceCoverage},
@@ -22,7 +23,7 @@ pub const OBSERVATION: SourceSpec = SourceSpec {
     parser: "source-observation",
     event_types: &["source.coverage"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 pub struct ObservationParser;

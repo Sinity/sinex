@@ -14,7 +14,6 @@
 //! then rewrites the file without duplicates; records are numbered like zsh's
 //! ([`Seen`]), so a block read again is a repeat.
 use crate::sources::shell_history::Seen;
-#[cfg(test)]
 use sinex_model::Class;
 use sinex_model::{Timestamp, event_types::CommandImported};
 use sinex_source_core::RecordResult;
@@ -36,7 +35,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     // record is read as it stands and again when the file grows.
     framer: sinex_source_core::Framer::incremental_with_growing_tail(frame)
         .dropped_records_expire(),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct FishParser {

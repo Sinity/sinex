@@ -12,7 +12,12 @@ Privacy in Sinex is an optional output feature the operator configures: field hi
   a caller sees the complete answer. Hints and detector declarations have no
   effect until a rule uses them.
 - **Current build.** The daemon still has source classes, credential grants,
-  admission-time payload rewriting and a whole-material sealing path. Output
+  admission-time payload rewriting and a whole-material sealing path. Every
+  built-in source declares its class; there is no default. Sources carrying
+  personal communications, history or authored content declare `guarded`;
+  machine telemetry and work records may declare `open`. The operator's
+  `privacy-class` floor can raise a source's class, and replay applies it to
+  stored readings. Output
   rules and per-value sealing are target work. Removing rewriting must
   preserve effective access until the operator chooses different defaults.
   Agent access to guarded sources and distribution of the operator token

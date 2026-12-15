@@ -4,6 +4,7 @@
 //! binding's zone. ISBNs come wrapped as `="…"`, and an
 //! unrated book has rating 0.
 use crate::sources::fields;
+use sinex_model::Class;
 use sinex_model::event_types::media::BookStatus;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -20,7 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["book.status"],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct GoodreadsParser {

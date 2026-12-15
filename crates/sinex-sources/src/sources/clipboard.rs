@@ -30,14 +30,13 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall: what was copied where",
-    // Anything the operator copies, passwords included unless marked secret.
-    class: Class::Guarded,
     parser: "wl-clipboard",
     // 4 and 5 belong to the lake lane (`sinnix_lake`).
     parser_version: 6,
     event_types: &["clipboard.copied", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Anything the operator copies, passwords included unless marked secret.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const SECRET_HINT: &str = "x-kde-passwordManagerHint";

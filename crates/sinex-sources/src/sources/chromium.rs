@@ -10,6 +10,7 @@
 //! 1601-01-01; 0 means "none".
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::browser::{BrowserUrl, BrowserVisit};
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -29,7 +30,7 @@ pub const VISITS: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["browser.visit"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const URLS: SourceSpec = SourceSpec {
@@ -42,7 +43,7 @@ pub const URLS: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["browser.url"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The profile a `History` path belongs to: `<browser dir>/<profile dir>`.

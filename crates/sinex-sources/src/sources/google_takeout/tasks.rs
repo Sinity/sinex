@@ -15,6 +15,7 @@ use crate::sources::fields;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{
@@ -39,7 +40,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["task.revised"],
     framer: Framer::export(frame, FRAMING),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const KNOWN: &[&str] = &[

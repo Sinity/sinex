@@ -5,6 +5,7 @@
 //! export is a separate record with the same text at the same millisecond.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -22,7 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["conversation.message"],
     framer: Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct MessengerSqliteParser;

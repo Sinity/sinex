@@ -37,8 +37,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall and the day's interruptions",
-    // Message bodies are anything any program chose to show.
-    class: Class::Guarded,
     parser: "dbus-notifications",
     // The capture lake's notifications lane declares the same source name
     // with other kinds. One version number is one immutable declaration, so
@@ -52,7 +50,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "notification.action",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Message bodies are anything any program chose to show.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The match rules capture monitors.

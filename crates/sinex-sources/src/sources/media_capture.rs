@@ -34,8 +34,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::Media),
     expect: Expectation::continuous_days(2),
     purpose: "recall: what was on screen and said; screen text and transcripts",
-    // Whatever was on screen or within the microphone's reach.
-    class: Class::Guarded,
     parser: "media-segment",
     parser_version: 3,
     event_types: &["media.segment", "capture.gap"],
@@ -43,7 +41,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         media::whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    ..SourceSpec::DEFAULT
+    // Whatever was on screen or within the microphone's reach.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct MediaParser;

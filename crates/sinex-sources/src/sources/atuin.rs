@@ -5,6 +5,7 @@
 //! is the equivalence key, so an update is a newer reading of the same record.
 //! Running commands store -1 for duration and exit; those are unknown, not -1.
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::json::JsonExt;
 use sinex_model::{Timestamp, event_types::CommandExecuted};
 use sinex_source_core::RecordError;
@@ -23,7 +24,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "atuin-history",
     event_types: &["command.executed"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const KNOWN: &[&str] = &[

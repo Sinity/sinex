@@ -7,6 +7,7 @@
 //! title or the time text: Google restates both between exports. The YouTube
 //! history gives `video.watched` and `video.searched`.
 use super::cells::{CELL, Cell};
+use sinex_model::Class;
 use sinex_model::event_types::account::{ActionRecorded, VideoSearched, VideoWatched};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
@@ -22,7 +23,7 @@ pub const MY_ACTIVITY: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["action.recorded"],
     framer: Framer::export(frame, Framing::Delimited(CELL)),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const YOUTUBE: SourceSpec = SourceSpec {
@@ -34,7 +35,7 @@ pub const YOUTUBE: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["video.watched", "video.searched"],
     framer: Framer::export(frame, Framing::Delimited(CELL)),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub fn frame(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {

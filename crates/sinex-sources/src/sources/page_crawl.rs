@@ -27,7 +27,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::OnDemand,
     purpose: "page content for recall and search over what was read",
-    class: Class::Guarded,
     parser: "page-fetch",
     event_types: &["page.fetched"],
     framer: sinex_source_core::Framer::export(
@@ -35,7 +34,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
     parser_version: 2,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const USER_AGENT: &str = "sinex-crawl/0.1 (personal archive of the operator's own browsing)";

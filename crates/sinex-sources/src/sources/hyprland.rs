@@ -37,8 +37,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "focus intervals, attention and recall",
-    // Window titles are free text that can contain anything.
-    class: Class::Guarded,
     parser: "hyprland-socket2",
     parser_version: 5,
     event_types: &[
@@ -53,7 +51,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "desktop.other",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Window titles are free text that can contain anything.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

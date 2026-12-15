@@ -7,6 +7,7 @@
 //! change takes the earlier instant. The prefix says what the line is: a nick
 //! (with a mode prefix such as `@`), ` *` for an action, `-->` for a join,
 //! `<--` for a part or quit, `--` for notices and other client lines.
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{ChatLineKind, ChatMessage};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -23,7 +24,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "weechat-log",
     event_types: &["chat.message"],
     framer: Framer::incremental(framer),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The buffer a line belongs to is named by its log's folder (or, for a flat

@@ -5,6 +5,7 @@
 //! no time); its identity is the provider's ID where there is one.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::PurchaseObserved;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -20,7 +21,7 @@ pub const PLAY_STORE: SourceSpec = SourceSpec {
     parser: "google-play-store",
     event_types: &["purchase.observed"],
     framer: Framer::export(frame_play_store, Framing::JsonArray("")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const PURCHASES: SourceSpec = SourceSpec {
@@ -31,7 +32,7 @@ pub const PURCHASES: SourceSpec = SourceSpec {
     parser: "google-purchases",
     event_types: &["purchase.observed"],
     framer: Framer::export(frame_purchases, Framing::Whole),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The wrapper keys and the field holding each wrapped item's time.

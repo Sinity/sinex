@@ -31,8 +31,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::continuous_days(2),
     purpose: "keystroke timing, typing and pointer activity",
-    // Keystrokes spell out what was typed, passwords included.
-    class: Class::Guarded,
     parser: "scribe-tap",
     event_types: &[
         "key.pressed",
@@ -43,7 +41,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "input.logger",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Keystrokes spell out what was typed, passwords included.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

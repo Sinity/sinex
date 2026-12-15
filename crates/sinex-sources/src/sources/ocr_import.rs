@@ -25,11 +25,10 @@ pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> Sourc
         intake: Intake::Input(Shape::ExportArchive),
         expect: Expectation::Export,
         purpose: "imported OCR text and geometry",
-        class: Class::Guarded,
         parser,
         event_types: &["ocr.text"],
         framer: sinex_source_core::Framer::export(frame, framing),
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(Class::Guarded)
     }
 }
 pub const JSON: SourceSpec = spec(

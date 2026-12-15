@@ -71,6 +71,8 @@ pub struct SourceSpec {
     /// How long the provider keeps its own records, where it expires them
     /// (Chromium history keeps 90 days); `None` when it keeps them.
     pub expires_after: Option<Duration>,
+    /// The lowest privacy level of the source's events. Operator minimum
+    /// classes can raise it at runtime but never lower it.
     pub class: Class,
     pub parser: &'static str,
     pub parser_version: u32,
@@ -81,18 +83,23 @@ pub struct SourceSpec {
 }
 
 impl SourceSpec {
-    pub const DEFAULT: Self = Self {
-        name: "",
-        intake: Intake::Request,
-        purpose: "",
-        expect: Expectation::OnDemand,
-        expires_after: None,
-        class: Class::Open,
-        parser: "",
-        parser_version: 1,
-        event_types: &[],
-        framer: Framer::LINES,
-    };
+    /// The base a declaration completes. The class has no default: every
+    /// source states the lowest privacy level its events get, so a new source
+    /// cannot silently publish private content at the lowest level.
+    pub const fn of_class(class: Class) -> Self {
+        Self {
+            name: "",
+            intake: Intake::Request,
+            purpose: "",
+            expect: Expectation::OnDemand,
+            expires_after: None,
+            class,
+            parser: "",
+            parser_version: 1,
+            event_types: &[],
+            framer: Framer::LINES,
+        }
+    }
 }
 
 /// A declared source: its spec and its parser.

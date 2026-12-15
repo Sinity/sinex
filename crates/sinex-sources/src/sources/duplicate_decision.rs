@@ -21,11 +21,10 @@ pub const REQUEST: SourceSpec = SourceSpec {
     intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "decisions on whether two records are one occurrence",
-    class: Class::Guarded,
     parser: "duplicate-request",
     event_types: &["curation.duplicate"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct RequestParser;

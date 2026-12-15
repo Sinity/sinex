@@ -15,6 +15,7 @@
 //! It becomes a `sleep-noise` record of the session before it.
 use crate::sources::fields;
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -32,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 4,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct SleepParser;

@@ -60,8 +60,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_hours(1),
     purpose: "machine timeline, service health, unit and boot intervals, and recall",
-    // Journal messages carry command lines, paths and sometimes secrets.
-    class: Class::Guarded,
     parser: "journald-json",
     parser_version: 5,
     event_types: &[
@@ -76,7 +74,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "shutdown.started",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Journal messages carry command lines, paths and sometimes secrets.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {
@@ -340,9 +339,8 @@ pub const EXPORT_SPEC: SourceSpec = SourceSpec {
     ),
     purpose: SPEC.purpose,
     event_types: SPEC.event_types,
-    class: SPEC.class,
     parser_version: SPEC.parser_version,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(SPEC.class)
 };
 
 #[cfg(feature = "full")]

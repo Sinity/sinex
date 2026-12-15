@@ -27,6 +27,7 @@ use crate::sources::fields;
 use crate::sources::samsung_health::typed;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::{AccountRow, TaskRevised};
 use sinex_model::event_types::communication::CallLogged;
@@ -52,7 +53,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "account.row",
     ],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

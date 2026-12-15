@@ -20,12 +20,11 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::cadence_hours(1),
     purpose: "configured document bytes for recall and text extraction",
-    class: Class::Guarded,
     parser: "documents",
     parser_version: 2,
     event_types: &["document.captured"],
     framer: Framer::export(frame_whole, Framing::Whole),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 /// Subtrees assigned to another source are excluded before this reader walks.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

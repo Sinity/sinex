@@ -21,6 +21,7 @@
 //!
 //! Times are UTC: Lynchpin's materialized view read them as local time and is
 //! two hours late in summer.
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::desktop::{SampledWindow, WindowSampled};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -39,7 +40,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "arbtt-timelog-v1",
     event_types: &["window.sampled"],
     framer: sinex_source_core::Framer::incremental(frame),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The previous sample's strings, which a reference byte indexes.

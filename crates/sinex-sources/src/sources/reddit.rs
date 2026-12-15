@@ -6,6 +6,7 @@
 //! the same items.
 use crate::sources::fields;
 use serde::{Deserialize, Serialize};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::event_types::social::{PostPublished, VoteCast};
@@ -30,7 +31,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "conversation.message",
     ],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The members read; the rest (account metadata) are kept, not parsed.

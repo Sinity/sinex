@@ -58,11 +58,10 @@ pub const fn spec(parser: &'static str, framing: Framing, frame: Frame) -> Sourc
         intake: Intake::Input(Shape::ExportArchive),
         expect: Expectation::Export,
         purpose: "imported timed speech text",
-        class: Class::Guarded,
         parser,
         event_types: &["transcript.cue"],
         framer: sinex_source_core::Framer::export(frame, framing),
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(Class::Guarded)
     }
 }
 pub const JSON: SourceSpec = SourceSpec {

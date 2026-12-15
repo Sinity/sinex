@@ -31,6 +31,7 @@ use crate::sources::fields;
 use crate::sources::terminal_text::strip_escapes;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::machine::{TerminalOutput, TerminalSession};
 use sinex_model::event_types::session::TerminalReport;
@@ -52,7 +53,7 @@ pub const CAST: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["terminal.session", "terminal.output"],
     framer: sinex_source_core::Framer::incremental(cast_spans),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const EVENTS: SourceSpec = SourceSpec {
@@ -63,7 +64,7 @@ pub const EVENTS: SourceSpec = SourceSpec {
     parser: "terminal-capture-events",
     event_types: &["terminal.reported"],
     framer: sinex_source_core::Framer::incremental(complete_lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

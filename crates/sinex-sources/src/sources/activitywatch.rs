@@ -24,7 +24,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     purpose: "attention, presence and recall",
-    class: Class::Guarded,
     parser: "activitywatch-events",
     parser_version: 5,
     event_types: &[
@@ -34,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "activitywatch.other",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Coding agents animate kitty's window title with a spinner frame.

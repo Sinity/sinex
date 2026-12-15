@@ -21,6 +21,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::event_types::code::{
     FileChange, GitCommit, GitFileChange, GitRecord, GitRefUpdated, RefChange,
 };
@@ -42,7 +43,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["git.commit", "git.ref_updated"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 pub struct GitParser;

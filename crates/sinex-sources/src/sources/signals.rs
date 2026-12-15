@@ -1,6 +1,7 @@
 //! Authored watch rules, the host deliverer's outcomes and the evaluator
 //! reports other products forward.
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
     event_types::signal::{ReportReceived, SignalRecord},
@@ -28,7 +29,7 @@ pub const SPEC: SourceSpec = SourceSpec {
             frame,
         },
     ),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 /// Host JSON lines and a producer's complete JSON frame share exact byte

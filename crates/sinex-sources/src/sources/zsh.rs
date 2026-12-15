@@ -8,7 +8,6 @@
 //! the elapsed field is written as 0 before the command ends, so it is kept as
 //! written and never read as a duration.
 use crate::sources::shell_history::Seen;
-#[cfg(test)]
 use sinex_model::Class;
 use sinex_model::{Timestamp, event_types::CommandImported};
 use sinex_source_core::RecordResult;
@@ -27,7 +26,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 4,
     event_types: &["command.imported"],
     framer: sinex_source_core::Framer::incremental(frame).dropped_records_expire(),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct ZshParser {

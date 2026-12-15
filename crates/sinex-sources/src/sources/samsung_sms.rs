@@ -4,6 +4,7 @@
 //! Drafts are kept, marked as such.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -20,7 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 4,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct SmsParser;

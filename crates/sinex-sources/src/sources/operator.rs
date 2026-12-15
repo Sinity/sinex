@@ -11,6 +11,7 @@
 //! binding; every row can change (a commitment's status), so each poll
 //! compares them all.
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::operator::{LogEntry, SteeringRow};
 use sinex_source_core::{
     Binding, DeclaredSource, Expectation, Framer, Intake, RecordContext, RecordError, RecordResult,
@@ -31,7 +32,7 @@ pub const RAW_LOG: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["operator_log.entry"],
     framer: Framer::incremental_with_growing_tail(frame_log),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const ENTRY: &[u8] = b"\n- **";
@@ -130,7 +131,7 @@ const fn steering_spec(parser: &'static str) -> SourceSpec {
         parser_version: 3,
         event_types: &["steering.row"],
         framer: Framer::LINES,
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(Class::Guarded)
     }
 }
 

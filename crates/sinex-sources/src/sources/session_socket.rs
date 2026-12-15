@@ -38,8 +38,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "recall: files edited, commands run in the terminal and what they printed",
-    // Paths, command lines and terminal output.
-    class: Class::Guarded,
     parser: "session-socket",
     parser_version: 6,
     event_types: &[
@@ -50,7 +48,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "capture.gap",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Paths, command lines and terminal output.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

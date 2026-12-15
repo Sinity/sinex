@@ -29,13 +29,12 @@ const fn spec(lane: &'static str, event_type: &'static [&'static str]) -> Source
         intake: Intake::Input(Shape::AppendFile),
         expect: Expectation::continuous_hours(6),
         purpose: "which devices were on the home network, their traffic and the router's log",
-        // Leases and clients name the household's devices, and the log
-        // their addresses.
-        class: Class::Guarded,
         parser: lane,
         event_types: event_type,
         framer: sinex_source_core::Framer::LINES,
-        ..SourceSpec::DEFAULT
+        // Leases and clients name the household's devices, and the log
+        // their addresses.
+        ..SourceSpec::of_class(Class::Guarded)
     }
 }
 

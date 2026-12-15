@@ -21,11 +21,10 @@ pub const REQUEST: SourceSpec = SourceSpec {
     intake: Intake::Request,
     expect: Expectation::OnDemand,
     purpose: "submitted probability forecasts",
-    class: Class::Guarded,
     parser: "forecast-request",
     event_types: &["forecast.issued", "forecast.resolved"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 #[derive(Serialize, Deserialize)]

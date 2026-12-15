@@ -11,12 +11,11 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::AppendFile),
     expect: Expectation::Export,
     purpose: "explicit untimed command history",
-    class: Class::Guarded,
     parser: "text-history",
     event_types: &["command.imported"],
     parser_version: 2,
     framer: sinex_source_core::Framer::incremental(frame).dropped_records_expire(),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct TextHistoryParser {
