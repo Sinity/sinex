@@ -284,7 +284,6 @@ impl DerivationRunner {
             .archive_removed_derivation_outputs(built_names)
             .await?;
         runner.finish_switches(None).await?;
-        runner.settle_recomputes().await?;
         Ok(runner)
     }
 
@@ -1035,6 +1034,7 @@ impl DerivationRunner {
 
     /// Run passes until one does no work.
     pub(crate) async fn catch_up(&mut self) -> Result<()> {
+        self.settle_recomputes().await?;
         while self.pass().await? > 0 {}
         Ok(())
     }
@@ -1053,6 +1053,9 @@ impl DerivationRunner {
             _ = stop.wait_for(|stopped| *stopped) => return Ok(()),
             result = self.seed_reading_orders() => result?,
         }
+        // Settled here rather than at start: finding every key reads whole
+        // histories, and the daemon serves and admits meanwhile.
+        self.settle_recomputes().await?;
         loop {
             if *stop.borrow() || stop.has_changed().is_err() {
                 break;
@@ -1228,7 +1231,7 @@ impl DerivationRunner {
     /// between them; until the switch ends the derivation's keys wait and a
     /// per-event derivation keeps its position.
     /// Mark every key of each derivation that owes a whole-history
-    /// recompute, before the first pass. A derivation this runner does not
+    /// recompute, before the first pass; once settled it finds none. A derivation this runner does not
     /// run, or whose selected version this build does not run, keeps its
     /// recompute pending: the runner that runs it, or the switch that
     /// recomputes its history, settles it.

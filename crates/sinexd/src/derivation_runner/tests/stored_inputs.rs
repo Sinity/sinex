@@ -149,10 +149,10 @@ async fn a_recompute_fills_the_lists_of_events_admitted_before_the_declaration(
 }
 
 /// A whole-history recompute an upgrade left owing is settled by the runner
-/// at its start, with no command: every key is marked and computed, and the
+/// before its first pass, with no command: every key is marked and computed, and the
 /// operation ends with the batch that marks the last keys.
 #[devkit::test]
-async fn a_pending_recompute_is_settled_when_the_runner_starts(db: devkit::pg::TestDatabase) {
+async fn a_pending_recompute_is_settled_before_the_first_pass(db: devkit::pg::TestDatabase) {
     let w = World::with_keys(db, vec![]).await;
     w.admit(vec![
         entry("x", "a", 1),
@@ -171,6 +171,7 @@ async fn a_pending_recompute_is_settled_when_the_runner_starts(db: devkit::pg::T
     .await
     .unwrap();
     let mut d = w.driver_with(vec![Box::new(ByLabel)], vec![]).await;
+    d.catch_up().await.unwrap();
     assert_eq!(
         w.count(
             "SELECT count(*) FROM core.operations
@@ -179,8 +180,6 @@ async fn a_pending_recompute_is_settled_when_the_runner_starts(db: devkit::pg::T
         .await,
         1
     );
-    assert_eq!(w.count("SELECT count(*) FROM derivation.dirty").await, 2);
-    d.catch_up().await.unwrap();
     assert_eq!(by_label(&w).await, ["x=a/b", "y=c"]);
 }
 

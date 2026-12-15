@@ -42,6 +42,7 @@ async fn a_restored_store_settles_its_pending_recomputes() {
     )
     .await
     .unwrap();
+    runner.settle_recomputes().await.unwrap();
     let marked_after = started.elapsed();
     let dirty_marked = scalar(&mut probe, "SELECT count(*) FROM derivation.dirty").await;
     runner.catch_up().await.unwrap();
