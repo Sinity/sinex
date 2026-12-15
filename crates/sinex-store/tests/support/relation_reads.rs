@@ -17,12 +17,13 @@ hypertables AS (
 relations AS (
   SELECT relid FROM named
   UNION ALL
-  SELECT format('%I.%I', c.schema_name, c.table_name)::regclass
+  SELECT c.relid
   FROM _timescaledb_catalog.chunk c JOIN hypertables h ON c.hypertable_id = h.id
   UNION ALL
-  SELECT format('%I.%I', z.schema_name, z.table_name)::regclass
+  SELECT s.compress_relid
   FROM _timescaledb_catalog.chunk c JOIN hypertables h ON c.hypertable_id = h.id
-  JOIN _timescaledb_catalog.chunk z ON z.id = c.compressed_chunk_id
+  JOIN _timescaledb_catalog.compression_settings s ON s.relid = c.relid
+  WHERE s.compress_relid IS NOT NULL
 )
 SELECT coalesce(sum(
   coalesce(heap_blks_read, 0) + coalesce(heap_blks_hit, 0)
