@@ -177,5 +177,6 @@ pub async fn forget_derivation(conn: &mut PgConnection, name: &str) -> Result<()
     sqlx::query!("DELETE FROM registry.derivations WHERE name = $1", name)
         .execute(&mut *conn)
         .await?;
-    Ok(())
+    // Nothing computes its keys any more; their reads would only mark them.
+    crate::reads::forget(conn, name).await
 }

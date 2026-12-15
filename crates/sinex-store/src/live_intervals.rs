@@ -177,6 +177,56 @@ pub(crate) async fn followed(conn: &mut PgConnection, events: &[Uuid]) -> Result
     Ok(())
 }
 
+/// The live report each report among `inputs` follows: the same kind and
+/// narrowing value's latest earlier report. A report's end is the next
+/// report, so admitting, archiving or restoring one changes how far the
+/// report before it reaches, and the keys that read that one must be marked.
+pub(crate) async fn preceding_reports(
+    conn: &mut PgConnection,
+    inputs: &[crate::admission::KeyInput<'_>],
+) -> Result<Vec<(Uuid, String, Option<OffsetDateTime>, serde_json::Value)>> {
+    let mut types = Vec::new();
+    let mut narrowings = Vec::new();
+    let mut starts = Vec::new();
+    for input in inputs {
+        let Some(kind) = IntervalKind::of(input.event_type)
+            .filter(|kind| matches!(kind.end, sinex_model::clock::IntervalEnd::UntilNext(_)))
+        else {
+            continue;
+        };
+        let (Some(field), Some(at)) = (kind.narrowed_by, input.ts_orig) else {
+            continue;
+        };
+        let Some(value) = input.payload.get(field).and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        types.push(input.event_type.to_owned());
+        narrowings.push(value.to_owned());
+        starts.push(at);
+    }
+    if types.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(sqlx::query!(
+        r#"SELECT DISTINCT e.id AS "id!", e.event_type AS "event_type!", e.ts_orig, e.payload AS "payload!"
+           FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS q(event_type, narrowing, at)
+           CROSS JOIN LATERAL (
+             SELECT o.event_id, o.started_at FROM core.live_intervals o
+             WHERE o.event_type = q.event_type AND o.narrowing = q.narrowing AND o.started_at < q.at
+             ORDER BY o.started_at DESC LIMIT 1) p
+           JOIN core.events e ON e.id = p.event_id AND e.event_type = q.event_type
+             AND e.ts_orig = p.started_at"#,
+        &types,
+        &narrowings,
+        &starts,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|row| (row.id, row.event_type, row.ts_orig, row.payload))
+    .collect())
+}
+
 /// Forget the intervals among events that just left the live set. A report
 /// that ended an earlier one hands it the end it has without it.
 pub(crate) async fn archived(conn: &mut PgConnection, events: &[Uuid]) -> Result<()> {

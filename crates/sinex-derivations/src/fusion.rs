@@ -1200,34 +1200,6 @@ impl AnyKeyed for Fusion {
         Some(query)
     }
 
-    fn nearby_inputs(&self, input: &KeyView<'_>, _env: &Env) -> Option<InputQuery> {
-        // A record holding a token dirties the hours of the record that
-        // started the occurrence: the time the token was made is that start.
-        let family = self.0;
-        let mut kinds = Vec::new();
-        let mut made_ms = None;
-        for token in &family.tokens {
-            let Some(value) = input.payload.get(*token).and_then(Value::as_str) else {
-                continue;
-            };
-            let Some(ms) = sinex_model::uuid7_millisecond(value).map(i128::from) else {
-                continue;
-            };
-            made_ms = Some(ms);
-            for kind in family.token_kinds(token) {
-                let mut kind = kind;
-                kind.equal.push(((*token).to_owned(), json!(value)));
-                kinds.push(kind);
-            }
-        }
-        let ms = made_ms?;
-        Some(InputQuery::of(
-            kinds,
-            Timestamp::from_unix_ns(ms * 1_000_000).ok()?,
-            Timestamp::from_unix_ns((ms + 1) * 1_000_000).ok()?,
-        ))
-    }
-
     fn compute(&self, key: &Value, inputs: &[Event], _env: &Env) -> Computed {
         let key = match self.decode_key(key) {
             Ok(key) => key,

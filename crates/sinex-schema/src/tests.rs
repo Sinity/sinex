@@ -632,16 +632,6 @@ async fn refusal_upgrade_keeps_existing_derivation_work_and_positions(
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
     assert_eq!(retained(&mut conn, AFTER).await, before);
     assert_eq!(
-        sqlx::query_scalar::<_, i64>(
-            "SELECT count(*) FROM derivation.waiting WHERE woken_by IS NULL"
-        )
-        .fetch_one(&mut conn)
-        .await
-        .unwrap(),
-        1,
-        "a key already waiting names nothing"
-    );
-    assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM derivation.refusals")
             .fetch_one(&mut conn)
             .await

@@ -179,6 +179,10 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::live_intervals::player_report_intervals,
     },
     Step::Sql {
+        name: "derivation_reads",
+        statements: derivation_reads,
+    },
+    Step::Sql {
         name: "no_empty_position_log",
         statements: || vec!["DROP TABLE IF EXISTS core.commit_log".into()],
     },
@@ -191,6 +195,57 @@ pub(crate) const STEPS: &[Step] = &[
         statements: crate::query_cursors::narrow_epoch,
     },
 ];
+
+/// Keys record the spans they read, which replace output coverage and
+/// waking keys. A boots key of unit runs no longer exists: a boot marks the
+/// runs that read it. No key has recorded reads yet, so each keyed
+/// derivation owes a whole-history recompute, recorded as a pending
+/// operation that the runner settles by marking every key.
+fn derivation_reads() -> Vec<String> {
+    let if_missing = |sql: &str| {
+        sql.replacen("CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1)
+            .replacen("CREATE INDEX", "CREATE INDEX IF NOT EXISTS", 1)
+    };
+    let mut statements: Vec<String> = [
+        "DROP INDEX IF EXISTS derivation.outputs_coverage_ended",
+        "DROP INDEX IF EXISTS derivation.outputs_coverage_open",
+        "ALTER TABLE derivation.outputs DROP CONSTRAINT IF EXISTS outputs_coverage_check,
+           DROP COLUMN IF EXISTS coverage_type, DROP COLUMN IF EXISTS coverage_start,
+           DROP COLUMN IF EXISTS coverage_end",
+        "DROP INDEX IF EXISTS derivation.waiting_any_input",
+        "DROP INDEX IF EXISTS derivation.waiting_woken_by",
+        "DROP INDEX IF EXISTS derivation.waiting_refresh",
+        "ALTER TABLE derivation.waiting DROP COLUMN IF EXISTS woken_by",
+    ]
+    .map(String::from)
+    .to_vec();
+    statements.extend(
+        [
+            crate::tables::WAITING_DUE,
+            crate::tables::DERIVATION_READS,
+            crate::tables::DERIVATION_READS_KEY,
+            crate::tables::DERIVATION_READS_SPAN,
+            crate::tables::DERIVATION_READS_UNKNOWN_TIME,
+        ]
+        .map(if_missing),
+    );
+    statements.extend(
+        [
+            "DELETE FROM derivation.dirty WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+            "DELETE FROM derivation.waiting WHERE derivation = 'unit.intervals' AND key ? 'boots_of'",
+            "DELETE FROM derivation.refusals
+             WHERE derivation = 'unit.intervals' AND input->'key' ? 'boots_of'",
+            "INSERT INTO core.operations (id, kind, actor, scope, start_seq)
+             SELECT gen_random_uuid(), 'derivation_recompute', 'sinex',
+                    jsonb_build_object('derivation', r.name), c.value
+             FROM registry.derivations r
+             CROSS JOIN (SELECT value FROM core.counters WHERE name = 'commit_seq') c
+             WHERE r.kind = 'keyed'",
+        ]
+        .map(String::from),
+    );
+    statements
+}
 
 /// Requests accepted before a request owned its lifecycle selection carry
 /// exact scopes on their plans. Their population is the earliest plan's

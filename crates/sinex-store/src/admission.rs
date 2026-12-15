@@ -20,7 +20,6 @@
 //! The caller commits; events and progress are then saved together.
 use crate::{Result, privacy};
 use serde_json::Value;
-use sinex_model::derivation::{AffectedRange, OutputRange};
 use sinex_model::{ArchiveRequest, Batch, BatchKind, Event, EventId, Origin, ReadingOrder};
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -53,7 +52,7 @@ pub struct KeyInput<'a> {
 /// The key functions of the keyed derivations, supplied by the daemon, which
 /// owns the derivation registry. Admission marks every returned key dirty.
 pub trait DirtyKeys: Send + Sync {
-    /// Whether keys, affected ranges or neighbours can consume this kind.
+    /// Whether a key function or a recorded read can consume this kind.
     /// Custom implementations remain conservative unless they declare it.
     fn reads_type(&self, _: &str) -> bool {
         true
@@ -66,19 +65,9 @@ pub trait DirtyKeys: Send + Sync {
     fn stores_inputs(&self, _derivation: &str, _key: &Value) -> bool {
         false
     }
-    /// Input types to check when newly computed coverage races admission.
+    /// Input types to check when newly recorded reads race admission.
     fn input_types(&self, _derivation: &str) -> &'static [&'static str] {
         &[]
-    }
-    /// What this derivation's outputs named by [`DirtyKeys::affected_ranges`] cover.
-    fn output_ranges(&self, _derivation: &str) -> &'static [OutputRange] {
-        &[]
-    }
-    fn affected_ranges(&self, _: &KeyInput<'_>) -> Vec<(&'static str, AffectedRange)> {
-        Vec::new()
-    }
-    fn nearby_inputs(&self, _: &KeyInput<'_>) -> Vec<sinex_model::derivation::InputQuery> {
-        Vec::new()
     }
 }
 

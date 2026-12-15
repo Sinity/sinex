@@ -43,7 +43,13 @@ pub enum DerivedScope {
     },
     /// Recompute these keys (a version change, `sinexctl recompute`). Carries
     /// no events; the keys are marked dirty like admission marks them.
-    Recompute { keys: Vec<Value> },
+    Recompute {
+        keys: Vec<Value>,
+        /// The pending whole-history recompute this batch completes: the
+        /// batch carrying the last of its keys ends the operation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        settles: Option<Uuid>,
+    },
     /// Atomically select a compared producer and schedule its outputs. A
     /// selection that recomputes history leaves the previous outputs live and
     /// its switch operation unfinished, with every key of the derivation
@@ -157,6 +163,10 @@ pub struct ComputedKey {
     /// The dirty mark the computation saw; a later mark survives.
     pub dirty_seq: i64,
     pub wait: Option<sinex_model::derivation::Wait>,
+    /// The spans its computation read; they replace the key's previous
+    /// reads. An outside producer's replacement records none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reads: Vec<sinex_model::derivation::Read>,
 }
 
 impl DerivedScope {
@@ -182,6 +192,7 @@ pub(super) fn batch_scope(batch: &Batch) -> Result<Option<(&str, DerivedScope)>>
                         key: r.key.clone(),
                         dirty_seq: r.position,
                         wait: None,
+                        reads: Vec::new(),
                     }],
                     read: ReadMark::default(),
                     replaces_at_most: Some(crate::ARCHIVED_PER_TRANSACTION),
@@ -232,6 +243,17 @@ pub(super) async fn apply_derived(
             let recomputes = selection.history == sinex_model::DerivationHistory::Recompute;
             if recomputes {
                 refusals::clear_all(conn, derivation).await?;
+                // The switch marks every key, which is what a pending
+                // whole-history recompute owes.
+                sqlx::query!(
+                    "UPDATE core.operations SET result = 'ok',
+                       end_seq = (SELECT value FROM core.counters WHERE name = 'commit_seq')
+                     WHERE kind = 'derivation_recompute' AND result IS NULL
+                       AND scope->>'derivation' = $1",
+                    derivation,
+                )
+                .execute(&mut *conn)
+                .await?;
             }
             let seq = super::archive::position(conn).await?;
             sqlx::query("INSERT INTO registry.derivations (name,version,kind,inputs,outputs) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (name) DO UPDATE SET version=EXCLUDED.version,kind=EXCLUDED.kind,inputs=EXCLUDED.inputs,outputs=EXCLUDED.outputs")
@@ -300,7 +322,7 @@ pub(super) async fn apply_derived(
                 // A live sibling key may have selected one of these
                 // readings since the budget refusal. Only retire orphaned
                 // readings, and leave the replaced keys dirty until commit.
-                crate::output_ranges::leave_outputs(
+                crate::key_outputs::leave_outputs(
                     conn,
                     derivation,
                     &replaced_keys,
@@ -382,8 +404,14 @@ pub(super) async fn apply_derived(
             .await?;
             Ok(0)
         }
-        DerivedScope::Recompute { keys: marked } => {
+        DerivedScope::Recompute {
+            keys: marked,
+            settles,
+        } => {
             refusals::clear_keys(conn, derivation, &marked).await?;
+            if let Some(operation) = settles {
+                crate::derivations::settle_recompute(conn, derivation, operation).await?;
+            }
             let seq =
                 sqlx::query_scalar!("SELECT value FROM core.counters WHERE name = 'commit_seq'")
                     .fetch_one(&mut *conn)
@@ -467,11 +495,10 @@ pub(super) async fn apply_derived(
             }
             let all_keys: Vec<Value> = scoped.iter().map(|s| s.key.clone()).collect();
             refusals::clear_keys(conn, derivation, &all_keys).await?;
-            // Transfer coverage from an existing member before its key
-            // leaves. The whole output-set replacement rolls back if
-            // archiving the unowned readings would exceed the batch budget.
-            crate::output_ranges::join_outputs(conn, derivation, keys, &out_keys, &out_ids).await?;
-            let gone = crate::output_ranges::leave_outputs(
+            // The whole output-set replacement rolls back if archiving the
+            // unowned readings would exceed the batch budget.
+            crate::key_outputs::join_outputs(conn, derivation, &out_keys, &out_ids).await?;
+            let gone = crate::key_outputs::leave_outputs(
                 conn,
                 derivation,
                 &all_keys,
@@ -498,12 +525,16 @@ pub(super) async fn apply_derived(
                 )
                 .await?;
             }
-            // An input arriving after the snapshot saw the old coverage.
-            // Check it against the replacement before retiring dirty marks.
-            if position < head && !out_ids.is_empty() && !keys.output_ranges(derivation).is_empty()
-            {
-                dirty += crate::output_ranges::mark_concurrent_changes(
-                    conn, keys, derivation, &out_keys, position, head,
+            let read: Vec<_> = scoped
+                .iter()
+                .map(|scope| (&scope.key, scope.reads.as_slice()))
+                .collect();
+            crate::reads::replace(conn, derivation, &read).await?;
+            // An input arriving after the snapshot was matched against the
+            // old reads. Check it against the new ones before retiring marks.
+            if position < head {
+                dirty += crate::reads::mark_concurrent_changes(
+                    conn, keys, derivation, &read, position, head,
                 )
                 .await?;
             }
@@ -519,7 +550,6 @@ pub(super) async fn apply_derived(
             .await?;
             let mut waiting = Vec::new();
             let mut refresh = Vec::new();
-            let mut woken_by = Vec::new();
             let mut done = Vec::new();
             for scope in scoped {
                 if let Some(wait) = scope.wait {
@@ -527,20 +557,17 @@ pub(super) async fn apply_derived(
                     // Rounding down would wake a nanosecond deadline while
                     // the result is still provisional, repeatedly at one clock.
                     refresh.push(wait.refresh_at.and_then(crate::derivations::ceiling));
-                    woken_by.push(wait.woken_by);
                 } else {
                     done.push(scope.key);
                 }
             }
             sqlx::query!(
-                r#"INSERT INTO derivation.waiting (derivation, key, refresh_at, woken_by)
-                   SELECT $1, k, t, w FROM unnest($2::jsonb[], $3::timestamptz[], $4::jsonb[]) AS w(k,t,w)
-                   ON CONFLICT (derivation, key) DO UPDATE
-                   SET refresh_at=EXCLUDED.refresh_at, woken_by=EXCLUDED.woken_by"#,
+                r#"INSERT INTO derivation.waiting (derivation, key, refresh_at)
+                   SELECT $1, k, t FROM unnest($2::jsonb[], $3::timestamptz[]) AS w(k,t)
+                   ON CONFLICT (derivation, key) DO UPDATE SET refresh_at=EXCLUDED.refresh_at"#,
                 derivation,
                 &waiting,
                 &refresh as &[Option<time::OffsetDateTime>],
-                &woken_by as &[Option<Value>],
             )
             .execute(&mut *conn)
             .await?;
@@ -765,57 +792,58 @@ pub(crate) async fn store_inputs(
     Ok(())
 }
 
-/// Extract effects while each group of payloads is in memory. A restore
-/// can release those payloads, then read neighbours against
-/// the complete set of restored heads and intervals.
+/// The keys a group of changed inputs dirties: those their key functions
+/// name, and those whose recorded reads they touch. Each group is matched
+/// while its payloads are in memory; only the keys are kept.
 #[derive(Default)]
 pub(super) struct DirtyInputs {
     direct: Vec<(String, Value)>,
     stored: Vec<(String, Value, Uuid)>,
-    ranges: Vec<(&'static str, AffectedRange)>,
-    nearby: std::collections::HashMap<sinex_model::derivation::InputQuery, usize>,
 }
 
 impl DirtyInputs {
-    pub(super) fn add(&mut self, input: &KeyInput<'_>, keys: &dyn DirtyKeys) {
-        for (derivation, key) in keys.keys(input) {
-            if keys.stores_inputs(&derivation, &key) {
-                self.stored
-                    .push((derivation.clone(), key.clone(), input.id));
+    pub(super) async fn add(
+        &mut self,
+        conn: &mut PgConnection,
+        inputs: &[KeyInput<'_>],
+        keys: &dyn DirtyKeys,
+    ) -> Result<()> {
+        let mut read = Vec::with_capacity(inputs.len());
+        for input in inputs {
+            if !keys.reads_type(input.event_type) {
+                continue;
             }
-            self.direct.push((derivation, key));
+            for (derivation, key) in keys.keys(input) {
+                if keys.stores_inputs(&derivation, &key) {
+                    self.stored
+                        .push((derivation.clone(), key.clone(), input.id));
+                }
+                self.direct.push((derivation, key));
+            }
+            read.push(input.clone());
         }
-        self.ranges.extend(keys.affected_ranges(input));
-        for query in keys.nearby_inputs(input) {
-            *self.nearby.entry(query).or_default() += 1;
+        let preceding = crate::live_intervals::preceding_reports(conn, &read).await?;
+        let preceding: Vec<_> = preceding
+            .iter()
+            .map(|(id, event_type, ts_orig, payload)| KeyInput {
+                id: *id,
+                event_type,
+                ts_orig: *ts_orig,
+                payload,
+            })
+            .collect();
+        for input in &preceding {
+            self.direct.extend(keys.keys(input));
         }
+        read.extend(preceding);
+        self.direct
+            .extend(crate::reads::touched(conn, &read).await?);
+        Ok(())
     }
 
-    pub(super) async fn mark(
-        self,
-        conn: &mut PgConnection,
-        seq: i64,
-        keys: &dyn DirtyKeys,
-    ) -> Result<usize> {
-        let mut dirty = self.direct;
-        let mut repeated_marks = 0;
-        for (query, offers) in self.nearby {
-            // A shared window still offers each input to every producer.
-            let before = dirty.len();
-            for selected in crate::derivations::read_window(conn, &query).await? {
-                dirty.extend(keys.keys(&KeyInput {
-                    id: selected.event.id.0,
-                    event_type: &selected.event.event_type,
-                    ts_orig: selected.event.ts_orig.at.map(|at| at.0),
-                    payload: &selected.event.payload,
-                }));
-            }
-            repeated_marks += (offers - 1) * (dirty.len() - before);
-        }
-        dirty.extend(crate::output_ranges::affected_keys(conn, self.ranges).await?);
+    pub(super) async fn mark(self, conn: &mut PgConnection, seq: i64) -> Result<usize> {
         store_inputs(conn, self.stored).await?;
-        // The admission outcome counts offered marks, including repeated offers.
-        Ok(mark_dirty(conn, dirty, seq).await? + repeated_marks)
+        mark_dirty(conn, self.direct, seq).await
     }
 }
 
@@ -826,10 +854,8 @@ pub(super) async fn mark_inputs_dirty(
     keys: &dyn DirtyKeys,
 ) -> Result<usize> {
     let mut dirty = DirtyInputs::default();
-    for input in inputs {
-        dirty.add(input, keys);
-    }
-    dirty.mark(conn, seq, keys).await
+    dirty.add(conn, inputs, keys).await?;
+    dirty.mark(conn, seq).await
 }
 
 /// Keys a batch is computing now, with their derivation: their own outputs
@@ -921,19 +947,18 @@ pub(crate) async fn mark_selected_dirty(
         .persistent(false)
         .fetch_all(&mut *conn)
         .await?;
-        for (id, event_type, ts_orig, payload) in rows {
-            dirty.add(
-                &KeyInput {
-                    id,
-                    event_type: &event_type,
-                    ts_orig,
-                    payload: &payload,
-                },
-                keys,
-            );
-        }
+        let inputs: Vec<_> = rows
+            .iter()
+            .map(|(id, event_type, ts_orig, payload)| KeyInput {
+                id: *id,
+                event_type,
+                ts_orig: *ts_orig,
+                payload,
+            })
+            .collect();
+        dirty.add(conn, &inputs, keys).await?;
     }
-    let mut marked = dirty.mark(conn, seq, keys).await?;
+    let mut marked = dirty.mark(conn, seq).await?;
     // A key may come from a request or a semantic join rather than from the
     // output's fields. Being the key of an existing output also makes it dirty.
     let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();

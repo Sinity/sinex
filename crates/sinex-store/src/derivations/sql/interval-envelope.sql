@@ -10,13 +10,12 @@ WITH RECURSIVE matching AS NOT MATERIALIZED (
 ), previous AS MATERIALIZED (
   SELECT e.ts_orig, e.payload
   FROM matching e
-  WHERE $2::text IS NOT NULL
-    AND e.ts_orig >= $5::timestamptz - interval '1 microsecond' * $7::bigint AND e.ts_orig < $5
+  WHERE e.ts_orig >= $5::timestamptz - interval '1 microsecond' * $7::bigint AND e.ts_orig < $5
     AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
   ORDER BY e.ts_orig DESC
   LIMIT 2
-), bounds(lo, hi, expanded) AS (
-  SELECT $5::timestamptz, $6::timestamptz, false
+), bounds(lo, hi) AS (
+  SELECT $5::timestamptz, $6::timestamptz
   -- A sole row following one unambiguous compatible predecessor already
   -- belongs to the predecessor's span. Ties and near-gap boundaries need
   -- the full fold because the payload keeps finer time than PostgreSQL.
@@ -29,7 +28,7 @@ WITH RECURSIVE matching AS NOT MATERIALIZED (
              AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id))=1
   )
   UNION ALL
-  SELECT next.lo, next.hi, true
+  SELECT next.lo, next.hi
   FROM bounds b
   CROSS JOIN LATERAL (
     SELECT least(b.lo, min(edge.started_at)) AS lo,
@@ -38,7 +37,7 @@ WITH RECURSIVE matching AS NOT MATERIALIZED (
       SELECT i.started_at, i.ended_at
       FROM core.live_intervals i
       JOIN matching e ON e.id=i.event_id AND e.event_type=i.event_type AND e.ts_orig=i.started_at
-      WHERE i.event_type=$1 AND ($2::text IS NULL OR i.narrowing=$2)
+      WHERE i.event_type=$1 AND i.narrowing=$2::text
         AND i.ended_at IS NOT NULL
         AND (tstzrange(i.started_at, i.ended_at, '[]') &&
              tstzrange(b.lo - interval '1 microsecond' * $7::bigint, b.lo, '[]')
@@ -47,15 +46,13 @@ WITH RECURSIVE matching AS NOT MATERIALIZED (
       UNION ALL
       SELECT e.ts_orig, e.ts_orig
       FROM matching e
-      WHERE $2 IS NOT NULL
-        AND (e.ts_orig BETWEEN b.lo - interval '1 microsecond' * $7 AND b.lo
+      WHERE (e.ts_orig BETWEEN b.lo - interval '1 microsecond' * $7 AND b.lo
           OR e.ts_orig BETWEEN b.hi AND b.hi + interval '1 microsecond' * $7)
         AND e.payload->>$3::text = $2
         AND NOT EXISTS (SELECT FROM audit.archived a WHERE a.event_id=e.id)
     ) edge
   ) next
-  WHERE (NOT b.expanded OR $2 IS NOT NULL)
-    AND (next.lo < b.lo OR next.hi > b.hi)
+  WHERE (next.lo < b.lo OR next.hi > b.hi)
 )
 SELECT min(lo) AS start, max(hi) + interval '1 microsecond' * ($7 + 1) AS until
 FROM bounds

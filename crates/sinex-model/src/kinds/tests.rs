@@ -284,3 +284,24 @@ fn a_true_removal_marker_is_removed_with_or_without_a_time() {
     );
     assert!(state(json!({"trashed": "yes"})).is_err());
 }
+
+#[test]
+fn a_payload_cannot_pose_as_a_withheld_reading() {
+    let d = KindDeclaration::schemaless(
+        KindRef {
+            name: "test.value".into(),
+            version: 1,
+        },
+        "test".into(),
+    );
+    assert!(d.evaluate(&json!({"value": "x"}), Class::Open).is_ok());
+    let refused = d
+        .evaluate(&json!({"value": "x", "withheld": "open"}), Class::Open)
+        .unwrap_err();
+    assert!(refused.to_string().contains("reserved"), "{refused}");
+    assert!(
+        d.evaluate(&json!({"value": {"withheld": true}}), Class::Open)
+            .is_ok(),
+        "only the top-level field marks a withheld reading"
+    );
+}
