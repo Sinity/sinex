@@ -58,9 +58,8 @@ fn complete_in(dir: &Path, inputs: &InputAccess) -> std::io::Result<Vec<(String,
         };
         match inputs.metadata(&dir.join(format!("{stem}.json"))) {
             Ok(_) => out.push((stem.to_owned(), path)),
-            Err(e)
-                if e.kind() == std::io::ErrorKind::NotFound
-                    || matches!(inputs, InputAccess::Local) => {}
+            // A producer publishes both files before a segment is complete.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
             Err(e) => return Err(e),
         }
     }

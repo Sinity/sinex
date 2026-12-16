@@ -269,7 +269,9 @@ super::input_format! { pub FORMAT = "documents" {
         let input = std::path::absolute(input).map_err(|e| e.to_string())?;
         let is_file = match settings.inputs.metadata(&input) {
             Ok(metadata) => metadata.is_file(),
-            Err(_) if matches!(settings.inputs, sinex_source_core::input::InputAccess::Local) => false,
+            // A configured directory may be created after discovery.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                && matches!(settings.inputs, sinex_source_core::input::InputAccess::Local) => false,
             Err(error) => return Err(format!("{}: {error}", input.display())),
         };
         if is_file {
