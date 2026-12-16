@@ -125,10 +125,10 @@ struct CaptureTask {
 impl CaptureTask {
     fn stop(&mut self) {
         self.stop.stop();
-        if let Some(thread) = self.thread.take() {
-            if thread.join().is_err() {
-                eprintln!("live capture thread panicked during shutdown");
-            }
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("live capture thread panicked during shutdown");
         }
     }
 }
