@@ -194,7 +194,10 @@ and a continuation. Guidance and undo lines go to standard error; colour appears
 on a terminal and respects `NO_COLOR`. Unknown values say `unknown`, a count over
 incomplete coverage says `lower bound`, and an empty answer distinguishes no match
 from unobserved or withheld evidence. `read --to DIR` writes an atomic bundle with its
-question, read context, references, omissions and replay recipe; opening in an
+question, read context, references, omissions and replay recipe. The destination
+is a new private directory. Each page keeps its typed answer. `manifest.json`
+lists the page files and carries the original read request in `replay`. A failed
+continuation leaves the destination untouched. Opening in an
 application uses a declared opener at the exact part and records a view only when
 shown.
 

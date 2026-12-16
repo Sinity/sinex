@@ -4670,6 +4670,7 @@ dependencies = [
  "jiff",
  "mcp-relaunch",
  "rmcp",
+ "rustix",
  "serde",
  "serde_json",
  "sinex-commands",

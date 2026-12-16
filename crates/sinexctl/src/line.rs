@@ -1,6 +1,8 @@
 //! Selection lines use the declared steps, and declared operations their
 //! declared command words; query and reference interpretation remains with
 //! the daemon. Remaining table commands retain their owning handlers.
+mod bundle;
+
 use command_surface::{
     Failure, FailureKind, Format, RunnableRequest,
     line::{FirstWord, SelectionRules, SplitError},
@@ -15,6 +17,7 @@ struct Options {
     token_file: Option<String>,
     json: bool,
     has_request_options: bool,
+    directory: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,8 +348,22 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         }
         let split = sinex_commands::steps()
             .split_step(args, index, |verb, args, index| {
-                // Streaming belongs to this process's connection, not to
-                // the typed read, so MCP and HTTP reads never carry it.
+                // Destinations and live connections belong to this process.
+                // Neither can be supplied by a remote request.
+                if verb == "read" && (args[*index] == "--to" || args[*index].starts_with("--to=")) {
+                    if options.directory.is_some() {
+                        return Err(bad("use one --to directory"));
+                    }
+                    let path = match args[*index].strip_prefix("--to=") {
+                        Some(path) => path.to_owned(),
+                        None => value(args, index)?,
+                    };
+                    if path.is_empty() {
+                        return Err(bad("--to needs a directory name"));
+                    }
+                    options.directory = Some(path.into());
+                    return Ok(true);
+                }
                 if verb == "read" && args[*index] == "--follow" {
                     follow = true;
                     return Ok(true);
@@ -372,6 +389,10 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     }
     if stdin == Stdin::References {
         rows.references = Some(Vec::new());
+    }
+    if options.directory.is_some() && (follow || !matches!(rows.steps.as_slice(), [Step::Read(_)]))
+    {
+        return Err(bad("--to needs one finite read and no other steps"));
     }
     if follow
         && (rows.selection.is_none()
@@ -472,6 +493,15 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         };
         let exit = answer.exit_code();
         return print_answer(&line, &answer, exit);
+    }
+    if let Some(directory) = &line.options.directory {
+        return match bundle::write(&client, line.request, directory).await {
+            Ok(pages) => {
+                super::print_json(&serde_json::json!({"directory": directory,"pages":pages}));
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => failure(&error, line.options.json),
+        };
     }
     let answer = match client
         .surface::<sinex_protocol::rows::RowsReply>(&line.request)
