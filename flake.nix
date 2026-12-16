@@ -48,6 +48,7 @@
       shells = import (common + "/dev/mkRustDevShell.nix") {
         inherit pkgs toolchain;
         packages = [
+          pkgs.nix
           postgres
           pkgs.nats-server
           pkgs.python3
