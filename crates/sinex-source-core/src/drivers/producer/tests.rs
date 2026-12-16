@@ -279,7 +279,7 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
             length,
         } = frame
         {
-            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).cloned().collect();
+            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).collect();
             assert!(
                 !chunks.is_empty(),
                 "large frame must transfer encoded frame bytes"
@@ -297,9 +297,9 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
                 else {
                     unreachable!()
                 };
-                let found = hashed_blobs::EncodedBlob::decode(&raw).unwrap();
-                assert_eq!(offset, encoded.len() as u64);
-                assert_eq!(total, found.stored_len);
+                let found = hashed_blobs::EncodedBlob::decode(raw).unwrap();
+                assert_eq!(*offset, encoded.len() as u64);
+                assert_eq!(*total, found.stored_len);
                 assert_eq!(found.hash.to_string(), *blob);
                 assert_eq!(found.decoded_len, *length);
                 if let Some(previous) = &descriptor {
