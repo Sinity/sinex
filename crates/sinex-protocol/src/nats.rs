@@ -754,14 +754,20 @@ pub struct AckHint {
     pub frame_hash: String,
 }
 
-pub const PRODUCER_VERSION: u32 = 8;
+pub const PRODUCER_VERSION: u32 = 9;
 
-/// Checked before any material or events are sent. Event declarations can
-/// be registered here before checking the names the producer will emit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelloKind {
+    pub kind: sinex_model::KindRef,
+    pub recall_class: sinex_model::event_types::RecallClass,
+}
+
+/// Checked against registered kind versions before publication.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProducerHello {
     pub version: u32,
-    pub event_types: Vec<String>,
+    pub event_types: Vec<HelloKind>,
     pub class: Class,
 }
 

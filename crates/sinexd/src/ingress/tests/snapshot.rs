@@ -11,6 +11,7 @@ fn declaration() -> sinex_model::KindDeclaration {
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     kind.payload_schema = Some(
         json!({"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"}},"required":["id","text"],"additionalProperties":false}),

@@ -132,6 +132,7 @@ async fn declare_kinds(conn: &mut crate::AdmissionContext) {
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     )];
     sinex_schema::kinds::register(conn, "synthetic", &declarations)
         .await

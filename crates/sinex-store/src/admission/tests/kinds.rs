@@ -9,6 +9,7 @@ fn declared(name: &str, version: u64) -> KindDeclaration {
             version,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         json!({"type":"object","properties":{"id":{"type":"string"},"at":{"type":"string","format":"date-time"},"value":{"type":"integer"}},"required":["id","at","value"]}),

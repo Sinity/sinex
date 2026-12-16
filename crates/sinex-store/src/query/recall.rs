@@ -142,22 +142,26 @@ impl Selection {
         seq: i64,
         rows: &Plan,
         ctx: &Context,
-    ) -> Result<Json> {
+    ) -> Result<(Json, std::collections::BTreeSet<String>)> {
         match self {
-            Self::NoKnownMark => Ok(
+            Self::NoKnownMark => Ok((
                 serde_json::json!({"mark":null,"status":"no_known_moment_mark","reason":"No visible moment mark matches this number."}),
-            ),
-            Self::NoKnownSession => Ok(serde_json::json!({
-                "session": null, "status": "no_known_timed_shell_session",
-                "reason": "No matching recorded shell session; untimed observations or pending derivations may still exist."
-            })),
+                Default::default(),
+            )),
+            Self::NoKnownSession => Ok((
+                serde_json::json!({
+                    "session": null, "status": "no_known_timed_shell_session",
+                    "reason": "No matching recorded shell session; untimed observations or pending derivations may still exist."
+                }),
+                Default::default(),
+            )),
             Self::Window {
                 from,
                 to,
                 inclusive,
                 session,
             } => {
-                let mut account =
+                let (mut account, present) =
                     walk::recall_summary(conn, *from, *to, seq, *inclusive, rows, ctx).await?;
                 if let Some(session) = session {
                     if let Some(mark) = session.get("mark") {
@@ -169,10 +173,89 @@ impl Selection {
                     }
                 }
                 account["citation"] = serde_json::json!(format!("sinex:window/{from}/{to}"));
-                Ok(account)
+                Ok((account, present))
             }
         }
     }
+}
+
+/// Current source policy and liveness over a time span are different facts.
+/// Only continuous observation of the entire span can establish quiet.
+pub(super) async fn explain_absences(
+    conn: &mut PgConnection,
+    present: &std::collections::BTreeSet<String>,
+    coverage: &mut sinex_model::query_reply::CoverageFacet,
+    seq: i64,
+    ctx: &Context,
+    scope: &sinex_query::CoverageScope,
+) -> Result<()> {
+    use sinex_model::query_reply::{Absence, WindowCoverage as State};
+    #[derive(sqlx::FromRow)]
+    struct SourceState {
+        name: String,
+        state: String,
+        reason: Option<String>,
+        outside: bool,
+    }
+    let source = super::source_views::current(ctx)
+        .replace("{t}", "s")
+        .replace("{now}", "$1::text");
+    let sql = format!("SELECT name, state, reason,
+        coalesce(last_event < $2::text::timestamptz OR first_event >= $3::text::timestamptz, false) AS outside FROM {source}");
+    let states = sqlx::query_as::<_, SourceState>(&sql)
+        .bind(ctx.now.to_string())
+        .bind(scope.from.to_string())
+        .bind(scope.to.to_string())
+        .fetch_all(conn)
+        .await?;
+    let current: std::collections::BTreeMap<_, _> =
+        states.iter().map(|r| (r.name.as_str(), r)).collect();
+    for row in &mut coverage.sources {
+        if present.contains(row.source.as_str()) {
+            continue;
+        }
+        let now = current.get(row.source.as_str());
+        let (state, reason) = if let Some(gap) = row.gaps.first() {
+            (
+                State::Gap,
+                format!(
+                    "recording gap since {} ({})",
+                    gap.from.as_deref().unwrap_or("unknown time"),
+                    gap.reason
+                ),
+            )
+        } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
+            (State::Quiet, "recording was live and quiet".into())
+        } else if let Some(source) = now
+            && matches!(
+                source.state.as_str(),
+                "excluded" | "unavailable" | "waiting"
+            )
+        {
+            let state = match source.state.as_str() {
+                "excluded" => State::Excluded,
+                "waiting" => State::NotYet,
+                _ => State::Unavailable,
+            };
+            (
+                state,
+                format!(
+                    "currently {} ({}), coverage is unknown for this window",
+                    source.state,
+                    source.reason.as_deref().unwrap_or("reason unavailable")
+                ),
+            )
+        } else if now.is_some_and(|r| r.outside) {
+            (
+                State::OutsideSpan,
+                "recorded times lie outside this window, coverage is unknown".into(),
+            )
+        } else {
+            (State::Unknown, "coverage is unknown".into())
+        };
+        row.absence = Some(Absence { state, reason });
+    }
+    Ok(())
 }
 
 fn mark_offset(number: u64) -> Result<i64> {
@@ -349,15 +432,12 @@ async fn mark_links(
 }
 
 /// Questions, definitions and presentation products are not activity.
-pub(super) fn bookkeeping_types() -> &'static [&'static str] {
-    &[
-        <sinex_model::event_types::query::Saved as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::AnalysisRequest as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::AnalysisPanel as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::RecipeAnswer as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::Finding as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::work::ContextPack as sinex_model::EventPayload>::EVENT_TYPE,
-    ]
+pub(super) fn bookkeeping_types() -> Vec<&'static str> {
+    use sinex_model::event_types::{ALL, RecallClass};
+    ALL.iter()
+        .filter(|kind| kind.recall_class == RecallClass::Presentation)
+        .map(|kind| kind.event_type)
+        .collect()
 }
 
 pub(super) fn input_filter() -> Expr {

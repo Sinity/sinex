@@ -571,7 +571,11 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
         serde_json::from_slice(&declarations.next().await.unwrap().payload).unwrap();
     assert_eq!(scoped.class, sinex_model::Class::Guarded);
     assert_eq!(
-        scoped.event_types,
+        scoped
+            .event_types
+            .iter()
+            .map(|k| k.kind.name.as_str())
+            .collect::<Vec<_>>(),
         ["capture.gap", "command.reported", "terminal.reported"]
     );
     assert!(
@@ -615,7 +619,10 @@ async fn session_drain_declares_the_profile_and_retains_a_refused_mixed_spool() 
     let full: sinex_protocol::ProducerHello =
         serde_json::from_slice(&declarations.next().await.unwrap().payload).unwrap();
     assert_eq!(
-        full.event_types,
+        full.event_types
+            .iter()
+            .map(|k| k.kind.name.as_str())
+            .collect::<Vec<_>>(),
         [
             "capture.gap",
             "command.reported",

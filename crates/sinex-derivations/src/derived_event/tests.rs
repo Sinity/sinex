@@ -70,6 +70,7 @@ fn declared_json_outputs_use_the_native_unstorable_character_guard() {
             version: 1,
         },
         "synthetic.producer".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.key_rule = Some(sinex_model::kinds::KeyRule::Fields {
         fields: vec!["id".into()],

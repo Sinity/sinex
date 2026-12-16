@@ -171,7 +171,7 @@ fn unavailable(parent: &Event, session: &str, reducer: Option<u32>, reason: &str
     )
 }
 
-pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
+pub(super) fn compute(session: &str, inputs: &[Event], env: &Env) -> Computed {
     if session.is_empty() {
         return Computed::default();
     }
@@ -215,6 +215,16 @@ pub(super) fn compute(session: &str, inputs: &[Event]) -> Computed {
             session,
             Some(REDUCER_VERSION),
             "conflicting_live_snapshots",
+        );
+    }
+    if env.outside_classes.get(&parent.kind_ref())
+        != Some(&sinex_model::event_types::RecallClass::Act)
+    {
+        return unavailable(
+            parent,
+            session,
+            Some(REDUCER_VERSION),
+            "input_not_declared_as_act",
         );
     }
     let envelope: Envelope = match serde_json::from_value(parent.payload.clone()) {

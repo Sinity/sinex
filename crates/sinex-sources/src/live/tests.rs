@@ -1478,13 +1478,15 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
         )
         .unwrap()
     );
-    let hello =
-        |lives: &[Live]| declaration(lives.iter().map(|live| live.source.as_ref()), &context);
+    let hello = |lives: &[Live]| {
+        declaration(lives.iter().map(|live| live.source.as_ref()), &context).unwrap()
+    };
     assert!(
         hello(&lives)
             .event_types
             .iter()
-            .any(|kind| kind == "window.focused")
+            .any(|kind| kind.kind.name == "window.focused"
+                && kind.recall_class == sinex_model::event_types::RecallClass::State)
     );
     integration.settings.class = Some(sinex_model::Class::Sealed);
     assert!(
@@ -1505,7 +1507,11 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
     let updated = hello(&lives);
     assert_eq!(updated.class, sinex_model::Class::Sealed);
     assert_eq!(
-        updated.event_types,
+        updated
+            .event_types
+            .iter()
+            .map(|entry| entry.kind.name.as_str())
+            .collect::<Vec<_>>(),
         ["capture.gap", "command.reported", "terminal.reported"]
     );
 }
