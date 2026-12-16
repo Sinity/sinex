@@ -109,9 +109,10 @@ async fn backup_process(
                 child.control().kill();
             }
             let status = child.wait();
-            let stdout = reader
-                .join()
-                .map_err(|_| std::io::Error::other("backup output reader panicked"))?;
+            // A panic payload can contain backup data.
+            let Ok(stdout) = reader.join() else {
+                return Err(std::io::Error::other("backup output reader panicked"));
+            };
             written?;
             Ok(std::process::Output {
                 status: status?,
@@ -135,7 +136,7 @@ async fn backup_process(
             self.0.kill();
         }
     }
-    let _cancel = Cancel(control.clone());
+    let _cancel: Cancel = Cancel(control.clone());
     tokio::pin!(cancelled);
     let output = tokio::select! {
         result = &mut worker => result.map_err(|e| broken(e.to_string()))?.map_err(|e| broken(e.to_string()))?,

@@ -10,6 +10,7 @@ pub struct Framer {
     reader: ReaderFraming,
     last_record_grows: bool,
     rewrites_expire: bool,
+    pub(crate) within_records: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -30,6 +31,7 @@ impl Framer {
             reader: ReaderFraming::Incremental,
             last_record_grows: false,
             rewrites_expire: false,
+            within_records: false,
         }
     }
 
@@ -43,7 +45,16 @@ impl Framer {
             reader: ReaderFraming::Incremental,
             last_record_grows: true,
             rewrites_expire: false,
+            within_records: false,
         }
+    }
+
+    /// A listed range selects source bytes and may contain several complete
+    /// records. Frame the original stream so delimiters outside a trimmed
+    /// range remain visible, without assigning them to the record.
+    pub const fn within_records(mut self) -> Self {
+        self.within_records = true;
+        self
     }
 
     pub const fn last_record_grows(self) -> bool {
@@ -68,6 +79,7 @@ impl Framer {
             reader: ReaderFraming::Export(framing),
             last_record_grows: false,
             rewrites_expire: false,
+            within_records: false,
         }
     }
 
@@ -78,6 +90,7 @@ impl Framer {
             reader: ReaderFraming::Detected(detect),
             last_record_grows: false,
             rewrites_expire: false,
+            within_records: false,
         }
     }
 

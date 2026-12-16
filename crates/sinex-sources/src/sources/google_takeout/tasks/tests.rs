@@ -108,7 +108,11 @@ const TWO_LISTS: &str = r#"{
 #[devkit::test]
 fn a_malformed_task_fails_alone_and_each_task_cites_its_own_bytes() {
     let out = read(TWO_LISTS.as_bytes());
-    let summary: Vec<(&str, Result<(&str, &str, Option<&str>), &str>)> = out
+    type TaskSummary<'a> = (
+        &'a str,
+        Result<(&'a str, &'a str, Option<&'a str>), &'a str>,
+    );
+    let summary: Vec<TaskSummary> = out
         .iter()
         .map(|(cited, result)| {
             (

@@ -57,10 +57,10 @@ impl AppendTail {
                 member.digest,
                 member.length,
                 member.location.material,
-                usize::try_from(member.location.record_offset).map_err(|_| {
-                    DriverError::InvalidMaterial(
-                        "append record offset exceeds address space".into(),
-                    )
+                usize::try_from(member.location.record_offset).map_err(|e| {
+                    DriverError::InvalidMaterial(format!(
+                        "append record offset exceeds address space: {e}"
+                    ))
                 })?,
             );
         }

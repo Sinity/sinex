@@ -63,13 +63,15 @@ impl Api {
         let page = match read {
             Ok(page) => page,
             Err(e) => {
-                let _ = read_sql::end(&mut held.conn).await;
-                return Err(e);
+                return Err(match read_sql::end(&mut held.conn).await {
+                    Ok(()) => e,
+                    Err(end) => e.with_note(format!("closing the SQL cursor failed: {end}")),
+                });
             }
         };
         let count = page.rows.len();
         let next = if page.done {
-            let _ = read_sql::end(&mut held.conn).await;
+            read_sql::end(&mut held.conn).await?;
             None
         } else {
             let token = token();

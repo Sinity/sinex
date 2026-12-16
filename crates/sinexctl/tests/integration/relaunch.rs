@@ -6,8 +6,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::process::{Command, Stdio};
 
+type Request = (Vec<(String, String)>, Value);
+
 /// One HTTP request: its headers, lowercased, and its JSON body.
-fn request(stream: &mut TcpStream) -> (Vec<(String, String)>, Value) {
+fn request(stream: &mut TcpStream) -> Request {
     stream
         .set_read_timeout(Some(std::time::Duration::from_secs(20)))
         .unwrap();
@@ -38,12 +40,7 @@ fn request(stream: &mut TcpStream) -> (Vec<(String, String)>, Value) {
 }
 
 /// A daemon stand-in answering each connection with the next of `answers`.
-fn daemon(
-    answers: Vec<(u16, Value)>,
-) -> (
-    String,
-    std::thread::JoinHandle<Vec<(Vec<(String, String)>, Value)>>,
-) {
+fn daemon(answers: Vec<(u16, Value)>) -> (String, std::thread::JoinHandle<Vec<Request>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     let server = std::thread::spawn(move || {
@@ -182,8 +179,13 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        // Drop must still reap a fixture that exited before kill.
+        if let Err(e) = self.child.kill() {
+            eprintln!("could not stop relaunch fixture: {e}");
+        }
+        if let Err(e) = self.child.wait() {
+            eprintln!("could not reap relaunch fixture: {e}");
+        }
     }
 }
 

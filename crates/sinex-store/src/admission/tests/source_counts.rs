@@ -28,7 +28,7 @@ async fn counted(conn: &mut PgConnection) -> Counts {
 }
 
 async fn change(conn: &mut PgConnection, act: Act, target: sinex_model::EventId) {
-    let ended = crate::lifecycle::move_events(conn, act, vec![target], &NoDerivations).await;
+    let ended = crate::lifecycle::tests::move_events(conn, act, vec![target], &NoDerivations).await;
     assert!(
         matches!(ended, crate::lifecycle::Ended::Ok { .. }),
         "{ended:?}"

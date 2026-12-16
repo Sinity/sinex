@@ -14,7 +14,7 @@ async fn stage(
     store: &std::path::Path,
     items: Vec<sinex_sources::stage::Item>,
 ) {
-    let outcome = crate::stage::local(
+    let outcome = crate::stage::tests::local(
         &db.url(None),
         store,
         crate::stage::Request {

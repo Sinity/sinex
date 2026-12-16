@@ -34,13 +34,14 @@ fn per_file_reads_a_file_or_a_directorys_kept_files_in_order() {
     }
     let zips = per_file(&SPEC, &dir, &Settings::new("h"), false, |p| {
         p.extension().is_some_and(|e| e == "zip")
-    });
+    })
+    .unwrap();
     let names: Vec<_> = zips
         .iter()
         .map(|b| b.input.file_name().unwrap().to_owned())
         .collect();
     assert_eq!(names, ["a.zip", "b.zip"]);
-    let one = per_file(&SPEC, &dir.join("c.txt"), &Settings::new("h"), false, any);
+    let one = per_file(&SPEC, &dir.join("c.txt"), &Settings::new("h"), false, any).unwrap();
     assert_eq!(one.len(), 1);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -138,7 +139,7 @@ fn a_walk_follows_a_directory_link_once_and_a_link_back_up_does_not_loop() {
     std::fs::write(root.path().join("a/own.txt"), "x").unwrap();
     std::os::unix::fs::symlink(root.path(), root.path().join("a/up")).unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), root.path().join("linked")).unwrap();
-    let found = files(root.path(), true, any);
+    let found = files(root.path(), true, any, &Default::default()).unwrap();
     assert_eq!(
         found,
         vec![
@@ -146,7 +147,13 @@ fn a_walk_follows_a_directory_link_once_and_a_link_back_up_does_not_loop() {
             root.path().join("linked/linked.txt")
         ]
     );
-    let without = files_without_links(root.path(), true, any);
+    let without = walk(
+        root.path(),
+        true,
+        any,
+        &crate::input::InputAccess::within(vec![root.path().to_owned()]),
+    )
+    .unwrap();
     assert_eq!(
         without,
         vec![

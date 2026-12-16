@@ -209,7 +209,7 @@ async fn step(
     clock: impl FnOnce() -> Timestamp,
 ) -> Result<Step> {
     let (api, config, calendar) = (host.api, host.config, host.calendar);
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -708,7 +708,7 @@ async fn persist(
 /// receipts append to their deliveries.
 async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -> Result<()> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -750,7 +750,8 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
         &_serial,
     )
     .await?;
-    let _ = update.persisted.send(());
+    // The commit survives cancellation of its waiter.
+    update.persisted.send(()).ok();
     Ok(())
 }
 
@@ -812,7 +813,7 @@ async fn dispatch(
 /// Drop an outbox entry that owes nothing any more.
 async fn forget(host: &Host<'_>, id: &str) -> Result<()> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?
@@ -850,7 +851,7 @@ async fn record_effect(
     result: ::signals::AttemptResult,
 ) -> Result<bool> {
     let api = host.api;
-    let _serial = api
+    let _serial: crate::writer::WatchTurn = api
         .writer
         .as_ref()
         .ok_or_else(|| Error::not_configured("watches require the writer"))?

@@ -40,7 +40,10 @@ fn a_note_keeps_the_kind_and_retryability() {
 #[test]
 fn driver_io_error_keeps_kind() {
     let missing = std::env::temp_dir().join(format!("sinex-missing-{}.zip", uuid::Uuid::now_v7()));
-    let Err(error) = sinex_source_core::drivers::export_archive::group::members(&missing) else {
+    let Err(error) = sinex_source_core::drivers::export_archive::group::members(
+        &missing,
+        &sinex_source_core::input::InputAccess::Local,
+    ) else {
         panic!("a missing archive has no members");
     };
     assert_eq!(error.io_kind(), Some(std::io::ErrorKind::NotFound));

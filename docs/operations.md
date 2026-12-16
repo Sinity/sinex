@@ -22,6 +22,8 @@ The flake provides the packages (`sinexd`, `sinexctl`, `sinex-schema`, `sinex-se
 - **Capture units** for streams the daemon does not read itself (journald through `sinex-capture`).
 - **A capture-only node** for another host: `sinex-capture` with its own spool, sending to the main host's ingress with its own producer identity ([hosts and placement](#hosts-and-placement)).
 
+Linux resource sampling is opt-in. Set `services.sinex.exclude."machine.resources" = null;` to start the system collector. It reads process statistics (including names), host CPU counters, control group CPU time, block counters and thermal sensors at a target interval of one second. Plan spool and database space for one reading per sampled file per pass. Excluding this source leaves already admitted readings available. For a bounded capture with an explicit inclusion in the configuration use `sinex-session capture linux-resources --sources CONFIG --spool PATH --seconds N`. A missing counter is reported as unavailable. Compare cumulative values only within the same boot and resource lifetime, using the recorded clock ticks per second and process start ticks.
+
 Kinds, CHECK lists, streams, consumers, derivations and sources are declared once in Rust and exported for the module, so the module never restates them.
 
 ### The Home Manager module
@@ -97,6 +99,14 @@ The daemon serves its API on a Unix socket and, for HTTP and the reader web, on 
 So anyone who can read a token file can use the TCP address. Reaching Sinex from a phone or another machine (a tailnet address, a reverse proxy) is the deployment's choice, made with a proxy in front of the loopback address; Sinex has no remote-access feature of its own.
 
 Clients find the daemon through `SINEX_ENDPOINT` (the socket or HTTP address) and `SINEX_TOKEN_FILE`, which the modules set for login shells. Integrations in other languages (Kitty, Neovim) read the one variable the deployment sets for them. Which callers hold which powers is [interfaces.md](interfaces.md).
+
+The NixOS module keeps three account roles separate.
+
+- `services.sinex.producerGroup` (default `sinex-producers`) can traverse the daemon state directory, open the store and incoming directories for sync, and write under `incoming/producers`. It grants no client token or segment access. A shared mount needs the same numeric GID for the server's producer group and the capture node's `captureNode.group`.
+- `services.sinex.agentGroup` (default `sinex-agents`) can read the agent token. An independent agent account belongs only to this client group.
+- The configured `session.user` is the operator. Its UID can read the read and operator tokens directly through file ACLs. The account also belongs to both groups for session capture and ordinary login-shell use. All processes sharing that UID share its authority. Without a session account, only the daemon account and privileged administrators can read the operator token.
+
+Before switching producer groups, let producers drain outstanding frames and stop them. Keep their saved state. After activation refresh login and user-manager group membership before restarting capture. The session service sets its private temporary directory to mode 2700 with the producer GID so prepared frames can be hard-linked into the incoming tree.
 
 **A producer credential authenticates a transport identity; writing needs an explicit grant.** Credentials are per-host nkeys bound to (component, host) ([hosts and placement](#hosts-and-placement)). Each producer's grant names its write family and the source prefixes, kind prefixes and classes it may write; a credential grants no write access by itself, and read and canonical-publisher grants are separate. A missing grant leaves capture spooling locally with a reported refusal. Discovery may select session sources whose inputs are available, so a grant covers them explicitly, or reasoned exclusions narrow the capture plan.
 

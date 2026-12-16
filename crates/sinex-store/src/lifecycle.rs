@@ -156,10 +156,12 @@ impl Refusal {
             });
         // Receipts that predate the typed ref kept these two IDs only
         // in the explanation. Their disclosure still needs a grant.
-        reference
-            .map(Uuid::parse_str)
-            .transpose()
-            .map_err(|_| Error::LifecycleGrant)
+        // A malformed reference cannot establish a grant. Do not disclose
+        // any part of the protected identifier through a UUID diagnostic.
+        let Ok(id) = reference.map(Uuid::parse_str).transpose() else {
+            return Err(Error::LifecycleGrant);
+        };
+        Ok(id)
     }
 
     fn extend_disclosed_events(refusals: &[Self], events: &mut Vec<Uuid>) -> Result<()> {
@@ -1395,30 +1397,5 @@ async fn apply(
     Ok(Applied { counts, remove })
 }
 
-/// Run an archive or restore of named readings to its end, for tests
-/// elsewhere in the crate.
 #[cfg(test)]
-pub(crate) async fn move_events(
-    conn: &mut PgConnection,
-    act: Act,
-    events: Vec<sinex_model::EventId>,
-    keys: &dyn DirtyKeys,
-) -> Ended {
-    let op = begin(
-        conn,
-        act,
-        "test",
-        Scope::Events {
-            events,
-            query: None,
-        },
-    )
-    .await
-    .unwrap();
-    drive_on(conn, &op, Progress::default(), 64, keys)
-        .await
-        .unwrap()
-}
-
-#[cfg(test)]
-mod tests;
+pub(crate) mod tests;

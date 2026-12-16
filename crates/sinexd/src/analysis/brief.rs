@@ -258,7 +258,7 @@ pub(super) fn sections(
         }
     }
 
-    let series = input(&history, Eligibility::default());
+    let series = input(history, Eligibility::default());
     let names: Vec<&str> = tracked().iter().map(|m| m.name).collect();
     let (_, flagged) = deviations(&series, &names)?;
     let departures: Vec<Finding> = flagged

@@ -89,7 +89,7 @@ pub(crate) fn table(columns: &[String], rows: &[Value], local: &Local) -> String
             .zip(&widths)
             .map(|(s, w)| format!("{s:<w$}"))
             .collect();
-        let _ = writeln!(out, "{}", padded.join("  ").trim_end());
+        writeln!(out, "{}", padded.join("  ").trim_end()).expect("writing to a String");
     };
     line(&mut out, columns);
     for r in &cells {
@@ -103,7 +103,7 @@ pub(crate) fn table(columns: &[String], rows: &[Value], local: &Local) -> String
 pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> String {
     let mut out = String::new();
     if let Some(r) = result["read_as"].as_str() {
-        let _ = writeln!(out, "# {r}");
+        writeln!(out, "# {r}").expect("writing to a String");
     }
     let rows = result["rows"].as_array().cloned().unwrap_or_default();
     let columns: Vec<String> = match result["columns"].as_array() {
@@ -128,17 +128,18 @@ pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> 
         ""
     };
     let zone = &local.zone_name;
-    let _ = write!(
+    write!(
         out,
         "{} of {total}{at_least} rows; times in {zone}",
         rows.len()
-    );
+    )
+    .expect("writing to a String");
     match (result["page"]["cursor"].as_str(), next_hint) {
         (Some(c), Some(hint)) => {
-            let _ = writeln!(out, "; next page: {hint} --cursor {c}");
+            writeln!(out, "; next page: {hint} --cursor {c}").expect("writing to a String");
         }
         (Some(c), None) => {
-            let _ = writeln!(out, "; next cursor {c}");
+            writeln!(out, "; next cursor {c}").expect("writing to a String");
         }
         _ => out.push('\n'),
     }
@@ -162,7 +163,7 @@ fn coverage(out: &mut String, facet: &Value) {
             unknown.push(name);
             continue;
         }
-        let _ = write!(
+        write!(
             out,
             "coverage {name}: {} of {} UTC hours captured, {} empty, {} gap, {} unknown",
             hours("captured_hours"),
@@ -170,21 +171,23 @@ fn coverage(out: &mut String, facet: &Value) {
             hours("empty_hours"),
             hours("gap_hours"),
             hours("unknown_hours"),
-        );
+        )
+        .expect("writing to a String");
         for gap in &gaps {
             let bound = |field: &str| gap[field].as_str().unwrap_or("unknown").to_owned();
-            let _ = write!(
+            write!(
                 out,
                 "; gap {}..{} {}",
                 bound("from"),
                 bound("to"),
                 gap["reason"].as_str().unwrap_or_default()
-            );
+            )
+            .expect("writing to a String");
         }
         out.push('\n');
     }
     if !unknown.is_empty() {
-        let _ = writeln!(out, "coverage unknown: {}", unknown.join(", "));
+        writeln!(out, "coverage unknown: {}", unknown.join(", ")).expect("writing to a String");
     }
     if facet["lower_bound"] == true {
         out.push_str(

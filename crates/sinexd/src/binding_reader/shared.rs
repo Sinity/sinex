@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 /// Bindings read in one shared pass over the same file.
 pub(super) struct SharedFileRead {
+    pub(super) inputs: sinex_source_core::input::InputAccess,
     pub(super) indices: Vec<usize>,
     /// The stored copy of the file a binding's cursor names, if any.
     pub(super) stored: Option<StoredFile>,
@@ -117,6 +118,7 @@ pub(super) async fn read_shared(
         ),
         None => None,
     };
+    let inputs = pass.inputs.clone();
     let path = shared.path().to_owned();
     let facts = pass.facts.clone();
     let export_order = pass.export_order;
@@ -142,14 +144,14 @@ pub(super) async fn read_shared(
         let (blob, length) = match stored_copy {
             Some(captured) => captured,
             None => {
-                let input = std::fs::File::open(&path)?;
+                let input = inputs.open(&path)?;
                 let input = CheckedReader {
                     input,
                     check: prepare_check.clone(),
                 };
                 let blob = prepare_material.store_validated_reader(input, || {
                     prepare_check()?;
-                    let after = drivers::file_facts(&path)?;
+                    let after = inputs.facts(&path)?;
                     if !drivers::same_file(&prepare_facts, &after) {
                         return Err(Error::conflict(
                             "file changed during capture; retry from an unchanged revision",
@@ -174,7 +176,7 @@ pub(super) async fn read_shared(
     // Drop the watch Ref from select before awaiting the owned file worker.
     let Some((blob, length, captured)) = prepared else {
         cancel.0.store(true, Ordering::Relaxed);
-        let _ = preparing.await;
+        preparing.await??;
         return Err(Error::new(
             command_surface::FailureKind::Cancelled,
             "capture cancelled",
@@ -218,13 +220,20 @@ pub(super) async fn read_shared(
             &worker_material.sink(check.clone()),
             &mut |index, acquired| {
                 let (ack, answer) = std::sync::mpsc::sync_channel(0);
-                send.blocking_send(PollDelivery {
-                    index,
-                    acquired,
-                    ack,
-                })
-                .map_err(|_| drivers::DriverError::Cancelled)?;
-                answer.recv().map_err(|_| drivers::DriverError::Cancelled)
+                // Dropping either half of the rendezvous cancels this pass.
+                if send
+                    .blocking_send(PollDelivery {
+                        index,
+                        acquired,
+                        ack,
+                    })
+                    .is_err()
+                {
+                    return Err(drivers::DriverError::Cancelled);
+                }
+                answer
+                    .recv()
+                    .map_err(|std::sync::mpsc::RecvError| drivers::DriverError::Cancelled)
             },
         )
         .map(|work| (work, captured))
@@ -301,7 +310,10 @@ pub(super) async fn read_shared(
         if let Err(e) = result {
             totals[slot] = Err(e.failure());
         }
-        let _ = delivery.ack.send(keep);
+        if delivery.ack.send(keep).is_err() {
+            // The worker exited. Its join below carries the pass failure.
+            break;
+        }
     }
     drop(receive);
     let result = worker.await?;

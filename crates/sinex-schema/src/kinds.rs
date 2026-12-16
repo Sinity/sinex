@@ -16,6 +16,24 @@ fn invalid(reason: impl Into<String>) -> Error {
     Error::Declaration(reason.into())
 }
 
+/// Resolve the outside kinds consumed by a derivation in its input snapshot.
+pub async fn outside_classes(
+    conn: &mut PgConnection,
+    names: &[&str],
+) -> Result<BTreeMap<KindRef, sinex_model::event_types::RecallClass>, Error> {
+    let rows = sqlx::query_as::<_,(String,i64,String)>("SELECT name,version,recall_class FROM registry.event_types WHERE name=ANY($1) AND recall_class IS NOT NULL")
+        .bind(names).fetch_all(conn).await?;
+    rows.into_iter()
+        .map(|(name, version, class)| {
+            let version = u64::try_from(version)
+                .map_err(|error| invalid(format!("invalid version for {name}: {error}")))?;
+            let role = sinex_model::event_types::RecallClass::from_db(&class)
+                .ok_or_else(|| invalid(format!("invalid recall class {class} for {name}")))?;
+            Ok((KindRef { name, version }, role))
+        })
+        .collect()
+}
+
 pub async fn load(
     conn: &mut PgConnection,
     refs: &[KindRef],
@@ -44,7 +62,7 @@ pub async fn definitions(
     refs: Option<&[KindRef]>,
 ) -> Result<Vec<Definition>, Error> {
     const SELECT: &str = "SELECT json_build_object('kind', json_build_object('name', e.name, 'version', e.version),
-          'declaring_producer', e.declaring_producer, 'payload_schema', e.payload_schema,
+          'recall_class', e.recall_class, 'declaring_producer', e.declaring_producer, 'payload_schema', e.payload_schema,
           'normalization', e.normalization, 'key_rule', e.key_rule, 'replace_rule', e.replace_rule,
           'time_rule', e.time_rule, 'field_hints', e.field_hints, 'removed_rule', e.removed_rule,
           'keep_known', e.keep_known, 'owned_blobs', e.owned_blobs, 'search', e.search), e.definition_hash
@@ -181,6 +199,9 @@ pub async fn register(
 ) -> Result<Vec<(KindRef, String)>, Error> {
     for d in declarations {
         check_namespace(conn, &d.kind.name, producer).await?;
+        if d.recall_class.is_none() {
+            return Err(invalid("outside kind must declare a recall class"));
+        }
         if d.normalization != Normalization::Json {
             return Err(invalid("only bundled declarations use Rust validators"));
         }
@@ -259,14 +280,14 @@ async fn register_checked(
             continue;
         }
         sqlx::query("INSERT INTO registry.event_types (name, version, declaring_producer, payload_schema, normalization,
-          key_rule, replace_rule, time_rule, field_hints, removed_rule, keep_known, owned_blobs, search, definition_hash)
-          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)")
+          key_rule, replace_rule, time_rule, field_hints, removed_rule, keep_known, owned_blobs, search, definition_hash, recall_class)
+          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)")
             .bind(&d.kind.name).bind(d.kind.database_version().map_err(invalid)?)
             .bind(&d.declaring_producer).bind(&d.payload_schema)
             .bind(d.normalization.as_db())
             .bind(json!(d.key_rule)).bind(d.replace_rule.map(|r| r.as_db())).bind(json!(d.time_rule))
             .bind(json!(d.field_hints)).bind(json!(d.removed_rule)).bind(&d.keep_known)
-            .bind(json!(d.owned_blobs)).bind(d.search.as_db()).bind(d.definition_hash()).execute(&mut *conn).await?;
+            .bind(json!(d.owned_blobs)).bind(d.search.as_db()).bind(d.definition_hash()).bind(d.recall_class.map(|c|c.as_db())).execute(&mut *conn).await?;
     }
     Ok(declarations
         .iter()
@@ -500,7 +521,7 @@ pub fn validator(d: &KindDeclaration) -> Result<Option<Arc<jsonschema::Validator
     let mut cache = CACHE
         .get_or_init(Default::default)
         .lock()
-        .map_err(|_| "validator cache unavailable")?;
+        .map_err(|e| format!("validator cache unavailable: {e}"))?;
     let hash = d.definition_hash();
     if let Some(v) = cache.get(&hash) {
         return Ok(Some(v.clone()));

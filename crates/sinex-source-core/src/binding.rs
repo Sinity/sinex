@@ -29,6 +29,9 @@ pub fn zone(name: Option<&str>) -> Result<jiff::tz::TimeZone, String> {
 /// its materials exactly as the capture did (no guessed zones).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// Runtime authority, supplied afresh when a stage is planned or resumed.
+    #[serde(skip)]
+    pub inputs: crate::input::InputAccess,
     /// The host the input is on.
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -55,14 +58,15 @@ pub fn export_order(date: &str) -> Result<i64, String> {
         Ok(at) => at,
         Err(_) => date
             .parse::<jiff::civil::Date>()
-            .map_err(|_| {
-                format!("export date {date:?} is neither YYYY-MM-DD nor an RFC 3339 time")
+            .map_err(|e| {
+                format!("export date {date:?} is neither YYYY-MM-DD nor an RFC 3339 time: {e}")
             })?
             .to_zoned(jiff::tz::TimeZone::UTC)
             .map_err(|error| format!("export date {date:?}: {error}"))?
             .timestamp(),
     };
-    i64::try_from(at.as_nanosecond()).map_err(|_| format!("export date {date:?} is out of range"))
+    i64::try_from(at.as_nanosecond())
+        .map_err(|e| format!("export date {date:?} is out of range: {e}"))
 }
 
 impl Settings {
@@ -112,7 +116,7 @@ impl Settings {
             Some(Value::String(value)) => value
                 .parse::<bool>()
                 .map(Some)
-                .map_err(|_| format!("option {key}: expected true or false")),
+                .map_err(|e| format!("option {key}: expected true or false: {e}")),
             Some(_) => Err(format!("option {key}: expected true or false")),
         }
     }
@@ -181,7 +185,10 @@ impl Binding {
             source: spec.name.to_owned(),
             parser: spec.parser.to_owned(),
             input: input.to_path_buf(),
-            key_input: resolved(input),
+            key_input: match &settings.inputs {
+                crate::input::InputAccess::Local => resolved(input),
+                crate::input::InputAccess::Within(_) => input.to_path_buf(),
+            },
             part: None,
             settings,
         }
@@ -244,6 +251,10 @@ impl StoredMaterial {
 /// material only partly admitted when the process stopped is not resumed: the
 /// reader reads on from the committed cursor.
 pub trait Reader: Send {
+    /// A reader must explicitly carry the stage permission to each file it opens.
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        access.require_local()
+    }
     /// Metadata used to skip an unchanged, fully consumed append input.
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
         None
@@ -390,11 +401,11 @@ pub fn per_file(
     settings: &Settings,
     recursive: bool,
     keep: fn(&Path) -> bool,
-) -> Vec<Binding> {
-    files(input, recursive, keep)
+) -> Result<Vec<Binding>, String> {
+    Ok(files(input, recursive, keep, &settings.inputs)?
         .into_iter()
         .map(|f| Binding::of(spec, &f, settings.clone()))
-        .collect()
+        .collect())
 }
 
 /// One binding of `spec` on `input` as given.
@@ -412,48 +423,70 @@ pub fn any(_: &Path) -> bool {
 /// followed, since an operator may link a directory into a declared
 /// location; each directory is entered once, by device and inode, so a link
 /// back up the tree does not loop.
-pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
-    walk(path, recursive, keep, true)
+pub fn files(
+    path: &Path,
+    recursive: bool,
+    keep: fn(&Path) -> bool,
+    access: &crate::input::InputAccess,
+) -> Result<Vec<PathBuf>, String> {
+    walk(path, recursive, keep, access).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// [`files`] without following any link to a directory: what a walk for an
-/// agent's stage reads, so a link cannot take it outside the place named.
-pub fn files_without_links(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
-    walk(path, recursive, keep, false)
-}
-
-fn walk(path: &Path, recursive: bool, keep: fn(&Path) -> bool, follow: bool) -> Vec<PathBuf> {
+fn walk(
+    path: &Path,
+    recursive: bool,
+    keep: fn(&Path) -> bool,
+    access: &crate::input::InputAccess,
+) -> std::io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
-    if path.is_file() {
-        return vec![path.to_path_buf()];
+    if access.metadata(path)?.is_file() {
+        return Ok(vec![path.to_owned()]);
     }
     let mut out = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        match std::fs::metadata(&dir) {
-            Ok(meta) if visited.insert((meta.dev(), meta.ino())) => {}
-            Ok(_) => continue,
-            Err(_) => {}
-        }
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let p = entry.path();
-            let is_dir = if follow {
-                p.is_dir()
-            } else {
-                entry.file_type().is_ok_and(|kind| kind.is_dir())
-            };
-            if is_dir {
-                if recursive {
-                    dirs.push(p);
+        let listing = access.metadata(&dir).and_then(|meta| {
+            if !visited.insert((meta.dev(), meta.ino())) {
+                return Ok(None);
+            }
+            access.entries(&dir).map(Some)
+        });
+        let entries = match listing {
+            Ok(Some(entries)) => entries,
+            Ok(None) => continue,
+            Err(error) if matches!(access, crate::input::InputAccess::Local) && dir != path => {
+                // A disappearing subtree must not hide its readable siblings.
+                eprintln!("cannot list {} during discovery: {error}", dir.display());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if matches!(access, crate::input::InputAccess::Local) => {
+                    eprintln!("cannot read directory entry in {}: {error}", dir.display());
+                    continue;
                 }
-            } else if keep(&p) {
-                out.push(p);
+                Err(error) => return Err(error),
+            };
+            let name = dir.join(entry.file_name());
+            let directory = match access {
+                crate::input::InputAccess::Local => name.is_dir(),
+                crate::input::InputAccess::Within(_) => entry.file_type()?.is_dir(),
+            };
+            if directory {
+                if recursive {
+                    dirs.push(name);
+                }
+            } else if keep(&name) {
+                out.push(name);
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// A driver polled independently of other bindings.
@@ -471,6 +504,7 @@ pub fn shared(driver: crate::drivers::export_archive::ExportArchive) -> Reading 
 /// rewrite is aligned rather than read again. The newest material is held
 /// until all of it is admitted, so a failed admission retries the same bytes.
 pub struct Appended {
+    access: crate::input::InputAccess,
     held: Option<crate::drivers::held::HeldMaterial>,
     driver: AppendFile,
     state: AppendState,
@@ -483,6 +517,7 @@ pub struct Appended {
 
 pub fn appended(driver: AppendFile) -> Reading {
     Reading::Polled(Box::new(Appended {
+        access: crate::input::InputAccess::Local,
         held: None,
         driver,
         state: AppendState::default(),
@@ -492,8 +527,22 @@ pub fn appended(driver: AppendFile) -> Reading {
 }
 
 impl Reader for Appended {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.access = access;
+        Ok(())
+    }
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
-        crate::drivers::file_facts(&self.driver.path).ok()
+        // Failed lookups invalidate the skip hint. The poll reports the reason.
+        match self.access.facts(&self.driver.path) {
+            Ok(facts) => Some(facts),
+            Err(error) => {
+                eprintln!(
+                    "cannot check append input {} before polling: {error}",
+                    self.driver.path.display()
+                );
+                None
+            }
+        }
     }
 
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
@@ -537,7 +586,7 @@ impl Reader for Appended {
     }
 
     fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
-        self.driver.follow_from().map(Some)
+        self.driver.follow(&self.access).map(Some)
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
@@ -545,7 +594,7 @@ impl Reader for Appended {
         if let Some(held) = &self.held {
             return held.acquired(cursor);
         }
-        let acquired = self.driver.poll(cursor, &mut self.state)?;
+        let acquired = self.driver.acquire(cursor, &mut self.state, &self.access)?;
         if acquired.material.is_none() {
             return Ok(acquired);
         }
@@ -573,6 +622,11 @@ pub fn rows(driver: SqliteRows) -> Reading {
 
 #[cfg(feature = "sqlite")]
 impl Reader for Rows {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.state.access = access;
+        Ok(())
+    }
+
     /// An appended table needs only its cursor, so it reads no history.
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         match self.driver.changes {
@@ -588,8 +642,10 @@ impl Reader for Rows {
         let admitted = material.admitted_through()?;
         let mut bytes = vec![
             0;
-            usize::try_from(admitted).map_err(|_| {
-                DriverError::Read("a stored row part exceeds the address space".into())
+            usize::try_from(admitted).map_err(|e| {
+                DriverError::Read(format!(
+                    "a stored row part of {admitted} bytes exceeds the address space: {e}"
+                ))
             })?
         ];
         material.bytes.read_exact_at(0, &mut bytes)?;
@@ -646,6 +702,10 @@ pub fn walked_excluding(driver: DirSnapshot, excluded: Vec<PathBuf>) -> Reading 
 }
 
 impl Reader for Walked {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.state.access = access;
+        Ok(())
+    }
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         crate::drivers::cursor_material(cursor).map(|(material, _)| material)
     }

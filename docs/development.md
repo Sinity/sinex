@@ -7,11 +7,12 @@ together. Coverage uses that toolchain's LLVM tools; fuzz instrumentation
 uses its bundled sanitizer runtime.
 
 The development shell gets `cargo-nextest` from its pinned nixpkgs input.
-The compiler and LLVM tools come from `rust-toolchain.toml`.
+The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob/master/docs/development.md#shared-development-commands) covers the shell, formatting and command names.
 
 | Command | Does |
 |---|---|
-| `cargo xtask check` | formatting, boundaries and workspace Clippy for all targets against the schema database |
+| `cargo xtask check` | generated file checks, lint, PostgreSQL provider checks and the full test suite |
+| `cargo xtask lint` | formatting, boundaries and workspace Clippy for all targets against the schema database |
 | `cargo xtask compile -p <crate> [--tests]` | compile selected packages, preparing the schema database when needed |
 | `cargo xtask test -p <crate> -E 'test(<name>)'` | selected Rust tests under nextest |
 | `cargo xtask test` | every Rust test and bounded fuzz-corpus replay |
@@ -48,9 +49,6 @@ locks` workflow. The shared
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository)
 describes the route.
 
-AgentCTL reuses the evaluated Nix shell between jobs in each checkout. Each
-job still runs the shell hook to select its Cargo target.
-
 Compile-time staging queries use `core,public` as their database search path, resolving the declared staging template. The admission writer uses `pg_temp,core,public`, resolving its private clone of that same declaration. The xtask environment, benchmark compiler and package build set the compile-time path together.
 
 `cargo xtask test` declares one option of its own, `--test-threads N`
@@ -83,18 +81,11 @@ targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
 workspace run includes them.
 
-A completed `focused` attempt returns its checkout, Git revision and tree,
-dirty state, arguments, test counts and run ID through
-`agentctl job result ID --job-id JOB --attempt N --json` under `value`.
-Match the job, attempt, source and selection before reusing the result.
-A launch or build failure can leave no report. Use the job outcome and log
-in that case and the run ID for individual test results.
-
 For repeated edits, put `--incremental` before the test selection to keep
 Cargo's incremental state for the selected targets.
 
 ```sh
-agentctl job start --project "$PWD" focused -- \
+cargo xtask test \
   --incremental --test-threads 2 -p sinexd --bin sinexd --build-jobs 2 \
   -E 'test(api::tests::queries::)'
 ```
@@ -142,17 +133,40 @@ Cargo's selected packages, default features and explicit feature flags own
 feature resolution. `sinex-sources` defaults to its full source set, and
 `sinexd` explicitly enables that set, archive/SQLite readers and CLI
 protocol support. Selecting different packages can produce a different
-feature build. The complete workspace run is what CI runs on master.
+feature build. The landing queue checks the full workspace.
 
-CI restores master's build on pull requests, staging runs and master pushes.
-The check and test jobs keep separate caches keyed by the toolchain, flake
-lock and source commit. The workflow compares the restored key's commit to
-the checkout before backdating unchanged sources. Changed files receive
-the current time so Cargo rebuilds their packages and dependents. A failed
-comparison stops the job before compilation. Only master saves a cache,
-after its Cargo command succeeds. A failed combined build and test command
-leaves the last published cache available for the next run. Cache reuse
-preserves master's test selection.
+## Generated files
+
+Before assigning a kind or source version, run `cargo xtask gen` on the
+deployment host. It reads the registry through `sudo -n -u sinex psql`,
+merges the registrations into `crates/sinexd/src/catalog/registered.txt`
+and regenerates `nix/catalog.json` from the schema-backed daemon. A missing
+registry or a conflicting definition for an existing version fails the
+refresh. Keep previous registrations and choose a version above every
+registered one.
+
+`cargo xtask gen --check` and `cargo xtask check` use the committed history
+and current declarations without contacting the deployment. They check
+the generated catalog and validate the JSON representation of the operation
+declarations in memory. Neither command refreshes the registry history.
+
+## Landing
+
+Leave pull requests in draft until review passes. The queue checks each
+head in a clean copy of the commit inside the locked Nix environment. The
+host verifies the signed result before reporting `local-check`. Nightly
+hosted checks are advisory.
+
+The queue verifies the proposed merge tree. For one pull request it uses
+a protected squash merge and compares the resulting tree. For several it
+fast-forwards master once to the signed, tested commit, then closes the
+included pull requests with a link to that commit. A failed check is
+attributed to a change only after the base passes.
+
+Use `cargo xtask land --verify NUMBER` to check a draft without merging.
+To repeat a failed check, use `cargo xtask reproduce TASK_NUMBER/JOB_ID`
+with the complete identifier in the queue comment. A new head requeues a
+change that failed alone. Never launch a second queue.
 
 ## PostgreSQL provider
 
@@ -212,8 +226,8 @@ dependency artifact uses the exact production Cargo graph; the runtime
 builds `sinexd`, `sinexctl`, `sinex-session` and `sinex-capture` together and
 ships those four binaries. A separately built schema tool prepares
 the read-only PostgreSQL database used by compile-time query checks.
-Required CI owns workspace boundaries and tests; packaging does not repeat
-them or ship `xtask`. The development shell, package and VM checks use the
+The landing queue checks workspace boundaries and runs tests. Packaging
+omits those checks and `xtask`. The development shell, package and VM checks use the
 same pinned nixpkgs revision as Polylogue and the shared crates.
 Sinnix deploys a revision only
 after fetching that package, so its switches never compile Sinex. To deploy a

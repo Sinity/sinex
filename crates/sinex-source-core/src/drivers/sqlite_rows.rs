@@ -37,7 +37,7 @@
 //! an unavailable database infer nothing. Where the provider expires its own
 //! rows ([`Changes::InPlaceWithExpiry`]) a missing row is expiry: nothing is
 //! recorded and its reading stays.
-use super::{Acquired, DriverError, NewMaterial, StoredBytes, file_facts};
+use super::{Acquired, DriverError, NewMaterial, StoredBytes};
 use crate::drain::{RecordBytes, RecordRead};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde::{Deserialize, Serialize};
@@ -176,6 +176,7 @@ struct Held {
 /// yet) triggers a full pass, whose repeats admission suppresses.
 #[derive(Debug, Default)]
 pub struct RowState {
+    pub(crate) access: crate::input::InputAccess,
     hashes: HashMap<i64, Row>,
     /// The materials rows are located in, named by their place here.
     materials: Vec<MaterialId>,
@@ -434,8 +435,9 @@ pub fn recorded_removals(
     if start as u64 == end || admitted.is_some_and(|through| through < end) {
         return Ok(Vec::new());
     }
-    let end = usize::try_from(end)
-        .map_err(|_| DriverError::Read("SQLite rows part exceeds addressable size".into()))?;
+    let end = usize::try_from(end).map_err(|e| {
+        DriverError::Read(format!("SQLite rows part exceeds addressable size: {e}"))
+    })?;
     let bytes = RecordBytes::Reader(body);
     let reader = bytes.reader(start, end)?;
     let pass: FullPass<'_> = serde_json::from_reader(std::io::BufReader::new(reader))
@@ -569,7 +571,7 @@ impl SqliteRows {
             material: None,
             cursor_without_material: cursor.clone(),
         };
-        let facts = match file_facts(&self.path) {
+        let facts = match state.access.facts(&self.path) {
             Ok(f) => f,
             Err(e) => return Ok(unavailable(format!("{}: {e}", self.path.display()))),
         };
@@ -590,7 +592,11 @@ impl SqliteRows {
             .expect("a continued cursor has a generation");
         let now = Timestamp::now();
         let now_ns = i64::try_from(now.unix_ns()).unwrap_or(i64::MAX);
-        let (connection, private_index) = match open_for_read(&self.path) {
+        let input_database = match DatabaseInput::open(&self.path, &state.access) {
+            Ok(input) => input,
+            Err(error) => return Ok(unavailable(format!("{}: {error}", self.path.display()))),
+        };
+        let (connection, private_index) = match open_for_read(&input_database.path) {
             Ok(opened) => opened,
             Err(e) => return Ok(unavailable(e)),
         };
@@ -726,16 +732,26 @@ impl SqliteRows {
             }
         }
         drop(stmt);
-        connection.execute_batch("COMMIT").ok();
+        if let Err(error) = connection.execute_batch("COMMIT") {
+            return Ok(unavailable(format!(
+                "cannot finish database snapshot: {error}"
+            )));
+        }
         drop(connection);
         if let Some(before) = &private_index {
-            if LogFacts::of(&self.path).ok().as_ref() != Some(before) {
+            let after = match LogFacts::of(&input_database.path) {
+                Ok(after) => after,
+                Err(error) => {
+                    return Ok(unavailable(format!("cannot verify database log: {error}")));
+                }
+            };
+            if &after != before {
                 return Ok(unavailable(
                     "provider changed the log during a private-index read".into(),
                 ));
             }
         }
-        match file_facts(&self.path) {
+        match state.access.facts(&self.path) {
             Ok(after) if after.device == facts.device && after.inode == facts.inode => {}
             _ => {
                 return Ok(unavailable(
@@ -1033,6 +1049,98 @@ struct FileState {
     changed: (i64, i64),
 }
 
+impl FileState {
+    fn of(m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            device: m.dev(),
+            inode: m.ino(),
+            length: m.len(),
+            modified: (m.mtime(), m.mtime_nsec()),
+            changed: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+}
+
+/// SQLite opens sibling files itself. For a confined read give it only a
+/// private copy of a stable database and its WAL, never the supplied name.
+/// The shared index is transient. SQLite rebuilds it from committed frames.
+pub struct DatabaseInput {
+    pub path: PathBuf,
+    _private: Option<tempfile::TempDir>,
+}
+
+impl DatabaseInput {
+    pub fn open(
+        path: &std::path::Path,
+        access: &crate::input::InputAccess,
+    ) -> std::io::Result<Self> {
+        use std::io::{self, Read};
+        if matches!(access, crate::input::InputAccess::Local) {
+            return Ok(Self {
+                path: path.into(),
+                _private: None,
+            });
+        }
+        let private = tempfile::tempdir()?;
+        let target = private.path().join("input");
+        let sidecar = |suffix: &str| LogFacts::sibling(path, suffix);
+        let names = [path.to_owned(), sidecar("-wal"), sidecar("-journal")];
+        let facts = || {
+            names
+                .iter()
+                .map(|name| match access.metadata(name) {
+                    Ok(m) => Ok(Some(FileState::of(&m))),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+                    Err(e) => Err(e),
+                })
+                .collect::<io::Result<Vec<_>>>()
+        };
+        let before = facts()?;
+        let changed =
+            || io::Error::other("database changed during capture; retry a stable revision");
+        if before[0].is_none() {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        // An active rollback journal requires the provider's transaction
+        // locks. Never expose dirty database pages as a committed snapshot.
+        if before[2].is_some() {
+            let mut first = [0u8; 1];
+            if access.open(&names[2])?.read(&mut first)? != 0 && first[0] != 0 {
+                return Err(io::Error::other(
+                    "database has an active rollback journal; retry after recovery",
+                ));
+            }
+        }
+        for (index, destination) in [target.clone(), LogFacts::sibling(&target, "-wal")]
+            .into_iter()
+            .enumerate()
+        {
+            if let Some(expected) = &before[index] {
+                let mut source = access.open(&names[index])?;
+                if FileState::of(&source.metadata()?) != *expected {
+                    return Err(changed());
+                }
+                let mut output = std::fs::File::create_new(destination)?;
+                let size = io::copy(
+                    &mut Read::by_ref(&mut source).take(expected.length),
+                    &mut output,
+                )?;
+                if size != expected.length || FileState::of(&source.metadata()?) != *expected {
+                    return Err(changed());
+                }
+            }
+        }
+        if facts()? != before {
+            return Err(changed());
+        }
+        Ok(Self {
+            path: target,
+            _private: Some(private),
+        })
+    }
+}
+
 impl LogFacts {
     fn sibling(path: &std::path::Path, suffix: &str) -> PathBuf {
         let mut name = path.as_os_str().to_owned();
@@ -1049,16 +1157,9 @@ impl LogFacts {
 
     fn of(path: &std::path::Path) -> std::io::Result<Self> {
         use std::io::Read;
-        use std::os::unix::fs::MetadataExt;
         let state = |p: &std::path::Path| -> std::io::Result<Option<FileState>> {
             match std::fs::metadata(p) {
-                Ok(m) => Ok(Some(FileState {
-                    device: m.dev(),
-                    inode: m.ino(),
-                    length: m.len(),
-                    modified: (m.mtime(), m.mtime_nsec()),
-                    changed: (m.ctime(), m.ctime_nsec()),
-                })),
+                Ok(m) => Ok(Some(FileState::of(&m))),
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
                 Err(e) => Err(e),
             }

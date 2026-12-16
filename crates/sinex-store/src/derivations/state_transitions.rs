@@ -37,16 +37,22 @@ struct Row {
     payload: Value,
 }
 impl Row {
+    fn candidate(&self, rule: &Transitions) -> Result<Option<Step<Uuid>>> {
+        Ok(rule.step(self.order()?, self.id, &self.event_type, &self.payload))
+    }
+
     fn order(&self) -> Result<Order> {
         let location = match (self.material_id, self.record_offset) {
             (Some(material), Some(offset)) => Some((
                 RecordLocation {
                     material: MaterialId(material),
-                    record_offset: u64::try_from(offset)
-                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                    record_offset: u64::try_from(offset).map_err(|error| {
+                        crate::Error::Invalid(format!("negative record offset: {error}"))
+                    })?,
                 },
-                u64::try_from(self.output_index)
-                    .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
+                u64::try_from(self.output_index).map_err(|error| {
+                    crate::Error::Invalid(format!("negative output_index: {error}"))
+                })?,
             )),
             _ => None,
         };
@@ -59,10 +65,9 @@ impl Row {
                 &self.payload,
                 location,
                 self.equivalence_key.as_deref(),
-                self.record_hash
-                    .as_slice()
-                    .try_into()
-                    .map_err(|_| crate::Error::Invalid("invalid record hash size".into()))?,
+                self.record_hash.as_slice().try_into().map_err(|error| {
+                    crate::Error::Invalid(format!("invalid record hash size: {error}"))
+                })?,
             )
             .ok_or_else(|| {
                 crate::Error::Invalid("state transition has no record identity".into())
@@ -76,18 +81,6 @@ pub(super) struct Selection {
     pub ids: Vec<Uuid>,
     /// The spans the day, its predecessors and its closers were read from.
     pub reads: Vec<Read>,
-    #[cfg(test)]
-    pub visited: usize,
-}
-
-impl Selection {
-    fn candidate(&mut self, rule: &Transitions, row: &Row) -> Result<Option<Step<Uuid>>> {
-        #[cfg(test)]
-        {
-            self.visited += 1;
-        }
-        Ok(rule.step(row.order()?, row.id, &row.event_type, &row.payload))
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -146,7 +139,7 @@ pub(super) async fn resolve(
     {
         let mut stream = rows(conn, &selected, &fields, start, Some(end), None, &[], &[]);
         while let Some(row) = stream.try_next().await? {
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 if let Some(name) = step.observed_scope() {
                     prior.entry(name.to_owned()).or_default();
                 }
@@ -188,7 +181,7 @@ pub(super) async fn resolve(
             before = row.at;
             count += 1;
             // Containment can also find a bucket shadowed by another scope.
-            if let Some(step) = result.candidate(rule, &row)?
+            if let Some(step) = row.candidate(rule)?
                 && let Some(slot) = step.observed_scope().and_then(|name| prior.get_mut(name))
                 && slot.as_ref().is_none_or(|old| step.order > old.order)
             {
@@ -256,7 +249,7 @@ pub(super) async fn resolve(
                 }
                 last = Some(row.at);
             }
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 page.push(step);
             }
         }
@@ -296,7 +289,7 @@ pub(super) async fn resolve(
         while let Some(row) = stream.try_next().await? {
             count += 1;
             last = row.at;
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 page.push(step);
             }
         }

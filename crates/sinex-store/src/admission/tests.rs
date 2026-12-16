@@ -1062,7 +1062,16 @@ async fn built_in_sources_keep_labels_and_transport_provenance_on_first_insert(
         assert_eq!(first.admitted, 1);
         offered.push(b);
     }
-    let rows:Vec<(String,Option<String>,Option<String>,Option<String>,Option<i64>,Option<String>,Option<i64>)>=sqlx::query_as("SELECT source,producer_family,producer_identity,producer_host,source_version,source_fingerprint,producer_frame FROM core.events ORDER BY source").fetch_all(&mut catalog).await.unwrap();
+    type AdmissionRow = (
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<i64>,
+        Option<String>,
+        Option<i64>,
+    );
+    let rows:Vec<AdmissionRow>=sqlx::query_as("SELECT source,producer_family,producer_identity,producer_host,source_version,source_fingerprint,producer_frame FROM core.events ORDER BY source").fetch_all(&mut catalog).await.unwrap();
     assert_eq!(rows.len(), 2);
     for (row, declaration) in rows.iter().zip(&declarations) {
         assert_eq!(row.0, declaration.source.name);
@@ -1143,3 +1152,16 @@ async fn private_stage_discards_payloads_at_commit_and_reopens_from_template(
 }
 
 mod reading_orders;
+
+impl crate::AdmissionTransaction<'_> {
+    /// Tests of later processing supply synthetic readings without an
+    /// acquisition. Register their inputs before using normal admission.
+    pub(crate) async fn admit_fixture(
+        &mut self,
+        batch: &Batch,
+        keys: &dyn DirtyKeys,
+    ) -> Result<Outcome> {
+        crate::fixtures::register(self.connection(), batch.events()).await?;
+        self.admit(batch, keys).await
+    }
+}

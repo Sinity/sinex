@@ -31,7 +31,6 @@ use crate::Result;
 use hashed_blobs::{Extent, Hash, Kind, Preparation, Prepared, SegmentWriter, SyncedGroup};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 mod database;
@@ -100,7 +99,6 @@ struct State {
 }
 struct Inner {
     root: PathBuf,
-    mode: u32,
     state: Mutex<State>,
     pending_claims: RwLock<()>,
     /// The end the owner record holds on disk. Its writes are serialized
@@ -188,14 +186,8 @@ impl Blobs {
     }
     pub fn open(root: &Path) -> Result<Self> {
         std::fs::create_dir_all(root)?;
-        let mode = if std::fs::metadata(root)?.permissions().mode() & 0o7777 == 0o2770 {
-            0o640
-        } else {
-            0o600
-        };
         Ok(Self(Arc::new(Inner {
             root: root.to_owned(),
-            mode,
             pending_claims: RwLock::new(()),
             owner: Mutex::new(0),
             synced: tokio::sync::watch::Sender::new(0),
@@ -210,7 +202,7 @@ impl Blobs {
         self.0
             .state
             .lock()
-            .map_err(|_| crate::Error::Invalid("blob writer lock poisoned".into()))
+            .map_err(|error| crate::Error::Invalid(format!("blob writer lock poisoned: {error}")))
     }
     /// Whether a commit's owner record could not be synced. A writer that
     /// sees this must stop answering: the commit is in the database but not
@@ -312,11 +304,8 @@ impl Blobs {
         }
         // Publish the pending claim under the same lock that protects a punch.
         // A producer holding an older descriptor must still be able to read it.
-        let _claims = self
-            .0
-            .pending_claims
-            .read()
-            .map_err(|_| claim_lock_error())?;
+        let _claims: std::sync::RwLockReadGuard<'_, ()> =
+            self.0.pending_claims.read().map_err(claim_lock_error)?;
         self.state()?.require_known_punch()?;
         let mut whole = blake3::Hasher::new();
         let mut total = 0u64;
@@ -517,7 +506,7 @@ impl Blobs {
             let lock = self.lock_writer()?;
             self.refuse_foreign_tail(state)?;
             let writer =
-                SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], self.0.mode)?;
+                SegmentWriter::open(self.root(), SEGMENT, state.committed_end, &[], 0o600)?;
             // A writer is installed only once its owner record is durable.
             self.replace_owner(state)?;
             state.writer = Some(writer);
@@ -544,9 +533,8 @@ impl Blobs {
         }
     }
 
-    /// Create `segments/` durably: synced into the store root, and in a
-    /// shared store with the group access the segment writer gives its own
-    /// directories.
+    /// Only the daemon owns segments, even when producers share incoming files.
+    /// Sync the new directory into the store root before creating the writer.
     fn create_segments_directory(&self) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         let path = self.root().join("segments");
@@ -556,9 +544,6 @@ impl Blobs {
             Err(error) => return Err(error.into()),
         }
         let directory = std::fs::File::open(&path)?;
-        if self.0.mode == 0o640 {
-            directory.set_permissions(std::fs::Permissions::from_mode(0o2750))?;
-        }
         directory.sync_all()?;
         std::fs::File::open(self.root())?.sync_all()?;
         Ok(())
@@ -664,7 +649,7 @@ impl Blobs {
         self.0
             .owner
             .lock()
-            .map_err(|_| crate::Error::Invalid("owner record lock poisoned".into()))
+            .map_err(|error| crate::Error::Invalid(format!("owner record lock poisoned: {error}")))
     }
 
     /// Overwrite the record's end after a database commit and sync it before
@@ -780,19 +765,22 @@ impl State {
     }
 }
 
-fn claim_lock_error() -> crate::Error {
-    crate::Error::Invalid("pending chunk claim lock poisoned".into())
+fn claim_lock_error<T>(error: std::sync::PoisonError<T>) -> crate::Error {
+    crate::Error::Invalid(format!("pending chunk claim lock: {error}"))
 }
 
 pub(crate) fn parse(name: &str) -> Result<Hash> {
-    let invalid = || crate::Error::Invalid(format!("invalid blob name {name}"));
+    let invalid =
+        || crate::Error::Invalid("invalid blob name, expected blake3: and 64 hex digits".into());
     let hex = name.strip_prefix("blake3:").ok_or_else(invalid)?;
     if hex.len() != 64 || !hex.is_ascii() {
         return Err(invalid());
     }
     let mut raw = [0; 32];
     for (i, byte) in raw.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| invalid())?;
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|error| {
+            crate::Error::Invalid(format!("invalid blob name at byte {i}: {error}"))
+        })?;
     }
     Ok(Hash(raw))
 }

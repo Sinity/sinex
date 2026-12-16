@@ -21,7 +21,7 @@ impl Api {
         fields: bool,
     ) -> Result<Value> {
         let size = usize::try_from(page.unwrap_or(50))
-            .map_err(|_| Error::bad_request("page size is out of range"))?;
+            .map_err(|error| Error::bad_request(format!("page size is out of range: {error}")))?;
         if size == 0 {
             return Err(Error::bad_request("page size must be positive"));
         }

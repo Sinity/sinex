@@ -485,9 +485,12 @@ pub(crate) async fn hash_key(conn: &mut PgConnection) -> Result<[u8; 32]> {
     let stored = sqlx::query_scalar!("SELECT hash_key FROM privacy.settings WHERE id")
         .fetch_one(&mut *conn)
         .await?;
-    stored
-        .try_into()
-        .map_err(|_| Error::Invalid("privacy.settings.hash_key is not 32 bytes".into()))
+    stored.try_into().map_err(|bytes: Vec<u8>| {
+        Error::Invalid(format!(
+            "privacy.settings.hash_key is not 32 bytes (got {} bytes)",
+            bytes.len()
+        ))
+    })
 }
 
 /// The rules and minimum classes in force for `sources`.

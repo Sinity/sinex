@@ -30,7 +30,9 @@ pub(crate) async fn with_cleanup<T>(operation: impl Future<Output = T>) -> T {
 async fn drain_cleanup(cleanup: &Cleanup) {
     let tasks = std::mem::take(&mut *cleanup.lock().expect("request cleanup"));
     for task in tasks {
-        let _ = task.await;
+        if let Err(error) = task.await {
+            eprintln!("sinexd: read cleanup task failed: {error}");
+        }
     }
 }
 
@@ -262,17 +264,25 @@ impl Drop for ReadConnection {
             let pool = self.pool.clone();
             let pid = self.pid;
             let cleanup = tokio::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_millis(100), async move {
+                if tokio::time::timeout(Duration::from_millis(100), async move {
+                    // The target remains owned and detached until cancellation
+                    // completes, so its PID cannot name a reused pool request.
                     if let Some(pid) = pid
                         && let Ok(mut cancel) = pool.acquire().await
+                        && let Err(error) =
+                            sinex_store::query::cancel_backend(&mut cancel, pid).await
                     {
-                        // The target remains owned and detached until cancellation
-                        // completes, so its PID cannot name a reused pool request.
-                        let _ = sinex_store::query::cancel_backend(&mut cancel, pid).await;
+                        eprintln!("sinexd: cancelling read backend failed: {error}");
                     }
-                    let _ = conn.close().await;
+                    if let Err(error) = conn.close().await {
+                        eprintln!("sinexd: closing cancelled read failed: {error}");
+                    }
                 })
-                .await;
+                .await
+                .is_err()
+                {
+                    eprintln!("sinexd: detached read cleanup exceeded its deadline");
+                }
             });
             budget
                 .cleanup

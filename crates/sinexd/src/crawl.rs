@@ -50,9 +50,9 @@ pub(crate) async fn run(
     limit: Option<usize>,
     pause: Duration,
 ) -> Result<Totals> {
-    let _crawl = CRAWL_LOCK
-        .try_lock()
-        .map_err(|_| Error::conflict("a crawl is running"))?;
+    let Ok(_crawl) = CRAWL_LOCK.try_lock() else {
+        return Err(Error::conflict("a crawl is running"));
+    };
     let fetched: BTreeSet<String> =
         payloads::live_all(read_conn, "page.fetched", RecordStates::Any)
             .await?

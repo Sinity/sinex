@@ -373,7 +373,9 @@ async fn every_moved_read_command_has_a_line() {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in stderr.lines() {
-            let _ = ready.send(line.unwrap());
+            // Continue draining stderr after the readiness probe returns to
+            // avoid blocking the client on a full pipe.
+            ready.send(line.unwrap()).ok();
         }
     });
     // The notice says the stream holds its starting position.
@@ -384,7 +386,15 @@ async fn every_moved_read_command_has_a_line() {
         serde_json::from_str(&received.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
     // Shell history is guarded, so a read credential sees the row without its
     // command; the later command is the one recorded at its own instant.
-    let when: jiff::Timestamp = row["when"].as_str().unwrap().parse().unwrap();
+    assert_eq!(row["change"], "event", "{row}");
+    assert!(
+        row["position"]
+            .as_i64()
+            .is_some_and(|position| position > 0),
+        "{row}"
+    );
+    assert!(row["row"]["payload"].get("command").is_none(), "{row}");
+    let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
     follow.kill().unwrap();
     follow.wait().unwrap();
@@ -493,4 +503,137 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         assert_eq!(pick(&second).as_array().unwrap().len(), 1, "{second}");
         assert_ne!(pick(&second), pick(&first), "{second}");
     }
+}
+
+#[devkit::test]
+async fn windows_continue_over_the_public_reader() {
+    let world = World::start().await;
+    let interval = json!({"from":"2026-09-14T08:00:00Z","until":"2026-09-14T08:01:00Z"});
+    let windows = json!([interval, interval]);
+    let request = json!({"arguments":{
+        "selection":"events where event_type = command.imported | fields id",
+        "windows":windows,"page_size":1
+    },"deadline":null});
+    let first = &world.mcp(READ, &[("sinex_read", request)])[0];
+    assert_eq!(rows(first)[0]["window_index"], 0, "{first}");
+    let next = &first["next"][0]["request"];
+    assert_eq!(next["arguments"]["windows"], windows);
+    let last = &world.mcp(READ, &[("sinex_read", next.clone())])[0];
+    assert_eq!(rows(last)[0]["window_index"], 1, "{last}");
+    assert_eq!(rows(first)[0]["id"], rows(last)[0]["id"]);
+    assert_eq!(last["next"], json!([]));
+}
+
+#[devkit::test]
+async fn citation_output_uses_selected_identities_even_after_projection() {
+    let world = World::start().await;
+    let query = "events where event_type = command.imported | sort by when";
+    let expected = world.line(READ, &[query]);
+    let output = world
+        .cli(READ)
+        .args([
+            &format!("{query} | fields text as id"),
+            "read",
+            "--format",
+            "citation",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let citations: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(citations.len(), 3);
+    assert_eq!(json!(citations), expected["value"]["references"]);
+}
+
+#[devkit::test]
+fn schema_output_needs_no_daemon() {
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_sinexd")).with_file_name("sinexctl");
+    let output = Command::new(cli)
+        .args([
+            "--endpoint",
+            "unix:/missing/socket",
+            "events",
+            "read",
+            "--format=schema",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        schema["$defs"]["RowsReply"]["properties"]["references"]["items"]["type"],
+        "string"
+    );
+}
+
+#[devkit::test]
+async fn time_listing_is_timeline_by_lane() {
+    let world = World::start().await;
+    let day = "2026-09-14";
+    let listing = world.line(READ, &[day]);
+    let reply = &listing["value"]["steps"][0]["outcome"]["reply"];
+    assert_eq!(reply["kind"], "timeline", "{listing}");
+    let mut citations = Vec::new();
+    for lane in reply["reply"].as_array().unwrap() {
+        assert!(lane["source"].is_string());
+        let points = lane["points"].as_array().unwrap();
+        assert!(points.iter().all(|point| point.get("payload").is_none()));
+        citations.extend(
+            points
+                .iter()
+                .filter(|point| point["event_type"] == "command.imported")
+                .map(|point| point["citation"].clone()),
+        );
+    }
+    assert_eq!(citations.len(), 3);
+    let restricted = world.line(READ, &[day, "read"]);
+    let visible = restricted["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let guarded: Vec<_> = visible
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .collect();
+    assert_eq!(guarded.len(), 3);
+    for row in guarded {
+        assert_eq!(row["payload"], json!({"withheld":"guarded"}));
+    }
+    let full = world.line(OPERATOR, &[day, "read"]);
+    let records = full["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let commands: Vec<_> = records
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .map(|row| row["payload"]["command"].clone())
+        .collect();
+    assert_eq!(
+        commands,
+        ["synthetic one", "synthetic two", "synthetic three"]
+    );
+}
+
+#[devkit::test]
+async fn raw_material_output_preserves_the_selected_file() {
+    let world = World::start().await;
+    let page = world.line(
+        OPERATOR,
+        &["events where event_type = command.imported | fields material"],
+    );
+    let id = rows(&page)[0]["material"].as_str().unwrap();
+    let reference = format!("sinex:material/{id}");
+    let output = world
+        .cli(OPERATOR)
+        .args([&reference, "read", "--view", "raw"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        std::fs::read(world.daemon.root().join("history")).unwrap()
+    );
 }

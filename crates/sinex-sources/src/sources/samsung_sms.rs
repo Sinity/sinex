@@ -125,11 +125,11 @@ super::input_format! {
     parser: |_b| SmsParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-sms")]),
     plan: |input, settings| {
-        Ok(binding::per_file(&SPEC, input, settings, true, |p| {
+        binding::per_file(&SPEC, input, settings, true, |p| {
             p.file_name()
                 .and_then(|n| n.to_str())
                 .is_some_and(|n| n.starts_with("SMS_") && n.ends_with(".csv"))
-        }))
+        })
     },
     reader: shared(driver),
 } }

@@ -12,6 +12,7 @@ pub(super) fn declaration(name: &str) -> KindDeclaration {
             version: 9,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         json!({"type":"object","properties":{"id":{"type":"string"},"text":{"type":"string"}},"required":["id","text"],"additionalProperties":false}),
@@ -650,10 +651,41 @@ async fn registration_is_atomic_and_a_reconnect_gets_the_saved_hashes(
         frame: "declarations".into(),
         declarations: vec![d.clone()],
     };
+    let mut missing = d.clone();
+    missing.recall_class = None;
+    let refused = h
+        .send(
+            "example",
+            &Ingress::RegisterKinds {
+                frame: "missing-class".into(),
+                declarations: vec![missing],
+            },
+        )
+        .await;
+    assert!(refused.refusal().unwrap().1.contains("recall class"));
+    assert_eq!(
+        h.count("SELECT count(*) FROM registry.event_types WHERE name='example.reading'")
+            .await,
+        0
+    );
     let registered = h.send("example", &frame).await;
     assert_eq!(registered.refusal(), None);
+    let missing = json!({"version":sinex_protocol::PRODUCER_VERSION,"event_types":[{"kind":d.kind}],"class":"open"});
+    let refused = rpc(
+        &h.client,
+        h.subjects.connect("example"),
+        serde_json::to_vec(&missing).unwrap(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(serde_json::from_slice::<sinex_protocol::ProducerWelcome>(&refused.payload).unwrap(),sinex_protocol::ProducerWelcome::Refused {reason} if reason.contains("recall_class"))
+    );
     let hello = ProducerHello {
-        event_types: vec![d.kind.name.clone()],
+        event_types: vec![sinex_protocol::HelloKind {
+            kind: d.kind.clone(),
+            recall_class: sinex_model::event_types::RecallClass::Act,
+        }],
         ..ProducerHello::default()
     };
     let connected = sinex_source_core::drivers::producer::Producer::connect(
@@ -1125,7 +1157,7 @@ async fn every_polylogue_repeat_kind_is_replaced_atomically_and_an_archived_reco
             },
         })
         .unwrap();
-        let answer = rpc(&h.client, h.subjects.replay_scope("polylogue"), body.into())
+        let answer = rpc(&h.client, h.subjects.replay_scope("polylogue"), body)
             .await
             .unwrap();
         let sinex_protocol::ReplayReply::Materials { page } =

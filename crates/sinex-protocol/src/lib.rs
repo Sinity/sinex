@@ -29,8 +29,8 @@ pub mod stage_report;
 pub use commands::{Access, Arg, ArgKind, COMMANDS, Command, command, default_deadline};
 pub use nats::{
     AckHint, Acknowledgment, Archived, Confirmed, ConfirmedConsumer, ConfirmedConsumerReply,
-    ConfirmedEvent, DeclarationHash, ErasedEvent, EventReference, FetchEvents, FetchEventsReply,
-    FetchMaterial, FetchMaterialReply, FetchRefusal, FetchRefusalKind, FetchedEvent, FrameResult,
+    ConfirmedEvent, DeclarationHash, ErasedEvent, EventReference, FetchEvents, FetchMaterial,
+    FetchMaterialReply, FetchRefusal, FetchRefusalKind, FetchedEvent, FrameResult, HelloKind,
     Ingress, Lifecycle, MaterialChunk, MaterialFrame, Materials, MaterialsPage, PRODUCER_VERSION,
     ProducerEvent, ProducerFailure, ProducerHello, ProducerMaterial, ProducerReplay,
     ProducerWelcome, RecordedContinuation, RecordedContinuationRequest, RecordedHeaderUse,

@@ -7,20 +7,50 @@ use std::fmt::Write;
 pub(crate) fn render(status: &Value) -> String {
     let mut out = String::new();
     if let Some(unavailable) = status["daemon"]["unavailable"].as_str() {
-        let _ = writeln!(out, "daemon: unavailable: {unavailable}");
+        writeln!(out, "daemon: unavailable: {unavailable}").expect("writing to a String");
     }
     if let Some(timeout) = status["daemon"]["timed_out"].as_str() {
-        let _ = writeln!(out, "status: timed out: {timeout}");
+        writeln!(out, "status: timed out: {timeout}").expect("writing to a String");
     }
     if let Some(state) = status["verdict"]["state"].as_str() {
         match status["verdict"]["reason"].as_str() {
             Some(reason) => {
-                let _ = writeln!(out, "verdict: {state}: {reason}");
+                writeln!(out, "verdict: {state}: {reason}").expect("writing to a String");
             }
             None => {
-                let _ = writeln!(out, "verdict: {state}");
+                writeln!(out, "verdict: {state}").expect("writing to a String");
             }
         }
+    }
+    if let Some(reason) = status["storage"]["reason"].as_str() {
+        out.push_str(&format!("storage: unknown ({reason})\n"));
+    }
+    for disk in status["storage"]["filesystems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let components = disk["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let free = disk["available_bytes"].as_u64().map_or_else(
+            || "space unknown".into(),
+            |bytes| format!("{bytes} bytes available"),
+        );
+        let estimate = disk["seconds_left"].as_u64().map_or_else(
+            || {
+                format!(
+                    "time to full unknown ({})",
+                    disk["reason"].as_str().unwrap_or("no measurement")
+                )
+            },
+            |seconds| format!("{:.2} days to full", seconds as f64 / 86400.),
+        );
+        out.push_str(&format!("storage ({components}): {free}, {estimate}\n"));
     }
     let reasons: Vec<_> = status["reasons"]
         .as_array()
@@ -36,7 +66,7 @@ pub(crate) fn render(status: &Value) -> String {
     {
         out.push_str("reasons:\n");
         for reason in reasons {
-            let _ = writeln!(out, "  {reason}");
+            writeln!(out, "  {reason}").expect("writing to a String");
         }
     }
     if let Some(consumers) = status["consumers"].as_array().filter(|c| !c.is_empty()) {
@@ -53,27 +83,28 @@ pub(crate) fn render(status: &Value) -> String {
                 } else {
                     ""
                 };
-                let _ = write!(line, ", {bound}{behind} behind");
+                write!(line, ", {bound}{behind} behind").expect("writing to a String");
             }
             if let Some(held) = consumer["held_keys"].as_i64() {
-                let _ = write!(line, ", holding {held} keys");
+                write!(line, ", holding {held} keys").expect("writing to a String");
             }
             // The rate is in the unit of `behind`: worked off per second,
             // net of new work.
             if let Some(rate) = consumer["rate"].as_f64() {
                 if rate >= 0.0 {
-                    let _ = write!(line, ", reducing {rate:.1}/s");
+                    write!(line, ", reducing {rate:.1}/s").expect("writing to a String");
                 } else {
-                    let _ = write!(line, ", growing {:.1}/s", -rate);
+                    write!(line, ", growing {:.1}/s", -rate).expect("writing to a String");
                 }
             }
             if let Some(seconds) = consumer["estimate_seconds"].as_f64().filter(|s| *s > 0.0) {
-                let _ = write!(line, ", about {}s to catch up", seconds.round() as i64);
+                write!(line, ", about {}s to catch up", seconds.round() as i64)
+                    .expect("writing to a String");
             }
             if let Some(at) = consumer["last_advanced"].as_str() {
-                let _ = write!(line, ", last advanced {at}");
+                write!(line, ", last advanced {at}").expect("writing to a String");
             }
-            let _ = writeln!(out, "{line}");
+            writeln!(out, "{line}").expect("writing to a String");
         }
     }
     if let Some(states) = status["source_states"]
@@ -84,7 +115,7 @@ pub(crate) fn render(status: &Value) -> String {
             .iter()
             .map(|(state, count)| format!("{count} {state}"))
             .collect();
-        let _ = writeln!(out, "sources: {}", counts.join(", "));
+        writeln!(out, "sources: {}", counts.join(", ")).expect("writing to a String");
     }
     let mut facts = Vec::new();
     if let Some(seq) = status["commit_seq"].as_i64() {
@@ -103,7 +134,7 @@ pub(crate) fn render(status: &Value) -> String {
         facts.push(format!("{} inputs failing to read", read.len()));
     }
     if !facts.is_empty() {
-        let _ = writeln!(out, "{}", facts.join(", "));
+        writeln!(out, "{}", facts.join(", ")).expect("writing to a String");
     }
     if let Some(versions) = status["producer_versions"].as_array() {
         let pending: Vec<_> = versions
@@ -112,11 +143,12 @@ pub(crate) fn render(status: &Value) -> String {
             .filter_map(|v| v["name"].as_str())
             .collect();
         if !pending.is_empty() {
-            let _ = writeln!(
+            writeln!(
                 out,
                 "derivations awaiting a version switch: {}",
                 pending.join(", ")
-            );
+            )
+            .expect("writing to a String");
         }
         let off: Vec<_> = versions
             .iter()
@@ -124,23 +156,27 @@ pub(crate) fn render(status: &Value) -> String {
             .filter_map(|v| v["name"].as_str())
             .collect();
         if !off.is_empty() {
-            let _ = writeln!(out, "derivations turned off: {}", off.join(", "));
+            writeln!(out, "derivations turned off: {}", off.join(", "))
+                .expect("writing to a String");
         }
     }
     if let Some(age) = status["telemetry"]["newest_sample_age_seconds"].as_f64() {
-        let _ = writeln!(out, "newest telemetry sample {}s old", age.round() as i64);
+        writeln!(out, "newest telemetry sample {}s old", age.round() as i64)
+            .expect("writing to a String");
     }
     if let Some(waiting) = status["waiting_histories"]
         .as_array()
         .filter(|w| !w.is_empty())
     {
-        let _ = writeln!(out, "{} histories wait for acceptance", waiting.len());
+        writeln!(out, "{} histories wait for acceptance", waiting.len())
+            .expect("writing to a String");
     }
     match &status["local_capture"] {
         Value::Null => {}
         report => match report["unavailable"].as_str() {
             Some(reason) => {
-                let _ = writeln!(out, "local capture report: unavailable: {reason}");
+                writeln!(out, "local capture report: unavailable: {reason}")
+                    .expect("writing to a String");
             }
             None => {
                 let unpublished: i64 = report["spools"]
@@ -149,7 +185,8 @@ pub(crate) fn render(status: &Value) -> String {
                     .flatten()
                     .filter_map(|spool| spool["unpublished"]["frames"].as_i64())
                     .sum();
-                let _ = writeln!(out, "local capture: {unpublished} frames not yet published");
+                writeln!(out, "local capture: {unpublished} frames not yet published")
+                    .expect("writing to a String");
             }
         },
     }

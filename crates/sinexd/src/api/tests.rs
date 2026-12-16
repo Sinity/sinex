@@ -111,7 +111,7 @@ async fn submit_for_run(w: &World, events: Vec<Event>, run: Option<RunId>) -> i6
             .submit(
                 writer::Priority::Live,
                 Batch {
-                    run: run.unwrap_or_else(RunId::new),
+                    run: run.unwrap_or_default(),
                     kind: BatchKind::Api {
                         actor: "test".into(),
                     },
@@ -249,7 +249,13 @@ async fn world_with_api(
     let tokens = Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into()));
     World {
         _db: db,
-        app: router(api, tokens, rx, read_models),
+        app: router(
+            api.clone(),
+            Arc::new(operation_table(api)),
+            tokens,
+            rx,
+            read_models,
+        ),
         commits,
         _stop: stop,
         read_model_task: Some(read_model_task),
@@ -1364,4 +1370,97 @@ async fn a_socket_path_at_the_length_limit_binds_privately() {
     let (accepted, connected) = tokio::join!(listener.accept(), connect);
     accepted.unwrap();
     connected.unwrap();
+}
+
+impl Tokens {
+    pub(crate) fn new(
+        read: Option<String>,
+        agent: Option<String>,
+        operator: Option<String>,
+    ) -> Self {
+        Self {
+            read,
+            agent,
+            operator,
+        }
+    }
+}
+
+#[devkit::test]
+async fn follow_after_position_delivers_once(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let first = submit_events(&w, vec![command("earlier", 0)]).await;
+    let next = submit_events(&w, vec![command("during disconnect", 1)]).await;
+    for after in [first, next, next + 1] {
+        let request = HttpRequest::get(
+            "/v1/follow?deadline=none&query=events%20%7C%20fields%20text&until_idle=true",
+        )
+        .header("authorization", format!("Bearer {READ}"))
+        .header("Last-Event-ID", after.to_string())
+        .body(Body::empty())
+        .unwrap();
+        let response = w.app.clone().oneshot(request).await.unwrap();
+        let data = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            response.into_body().collect(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .to_bytes();
+        let text = std::str::from_utf8(&data).unwrap();
+        if after > next {
+            assert!(text.contains("position gap"), "{text}");
+        } else {
+            assert!(!text.contains("earlier"), "{text}");
+            assert_eq!(
+                text.matches("during disconnect").count(),
+                usize::from(after == first),
+                "{text}"
+            );
+            assert!(text.contains(&format!("id: {next}\n")), "{text}");
+            assert!(!text.contains("commit_seq"), "{text}");
+        }
+    }
+}
+
+#[devkit::test]
+async fn follow_replays_only_matching_lifecycle_changes(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let selected = command("selected", 0);
+    let id = selected.id.0;
+    let other = command("irrelevant", 1);
+    let other_id = other.id.0;
+    let after = submit_events(&w, vec![selected, other]).await;
+    for verb in ["archive", "restore"] {
+        for event in [id, other_id] {
+            let (_, answer) = surface::rows_as(
+                &w,
+                AGENT,
+                surface::lifecycle_request(format!("sinex:ev/{event}"), verb),
+            )
+            .await;
+            assert_eq!(answer["outcome"], "ok", "{answer}");
+        }
+    }
+    let request = HttpRequest::get(format!(
+        "/v1/follow?deadline=none&query=events%20where%20id%20%3D%20{id}&until_idle=true"
+    ))
+    .header("authorization", format!("Bearer {READ}"))
+    .header("Last-Event-ID", after.to_string())
+    .body(Body::empty())
+    .unwrap();
+    let response = w.app.clone().oneshot(request).await.unwrap();
+    let data = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        response.into_body().collect(),
+    )
+    .await
+    .unwrap()
+    .unwrap()
+    .to_bytes();
+    let text = std::str::from_utf8(&data).unwrap();
+    assert_eq!(text.matches("event: archive").count(), 1, "{text}");
+    assert_eq!(text.matches("event: restore").count(), 1, "{text}");
+    assert!(!text.contains(&other_id.to_string()), "{text}");
 }

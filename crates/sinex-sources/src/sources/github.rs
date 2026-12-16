@@ -1100,7 +1100,10 @@ input_format! {
         ..DiscoverySpec::DEFAULT
     },
     discover: discover,
-    plan: single,
+    plan: |input, settings| {
+        settings.inputs.require_local()?;
+        Ok(sinex_source_core::binding::single(&SPEC,input,settings))
+    },
     reader: |b| Ok(binding::polled(reader(b)?)),
 } }
 

@@ -93,7 +93,7 @@ fn profiles_are_named_from_their_path() {
     );
     let path = history();
     let root = path.parent().unwrap().parent().unwrap();
-    let names: Vec<String> = profiles(root)
+    let names: Vec<String> = profiles(root, &InputAccess::Local)
         .unwrap()
         .into_iter()
         .map(|(n, _)| n)
@@ -109,9 +109,13 @@ fn profiles_are_named_from_their_path() {
 fn a_declared_history_file_keeps_the_same_profile_as_directory_discovery() {
     let path = history();
     let root = path.parent().unwrap().parent().unwrap();
-    let direct = profiles(&path).unwrap();
+    let direct = profiles(&path, &InputAccess::Local).unwrap();
     assert_eq!(direct.len(), 1);
-    assert!(profiles(root).unwrap().contains(&direct[0]));
+    assert!(
+        profiles(root, &InputAccess::Local)
+            .unwrap()
+            .contains(&direct[0])
+    );
     let settings = sinex_source_core::Settings::new("fixture-host");
     let bindings = (FORMAT.plan.unwrap())(&path, &settings).unwrap();
     assert_eq!(bindings.len(), 2);
@@ -121,7 +125,11 @@ fn a_declared_history_file_keeps_the_same_profile_as_directory_discovery() {
 #[devkit::test]
 fn an_unreadable_profile_roster_is_an_error_instead_of_empty_coverage() {
     let missing = std::env::temp_dir().join(format!("absent-browser-{}", uuid::Uuid::now_v7()));
-    assert!(profiles(&missing).unwrap_err().contains("absent-browser"));
+    assert!(
+        profiles(&missing, &InputAccess::Local)
+            .unwrap_err()
+            .contains("absent-browser")
+    );
 }
 
 #[devkit::test]
@@ -129,7 +137,7 @@ fn an_explicit_history_copy_needs_no_special_filename() {
     let path = history();
     let copied = path.with_file_name("copied-history.sqlite");
     std::fs::copy(&path, &copied).unwrap();
-    assert_eq!(profiles(&copied).unwrap()[0].1, copied);
+    assert_eq!(profiles(&copied, &InputAccess::Local).unwrap()[0].1, copied);
     let (_, original) = rows(&visits_driver(path, "fixture-host".into()));
     let (captured, copy) = rows(&visits_driver(copied, "fixture-host".into()));
     assert_eq!(captured.len(), 2);
@@ -269,5 +277,28 @@ fn an_exclusively_locked_database_is_unavailable_until_the_lock_is_released() {
             committed.duration_us
         ),
         (Some(11), 805_306_376, Some(3_000_000))
+    );
+}
+
+#[devkit::test]
+fn confined_profiles_keep_logical_names_and_refuse_linked_history() {
+    let root = tempfile::tempdir().unwrap();
+    let profile = root.path().join("Default");
+    std::fs::create_dir(&profile).unwrap();
+    let path = profile.join("History");
+    std::fs::write(&path, b"").unwrap();
+    std::os::unix::fs::symlink("socket", root.path().join("SingletonSocket")).unwrap();
+    let mut settings = sinex_source_core::Settings::new("fixture-host");
+    settings.inputs = InputAccess::within(vec![root.path().to_owned()]);
+    let plan = FORMAT.plan.unwrap();
+    let bindings = plan(root.path(), &settings).unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings.iter().all(|binding| binding.input == path));
+    std::fs::rename(&path, profile.join("other")).unwrap();
+    std::os::unix::fs::symlink("other", &path).unwrap();
+    assert!(
+        plan(root.path(), &settings)
+            .unwrap_err()
+            .contains("History")
     );
 }

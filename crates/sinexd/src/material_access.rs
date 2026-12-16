@@ -2,6 +2,7 @@
 use crate::{Error, Result};
 mod checked;
 mod material;
+pub(crate) mod read;
 pub(crate) use checked::CheckedReader;
 pub(crate) mod sealing;
 pub(crate) use material::{MaterialOnDemand, open, open_checked};

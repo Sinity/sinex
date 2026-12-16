@@ -84,7 +84,7 @@ macro_rules! input_format {
     (@reader none) => { None };
     (@reader $kind:ident($driver:path)) => { Some(|b| Ok(::sinex_source_core::binding::$kind($driver(b.input.clone(), b.settings.host.clone())))) };
     (@plan ($specs:expr) single) => { Some(|i, s| Ok(::sinex_source_core::binding::single(($specs)()[0], i, s))) };
-    (@plan ($specs:expr) per_file) => { Some(|i, s| Ok(::sinex_source_core::binding::per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any))) };
+    (@plan ($specs:expr) per_file) => { Some(|i, s| ::sinex_source_core::binding::per_file(($specs)()[0], i, s, false, ::sinex_source_core::binding::any)) };
     (@plan ($specs:expr) none) => { None };
     (@plan ($specs:expr) $plan:expr) => { Some($plan) };
 }
@@ -238,6 +238,7 @@ pub mod router;
 #[cfg(feature = "full")]
 pub mod taskwarrior;
 
+pub mod machine_resources;
 pub mod udev;
 
 use sinex_source_core::binding::{Binding, InputFormat, Settings};
@@ -259,6 +260,7 @@ pub fn formats() -> &'static [&'static InputFormat] {
         &session_socket::FORMAT,
         &media_capture::FORMAT,
         &udev::FORMAT,
+        &machine_resources::FORMAT,
     ];
     // Order selects the default when several formats read the same source name.
     #[cfg(feature = "full")]
@@ -275,6 +277,7 @@ pub fn formats() -> &'static [&'static InputFormat] {
         &ocr_import::TSV_FORMAT,
         &ocr_import::TEXT_FORMAT,
         &udev::FORMAT,
+        &machine_resources::FORMAT,
         &taskwarrior::FORMAT,
         &router::FORMAT,
         &reddit_archive::FORMAT,

@@ -590,6 +590,7 @@ fn a_copy_then_removal_keeps_identity_without_the_same_inode() {
 #[devkit::test]
 fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart() {
     use sinex_source_core::binding::Reader;
+    use std::os::unix::fs::PermissionsExt;
     let root = tmp();
     std::fs::write(root.join("one.png"), png(10, 10)).unwrap();
     std::fs::write(root.join("two.png"), png(20, 20)).unwrap();
@@ -601,7 +602,10 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
         read(&first, &sinex_source_core::Stateless(ScanParser)).len(),
         2
     );
-    assert_eq!(reader.files_hashed(), 2);
+    // Unchanged files are not read again: reading either now fails.
+    for name in ["one.png", "two.png"] {
+        std::fs::set_permissions(root.join(name), std::fs::Permissions::from_mode(0o0)).unwrap();
+    }
     for _ in 0..3 {
         let unchanged = reader.poll(&cursor).unwrap();
         assert!(
@@ -609,13 +613,12 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
             "an unchanged poll writes zero copies"
         );
     }
-    assert_eq!(reader.files_hashed(), 2);
 
     let mut restarted = LibraryReader::new(scan(&root));
     restarted.restore_memory(&memory, None, None).unwrap();
     restarted.restored().unwrap();
     assert!(restarted.poll(&cursor).unwrap().material.is_none());
-    assert_eq!(restarted.files_hashed(), 0);
+    std::fs::set_permissions(root.join("two.png"), std::fs::Permissions::from_mode(0o600)).unwrap();
     let mut changed = png(30, 30);
     changed.push(0);
     std::fs::write(root.join("two.png"), changed).unwrap();
@@ -627,7 +630,6 @@ fn three_unchanged_polls_write_zero_copy_events_and_reuse_hashes_after_restart()
         .len(),
         1
     );
-    assert_eq!(restarted.files_hashed(), 1);
     std::fs::remove_dir_all(root).unwrap();
 }
 
@@ -740,6 +742,7 @@ fn completion_records_do_not_advance_the_file_memory_checkpoint() {
 
 #[devkit::test]
 fn one_missing_path_and_several_new_equal_copies_report_ambiguity_across_parts() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let bytes = png(10, 10);
     std::fs::write(dir.path().join("old.png"), &bytes).unwrap();
@@ -760,6 +763,12 @@ fn one_missing_path_and_several_new_equal_copies_report_ambiguity_across_parts()
         let part = scanner.poll(&cursor, &mut state).unwrap();
         copies.extend(read(&part, &sinex_source_core::Stateless(ScanParser)));
         cursor = stored(&part).1;
+        // The first part compared both new copies with the missing path; the
+        // second describes the other from that comparison without reading it.
+        for name in ["a.png", "b.png"] {
+            std::fs::set_permissions(dir.path().join(name), std::fs::Permissions::from_mode(0o0))
+                .unwrap();
+        }
     }
     let present: Vec<_> = copies
         .iter()
@@ -773,7 +782,6 @@ fn one_missing_path_and_several_new_equal_copies_report_ambiguity_across_parts()
         assert_eq!(copy.move_candidates.len(), 3);
         assert!(copy.move_candidates.contains(&old.path));
     }
-    assert_eq!(state.files_hashed(), 3, "each new file was hashed once");
 }
 
 #[devkit::test]
@@ -825,6 +833,7 @@ fn metadata_options_reject_paths_outside_the_library_root() {
 
 #[devkit::test]
 fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
+    use std::os::unix::fs::PermissionsExt;
     let root = tempfile::tempdir().unwrap();
     let downloaded = "steamapps/common/game/data.bin";
     let retained = [
@@ -836,12 +845,17 @@ fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, b"synthetic contents").unwrap();
     }
+    // A located download is never read: reading it fails.
+    std::fs::set_permissions(
+        root.path().join(downloaded),
+        std::fs::Permissions::from_mode(0o0),
+    )
+    .unwrap();
     let mut scanner = scan(root.path());
     scanner.metadata_only_roots = vec!["steamapps/common".into()];
     let mut state = ScanState::default();
     let acquired = scanner.poll(&Value::Null, &mut state).unwrap();
     let material = acquired.material.as_ref().unwrap();
-    assert_eq!(state.files_hashed(), retained.len());
     let owned: std::collections::BTreeSet<_> = material
         .owned_files
         .iter()
@@ -861,4 +875,35 @@ fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
     assert_eq!(locations[0].payload["size"], 18);
     assert_eq!(locations[0].payload["located"], true);
     assert!(locations[0].payload["content"].is_null());
+}
+
+#[devkit::test]
+fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected.png");
+    let other = root.path().join("other.png");
+    std::fs::write(&selected, png(10, 20)).unwrap();
+    std::fs::write(&other, png(30, 40)).unwrap();
+    let mut settings = sinex_source_core::Settings::new("synthetic");
+    settings.inputs = InputAccess::within(vec![selected.clone()]);
+    let plan = FORMAT.plan.unwrap();
+    assert!(plan(&other, &settings).is_err());
+    let binding = &plan(&selected, &settings).unwrap()[0];
+    let poll = || {
+        let mut reader = (FORMAT.reader.unwrap())(binding)
+            .unwrap()
+            .into_polled()
+            .unwrap();
+        reader.stage_from(settings.inputs.clone()).unwrap();
+        reader.poll(&Value::Null).unwrap()
+    };
+    let material = poll().material.unwrap();
+    assert_eq!(material.owned_files.len(), 1);
+    assert_eq!(material.owned_files[0].path, selected);
+    assert_eq!(material.owned_files[0].inputs, settings.inputs);
+    std::fs::remove_file(&selected).unwrap();
+    std::os::unix::fs::symlink(other, selected).unwrap();
+    let refused = poll();
+    assert!(refused.material.is_none());
+    assert!(refused.observation.unavailable.is_some());
 }

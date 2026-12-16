@@ -73,7 +73,7 @@ async fn dropping_an_unbounded_call_closes_its_http_driver() {
     });
     waiting.await.unwrap();
     call.abort();
-    let _ = call.await;
+    assert!(matches!(call.await, Err(e) if e.is_cancelled()));
     server.await.unwrap();
 }
 
@@ -111,5 +111,47 @@ async fn backup_keeps_a_stop_event_buffered_with_the_snapshot() {
             .to_string()
             .contains("synthetic shutdown")
     );
+    server.await.unwrap();
+}
+
+#[tokio::test]
+async fn follow_sends_position_and_propagates_a_terminal_error() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(socket.read_u8().await.unwrap());
+        }
+        let request = String::from_utf8(request).unwrap().to_lowercase();
+        assert!(request.contains("last-event-id: 4\r\n"), "{request}");
+        assert!(request.contains("until_idle=true"));
+        let failure =
+            serde_json::to_string(&Failure::new(FailureKind::Cancelled, "incomplete read"))
+                .unwrap();
+        let body =
+            format!("id: 5\ndata: {{\"text\":\"café\"}}\n\nevent: error\ndata: {failure}\n\n");
+        socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{body}",body.len()).as_bytes()).await.unwrap();
+    });
+    let client = Client {
+        endpoint: Endpoint::Tcp(address.to_string()),
+        token: "synthetic".into(),
+        deadline: command_surface::Deadline::None,
+    };
+    let mut rows = Vec::new();
+    let result = client
+        .follow(
+            "events",
+            FollowOptions {
+                after: Some(4),
+                until_idle: true,
+            },
+            |_, position, row| rows.push((position, row)),
+        )
+        .await;
+    assert_eq!(rows, vec![(5, serde_json::json!({"text":"café"}))]);
+    assert!(result.unwrap_err().to_string().contains("incomplete read"));
     server.await.unwrap();
 }

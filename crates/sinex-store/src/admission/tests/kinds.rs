@@ -9,6 +9,7 @@ fn declared(name: &str, version: u64) -> KindDeclaration {
             version,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         json!({"type":"object","properties":{"id":{"type":"string"},"at":{"type":"string","format":"date-time"},"value":{"type":"integer"}},"required":["id","at","value"]}),
@@ -164,7 +165,7 @@ async fn immutable_registration_checks_the_whole_frame_and_exact_versions(
     );
     tx.rollback().await.unwrap();
     assert!(
-        sinex_schema::kinds::load(&mut *conn, std::slice::from_ref(&tenth.kind))
+        sinex_schema::kinds::load(&mut conn, std::slice::from_ref(&tenth.kind))
             .await
             .unwrap()
             .is_empty()
@@ -175,7 +176,7 @@ async fn immutable_registration_checks_the_whole_frame_and_exact_versions(
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
-        sinex_schema::kinds::load(&mut *conn, &[d.kind.clone(), tenth.kind.clone()])
+        sinex_schema::kinds::load(&mut conn, &[d.kind.clone(), tenth.kind.clone()])
             .await
             .unwrap()
             .keys()
@@ -313,31 +314,31 @@ async fn current_apply_is_read_only_and_preserves_outside_declarations(
         .await
         .unwrap();
     assert_eq!(
-        sinex_schema::apply(&mut *conn).await.unwrap(),
+        sinex_schema::apply(&mut conn).await.unwrap(),
         sinex_schema::Applied::Current {
             version: sinex_schema::VERSION
         }
     );
     assert_eq!(
-        sinex_schema::kinds::load(&mut *conn, std::slice::from_ref(&d.kind))
+        sinex_schema::kinds::load(&mut conn, std::slice::from_ref(&d.kind))
             .await
             .unwrap()[&d.kind],
         d
     );
-    let once = sinex_schema::catalog(&mut *conn).await.unwrap();
-    sinex_schema::apply(&mut *conn).await.unwrap();
-    assert_eq!(once, sinex_schema::catalog(&mut *conn).await.unwrap());
+    let once = sinex_schema::catalog(&mut conn).await.unwrap();
+    sinex_schema::apply(&mut conn).await.unwrap();
+    assert_eq!(once, sinex_schema::catalog(&mut conn).await.unwrap());
     let kind_prefixes = sinex_schema::kinds::KindPrefixes {
         prefixes: BTreeMap::from([("polylogue".into(), "different".into())]),
     };
     assert!(
-        sinex_schema::apply_with_kind_prefixes(&mut *conn, &kind_prefixes)
+        sinex_schema::apply_with_kind_prefixes(&mut conn, &kind_prefixes)
             .await
             .unwrap_err()
             .to_string()
             .contains("definition_conflict")
     );
-    assert_eq!(once, sinex_schema::catalog(&mut *conn).await.unwrap());
+    assert_eq!(once, sinex_schema::catalog(&mut conn).await.unwrap());
 }
 
 #[devkit::test]
@@ -380,7 +381,7 @@ async fn search_modes_apply_to_live_indexing_and_its_rebuild(db: devkit::pg::Tes
         })
         .collect();
     admit_one(&mut conn, &batch(events)).await;
-    let page = crate::commit_log::after(&mut *conn, 0, 10, crate::PAGE_BYTES)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, crate::PAGE_BYTES)
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
@@ -526,7 +527,7 @@ async fn a_saved_definition_hash_cannot_disagree_with_its_fields(db: devkit::pg:
         .unwrap();
     conn.execute("INSERT INTO registry.event_types (name,version,declaring_producer,payload_schema,normalization,key_rule,replace_rule,time_rule,field_hints,removed_rule,keep_known,owned_blobs,search,definition_hash) VALUES ('example.broken',9,'example',NULL,'json','{\"rule\":\"location\"}','suppress_repeat','{\"rule\":\"unknown\"}','[]','{\"rule\":\"never\"}',ARRAY[]::text[],'[]','words_and_trigram','different-hash')").await.unwrap();
     let error = sinex_schema::kinds::load(
-        &mut *conn,
+        &mut conn,
         &[KindRef {
             name: "example.broken".into(),
             version: 9,
@@ -583,14 +584,14 @@ async fn applying_a_changed_bundled_definition_refuses_startup(db: devkit::pg::T
         .await
         .unwrap();
     assert!(
-        sinex_schema::apply(&mut *conn)
+        sinex_schema::apply(&mut conn)
             .await
             .unwrap_err()
             .to_string()
             .contains("definition_conflict")
     );
     assert_eq!(
-        sinex_schema::kinds::load(&mut *conn, std::slice::from_ref(&declaration.kind))
+        sinex_schema::kinds::load(&mut conn, std::slice::from_ref(&declaration.kind))
             .await
             .unwrap()[&declaration.kind],
         declaration
@@ -613,7 +614,7 @@ async fn field_hints_are_saved_without_setting_a_kind_wide_class(db: devkit::pg:
         .unwrap();
     tx.commit().await.unwrap();
     assert_eq!(
-        sinex_schema::kinds::load(&mut *conn, std::slice::from_ref(&declaration.kind))
+        sinex_schema::kinds::load(&mut conn, std::slice::from_ref(&declaration.kind))
             .await
             .unwrap()[&declaration.kind],
         declaration
@@ -701,7 +702,7 @@ async fn admission_syncs_normalized_owned_bytes_without_draining_other_preparati
             .fetch_all(&mut *conn)
             .await
             .unwrap();
-    assert_eq!(catalog, [owned.clone()]);
+    assert_eq!(catalog, std::slice::from_ref(&owned));
     assert!(blobs.contains(&mut conn, &unrelated).await.unwrap());
     let end: i64 = sqlx::query_scalar("SELECT committed_end FROM core.blob_segments")
         .fetch_one(&mut *conn)

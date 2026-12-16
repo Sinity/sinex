@@ -22,7 +22,9 @@ impl KindRef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Validation {
     Validated,
@@ -186,6 +188,10 @@ pub struct FieldHint {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct KindDeclaration {
+    /// Outside declarations carry their role. Bundled definitions keep their
+    /// immutable hashes and take the role from the payload catalog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recall_class: Option<crate::event_types::RecallClass>,
     pub kind: KindRef,
     pub declaring_producer: String,
     pub payload_schema: Option<Value>,
@@ -235,8 +241,15 @@ pub struct Evaluated {
 }
 
 impl KindDeclaration {
+    pub fn declared_recall_class(&self) -> Option<crate::event_types::RecallClass> {
+        crate::event_types::find(&self.kind.name)
+            .map(|k| k.recall_class)
+            .or(self.recall_class)
+    }
+
     pub fn historical(name: String) -> Self {
         Self {
+            recall_class: None,
             kind: KindRef { name, version: 1 },
             declaring_producer: "sinex".into(),
             payload_schema: None,
@@ -252,8 +265,13 @@ impl KindDeclaration {
         }
     }
 
-    pub fn schemaless(kind: KindRef, producer: String) -> Self {
+    pub fn schemaless(
+        kind: KindRef,
+        producer: String,
+        recall_class: Option<crate::event_types::RecallClass>,
+    ) -> Self {
         Self {
+            recall_class,
             kind,
             declaring_producer: producer,
             payload_schema: None,
@@ -328,7 +346,9 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|e| {
+                                format!("invalid date-time at /{field} ({:?})", e.classify())
+                            })?,
                         quality,
                     )
                 }
@@ -350,7 +370,9 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|e| {
+                                format!("invalid date-time at /{field} ({:?})", e.classify())
+                            })?,
                         quality,
                     )
                 }
@@ -362,8 +384,9 @@ impl KindDeclaration {
                 {
                     None => TsOrig::unknown(),
                     Some((field, value)) => {
-                        let at: Timestamp = serde_json::from_value(value.clone())
-                            .map_err(|_| format!("invalid date-time at /{field}"))?;
+                        let at: Timestamp = serde_json::from_value(value.clone()).map_err(|e| {
+                            format!("invalid date-time at /{field} ({:?})", e.classify())
+                        })?;
                         if *quality == TimeQuality::Unknown {
                             return Err("known time needs a quality".into());
                         }

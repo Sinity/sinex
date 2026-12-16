@@ -6,23 +6,7 @@
 //! answer "which outputs of this derivation overlap this range" and "which
 //! keys have an output with no end" at the cost of what they return.
 
-/// Key membership with output coverage, before keys recorded their reads;
-/// for historical upgrades. A covered output with no end is open.
-#[cfg(test)]
-pub(crate) const OUTPUTS: &str = "CREATE TABLE derivation.outputs (
-  derivation text NOT NULL,
-  key jsonb NOT NULL,
-  event_id uuid NOT NULL,
-  coverage_type text,
-  coverage_start timestamptz,
-  coverage_end timestamptz,
-  selected boolean,
-  PRIMARY KEY (derivation, key, event_id),
-  CONSTRAINT outputs_coverage_check CHECK (
-    (coverage_type IS NOT NULL AND coverage_start IS NOT NULL)
-    OR (coverage_type IS NULL AND coverage_start IS NULL AND coverage_end IS NULL))
-)";
-
+/// Record selection separately from liveness for each output membership.
 pub(crate) fn select_output_memberships() -> Vec<String> {
     // No selection history was recorded before this change. A retained
     // link without that evidence contributes only while its reading is live.
@@ -85,12 +69,21 @@ pub(crate) const INDEXES: &[&str] = &[
     "CREATE INDEX output_ranges_event ON derivation.output_ranges (event_id)",
 ];
 
+type UpgradeRange = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
 /// The output ranges declared when this step landed, as `(derivation,
 /// output type, start field, end field, open field, fence field)`. Admission
 /// writes a row when an output is admitted, so a range declared later for
 /// stored outputs is filled by its own step, or by the switch that
 /// recomputes its derivation's history.
-const RANGES_AT_UPGRADE: &[(&str, &str, &str, &str, Option<&str>, Option<&str>)] = &[
+const RANGES_AT_UPGRADE: &[UpgradeRange] = &[
     (
         "activity.days",
         "activity.day",

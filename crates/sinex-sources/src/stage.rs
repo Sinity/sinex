@@ -14,6 +14,7 @@
 use serde::{Deserialize, Serialize};
 use sinex_model::stage::{Container, FileReading, InventoryMember, Outcome};
 use sinex_source_core::binding::{Binding, InputFormat, Reading, Settings};
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::shared_pass::{ListedMember, members};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -75,36 +76,38 @@ impl StagedFile {
 }
 
 /// Plan `items` against `formats` (the registry's in production). `settings`
-/// are recorded with every planned binding. With `confine` (an agent's
-/// stage), each path is passed to it before any of its bytes are read, an
-/// error from it ends the plan, and a directory walk does not follow links.
+/// are recorded with every planned binding. The input access is runtime only.
+/// An agent stage cannot follow links while identifying a file.
 pub fn plan(
     formats: &[&'static InputFormat],
     items: &[Item],
     settings: &Settings,
-    confine: Option<&dyn Fn(&Path) -> Result<(), String>>,
+    access: &InputAccess,
 ) -> Result<StagePlan, String> {
-    let check = |path: &Path| confine.map_or(Ok(()), |confine| confine(path));
+    let settings = &Settings {
+        inputs: access.clone(),
+        ..settings.clone()
+    };
     let mut files = Vec::new();
     for item in items {
-        check(&item.path)?;
-        if std::fs::metadata(&item.path).is_err() {
-            return Err(format!(
-                "{}: no such file or directory",
-                item.path.display()
-            ));
-        }
+        access
+            .metadata(&item.path)
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    format!("{}: no such file or directory", item.path.display())
+                }
+                _ => format!("{}: {error}", item.path.display()),
+            })?;
         match &item.parser {
-            Some(name) => files.extend(named(formats, name, &item.path, settings)?),
+            Some(name) => files.extend(named(formats, name, &item.path, settings, access)?),
             None => {
-                let walk = if confine.is_some() {
-                    sinex_source_core::binding::files_without_links
-                } else {
-                    sinex_source_core::binding::files
-                };
-                for path in walk(&item.path, true, sinex_source_core::binding::any) {
-                    check(&path)?;
-                    files.extend(detect(formats, &path, settings)?);
+                for path in sinex_source_core::binding::files(
+                    &item.path,
+                    true,
+                    sinex_source_core::binding::any,
+                    access,
+                )? {
+                    files.extend(detect(formats, &path, settings, access)?);
                 }
             }
         }
@@ -128,6 +131,7 @@ fn named(
     name: &str,
     path: &Path,
     settings: &Settings,
+    access: &InputAccess,
 ) -> Result<Vec<StagedFile>, String> {
     let format = formats
         .iter()
@@ -162,7 +166,7 @@ fn named(
             .filter(|b| b.input == input)
             .map(|b| (format, b.clone()))
             .collect();
-        let (container, listed) = listing(&input)?;
+        let (container, listed, size) = listing(&input, access)?;
         // A driver reads a compressed or plain file whole, whatever its
         // selection says; only an archive's members are selected.
         let archive = is_archive(container);
@@ -193,7 +197,7 @@ fn named(
             })
             .collect();
         out.push(StagedFile {
-            size: size(&input),
+            size,
             path: input,
             container,
             reading: FileReading::Parsed {
@@ -213,8 +217,10 @@ fn detect(
     formats: &[&'static InputFormat],
     path: &Path,
     settings: &Settings,
+    access: &InputAccess,
 ) -> Result<Vec<StagedFile>, String> {
-    let (container, listed) = listing(path)?;
+    let (container, listed, size) = listing(path, access)?;
+    let mut probe = sinex_source_core::stage::FileProbe::new(path, access);
     let archive = is_archive(container);
     let mut whole_file: Vec<&'static InputFormat> = Vec::new();
     let mut archive_formats: Vec<&'static InputFormat> = Vec::new();
@@ -223,7 +229,7 @@ fn detect(
             let matched = if structure.is_archive_layout() {
                 archive && listed.iter().any(|m| structure.matches_member(&m.name))
             } else {
-                structure.matches_file(path)?
+                structure.matches_file(&mut probe)?
             };
             if matched {
                 let list = if structure.is_archive_layout() {
@@ -243,7 +249,7 @@ fn detect(
     let unparsed = |candidates: Vec<String>, listed: Vec<ListedMember>| StagedFile {
         path: path.to_path_buf(),
         container,
-        size: size(path),
+        size,
         reading: FileReading::Unparsed {
             candidates: candidates.clone(),
         },
@@ -260,9 +266,10 @@ fn detect(
         bindings: vec![],
     };
     match (whole_file.as_slice(), archive_formats.is_empty()) {
-        ([format], true) => named(formats, format.name, path, settings),
+        ([format], true) => named(formats, format.name, path, settings, access),
         ([], false) => Ok(vec![by_member(
             &archive_formats,
+            size,
             path,
             container,
             listed,
@@ -278,9 +285,12 @@ fn detect(
     }
 }
 
+type MemberFilter = Option<fn(&str) -> bool>;
+
 /// An archive some formats' layouts recognised, decided member by member.
 fn by_member(
     archive_formats: &[&'static InputFormat],
+    size: Option<u64>,
     path: &Path,
     container: Option<Container>,
     listed: Vec<ListedMember>,
@@ -294,7 +304,7 @@ fn by_member(
             bindings.push((format, binding, selection));
         }
     }
-    let selections: Vec<(String, Option<fn(&str) -> bool>)> = bindings
+    let selections: Vec<(String, MemberFilter)> = bindings
         .iter()
         .map(|(_, binding, selection)| (binding.source.clone(), *selection))
         .collect();
@@ -368,7 +378,7 @@ fn by_member(
     Ok(StagedFile {
         path: path.to_path_buf(),
         container,
-        size: size(path),
+        size,
         reading,
         members,
         bindings: kept,
@@ -377,7 +387,7 @@ fn by_member(
 
 /// The members a binding reads: `Some` for an archive binding's selection,
 /// `None` when it reads its whole input.
-fn selection(format: &InputFormat, binding: &Binding) -> Result<Option<fn(&str) -> bool>, String> {
+fn selection(format: &InputFormat, binding: &Binding) -> Result<MemberFilter, String> {
     let reader = format
         .reader
         .ok_or_else(|| format!("{} is not read by a driver", format.name))?;
@@ -388,7 +398,7 @@ fn selection(format: &InputFormat, binding: &Binding) -> Result<Option<fn(&str) 
 }
 
 /// The sources whose selection reads `member`, each once.
-fn selecting(selections: &[(String, Option<fn(&str) -> bool>)], member: &str) -> Vec<String> {
+fn selecting(selections: &[(String, MemberFilter)], member: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (source, selection) in selections {
         if selection.is_none_or(|select| select(member)) && !out.contains(source) {
@@ -401,22 +411,30 @@ fn selecting(selections: &[(String, Option<fn(&str) -> bool>)], member: &str) ->
 /// The archive container and members of `path`; a directory, a file that is
 /// not an archive, or an input a plan names that does not exist yet is its
 /// own one member.
-fn listing(path: &Path) -> Result<(Option<Container>, Vec<ListedMember>), String> {
+fn listing(
+    path: &Path,
+    access: &InputAccess,
+) -> Result<(Option<Container>, Vec<ListedMember>, Option<u64>), String> {
+    let meta = access
+        .metadata(path)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    let size = meta.is_file().then(|| meta.len());
     let whole = || ListedMember {
         name: path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| path.display().to_string()),
-        size: size(path),
+        size,
     };
-    if !path.is_file() {
-        return Ok((None, vec![whole()]));
+    if !meta.is_file() {
+        return Ok((None, vec![whole()], size));
     }
-    let (container, listed) = members(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let (container, listed) =
+        members(path, access).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(match container {
-        Container::Zip | Container::Tar | Container::TarGzip => (Some(container), listed),
-        Container::Gzip => (Some(container), vec![whole()]),
-        Container::Stateless => (None, vec![whole()]),
+        Container::Zip | Container::Tar | Container::TarGzip => (Some(container), listed, size),
+        Container::Gzip => (Some(container), vec![whole()], size),
+        Container::Stateless => (None, vec![whole()], size),
     })
 }
 
@@ -425,13 +443,6 @@ fn is_archive(container: Option<Container>) -> bool {
         container,
         Some(Container::Zip | Container::Tar | Container::TarGzip)
     )
-}
-
-fn size(path: &Path) -> Option<u64> {
-    std::fs::metadata(path)
-        .ok()
-        .filter(|m| m.is_file())
-        .map(|m| m.len())
 }
 
 #[cfg(test)]

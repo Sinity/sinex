@@ -56,9 +56,9 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Pla
         Some(Operation::Recall {
             subject: Subject::Mark { number, radius },
         }) => {
-            let number = scalar(number)?
-                .parse::<u64>()
-                .map_err(|_| QueryError::new("mark number must be a positive integer"))?;
+            let number = scalar(number)?.parse::<u64>().map_err(|e| {
+                QueryError::new(format!("mark number must be a positive integer: {e}"))
+            })?;
             if number == 0 {
                 return Err(QueryError::new("mark number starts at one"));
             }
@@ -77,6 +77,21 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Pla
                     Reference::Window { from, to } => (from, to),
                     _ => unreachable!(),
                 }
+            } else if let Some(value) = value
+                && let Some((from, until)) = scalar(value)?.split_once("..")
+            {
+                if radius.is_some() {
+                    return Err(QueryError::new("a window already has two bounds"));
+                }
+                let clock = ctx.clock()?;
+                let start = |text: &str| {
+                    query_language::time::resolve(text.trim(), &clock).map(|t| t.value.start())
+                };
+                let bounds = (start(from)?, start(until)?);
+                if bounds.0 >= bounds.1 {
+                    return Err(QueryError::new("window start must precede its end"));
+                }
+                bounds
             } else {
                 let resolved = value
                     .as_ref()

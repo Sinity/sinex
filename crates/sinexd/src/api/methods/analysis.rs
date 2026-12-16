@@ -72,7 +72,7 @@ impl Api {
                     let question = analysis::question(&mut conn, &ctx, &settings, "recipe", Some(recipe.id()),
                         &analysis::tracked(),
                         analysis::parse_day(&first)?, analysis::parse_day(&last)?, eligibility).await?;
-                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(Error::no_writer)?, &self.blobs,
                         question, caller.actor, &self.host).await?;
                     let run = analysis::answer(&mut conn, &request).await?;
                     Ok(json!({
@@ -90,7 +90,7 @@ impl Api {
                     let metrics = metrics(&metric.unwrap_or_default())?;
                     let question = analysis::question(&mut conn, &ctx, &settings, "panel", None, &metrics,
                         analysis::parse_day(&first)?, analysis::parse_day(&last)?, Default::default()).await?;
-                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(Error::no_writer)?, &self.blobs,
                         question, caller.actor, &self.host).await?;
                     let p = analysis::panel(&mut conn, &request).await?;
                     Ok(json!({
@@ -104,7 +104,7 @@ impl Api {
                     let day = analysis::parse_day(&day)?;
                     let question = analysis::question(&mut conn, &ctx, &settings, "panel", None, &[metric],
                         day, day, Default::default()).await?;
-                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(Error::no_writer)?, &self.blobs,
                         question, caller.actor, &self.host).await?;
                     let text = analysis::why_not(&mut conn, &request, &settings, metric, day).await?;
                     Ok(json!({ "text": text }))
@@ -123,7 +123,7 @@ impl Api {
                     let all_metrics: Vec<_> = METRICS.iter().collect();
                     let question = analysis::question(&mut conn, &ctx, &settings, "brief", None, &all_metrics,
                         from, day, Default::default()).await?;
-                    let pack_request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(|| Error::no_writer())?, &self.blobs,
+                    let pack_request = analysis::materialize(&mut conn, self.writer.as_ref().ok_or_else(Error::no_writer)?, &self.blobs,
                         question, caller.actor, &self.host).await?;
                     let (p, citation) = analysis::render_pack(&mut conn, &format!("query:{pack_request}"), budget).await?;
                     Ok(json!({"text": p.markdown, "context_pack": citation, "presentation": p}))

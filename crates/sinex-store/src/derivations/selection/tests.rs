@@ -109,7 +109,8 @@ async fn a_comparison_stays_selectable_while_its_inputs_change(db: devkit::pg::T
     validate(&mut writer, "synthetic", &selected).await.unwrap();
     admit(&mut writer, event(2)).await;
     for act in [Act::Archive, Act::Restore] {
-        let moved = crate::lifecycle::move_events(&mut writer, act, vec![first], &NoDerivations);
+        let moved =
+            crate::lifecycle::tests::move_events(&mut writer, act, vec![first], &NoDerivations);
         assert!(
             matches!(moved.await, crate::lifecycle::Ended::Ok { .. }),
             "{act:?}"
@@ -126,7 +127,8 @@ async fn a_switch_needs_a_full_comparison_of_its_own_build_and_declaration(
 ) {
     let mut writer = AdmissionContext::connect(&db.url(None)).await.unwrap();
     let comparison = compared(&mut writer, true).await;
-    let cases: [(fn(&mut Selection), &str); 5] = [
+    type Change = (fn(&mut Selection), &'static str);
+    let cases: [Change; 5] = [
         (|s| s.build = "another-build".into(), "version and build"),
         (|s| s.version = 4, "version and build"),
         (

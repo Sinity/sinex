@@ -191,7 +191,7 @@ fn work_acts(inputs: &[Event], env: &Env) -> Vec<Event> {
         .collect()
 }
 fn compute(inputs: &[Event]) -> Vec<Event> {
-    let env = Env::at(
+    let env = work_environment(
         at(2_000_000),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -394,7 +394,7 @@ fn wake_days_follow_rest_while_calculation_days_stay_fixed() {
                 &ActivityDays,
                 &json!({"start":at(start)}),
                 &inputs,
-                &Env::at(
+                &work_environment(
                     at(40 * 3600),
                     sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                         .expect("fixture day setting"),
@@ -419,7 +419,7 @@ fn wake_days_follow_rest_while_calculation_days_stay_fixed() {
             &ActivityDays,
             &json!({}),
             &[],
-            &Env::at(
+            &work_environment(
                 at(40 * 3600),
                 sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                     .expect("fixture day setting")
@@ -450,7 +450,7 @@ fn brief_excursions_are_counted_without_splitting_the_episode() {
 
 #[devkit::test]
 fn work_queries_select_a_session_then_the_recorded_objective_range() {
-    let env = Env::at(
+    let env = work_environment(
         at(1000),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -501,7 +501,7 @@ fn conflicting_recorded_objectives_do_not_choose_by_arrival_order() {
             &WorkActs,
             &json!({"session":"a"}),
             &inputs,
-            &Env::at(at(100), sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting"))
+            &work_environment(at(100), sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting"))
         )
         .outputs.iter().all(|event|event.event_type=="work.coverage"&&event.payload["state"]=="unavailable")
     );
@@ -509,7 +509,7 @@ fn conflicting_recorded_objectives_do_not_choose_by_arrival_order() {
 
 #[devkit::test]
 fn act_instants_without_duration_never_extend_into_later_hour_queries() {
-    let env = Env::at(
+    let env = work_environment(
         at(10_000),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -545,7 +545,7 @@ fn a_recorded_objective_switch_stores_an_open_suspension_until_return() {
         prompt("a", 0),
         prompt("b", 100),
     ];
-    let env = Env::at(
+    let env = work_environment(
         at(200),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -588,13 +588,13 @@ fn a_recorded_objective_switch_stores_an_open_suspension_until_return() {
         &key,
         &work_acts(
             &returned,
-            &Env::at(
+            &work_environment(
                 at(600),
                 sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                     .expect("fixture day setting"),
             ),
         ),
-        &Env::at(
+        &work_environment(
             at(600),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -644,7 +644,7 @@ fn a_recorded_absence_interrupts_work_before_any_return() {
     let mut metadata = session("a", Some("first"));
     metadata.payload["machine"] = json!("box");
     let inputs = vec![metadata, prompt("a", 0)];
-    let env = Env::at(
+    let env = work_environment(
         at(200),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -698,7 +698,7 @@ fn explicit_task_then_pull_request_objectives_outrank_a_branch_without_reading_p
     let inputs = [metadata.clone(), prompt("a", 0)];
     let acts = work_acts(
         &inputs,
-        &Env::at(
+        &work_environment(
             at(10),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -712,7 +712,7 @@ fn explicit_task_then_pull_request_objectives_outrank_a_branch_without_reading_p
         .remove(1);
     let acts = work_acts(
         &[metadata, prompt("a", 0)],
-        &Env::at(
+        &work_environment(
             at(10),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -724,7 +724,7 @@ fn explicit_task_then_pull_request_objectives_outrank_a_branch_without_reading_p
         json!("Task task-99. gh pr checkout 99");
     let acts = work_acts(
         &[session("a", None), prose],
-        &Env::at(
+        &work_environment(
             at(10),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -740,7 +740,7 @@ fn conflicting_task_links_do_not_fall_back_to_a_lower_priority_branch() {
         {"kind":"task","repository":"synthetic/repo","reference":"task-2"}]);
     let acts = work_acts(
         &[metadata, prompt("a", 0)],
-        &Env::at(
+        &work_environment(
             at(10),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -760,7 +760,7 @@ fn acts_keep_terminal_repository_and_check_facts() {
     );
     let acts = work_acts(
         &[metadata, tool],
-        &Env::at(
+        &work_environment(
             at(10),
             sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
                 .expect("fixture day setting"),
@@ -826,7 +826,7 @@ fn what_was_i_doing_keeps_last_edit_and_only_resolves_checks_on_the_same_revisio
 
 #[devkit::test]
 fn atomic_snapshot_entries_cite_only_the_snapshot_and_unknown_times_are_visible() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
     );
@@ -887,7 +887,7 @@ fn atomic_snapshot_entries_cite_only_the_snapshot_and_unknown_times_are_visible(
 
 #[devkit::test]
 fn polylogue_work_snapshot_requires_message_role_for_attribution() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
     );
@@ -910,7 +910,7 @@ fn polylogue_work_snapshot_requires_message_role_for_attribution() {
 
 #[devkit::test]
 fn empty_snapshot_and_newer_unsupported_reducer_do_not_fall_back_to_old_acts() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
     );
@@ -960,7 +960,7 @@ fn empty_snapshot_and_newer_unsupported_reducer_do_not_fall_back_to_old_acts() {
 
 #[devkit::test]
 fn time_quality_sparse_sources_and_removal_stay_explicit() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("UTC", 0, 0).unwrap(),
     );
@@ -1019,7 +1019,7 @@ fn time_quality_sparse_sources_and_removal_stay_explicit() {
 
 #[devkit::test]
 fn reused_provider_call_ids_stay_distinct_and_unknown() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("UTC", 0, 0).unwrap(),
     );
@@ -1065,7 +1065,7 @@ fn reused_provider_call_ids_stay_distinct_and_unknown() {
 
 #[devkit::test]
 fn highest_reducer_decides_removal_older_stays_citable() {
-    let env = Env::at(
+    let env = work_environment(
         at(100),
         sinex_model::time_settings::TimeSettings::new("UTC", 0, 0).unwrap(),
     );
@@ -1125,7 +1125,7 @@ fn unreadable_git_identity_and_terminal_make_coverage_partial() {
     let mut snapshot = prompt("a", 1);
     snapshot.payload["git_identity"] = json!("synthetic-unreadable");
     snapshot.payload["terminal"] = json!(7);
-    let env = Env::at(
+    let env = work_environment(
         at(10),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),
@@ -1144,4 +1144,51 @@ fn unreadable_git_identity_and_terminal_make_coverage_partial() {
     assert_eq!(coverage.state, WorkCoverageState::Partial);
     assert_eq!(coverage.reasons["git_identity_unreadable"], 1);
     assert_eq!(coverage.reasons["terminal_unreadable"], 1);
+}
+
+pub(crate) fn work_environment(
+    now: Timestamp,
+    settings: sinex_model::time_settings::TimeSettings,
+) -> Env {
+    let mut env = Env::at(now, settings);
+    env.outside_classes.insert(
+        sinex_model::KindRef {
+            name: "polylogue.work_snapshot".into(),
+            version: 4,
+        },
+        sinex_model::event_types::RecallClass::Act,
+    );
+    env
+}
+
+#[devkit::test]
+fn work_attribution_requires_a_declared_act_even_with_a_prompt() {
+    let mut env = Env::at(
+        at(100),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let input = prompt("atomic", 0);
+    let key = json!({"session":"atomic"});
+    for role in [
+        None,
+        Some(sinex_model::event_types::RecallClass::Presentation),
+        Some(sinex_model::event_types::RecallClass::Act),
+    ] {
+        if let Some(role) = role {
+            env.outside_classes.insert(input.kind_ref(), role);
+        }
+        let outputs =
+            crate::AnyKeyed::compute(&WorkActs, &key, std::slice::from_ref(&input), &env).outputs;
+        assert_eq!(
+            outputs.iter().any(|o| o.event_type == "work.act"),
+            role == Some(sinex_model::event_types::RecallClass::Act)
+        );
+        if role != Some(sinex_model::event_types::RecallClass::Act) {
+            assert_eq!(outputs.len(), 1);
+            assert_eq!(
+                outputs[0].payload_as::<WorkCoverage>().unwrap().state,
+                WorkCoverageState::Unavailable
+            );
+        }
+    }
 }

@@ -1,5 +1,6 @@
 //! Import roots are walked once per format; each matching file has its own position.
 use sinex_source_core::discovery::{DiscoveredInput, DiscoveryContext, DiscoverySpec, Location};
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::SourceSpec;
 use sinex_source_core::{Binding, InputFormat, Settings};
 use std::path::{Path, PathBuf};
@@ -23,7 +24,7 @@ pub(crate) fn discover(format: &InputFormat, context: &DiscoveryContext) -> Vec<
         let mut failures = Vec::new();
         for binding in std::mem::take(&mut input.bindings) {
             if !selected {
-                match matches(format.name, &binding.input) {
+                match matches(format.name, &binding.input, &binding.settings.inputs) {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(reason) => {
@@ -60,8 +61,12 @@ pub(super) fn plan(
     }
     let path = std::path::absolute(input).map_err(|e| e.to_string())?;
     let mut files = Vec::new();
-    if path.is_dir() {
-        walk(&path, &mut files)?;
+    if settings
+        .inputs
+        .is_dir(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?
+    {
+        walk(&path, &mut files, &settings.inputs)?;
     } else {
         files.push(path);
     }
@@ -73,20 +78,28 @@ pub(super) fn plan(
     Ok(bindings)
 }
 
-fn walk(root: &Path, files: &mut Vec<PathBuf>) -> Result<(), String> {
-    for entry in std::fs::read_dir(root).map_err(|e| format!("{}: {e}", root.display()))? {
+fn walk(root: &Path, files: &mut Vec<PathBuf>, inputs: &InputAccess) -> Result<(), String> {
+    for entry in inputs
+        .entries(root)
+        .map_err(|e| format!("{}: {e}", root.display()))?
+    {
         let entry = entry.map_err(|e| e.to_string())?;
-        let kind = entry.file_type().map_err(|e| e.to_string())?;
+        let path = root.join(entry.file_name());
+        let kind = match inputs {
+            InputAccess::Local => entry.file_type(),
+            InputAccess::Within(_) => inputs.metadata(&path).map(|metadata| metadata.file_type()),
+        }
+        .map_err(|e| format!("{}: {e}", path.display()))?;
         if kind.is_dir() {
-            walk(&entry.path(), files)?;
+            walk(&path, files, inputs)?;
         } else if kind.is_file() {
-            files.push(entry.path());
+            files.push(path);
         }
     }
     Ok(())
 }
 
-fn matches(parser: &str, path: &Path) -> Result<bool, String> {
+fn matches(parser: &str, path: &Path, inputs: &InputAccess) -> Result<bool, String> {
     let extension = path
         .extension()
         .and_then(|s| s.to_str())
@@ -96,7 +109,9 @@ fn matches(parser: &str, path: &Path) -> Result<bool, String> {
         ("webvtt", "vtt") | ("srt", "srt") | ("ocr-tsv", "tsv") => true,
         ("transcript-json" | "whisper-json" | "ocr-json", "json") => {
             use std::io::Read;
-            let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+            let file = inputs
+                .open(path)
+                .map_err(|e| format!("{}: {e}", path.display()))?;
             let mut first = None;
             for byte in std::io::BufReader::new(file).bytes() {
                 let byte = byte.map_err(|e| format!("{}: {e}", path.display()))?;

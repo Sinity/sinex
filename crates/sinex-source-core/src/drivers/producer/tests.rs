@@ -1,6 +1,5 @@
 use super::*;
 use crate::Reader;
-use base64::Engine;
 use serde_json::json;
 const CHUNK_BYTES: usize = 64 * 1024;
 fn synthetic_bytes(length: usize) -> Vec<u8> {
@@ -176,7 +175,7 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
     let got = kinds(&received.lock().unwrap());
     assert_eq!(got.last().map(String::as_str), Some("b/big"));
     assert!(got.len() >= 2, "uploaded in chunks first: {got:?}");
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[devkit::test]
@@ -248,11 +247,9 @@ fn assert_chunks(frames: &[Ingress], expected: &[u8]) {
             format!("blake3:{}", blake3::hash(expected).to_hex())
         );
         assert_eq!(found.decoded_len, expected.len() as u64);
-        let chunk = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
+        let chunk = data;
         assert!(chunk.len() <= CHUNK_BYTES);
-        bytes.extend(chunk);
+        bytes.extend_from_slice(chunk);
     }
     let descriptor = encoding.expect("even an empty blob has encoded framing");
     assert_eq!(bytes.len() as u64, descriptor.stored_len);
@@ -282,7 +279,7 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
             length,
         } = frame
         {
-            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).cloned().collect();
+            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).collect();
             assert!(
                 !chunks.is_empty(),
                 "large frame must transfer encoded frame bytes"
@@ -300,20 +297,16 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
                 else {
                     unreachable!()
                 };
-                let found = hashed_blobs::EncodedBlob::decode(&raw).unwrap();
-                assert_eq!(offset, encoded.len() as u64);
-                assert_eq!(total, found.stored_len);
+                let found = hashed_blobs::EncodedBlob::decode(raw).unwrap();
+                assert_eq!(*offset, encoded.len() as u64);
+                assert_eq!(*total, found.stored_len);
                 assert_eq!(found.hash.to_string(), *blob);
                 assert_eq!(found.decoded_len, *length);
                 if let Some(previous) = &descriptor {
                     assert_eq!(previous, &found);
                 }
                 descriptor = Some(found);
-                encoded.extend(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .unwrap(),
-                );
+                encoded.extend_from_slice(data);
             }
             let mut file = tempfile::tempfile().unwrap();
             std::io::Write::write_all(&mut file, &encoded).unwrap();
@@ -1238,7 +1231,7 @@ fn failed_readings_keep_source_and_reject_mixed_sources() {
         events,
         failures,
         ..
-    } = failed_events(&[frame.clone()], "synthetic byte refusal").unwrap()
+    } = failed_events(std::slice::from_ref(&frame), "synthetic byte refusal").unwrap()
     else {
         panic!("failure must be an event frame")
     };

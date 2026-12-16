@@ -82,7 +82,7 @@ pub trait EventPayload: Serialize + DeserializeOwned + Send + Sync + 'static {
     /// [`Self::declaration`], as [`crate::Event::build`] records them.
     fn evaluate(&self, class: Class) -> Result<crate::kinds::Evaluated, crate::BuildError> {
         let value = serde_json::to_value(self)
-            .map_err(|_| crate::BuildError::NotAnObject(Self::EVENT_TYPE.into()))?;
+            .map_err(|e| crate::BuildError::Payload(Self::EVENT_TYPE.into(), e.to_string()))?;
         Self::declaration().evaluate(&value, class)
     }
 

@@ -238,13 +238,13 @@ super::input_format! {
     parser: |_b| RaindropParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "raindrop")]),
     plan: |input, settings| {
-        Ok(binding::per_file(
+        binding::per_file(
             &SPEC,
             input,
             settings,
             false,
             bookmark_file,
-        ))
+        )
     },
     reader: shared(driver),
 } }

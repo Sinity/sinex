@@ -273,12 +273,14 @@ pub(crate) enum SideWrite {
     Signals(Box<sinex_store::signals::Commit>),
 }
 
+type ResponseBuilder = Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>;
+
 /// The committed answer is computed from admission's actual outcome.
 #[derive(Clone)]
 pub(crate) struct RequestStep {
     pub operation: OperationId,
     pub index: usize,
-    pub response: Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>,
+    pub response: ResponseBuilder,
 }
 
 pub(crate) struct Admitted {
@@ -583,7 +585,8 @@ impl WriterHandle {
         stage: Option<StageCheckpoint>,
     ) -> Result<Outcome, WriteError> {
         // Backup pauses publication before asking this writer for its snapshot.
-        let _publication = self.source_publication.enter().await;
+        let _publication: tokio::sync::OwnedRwLockReadGuard<()> =
+            self.source_publication.enter().await;
         self.admit(
             priority,
             Admit {
@@ -739,15 +742,6 @@ impl WriterHandle {
         .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn lifecycle_step(
-        &self,
-        operation: &lifecycle::Operation,
-        roots: lifecycle::Roots,
-    ) -> Result<LifecycleStep, WriteError> {
-        self.lifecycle_batch(operation, roots, None).await
-    }
-
     pub(crate) async fn lifecycle_batch(
         &self,
         operation: &lifecycle::Operation,
@@ -829,15 +823,21 @@ impl WriterHandle {
             Priority::Bulk => &self.bulk,
         };
         let queued_at = std::time::Instant::now();
-        let permit = channel.reserve().await.map_err(|_| WriteError::Stopped)?;
+        // Either closed channel means the writer can no longer answer.
+        let Ok(permit) = channel.reserve().await else {
+            return Err(WriteError::Stopped);
+        };
         let work = make(reply);
-        if matches!(&work, WriterJob::BeginRequest { .. }) {
-            crate::request_deadline::check_read().map_err(|_| WriteError::ReadDeadline)?;
+        let deadline = if matches!(&work, WriterJob::BeginRequest { .. }) {
+            crate::request_deadline::check_read()
         } else {
-            crate::request_deadline::admit().map_err(|_| WriteError::ReadDeadline)?;
+            crate::request_deadline::admit()
+        };
+        if deadline.is_err() {
+            return Err(WriteError::ReadDeadline);
         }
         permit.send(Job { queued_at, work });
-        answer.await.map_err(|_| WriteError::Stopped)?
+        answer.await.unwrap_or(Err(WriteError::Stopped))
     }
 }
 
@@ -1175,7 +1175,9 @@ async fn answer<R>(
         }
         Err(_) => connection.ping().await.err(),
     };
-    let _ = reply.send(result);
+    // Admission has finished. A disconnected caller cannot undo it,
+    // and the writer must still check the connection below.
+    reply.send(result).ok();
     match lost {
         Some(cause) => Err(Error::internal(format!(
             "the writer lost its database connection: {cause}"

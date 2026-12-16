@@ -101,8 +101,15 @@ pub struct ListedMember {
 /// own listing: a ZIP's central directory, read without decompressing any
 /// member, or a tar's headers. A gzip-compressed file or a plain file is one
 /// member named after the file. Directories are not members.
-pub fn members(path: &std::path::Path) -> Result<(Container, Vec<ListedMember>), DriverError> {
-    let file = std::fs::File::open(path).map_err(|e| DriverError::file(path, e))?;
+pub fn members(
+    path: &std::path::Path,
+    access: &crate::input::InputAccess,
+) -> Result<(Container, Vec<ListedMember>), DriverError> {
+    let file = access.open(path).map_err(|e| DriverError::file(path, e))?;
+    let size = file
+        .metadata()
+        .map_err(|e| DriverError::file(path, e))?
+        .len();
     let opened = Opened::new(Input::Seekable(Box::new(file)), Arc::new(AtomicU64::new(0)))?;
     let container = opened.container;
     let mut out = Vec::new();
@@ -142,7 +149,7 @@ pub fn members(path: &std::path::Path) -> Result<(Container, Vec<ListedMember>),
         }),
         Container::Stateless => out.push(ListedMember {
             name: file_name(path),
-            size: std::fs::metadata(path).ok().map(|m| m.len()),
+            size: Some(size),
         }),
     }
     Ok((container, out))

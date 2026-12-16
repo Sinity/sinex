@@ -7,8 +7,7 @@
 //! text, Markdown, HTML, Word (`.docx`) and OpenDocument (`.odt`) files are
 //! read here, a Word or OpenDocument file in pieces rather than decompressed
 //! whole into memory. The format comes from the bytes and, for text, the
-//! file's extension; an input that is not a document, or whose bytes were
-//! not stored, gives nothing.
+//! file's extension. Document readings without text carry a reason.
 //!
 //! It lives here rather than in `sinex-derivations` because it runs a local
 //! tool. Without the PDF reader, PDFs are counted as failed inputs and read
@@ -16,7 +15,9 @@
 use crate::{Error, Result};
 use sinex_derivations::{Env, Input, PerEvent, Reads};
 use sinex_model::event_types::documents::DocumentCaptured;
-use sinex_model::event_types::library::{DocumentText as DocumentTextPayload, FileCopy};
+use sinex_model::event_types::library::{
+    DocumentNoText, DocumentText as DocumentTextPayload, FileCopy, NoTextReason,
+};
 use sinex_model::{Event, EventPayload, Origin, ReadingOrder, Timestamp};
 use std::process::Command;
 
@@ -76,8 +77,12 @@ fn pdf_pages_within(bytes: &[u8], limit: std::time::Duration, reader: &str) -> R
             break status;
         }
         if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            if let Err(error) = child.kill() {
+                eprintln!("sinexd: stopping pdftotext failed: {error}");
+            }
+            child
+                .wait()
+                .map_err(|error| Error::from(error).within("reaping pdftotext"))?;
             return Err(Error::internal(format!(
                 "pdftotext did not finish a {} byte PDF within {} s",
                 bytes.len(),
@@ -89,8 +94,11 @@ fn pdf_pages_within(bytes: &[u8], limit: std::time::Duration, reader: &str) -> R
     if !status.success() {
         return Err(Error::internal(format!("pdftotext exited with {status}")));
     }
-    let mut text = String::from_utf8(std::fs::read(&text_file)?)
-        .map_err(|_| Error::internal("pdftotext returned text that is not UTF-8"))?;
+    let mut text = String::from_utf8(std::fs::read(&text_file)?).map_err(|error| {
+        Error::internal(format!(
+            "pdftotext returned text that is not UTF-8: {error}"
+        ))
+    })?;
     text.retain(|c| c != '\0');
     // Pages end with a form feed, the last one too.
     let mut pages: Vec<String> = text.split('\u{c}').map(|p| p.trim().to_owned()).collect();
@@ -117,7 +125,10 @@ struct Document {
 
 fn document(event: &Event) -> Option<Document> {
     if let Some(copy) = event.payload_as::<FileCopy>() {
-        let stored = copy.stored && copy.vanished_at.is_none();
+        if copy.vanished_at.is_some() {
+            return None;
+        }
+        let stored = copy.stored;
         return Some(Document {
             reads: if stored {
                 Reads::Blob("content")
@@ -132,7 +143,10 @@ fn document(event: &Event) -> Option<Document> {
     }
     let captured = event.payload_as::<DocumentCaptured>()?;
     // A located file's bytes stay at its path, and a removal has none.
-    let stored = !captured.located && captured.removed_at.is_none();
+    if captured.removed_at.is_some() {
+        return None;
+    }
+    let stored = !captured.located;
     Some(Document {
         reads: if stored {
             Reads::Member
@@ -152,9 +166,10 @@ fn document(event: &Event) -> Option<Document> {
 impl PerEvent for DocumentText {
     const NAME: &'static str = "document.text";
     /// Bump when the reading of a format changes.
-    const VERSION: u32 = 5;
+    const VERSION: u32 = 6;
     const INPUTS: &'static [&'static str] = &[FileCopy::EVENT_TYPE, DocumentCaptured::EVENT_TYPE];
-    const OUTPUTS: &'static [&'static str] = &[DocumentTextPayload::EVENT_TYPE];
+    const OUTPUTS: &'static [&'static str] =
+        &[DocumentTextPayload::EVENT_TYPE, DocumentNoText::EVENT_TYPE];
     const READS: Reads = Reads::Blob("content");
 
     fn version(&self) -> u32 {
@@ -192,15 +207,38 @@ impl DocumentText {
         let Some(document) = document(source_event) else {
             return Ok(Vec::new());
         };
-        let Some(bytes) = input.bytes else {
-            return if self.reads_for(source_event) == Reads::Nothing {
-                Ok(Vec::new())
-            } else {
-                Err(Error::internal("the stored document's bytes were not read"))
+        let record = serde_json::to_string(&(
+            &source_event.source,
+            &source_event.event_type,
+            sinex_model::record::identity(source_event),
+        ))
+        .expect("record identity serializes");
+        let no_text = |reason| {
+            let payload = DocumentNoText {
+                record: record.clone(),
+                reason,
+                modified_at: document.modified_at,
             };
+            Ok(vec![Self::output(source_event, &payload)?])
         };
-        let Some(format) = extract::format(&document.media_type, &document.path, bytes)? else {
+        let media = sinex_sources::sources::library::media_type_for_path(
+            &document.media_type,
+            &document.path,
+        );
+        if sinex_sources::sources::library::is_structured(media) {
+            return no_text(NoTextReason::StructuredData);
+        }
+        if !extract::reads_bytes(media, &document.path) {
             return Ok(Vec::new());
+        }
+        if document.reads == Reads::Nothing {
+            return no_text(NoTextReason::Located);
+        }
+        let bytes = input
+            .bytes
+            .ok_or_else(|| Error::internal("the stored document's bytes were not read"))?;
+        let Some(format) = extract::format(media, &document.path, bytes)? else {
+            return no_text(NoTextReason::UnsupportedArchive);
         };
         let (reader, parts): (String, Vec<(u64, Option<String>, String)>) = match format {
             extract::Format::Pdf => {
@@ -228,17 +266,19 @@ impl DocumentText {
                 ("sinexd".to_owned(), vec![(0, title, text)])
             }
         };
+        if parts.iter().all(|(_, _, text)| text.is_empty()) {
+            return no_text(if format == extract::Format::Pdf {
+                NoTextReason::NoExtractablePdfText
+            } else {
+                NoTextReason::Empty
+            });
+        }
         parts
             .into_iter()
             .filter(|(_, _, text)| !text.is_empty())
             .map(|(part, title, text)| {
                 let payload = DocumentTextPayload {
-                    record: serde_json::to_string(&(
-                        &source_event.source,
-                        &source_event.event_type,
-                        sinex_model::record::identity(source_event),
-                    ))
-                    .expect("record identity serializes"),
+                    record: record.clone(),
                     content: document.content.clone(),
                     path: document.path.clone(),
                     format: format.name().to_owned(),
@@ -248,25 +288,29 @@ impl DocumentText {
                     reader: reader.clone(),
                     modified_at: document.modified_at,
                 };
-                let mut hasher = blake3::Hasher::new();
-                hasher.update(&serde_json::to_vec(&payload).expect("payloads serialize"));
-                hasher.update(source_event.id.0.as_bytes());
-                Event::build(
-                    &payload,
-                    Self::NAME,
-                    Origin::Derived {
-                        parents: vec![source_event.id],
-                    },
-                    // The runner sets the reading order from the version and
-                    // the input's commit position.
-                    ReadingOrder(0),
-                    *hasher.finalize().as_bytes(),
-                    // A document's text is as private as the document.
-                    source_event.class,
-                )
-                .map_err(Error::from)
+                Self::output(source_event, &payload)
             })
             .collect()
+    }
+
+    fn output<P: EventPayload>(source_event: &Event, payload: &P) -> Result<Event> {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&serde_json::to_vec(payload).expect("payloads serialize"));
+        hasher.update(source_event.id.0.as_bytes());
+        Event::build(
+            payload,
+            Self::NAME,
+            Origin::Derived {
+                parents: vec![source_event.id],
+            },
+            // The runner sets the reading order from the version and
+            // the input's commit position.
+            ReadingOrder(0),
+            *hasher.finalize().as_bytes(),
+            // A document's text is as private as the document.
+            source_event.class,
+        )
+        .map_err(Error::from)
     }
 }
 

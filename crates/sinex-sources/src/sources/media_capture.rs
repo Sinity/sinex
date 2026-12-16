@@ -156,6 +156,16 @@ fn publish_gap(
     Ok(())
 }
 
+// A failed command may never create these files. Report other errors
+// without losing the original failure or abandoning a completed recording.
+fn remove_temporary(path: &std::path::Path) {
+    if let Err(e) = std::fs::remove_file(path)
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        eprintln!("failed to remove temporary capture file: {e}");
+    }
+}
+
 /// What is known of a program that did not produce its output: how it ended
 /// and what it wrote to standard error.
 fn failure(
@@ -165,7 +175,7 @@ fn failure(
 ) -> Value {
     use std::os::unix::process::ExitStatusExt;
     let stderr = std::fs::read(errors).unwrap_or_default();
-    let _ = std::fs::remove_file(errors);
+    remove_temporary(errors);
     let mut failure = json!({"program": program, "stderr": String::from_utf8_lossy(&stderr)});
     match ended {
         Ok(status) => {
@@ -177,15 +187,18 @@ fn failure(
     failure
 }
 
+type Outputs<'a> =
+    dyn Fn(&sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> + Sync + 'a;
+
 /// The programs screen capture runs, so a test can stand in for them.
 pub(crate) struct ScreenPrograms<'a> {
     pub still: &'a std::ffi::OsStr,
-    pub outputs:
-        &'a (dyn Fn(&sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> + Sync),
+    pub outputs: &'a Outputs<'a>,
 }
 
 pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
     Media {
+        staged: None,
         spool,
         input: InputRef {
             kind: "media".into(),
@@ -258,17 +271,17 @@ pub(crate) fn capture_screen(
             let ended = match stop.status(&mut grim) {
                 // Capture stopped before or while the still was taken.
                 Ok(None) => {
-                    let _ = std::fs::remove_file(&partial);
-                    let _ = std::fs::remove_file(&errors);
+                    remove_temporary(&partial);
+                    remove_temporary(&errors);
                     break;
                 }
                 Ok(Some(status)) => Ok(status),
                 Err(error) => Err(error),
             };
             if !ended.as_ref().is_ok_and(|status| status.success()) || !partial.exists() {
-                let _ = std::fs::remove_file(&partial);
+                remove_temporary(&partial);
                 if stop.stopped() {
-                    let _ = std::fs::remove_file(&errors);
+                    remove_temporary(&errors);
                     break;
                 }
                 publish_gap(
@@ -281,7 +294,7 @@ pub(crate) fn capture_screen(
                 )?;
                 continue;
             }
-            let _ = std::fs::remove_file(&errors);
+            remove_temporary(&errors);
             media::publish_segment(
                 spool,
                 &partial,
@@ -332,7 +345,7 @@ fn capture_audio(
         command.stderr(std::fs::File::create(&errors)?);
         let ended = match stop.spawn(&mut command) {
             Ok(None) => {
-                let _ = std::fs::remove_file(&errors);
+                remove_temporary(&errors);
                 break;
             }
             Ok(Some(mut child)) => {
@@ -349,7 +362,7 @@ fn capture_audio(
         let end = Timestamp::now();
         if !wav.exists() {
             if stop.stopped() && ended.is_ok() {
-                let _ = std::fs::remove_file(&errors);
+                remove_temporary(&errors);
                 break;
             }
             publish_gap(
@@ -362,7 +375,7 @@ fn capture_audio(
             )?;
             continue;
         }
-        let _ = std::fs::remove_file(&errors);
+        remove_temporary(&errors);
         let st = stem(start, end, "audio");
         let (file, ext, mime) = if encode {
             let ogg = spool.join(format!(".{}.ogg.partial", start.unix_ns()));

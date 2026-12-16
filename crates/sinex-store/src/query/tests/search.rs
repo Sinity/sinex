@@ -89,14 +89,7 @@ async fn word_phrase_and_prefix_obey_class_grants(db: devkit::pg::TestDatabase) 
     );
 }
 
-#[devkit::test]
-async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
-    let mut conn = crate::AdmissionContext::connect(&db.url(None))
-        .await
-        .unwrap();
-    crate::read_models::tests::admit_search_kinds(&mut conn, Class::Open).await;
-    catch_up_search_text(&mut conn).await.unwrap();
-    // The prefix matches three readings among many unrelated ones.
+async fn search_index(conn: &mut PgConnection, query: &str, index: &str) {
     sqlx::query(
         "WITH events AS (
            INSERT INTO core.events(id,event_type,source,run_id,material_id,record_offset,ts_quality,
@@ -104,19 +97,18 @@ async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
            SELECT uuidv7(),'command.imported','synthetic-unrelated',uuidv7(),uuidv7(),n,'unknown',
              1,'{}',1,decode(repeat('01',32),'hex'),'open' FROM generate_series(1,5000)n
            RETURNING id
-         ) INSERT INTO core.search_text(event_id,text)
-           SELECT id,'unrelated synthetic reading '||id::text FROM events",
+         ) INSERT INTO core.search_text(event_id,text,trigram)
+           SELECT id,'unrelated synthetic reading '||id::text,true FROM events",
     )
-    .execute(&mut conn)
+    .execute(&mut *conn)
     .await
     .unwrap();
     let context = ctx();
-    let query = "events where car* | fields id";
     let declared = sinex_query::bind(query, &context).unwrap();
-    let position = current_seq(&mut conn).await.unwrap();
+    let position = current_seq(&mut *conn).await.unwrap();
     // Vacuum makes the index usable at its normal cost after the bulk fixture insert.
     sqlx::query("VACUUM (ANALYZE) core.search_text")
-        .execute(&mut conn)
+        .execute(&mut *conn)
         .await
         .unwrap();
     let compiled = compile::Compiler::new(&context, position)
@@ -125,7 +117,7 @@ async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
     let (statement, values) = compiled.answer.render();
     let explain = format!("EXPLAIN (FORMAT JSON) {statement}");
     let plan: serde_json::Value = sql::bind_scalar(sqlx::query_scalar(&explain), values)
-        .fetch_one(&mut conn)
+        .fetch_one(&mut *conn)
         .await
         .unwrap();
     fn has_node(node: &serde_json::Value, matches: &impl Fn(&serde_json::Value) -> bool) -> bool {
@@ -135,8 +127,7 @@ async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
                 .is_some_and(|children| children.iter().any(|child| has_node(child, matches)))
     }
     assert!(
-        has_node(&plan[0]["Plan"], &|node| node["Index Name"]
-            == "search_text_tsv"),
+        has_node(&plan[0]["Plan"], &|node| node["Index Name"] == index),
         "{plan}"
     );
     assert!(
@@ -145,7 +136,17 @@ async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
         }),
         "{plan}"
     );
+}
 
+#[devkit::test]
+async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    crate::read_models::tests::admit_search_kinds(&mut conn, Class::Open).await;
+    catch_up_search_text(&mut conn).await.unwrap();
+    let query = "events where car* | fields id";
+    search_index(&mut conn, query, "search_text_tsv").await;
     let mut indexed = column(&ask(&mut conn, query).await, "id");
     indexed.sort_by_key(ToString::to_string);
     let previous: Vec<serde_json::Value> = sqlx::query_scalar(
@@ -157,6 +158,34 @@ async fn prefix_search_uses_the_word_index(db: devkit::pg::TestDatabase) {
     .unwrap();
     assert_eq!(indexed.len(), 3);
     assert_eq!(indexed, previous);
+}
+
+#[devkit::test]
+async fn approximate_term_finds_a_misspelled_word(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    crate::read_models::tests::admit_search_kinds(&mut conn, Class::Guarded).await;
+    catch_up_search_text(&mut conn).await.unwrap();
+    let query = "events where workspase~ | fields event_type | sort by event_type";
+    set_grants(&mut conn, "guarded").await.unwrap();
+    search_index(&mut conn, query, "search_text_trigram").await;
+    assert_eq!(
+        column(&ask(&mut conn, query).await, "event_type"),
+        [
+            serde_json::json!("chat.message"),
+            serde_json::json!("command.imported")
+        ]
+    );
+    assert_eq!(ask(&mut conn, "events where workspase").await.total, 0);
+    assert_eq!(
+        ask(&mut conn, "events where workspase~ or cargo")
+            .await
+            .total,
+        3
+    );
+    set_grants(&mut conn, "").await.unwrap();
+    assert_eq!(ask(&mut conn, query).await.total, 0);
 }
 
 #[devkit::test]
@@ -194,7 +223,7 @@ async fn indexed_words_keep_boolean_stage_and_historical_visibility(db: devkit::
         assert_eq!(answer.total as usize, expected.len(), "{text}");
     }
     let before = current_seq(&mut conn).await.unwrap();
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![EventId(ids[0].1)],
@@ -208,7 +237,7 @@ async fn indexed_words_keep_boolean_stage_and_historical_visibility(db: devkit::
     )
     .await;
     assert_eq!(old.total, 2);
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Restore,
         vec![EventId(ids[0].1)],

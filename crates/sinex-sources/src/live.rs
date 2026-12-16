@@ -125,8 +125,10 @@ struct CaptureTask {
 impl CaptureTask {
     fn stop(&mut self) {
         self.stop.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("live capture thread panicked during shutdown");
         }
     }
 }
@@ -168,6 +170,45 @@ fn check_spool(path: &Path) -> std::io::Result<()> {
     probe.sync_data()
 }
 
+pub enum CaptureMode {
+    Standalone,
+    Supervised,
+}
+
+/// Both standalone capture and supervised producers must leave an interruption
+/// in the spool. The first successful write after restart closes its gap.
+pub fn capture_once(
+    mode: CaptureMode,
+    capture: sinex_source_core::discovery::Capture,
+    binding: &Binding,
+    context: &DiscoveryContext,
+    stop: &CaptureStop,
+) -> Result<u64, String> {
+    use sinex_source_core::drivers::live_stream;
+    let result = capture(binding, context, stop);
+    if stop.stopped() {
+        return result;
+    }
+    let (outage, reason) = match &result {
+        Ok(_) if matches!(mode, CaptureMode::Standalone) => return result,
+        Ok(_) => (live_stream::Outage::Disconnected, "source ended"),
+        Err(reason) => (live_stream::Outage::CaptureFailed, reason.as_str()),
+    };
+    live_stream::mark_unable(
+        &binding.input,
+        sinex_model::Timestamp::now(),
+        outage,
+        reason,
+    )
+    .map_err(|error| {
+        format!(
+            "{}: {reason}; cannot record capture interruption: {error}",
+            binding.name
+        )
+    })?;
+    result
+}
+
 /// Start capture independently of publishing, retrying source failures.
 fn start(
     k: &'static InputFormat,
@@ -207,29 +248,26 @@ fn start(
             let mut delay = Duration::from_secs(1);
             while !thread_stop.stopped() {
                 let started = Instant::now();
-                use sinex_source_core::drivers::live_stream;
-                let (outage, error) = match capture(&b, &context, &thread_stop) {
-                    _ if thread_stop.stopped() => return,
-                    Ok(_) => (live_stream::Outage::Disconnected, "source ended".to_owned()),
-                    Err(error) => (live_stream::Outage::CaptureFailed, error),
-                };
-                // Until a capture delivers again, the stream records nothing:
-                // its spool's next line follows a gap from now.
-                if let Err(mark) = live_stream::mark_unable(
-                    &b.input,
-                    sinex_model::Timestamp::now(),
-                    outage,
-                    &error,
+                let error = match capture_once(
+                    CaptureMode::Supervised,
+                    capture,
+                    &b,
+                    &context,
+                    &thread_stop,
                 ) {
-                    eprintln!(
-                        "{} capture: cannot record that it is unable to run: {mark}",
-                        b.name
-                    );
-                }
+                    _ if thread_stop.stopped() => return,
+                    Ok(_) => "source ended".to_owned(),
+                    Err(error) => error,
+                };
                 // An unwritable spool is unrecoverable here. Source socket
                 // and child failures can instead be retried within capture.
                 if let Err(error) = check_spool(&b.input) {
-                    let _ = failed.send(format!("{} spool: {error}", b.name));
+                    if let Err(send_error) = failed.send(format!("{} spool: {error}", b.name)) {
+                        eprintln!(
+                            "{}: cannot report spool failure after shutdown: {}",
+                            b.name, send_error.0
+                        );
+                    }
                     return;
                 }
                 if last_failure.as_ref() != Some(&error) {
@@ -260,6 +298,10 @@ fn start(
 }
 
 /// Produce captured spools while rechecking discovery without restarting unchanged captures.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The caller chooses discovery and its cadence separately from the connection and the lifetime of capture"
+)]
 pub async fn run<F>(
     connection: Connection,
     store: &Store,
@@ -446,22 +488,28 @@ fn extend(
 fn declaration<'a>(
     sources: impl IntoIterator<Item = &'a dyn Source>,
     context: &DiscoveryContext,
-) -> ProducerHello {
+) -> Result<ProducerHello, String> {
     let mut declaration = ProducerHello::default();
+    let mut kinds = std::collections::BTreeMap::new();
     for source in sources {
         declaration.class = declaration.class.max(source.spec().class);
-        declaration.event_types.extend(
-            source
-                .publication_kinds(context)
-                .iter()
-                .map(|name| (*name).to_owned()),
-        );
+        for name in source.publication_kinds(context).iter() {
+            let entry = sinex_model::event_types::find(name)
+                .ok_or_else(|| format!("no bundled declaration for {name}"))?;
+            kinds.insert((entry.declaration)().kind.clone(), entry.recall_class);
+        }
     }
-    declaration.event_types.sort();
-    declaration.event_types.dedup();
-    declaration
+    declaration.event_types = kinds
+        .into_iter()
+        .map(|(kind, recall_class)| sinex_protocol::HelloKind { kind, recall_class })
+        .collect();
+    Ok(declaration)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The spool loop borrows the capture set and selector while the shutdown owner retains the failure and health receivers"
+)]
 async fn produce_spools<F>(
     connection: Connection,
     store: &Store,
@@ -481,7 +529,7 @@ where
 {
     let mut selected_at = Instant::now();
     let mut producer: Option<Producer> = None;
-    let mut backup_responder = None;
+    let mut _backup_responder = None;
     let backup_bindings = Arc::new(std::sync::Mutex::new(
         lives
             .iter()
@@ -492,15 +540,16 @@ where
     let mut configuration_error = None;
     loop {
         if selected_at.elapsed() >= Duration::from_secs(60) {
-            let _publication = match producer.as_ref() {
-                Some(producer) => Some(producer.publication().enter().await),
-                None => None,
-            };
+            let _publication: Option<tokio::sync::OwnedRwLockReadGuard<()>> =
+                match producer.as_ref() {
+                    Some(producer) => Some(producer.publication().enter().await),
+                    None => None,
+                };
             match select() {
                 Ok(plan) => {
                     if extend(lives, plan, positions, &failed, context, connection.retry)? {
                         health_bindings.send_replace(monitored(lives));
-                        backup_responder = None;
+                        _backup_responder = None;
                         producer = None;
                         *backup_bindings.lock().unwrap() =
                             lives.iter().map(|live| live.binding.clone()).collect();
@@ -523,12 +572,12 @@ where
             continue;
         }
         if producer.is_none() {
-            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context);
+            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context)?;
             match connection.connect(&hello, store).await {
                 Ok(connected) => {
                     let state = positions.to_owned();
                     let bindings = backup_bindings.clone();
-                    backup_responder = Some(
+                    _backup_responder = Some(
                         connected
                             .backup_responder(Arc::new(move |cancel| {
                                 backup::capture(Some(&state), &bindings.lock().unwrap(), &cancel)
@@ -552,7 +601,6 @@ where
                 }
             }
         }
-        let _backup_responder = backup_responder.as_ref();
         let connected = producer.as_mut().expect("connected above");
         for live in lives.iter() {
             connected.monitor(&live.binding.name, live.health.clone());
@@ -611,7 +659,7 @@ where
             }
         }
         if reconnect {
-            backup_responder = None;
+            _backup_responder = None;
             producer = None;
             continue;
         }
@@ -635,7 +683,7 @@ async fn produce_spool(
     live: &mut Live,
 ) -> Result<bool, Error> {
     let publication = producer.publication();
-    let _publication = publication.enter().await;
+    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     let recovering = Producer::unacknowledged_position(&live.binding.name, positions)?.is_some();
     let position = producer
         .position(&live.binding.name, positions, store)
@@ -706,13 +754,13 @@ pub async fn drain(
         .iter()
         .map(|(format, binding)| sources::source_in_format(format, binding))
         .collect::<Result<Vec<_>, _>>()?;
-    let hello = declaration(sources.iter().map(Box::as_ref), context);
+    let hello = declaration(sources.iter().map(Box::as_ref), context)?;
     let mut producer = connection
         .connect(&hello, store)
         .await
         .map_err(|e| e.to_string())?;
     let publication = producer.publication();
-    let _publication = publication.enter().await;
+    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     for ((format, binding), source) in bindings.into_iter().zip(sources) {
         let position = producer
             .position(&binding.name, positions, store)

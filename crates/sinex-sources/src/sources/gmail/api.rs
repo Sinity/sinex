@@ -150,7 +150,9 @@ fn record(account: &str, kind: &str, response: Value) -> Map<String, Value> {
 fn page(records: Vec<Map<String, Value>>, state: State) -> Result<Page, DriverError> {
     Ok(Page {
         records,
-        next: serde_json::to_value(state).map_err(|_| invalid())?,
+        next: serde_json::to_value(state).map_err(|e| {
+            DriverError::Cursor(format!("cannot encode Gmail cursor ({:?})", e.classify()))
+        })?,
     })
 }
 
@@ -186,8 +188,9 @@ impl<T: Transport> Api for Gmail<T> {
                 },
             );
         }
-        let state: State = serde_json::from_value(cursor.clone())
-            .map_err(|_| DriverError::Cursor("invalid Gmail cursor".into()))?;
+        let state: State = serde_json::from_value(cursor.clone()).map_err(|e| {
+            DriverError::Cursor(format!("invalid Gmail cursor ({:?})", e.classify()))
+        })?;
         if state.account != self.account {
             return Err(DriverError::Cursor(
                 "Gmail cursor belongs to another account".into(),

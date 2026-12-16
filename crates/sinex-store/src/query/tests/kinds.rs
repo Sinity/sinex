@@ -12,6 +12,7 @@ async fn register(
             version,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         json!({"type":"object","properties":{"value":property,"at":{"type":"string","format":"date-time"}},"required":["value","at"]}),
@@ -73,6 +74,7 @@ async fn mixed_payloads(conn: &mut crate::AdmissionContext) -> [Uuid; 3] {
                 version: 1,
             },
             "example".into(),
+            Some(sinex_model::event_types::RecallClass::Act),
         );
         declaration.payload_schema = Some(json!({
             "type":"object",
@@ -215,7 +217,11 @@ async fn check_group_key_pages(conn: &mut PgConnection, text: &str, expected: &[
     let mut page = Page::first(1);
     for (index, row) in expected.iter().enumerate() {
         let answer = ask_page(conn, text, page.clone()).await;
-        assert_eq!(answer.rows, [row.clone()], "{text}, row {index}");
+        assert_eq!(
+            answer.rows,
+            std::slice::from_ref(row),
+            "{text}, row {index}"
+        );
         assert_eq!(answer.total, expected.len() as i64);
         assert_eq!(answer.page.cursor.is_some(), index + 1 < expected.len());
         page.cursor = answer.page.cursor;
@@ -233,6 +239,7 @@ async fn json_group_key_pages_follow_postgresql_order_and_equality(db: devkit::p
             version: 1,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     let mut tx = conn.begin().await.unwrap();
     sinex_schema::kinds::register(&mut tx, "example", std::slice::from_ref(&declaration))
@@ -301,6 +308,7 @@ async fn retained_group_keys_follow_postgresql_equality(db: devkit::pg::TestData
             version: 1,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.payload_schema = Some(json!({
         "type":"object", "properties":{"value":{},"other":{}}
@@ -622,6 +630,7 @@ async fn dynamic_json_uses_stored_row_types_without_losing_scalar_spelling(
             version: 19,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(json!({
         "type":"object",

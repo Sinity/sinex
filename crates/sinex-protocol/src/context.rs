@@ -64,9 +64,6 @@ pub enum PublicContext {
     Unavailable {
         reason: String,
     },
-    Refused {
-        reason: String,
-    },
 }
 
 #[cfg(test)]

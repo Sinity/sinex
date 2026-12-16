@@ -37,7 +37,7 @@ pub async fn hold(
     follow_from: std::result::Result<Value, String>,
 ) -> Result<()> {
     let existing_bytes = i64::try_from(existing_bytes)
-        .map_err(|_| Error::Invalid("existing bytes exceed a bigint".into()))?;
+        .map_err(|error| Error::Invalid(format!("existing bytes exceed a bigint: {error}")))?;
     let (follow_from, reason) = match follow_from {
         Ok(cursor) => (Some(cursor), None),
         Err(reason) => (None, Some(reason)),

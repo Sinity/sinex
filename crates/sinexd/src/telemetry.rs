@@ -4,6 +4,7 @@
 //! spools one line per part. The `sinex.telemetry`
 //! binding reads the spool like any live capture. Samples share event
 //! admission, visibility, replay and the commit log.
+pub(crate) mod storage;
 use crate::derivation_runner::Counts;
 use crate::{Result, publisher};
 use async_nats::jetstream;
@@ -36,7 +37,10 @@ pub(crate) enum Error {
 /// What the running sampler last did, shared with status so status does not
 /// learn about a failing sampler only through the samples it failed to write.
 #[derive(Clone, Default)]
-pub(crate) struct SamplerStatus(std::sync::Arc<std::sync::Mutex<SamplerState>>);
+pub(crate) struct SamplerStatus {
+    state: std::sync::Arc<std::sync::Mutex<SamplerState>>,
+    paths: std::sync::Arc<BTreeMap<String, PathBuf>>,
+}
 
 #[derive(Clone, Debug, Default, serde::Serialize)]
 pub(crate) struct SamplerState {
@@ -48,14 +52,33 @@ pub(crate) struct SamplerState {
     pub last_sampled_at: Option<Timestamp>,
     pub last_error: Option<String>,
     pub last_error_at: Option<Timestamp>,
+    pub storage: Vec<storage::Volume>,
+    #[serde(skip)]
+    history: storage::History,
+}
+
+impl SamplerState {
+    pub(crate) fn observe_storage(
+        &mut self,
+        at: Timestamp,
+        observed: impl IntoIterator<Item = (String, std::result::Result<(u64, u64), String>)>,
+    ) {
+        self.storage = self.history.observe(at, observed);
+    }
 }
 
 impl SamplerStatus {
+    pub(crate) fn new(paths: BTreeMap<String, PathBuf>) -> Self {
+        Self {
+            paths: paths.into(),
+            ..Self::default()
+        }
+    }
     pub(crate) fn get(&self) -> SamplerState {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
     pub(crate) fn update(&self, change: impl FnOnce(&mut SamplerState)) {
-        change(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
+        change(&mut self.state.lock().unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -135,7 +158,20 @@ pub(crate) async fn sample(
         }
     }
     let at = Timestamp::now();
-    status.update(|state| state.publisher = publisher);
+    let paths = status.paths.clone();
+    let observed = tokio::task::spawn_blocking(move || {
+        paths
+            .iter()
+            .map(|(name, path)| (name.clone(), storage::capacity(path)))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(std::io::Error::other)?;
+    status.update(|state| {
+        state.publisher = publisher;
+        state.observe_storage(at, observed);
+        readings.extend(state.storage.iter().filter_map(storage::Volume::reading));
+    });
     for r in &readings {
         let line = serde_json::to_vec(&Sample {
             component: r.component.to_owned(),
@@ -180,6 +216,10 @@ async fn sample_reconnecting(
 
 /// Sample every [`EVERY`] until `stop` is set. A failed sample is reported
 /// and the next one tried; telemetry never stops the daemon.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "This task owns the sampler connection and stop channel separately from the streams it observes"
+)]
 pub(crate) async fn run(
     connection: (PgConnection, String),
     spool: PathBuf,

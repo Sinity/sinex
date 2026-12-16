@@ -43,7 +43,7 @@ async fn paused_producer_backup_keeps_checkpoint_before_later_acknowledgment() {
     let (attempting, attempted) = tokio::sync::oneshot::channel();
     let advance = tokio::spawn(async move {
         attempting.send(()).unwrap();
-        let _publication = publication.enter().await;
+        let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
         std::fs::write(later_source.path().join("checkpoint"), b"after-hold").unwrap();
         std::fs::remove_file(later_source.path().join("outbox")).unwrap();
     });
@@ -268,7 +268,9 @@ async fn unacknowledged_pause_reply_ends_that_backup_before_the_next_request() {
         .await
         .unwrap();
     let frame = response.next().await.unwrap();
-    let ReplyFrame::Data { stream, .. } = serde_json::from_slice(&frame.payload).unwrap() else {
+    let ReplyFrame::Data { stream, .. } =
+        crate::chunks::reply(frame.headers.as_ref(), &frame.payload).unwrap()
+    else {
         panic!("expected paused response data");
     };
     // Refuse acknowledgment of the pause reply. The producer must end that

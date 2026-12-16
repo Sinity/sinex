@@ -40,6 +40,16 @@ for elapsed time. A time budget only detects a hang: keep it far from the
 behaviour under test (a fake child that must be stopped outlives the budget),
 and when a run is slow, find the slow step instead of widening the budget.
 
+For a lookup that must stay bounded as history grows, vary the unrelated
+population while keeping the expected answer fixed. The compressed copy case
+uses `pg_stat_xact_user_tables` to count candidate tuples before decompression,
+including a false hash match. Status spans transactions. Its test isolates
+one reader on private chunks, flushes that backend's heap and index counters
+and checks a known full scan against each population. State transitions
+check the event tuples read by a day query separately from the dependency
+spans it reports. When resolving a predecessor, PostgreSQL reads the first
+row of the previous timestamp to establish where a tie ends.
+
 ## The test database
 
 The store's SQL is checked at compile time against a live database built from
@@ -291,15 +301,20 @@ credentials to a subject inside its grant and to another producer's ingress,
 and expect the broker to accept the first and answer the second with its
 permissions violation; the stack test sends the same status request with and
 without the read token. The topology test checks the satellite's file change
-by its exact source, path, producer identity and attested host.
+by its exact source, path, producer identity and attested host. The stack VM
+checks incoming writes as the session and standalone accounts, denies token
+and segment access to the standalone producer, and runs `backup list` as
+both the agent and the operator. The restore VM checks agent access with
+no operator login configured.
 
 Run `cargo xtask vm --output DIR`, optionally repeating `--scenario NAME`, on committed source so Nix and the run record use the same input. The runner attempts every selected scenario and preserves original build logs plus `results.json`.
 
 The Rust suite tests GNU tar restoration of sparse files, file names,
 extended attributes and access ACLs. Nextest runs the peak-RSS test in a
 separate process. The Nix runtime package builds the binaries with package
-tests disabled. The `check` and `test` jobs of the landing queue's staging
-run and the VM checks provide the corresponding verification.
+tests disabled. The [landing queue](development.md#landing) runs the Rust
+suite through `cargo xtask check` on the host. Run the VM checks separately
+to exercise the packaged binaries.
 
 ## Fuzzing
 
@@ -333,6 +348,13 @@ performance is measured, never asserted: no test checks elapsed time.
 - Benchmark PostgreSQL directories are released after shutdown. Temporary
   stores, synthetic inputs, copied binaries and runtime state leave with
   the processes that use them. Manifests, measurements and logs stay.
+- `bench synthetic --consumers` starts only the sources for the generated
+  workload. It binds the empty shell history before appending commands so
+  they arrive as live input. The run includes that wait and the append. It
+  checks admission, search and confirmed publication against the same input.
+  Source coverage observations count toward commit positions and publication,
+  separately from input events and their keys.
+  With no new inputs, `bench cases` runs the readers on the staged store.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per

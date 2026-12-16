@@ -51,7 +51,7 @@ async fn fixture(conn: &mut AdmissionContext) -> Vec<EventId> {
         .unwrap();
         tx.commit().await.unwrap();
     }
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         conn,
         sinex_model::lifecycle::Act::Archive,
         vec![ids[2]],
@@ -207,7 +207,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
         ids_in_range.push(last.event.id);
     }
     assert_eq!(ids_in_range, [ids[3], ids[4]]);
-    let page = crate::commit_log::after(&mut conn, 0, 100, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 100, i64::MAX)
         .await
         .unwrap();
     assert_eq!(
@@ -217,7 +217,7 @@ async fn bounded_payload_pages_equal_window_and_keep_exact_membership(
             .collect::<Vec<_>>(),
         ids
     );
-    let marker = crate::commit_log::after(&mut conn, 6, 1, i64::MAX)
+    let marker = crate::commit_log::tests::after(&mut conn, 6, 1, i64::MAX)
         .await
         .unwrap();
     assert!(marker.events.is_empty());
@@ -272,7 +272,7 @@ async fn bounded_payload_fetches_return_selected_rows_beside_many_compressed_row
         listed_rows.iter().map(|r| r.event.id).collect::<Vec<_>>(),
         vec![ids[4], ids[5]]
     );
-    let page = crate::commit_log::after(&mut conn, 4, 2, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 4, 2, i64::MAX)
         .await
         .unwrap();
     assert_eq!(
@@ -331,6 +331,44 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
     assert_eq!(identities(&page[0].1.inputs), identities(&rows));
     let visits: i64 = sqlx::query_scalar(
         "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
-    ).bind(chunk).fetch_one(&mut *tx).await.unwrap();
+    ).bind(&chunk).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(visits, 3, "one direct read, one position, one payload");
+
+    // In each direction the answer is the first entry in the populated
+    // chunk. A sort over the matching half of its history visits thousands.
+    for after in [false, true] {
+        let edge = if after {
+            Bounds::window(Timestamp(start.0 - time::Duration::SECOND), start)
+        } else {
+            Bounds::window(
+                Timestamp(start.0 + time::Duration::SECOND),
+                Timestamp(start.0 + 2 * time::Duration::SECOND),
+            )
+        }
+        .unwrap();
+        for per in [None, Some("label")] {
+            let request = Neighbour {
+                kinds: vec![
+                    Kind::all(LogEntry::EVENT_TYPE),
+                    Kind::all("state.interval"),
+                    Kind::all("work.act"),
+                ],
+                per,
+                count: 1,
+                lifetime: None,
+            };
+            let result = nearest(&mut tx, edge, &request, after, &rows, &mut Vec::new())
+                .await
+                .unwrap();
+            assert_eq!(identities(&result), identities(&rows));
+        }
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
+    )
+    .bind(chunk)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(total - visits, 4, "one row per direction and grouping mode");
 }

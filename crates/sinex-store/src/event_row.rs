@@ -62,11 +62,13 @@ impl TryFrom<EventRow> for Event {
             (Some(material), Some(record_offset), _) => Origin::Record {
                 location: RecordLocation {
                     material: MaterialId(material),
-                    record_offset: u64::try_from(record_offset)
-                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                    record_offset: u64::try_from(record_offset).map_err(|error| {
+                        crate::Error::Invalid(format!("negative record offset: {error}"))
+                    })?,
                 },
-                output_index: u64::try_from(output_index)
-                    .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
+                output_index: u64::try_from(output_index).map_err(|error| {
+                    crate::Error::Invalid(format!("negative output_index: {error}"))
+                })?,
             },
             (_, _, Some(parents)) => Origin::Derived {
                 parents: parents.into_iter().map(EventId).collect(),
@@ -78,7 +80,7 @@ impl TryFrom<EventRow> for Event {
             id: EventId(id),
             event_type,
             kind_version: u64::try_from(kind_version)
-                .map_err(|_| crate::Error::Invalid("invalid kind version".into()))?,
+                .map_err(|error| crate::Error::Invalid(format!("invalid kind version: {error}")))?,
             validation: stored(&validation, "validation")?,
             source,
             origin,
@@ -90,9 +92,12 @@ impl TryFrom<EventRow> for Event {
                 .map(|r| stored::<ReplaceRule>(r, "replacement rule"))
                 .transpose()?,
             reading_order: ReadingOrder(reading_order),
-            record_hash: record_hash
-                .try_into()
-                .map_err(|_| crate::Error::Invalid("record hash is not 32 bytes".into()))?,
+            record_hash: record_hash.try_into().map_err(|bytes: Vec<u8>| {
+                crate::Error::Invalid(format!(
+                    "record hash is not 32 bytes (got {} bytes)",
+                    bytes.len()
+                ))
+            })?,
             record_state: stored::<RecordState>(&record_state, "record state")?,
             class: stored::<Class>(&class, "class")?,
             owned_blobs: Vec::new(),

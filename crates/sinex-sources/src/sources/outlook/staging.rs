@@ -4,6 +4,7 @@ use serde_json::Value;
 use sinex_model::{Class, ObservationFacts};
 use sinex_source_core::DriverError;
 use sinex_source_core::binding::{Binding, Reading, Settings};
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::shared_pass::{Acquisition, Route, SharedPass, SharedReadStart};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
@@ -25,20 +26,29 @@ pub(super) struct ConvertedFolder {
 /// converter writes its folder tree under `converted/`; each folder's
 /// messages are then moved to a numbered file beside it, so no folder name
 /// can collide with another folder's file.
-fn convert(pst: &Path, stage: &Path, converter: &Path) -> Result<Vec<ConvertedFolder>, String> {
+fn convert(
+    pst: &Path,
+    original: Option<std::fs::File>,
+    stage: &Path,
+    converter: &Path,
+) -> Result<Vec<ConvertedFolder>, String> {
     let out = stage.join("converted");
     std::fs::create_dir(&out).map_err(|error| format!("{}: {error}", out.display()))?;
-    let status = Command::new(converter)
-        .args(["-r", "-8", "-q", "-b", "-o"])
-        .arg(&out)
-        .arg(pst)
-        .status()
-        .map_err(|error| {
-            format!(
-                "readpst (libpst) is needed to read {}: {error}",
-                pst.display()
-            )
-        })?;
+    let mut command = Command::new(converter);
+    command.args(["-r", "-8", "-q", "-b", "-o"]).arg(&out);
+    if let Some(file) = original {
+        // readpst needs a seekable filename. Inherit the confined descriptor
+        // so the child never resolves the logical input path again.
+        command.stdin(file).arg("/proc/self/fd/0");
+    } else {
+        command.arg(pst);
+    }
+    let status = command.status().map_err(|error| {
+        format!(
+            "readpst (libpst) is needed to read {}: {error}",
+            pst.display()
+        )
+    })?;
     if !status.success() {
         return Err(format!("readpst failed on {}: {status}", pst.display()));
     }
@@ -72,9 +82,13 @@ fn collect(
     for entry in
         std::fs::read_dir(directory).map_err(|error| format!("{}: {error}", directory.display()))?
     {
-        let path = entry.map_err(|error| error.to_string())?.path();
-        if path.is_dir() {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let kind = entry.file_type().map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if kind.is_dir() {
             collect(root, &path, found)?;
+        } else if !kind.is_file() {
+            return Err(format!("unexpected readpst output: {}", path.display()));
         } else if path.file_name().is_some_and(|name| name == "mbox") {
             let folder = path.parent().expect("a converted file has a parent");
             let identity = if folder == root {
@@ -137,7 +151,7 @@ fn folder(binding: &Binding) -> Result<PathBuf, String> {
         .step_by(2)
         .map(|index| u8::from_str_radix(&encoded[index..index + 2], 16))
         .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| "invalid converted folder identity")?;
+        .map_err(|e| format!("invalid converted folder identity: {e}"))?;
     let path = PathBuf::from(std::ffi::OsString::from_vec(bytes));
     if path
         .components()
@@ -154,11 +168,16 @@ pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, St
 
 fn plan_with(input: &Path, settings: &Settings, converter: &Path) -> Result<Vec<Binding>, String> {
     let mut bindings = Vec::new();
-    for pst in sinex_source_core::binding::files(input, true, |path| {
-        path.extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("pst"))
-    }) {
-        let conversion = cache::get(&pst, converter)?;
+    for pst in sinex_source_core::binding::files(
+        input,
+        true,
+        |path| {
+            path.extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pst"))
+        },
+        &settings.inputs,
+    )? {
+        let conversion = cache::get(&pst, converter, &settings.inputs)?;
         if conversion.files.is_empty() {
             bindings.push(Binding::of(&PST, &pst, settings.clone()).named(&format!(
                 "{}:",
@@ -187,7 +206,7 @@ fn reader_with(binding: &Binding, converter: &Path) -> Result<Reading, String> {
 
 fn build_folder(binding: &Binding, converter: &Path) -> Result<Folder, String> {
     let folder = folder(binding)?;
-    let conversion = cache::get(&binding.input, converter)?;
+    let conversion = cache::get(&binding.input, converter, &binding.settings.inputs)?;
     let mbox = if folder.as_os_str().is_empty() {
         conversion
             .empty
@@ -235,7 +254,7 @@ struct Folder {
 }
 impl SharedPass for Folder {
     fn refresh(&mut self) -> Result<(), DriverError> {
-        let now = sinex_source_core::drivers::file_facts(&self.binding.input)?;
+        let now = self.binding.settings.inputs.facts(&self.binding.input)?;
         if !same_revision(&now, &self.acquisition.facts) {
             *self = build_folder(&self.binding, &self.converter).map_err(DriverError::Read)?;
         }

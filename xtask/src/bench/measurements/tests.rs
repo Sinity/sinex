@@ -11,7 +11,7 @@ fn nats_is_reaped_when_a_measurement_returns_an_error() {
             .spawn()
             .map_err(|e| e.to_string())?;
         child_id = Some(child.id());
-        let _nats = Process(child, None);
+        let _nats: Process = Process(child, None);
         Err("measurement failed".into())
     })();
     assert_eq!(measured.unwrap_err(), "measurement failed");
@@ -98,15 +98,17 @@ fn publisher_completion_waits_for_archive_notices() {
     cluster
         .psql(
             "CREATE SCHEMA core; CREATE SCHEMA audit;
-             CREATE TABLE core.source_counts(events bigint NOT NULL);
+             CREATE TABLE core.source_counts(source text PRIMARY KEY,events bigint NOT NULL);
              CREATE TABLE core.counters(name text PRIMARY KEY,value bigint NOT NULL);
              CREATE TABLE core.consumer_positions(consumer text PRIMARY KEY,commit_seq bigint NOT NULL);
-             INSERT INTO core.source_counts VALUES(17);
+             INSERT INTO core.source_counts VALUES('zsh',8),('source.observation',1);
              INSERT INTO core.counters VALUES('commit_seq',11);
              INSERT INTO core.consumer_positions VALUES('read.search_text',11),('publisher/SYNTHETIC/1',9);",
         )
         .unwrap();
     let positions = consumer_positions(&cluster).unwrap();
+    assert_eq!(positions["admitted"], 8);
+    assert_eq!(positions["coverage"], 1);
     assert_eq!(positions["search"], positions["final_commit"]);
     assert_eq!(positions["publisher"], 9);
     assert!(!publisher_caught_up(&positions));

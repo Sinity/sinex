@@ -923,3 +923,81 @@ async fn a_sealed_refusal_of_one_key_is_isolated_and_the_runner_continues(
     assert_eq!(failed[0].failed, 1);
     assert_eq!(runner.pass().await.unwrap(), 0, "the refusal is durable");
 }
+
+/// Read the shared kind through the runner, before a second pass can hide
+/// an incorrectly ordered dependency.
+struct ObserveFused(Arc<std::sync::Mutex<Vec<Vec<String>>>>);
+
+impl Keyed for ObserveFused {
+    type Key = Value;
+    const NAME: &'static str = "test.observe";
+    const VERSION: u32 = 1;
+    const INPUTS: &'static [&'static str] = &["command.fused"];
+    const OUTPUTS: &'static [&'static str] = &[];
+
+    fn keys_for(&self, _: &KeyView<'_>, _: &Env) -> Vec<Value> {
+        vec![json!("all")]
+    }
+
+    fn inputs(&self, _: &Value, _: &Env) -> Option<InputQuery> {
+        Some(InputQuery::window(Self::INPUTS, at(-86_400), at(86_400)))
+    }
+
+    fn compute(&self, _: &Value, inputs: &[Event], _: &Env) -> Computed {
+        let mut records: Vec<_> = inputs
+            .iter()
+            .map(|e| format!("{}:{}", e.source, e.payload["record"].as_str().unwrap()))
+            .collect();
+        records.sort();
+        self.0.lock().unwrap().push(records);
+        Computed::default()
+    }
+}
+
+#[devkit::test]
+async fn shared_kind_preserves_each_producer_on_failure_and_removal(db: devkit::pg::TestDatabase) {
+    let mode = Arc::new(AtomicUsize::new(0));
+    let calls = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let both = || -> Vec<Box<dyn AnyKeyed>> {
+        vec![
+            Box::new(ObserveFused(seen.clone())),
+            producer::<1, false>(&mode, &calls),
+            Box::new(Count::<1>),
+        ]
+    };
+    let world = World::with_keys(db, both()).await;
+    world.admit(vec![zsh("bad", 0, 0)]).await;
+    let mut runner = world.driver_with(both(), vec![]).await;
+    runner.pass().await.unwrap();
+    assert_eq!(
+        seen.lock().unwrap().as_slice(),
+        &[vec!["test.count:all", "test.refusing:bad"]]
+    );
+
+    mode.store(1, Ordering::SeqCst);
+    world.admit(vec![zsh("bad", 1, 10)]).await;
+    runner.catch_up().await.unwrap();
+    assert_eq!(diagnosis(&world).await[0].derivation, "test.refusing");
+    assert_eq!(products(&world).await, ["bad=1"]);
+    let surviving = world
+        .live::<CommandFused>()
+        .await
+        .into_iter()
+        .find(|row| row.record == "all")
+        .unwrap();
+    assert_eq!(surviving.command, "v1:2");
+    drop(runner);
+
+    let mut remaining = world
+        .driver_with(
+            vec![Box::new(ObserveFused(seen.clone())), Box::new(Count::<1>)],
+            vec![],
+        )
+        .await;
+    remaining.catch_up().await.unwrap();
+    let live = world.live::<CommandFused>().await;
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].record, surviving.record);
+    assert_eq!(live[0].command, surviving.command);
+}

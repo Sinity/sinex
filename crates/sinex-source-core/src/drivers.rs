@@ -176,6 +176,7 @@ pub struct NewMaterial {
 /// A file to store as the blob `blob`: its bytes as the reader hashed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedFile {
+    pub inputs: crate::input::InputAccess,
     pub path: std::path::PathBuf,
     pub blob: String,
 }
@@ -301,7 +302,13 @@ pub fn prepare<'s>(
                 ),
             };
             for owned in &m.owned_files {
-                let name = sink.put_file(&owned.path).map_err(DriverError::Store)?;
+                use std::os::fd::AsRawFd;
+                let file = owned
+                    .inputs
+                    .open(&owned.path)
+                    .map_err(|error| DriverError::file(&owned.path, error))?;
+                let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+                let name = sink.put_file(&path).map_err(DriverError::Store)?;
                 if name != owned.blob {
                     return Err(DriverError::InvalidMaterial(format!(
                         "{} changed while it was read; read it again",
@@ -513,13 +520,37 @@ pub fn reading_order(
     Box::new(move |record_offset| ReadingOrder(offset.saturating_add(record_offset as u64) as i64))
 }
 
-/// Record ranges listed in the manifest take precedence over framing the bytes.
+/// Listed ranges select the fresh records of an aligned rewrite. A source
+/// may subdivide them, but never read across their boundaries or fill gaps.
 pub fn stored_records_from(
     manifest: &sinex_model::Manifest,
     reader: &mut dyn std::io::Read,
     framer: crate::Framer,
 ) -> std::io::Result<Vec<(usize, usize)>> {
     match &manifest.records {
+        Some(listed) if framer.within_records => {
+            let mut frames = framer.ranges(reader)?.into_iter().peekable();
+            let mut records = Vec::new();
+            let mut through = 0;
+            for &(start, end) in listed {
+                if start < through || end <= start {
+                    return Err(std::io::Error::other("invalid listed record ranges"));
+                }
+                through = end;
+                while frames.next_if(|&(_, e)| e <= start).is_some() {}
+                let before = records.len();
+                while let Some((s, e)) = frames.next_if(|&(s, _)| s < end) {
+                    if s < start || e > end {
+                        return Err(std::io::Error::other("listed range cuts a record"));
+                    }
+                    records.push((s, e));
+                }
+                if records.len() == before {
+                    return Err(std::io::Error::other("listed range has no complete record"));
+                }
+            }
+            Ok(records)
+        }
         Some(listed) => Ok(listed.clone()),
         None => framer.ranges(reader),
     }

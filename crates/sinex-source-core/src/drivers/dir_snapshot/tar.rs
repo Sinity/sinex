@@ -19,14 +19,15 @@ pub(super) struct Captured {
 
 /// The outer error belongs to the archive; the inner error belongs to the file.
 pub(super) fn capture(
+    access: &crate::input::InputAccess,
     path: &Path,
     relative: &Path,
     output: &mut Archive,
     size: u64,
     changed: i128,
-    locate: Option<fn(&[u8]) -> Option<&'static str>>,
+    locate: Option<super::Locate>,
 ) -> Result<Result<Option<Captured>, String>, DriverError> {
-    let mut input = match File::open(path) {
+    let mut input = match access.open(path) {
         Ok(file) => file,
         Err(error) => return Ok(Err(error.to_string())),
     };
@@ -241,7 +242,7 @@ pub(super) fn capture(
         Ok(after) if same_file(&before, &after) => Ok(Ok(Some(Captured {
             offset,
             length: usize::try_from(length)
-                .map_err(|_| DriverError::Read("file exceeds addressable size".into()))?,
+                .map_err(|e| DriverError::Read(format!("file exceeds addressable size: {e}")))?,
             node,
             located: None,
         }))),
@@ -263,7 +264,7 @@ pub(super) fn marker(output: &mut Archive, name: &str, bytes: &[u8]) -> Result<u
 
 pub(super) fn position(output: &mut Archive) -> Result<usize, DriverError> {
     usize::try_from(output.get_mut().stream_position()?)
-        .map_err(|_| DriverError::Read("tar exceeds addressable size".into()))
+        .map_err(|e| DriverError::Read(format!("tar exceeds addressable size: {e}")))
 }
 
 pub(super) fn rewind(output: &mut Archive, at: usize) -> Result<(), DriverError> {
@@ -275,11 +276,12 @@ pub(super) fn rewind(output: &mut Archive, at: usize) -> Result<(), DriverError>
 /// A current observation for an older-format cache with no known change time.
 /// Neither the file nor its observed baseline is accepted if it changed while read.
 pub(super) fn observe_hash(
+    access: &crate::input::InputAccess,
     path: &Path,
     size: u64,
     changed: i128,
 ) -> std::io::Result<Option<[u8; 32]>> {
-    let mut input = File::open(path)?;
+    let mut input = access.open(path)?;
     let before = input.metadata()?;
     if !before.is_file() || before.len() != size || change_time(&before) != changed {
         return Ok(None);

@@ -2,7 +2,7 @@
 // build script, and compiler caches need a different rustc command line.
 // The schema database name contains the declaration and PostgreSQL hash,
 // unlike its temporary socket address. Never expose a URL in rustc flags.
-pub fn track_schema() {
+pub(crate) fn track_schema() {
     println!("cargo:rerun-if-env-changed=SINEX_SCHEMA_IDENTITY");
     if let Ok(identity) = std::env::var("SINEX_SCHEMA_IDENTITY") {
         assert!(

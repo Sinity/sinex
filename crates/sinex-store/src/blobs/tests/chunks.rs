@@ -465,7 +465,7 @@ async fn chunk_extent_marks_survive_hold_and_failed_ack_then_same_digest_can_ret
             .fetch_all(&mut conn)
             .await
             .unwrap();
-    assert_eq!(marked, [chunk.clone()]);
+    assert_eq!(marked, std::slice::from_ref(&chunk));
     let segment = dir.path().join(SEGMENT);
     assert_eq!(&std::fs::read(&segment).unwrap()[..prefix.len()], prefix);
 

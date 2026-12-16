@@ -55,9 +55,9 @@ impl Api {
             .as_deref()
             .and_then(|text| text.strip_prefix("op:"))
         {
-            let operation = text
-                .parse::<uuid::Uuid>()
-                .map_err(|_| Error::bad_request("op: needs an operation ID"))?;
+            let operation = text.parse::<uuid::Uuid>().map_err(|error| {
+                Error::bad_request(format!("op: needs an operation ID: {error}"))
+            })?;
             Population {
                 scope: Scope::Operation {
                     operation: OperationId(operation),
@@ -103,37 +103,55 @@ impl Api {
             Step::Undo(options) => (Act::Undo, options),
             _ => unreachable!("lifecycle step"),
         };
+        if population.count > 1 && !options.all && request.references.is_none() {
+            return Err(Error::refused(
+                "this query selects several rows; --all authorizes the complete selection",
+            ));
+        }
+        let operation = sinex_store::lifecycle::begin_at(
+            act,
+            caller.actor,
+            population.scope.clone(),
+            population.position,
+        )?;
+        self.apply_lifecycle(
+            conn,
+            operation,
+            &caller.grants,
+            options.dry_run,
+            accepted,
+            index,
+        )
+        .await
+    }
+
+    async fn apply_lifecycle(
+        &self,
+        conn: &mut PgConnection,
+        operation: Operation,
+        grants: &str,
+        dry_run: bool,
+        accepted: Option<&Accepted>,
+        index: usize,
+    ) -> Result<StepOutcome> {
         if let Some(outcome) = saved_lifecycle(conn, accepted, index).await? {
             return Ok(outcome);
         }
-        let operation = if let Some(operation) = lifecycle_operation(accepted, index)? {
-            operation
+        let operation = if let Some(stored) = lifecycle_operation(accepted, index)? {
+            stored
+        } else if let Some(accepted) = accepted.filter(|_| !dry_run) {
+            sinex_store::requests::accept_lifecycle(conn, accepted.operation, index, operation)
+                .await?
         } else {
-            if population.count > 1 && !options.all && request.references.is_none() {
-                return Err(Error::refused(
-                    "this query selects several rows; --all authorizes the complete selection",
-                ));
-            }
-            let operation = sinex_store::lifecycle::begin_at(
-                act,
-                caller.actor,
-                population.scope.clone(),
-                population.position,
-            )?;
-            if let Some(accepted) = accepted.filter(|_| !options.dry_run) {
-                sinex_store::requests::accept_lifecycle(conn, accepted.operation, index, operation)
-                    .await?
-            } else {
-                operation
-            }
+            operation
         };
-        let result = if options.dry_run {
+        let result = if dry_run {
             crate::lifecycle::preview_granted(conn, &operation).await?
         } else {
-            crate::lifecycle::retry(conn, self.writer()?, &operation, &caller.grants).await?
+            crate::lifecycle::retry(conn, self.writer()?, &operation, grants).await?
         };
         let outcome = lifecycle_outcome(result);
-        if let Some(accepted) = accepted.filter(|_| !options.dry_run)
+        if let Some(accepted) = accepted.filter(|_| !dry_run)
             && let StepOutcome::Done {
                 reply: StepReply::Written(reply),
             }
@@ -219,5 +237,153 @@ fn receipt_outcome(reply: Value) -> StepOutcome {
         StepOutcome::Done {
             reply: StepReply::Written(reply),
         }
+    }
+}
+
+pub(super) struct Named(pub Api);
+
+impl command_surface::Operation for Named {
+    type Request = sinex_protocol::Lifecycle;
+    type Response = Value;
+
+    fn execute(
+        &self,
+        request: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Value>> {
+        Box::pin(async move {
+            let api = self.0.clone();
+            // An accepted write continues when a transport loses the reply.
+            let result =
+                tokio::spawn(async move { api.named_lifecycle(request, context).await }).await;
+            match result {
+                Ok(Ok(StepOutcome::Done {
+                    reply: StepReply::Written(value),
+                })) => SurfaceAnswer::ok(value),
+                Ok(Ok(StepOutcome::Failed { error })) => SurfaceAnswer::error(error),
+                Ok(Ok(StepOutcome::StoppedEarly { error, reply })) => {
+                    SurfaceAnswer::error_after(reply, error)
+                }
+                Ok(Ok(_)) => {
+                    SurfaceAnswer::error(Error::internal("unexpected lifecycle response").failure())
+                }
+                Ok(Err(error)) => SurfaceAnswer::error(error.failure()),
+                Err(error) => SurfaceAnswer::error(
+                    Error::internal(format!("lifecycle task: {error}")).failure(),
+                ),
+            }
+        })
+    }
+}
+
+impl Api {
+    async fn named_lifecycle(
+        &self,
+        request: sinex_protocol::Lifecycle,
+        context: RequestContext,
+    ) -> Result<StepOutcome> {
+        let producer = context.caller().identity::<crate::ingress::Producer>();
+        let (actor, grants) = if let Some(producer) = producer {
+            let read = &producer.requests.read_grants;
+            let write = crate::ingress::write_access::write(read, &producer.name)?;
+            let mut classes = write
+                .classes
+                .iter()
+                .chain(read[&producer.name].classes.iter());
+            let grants = if classes.any(|class| *class == sinex_model::Class::Guarded) {
+                "guarded".to_owned()
+            } else {
+                String::new()
+            };
+            (format!("producer:{}", producer.name), grants)
+        } else {
+            let caller = context
+                .caller()
+                .identity::<Caller>()
+                .ok_or_else(|| Error::refused("lifecycle needs an authenticated caller"))?;
+            (caller.actor.to_owned(), caller.grants.clone())
+        };
+        if request.act == Act::Tombstone && !request.compare {
+            return Err(Error::refused(
+                "tombstoning is reserved to the operator through the permanent command",
+            ));
+        }
+        let writer = self.writer()?;
+        // Keep retries serialized through the last saved step. Refusals of
+        // scope or grants must leave no request or lifecycle operation behind.
+        let _turn = writer
+            .lock_request(context.caller().scope(), &context.request_id)
+            .await;
+        let mut conn = self.reads.acquire().await?;
+        sinex_store::query::set_grants(&mut conn, &grants).await?;
+        let arguments = json!({"operation":context.request().operation,"arguments":context.request().arguments});
+        let prior = if request.compare {
+            None
+        } else {
+            sinex_store::requests::lookup(
+                &mut conn,
+                &sinex_store::requests::Request {
+                    caller: context.caller().scope(),
+                    id: &context.request_id,
+                    actor: &actor,
+                    arguments: &arguments,
+                },
+            )
+            .await?
+        };
+        let operation = match lifecycle_operation(prior.as_ref(), 0)? {
+            Some(operation) => operation,
+            None => {
+                sinex_store::lifecycle::begin(&mut conn, request.act, &actor, request.scope).await?
+            }
+        };
+        if let Some(producer) = producer {
+            sinex_store::lifecycle::check_scope_owner(
+                &mut conn,
+                &operation.scope,
+                operation.start_seq,
+                &producer.name,
+            )
+            .await?;
+        }
+        sinex_store::lifecycle::check_scope_grants(
+            &mut conn,
+            &operation.scope,
+            operation.start_seq,
+        )
+        .await?;
+        let accepted = if request.compare || prior.is_some() {
+            prior
+        } else {
+            Some(
+                writer
+                    .begin_request(
+                        context.caller().scope().into(),
+                        context.request_id.clone(),
+                        actor,
+                        arguments,
+                    )
+                    .await?,
+            )
+        };
+        let result = self
+            .apply_lifecycle(
+                &mut conn,
+                operation,
+                &grants,
+                request.compare,
+                accepted.as_ref(),
+                0,
+            )
+            .await;
+        if let Some(accepted) = accepted {
+            writer
+                .finish_request(
+                    accepted.operation,
+                    !matches!(result, Ok(StepOutcome::Done { .. })),
+                )
+                .await?;
+        }
+        result
     }
 }

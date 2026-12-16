@@ -157,8 +157,10 @@ impl CaptureStop {
 impl Drop for CaptureStop {
     fn drop(&mut self) {
         self.stop();
-        if let Some(deadline) = self.deadline.take() {
-            let _ = deadline.join();
+        if let Some(deadline) = self.deadline.take()
+            && deadline.join().is_err()
+        {
+            eprintln!("capture deadline thread panicked");
         }
     }
 }
@@ -191,7 +193,11 @@ impl CaptureStatus {
             )
         };
         for (_, reader) in readers {
-            let _ = reader.shutdown(std::net::Shutdown::Read);
+            if let Err(e) = reader.shutdown(std::net::Shutdown::Read)
+                && e.kind() != std::io::ErrorKind::NotConnected
+            {
+                eprintln!("could not stop capture reader: {e}");
+            }
         }
         for child in &children {
             child.interrupt();

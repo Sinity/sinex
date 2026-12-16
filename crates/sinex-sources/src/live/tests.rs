@@ -263,7 +263,7 @@ async fn fake_ingress_controlled(
                 }
                 Some(message) = incoming.next() => {
                     if let Ok(message) = message {
-                        let frame = serde_json::from_slice::<Ingress>(&message.payload).unwrap();
+                        let frame = sinex_transport::chunks::ingress(message.headers.as_ref(), &message.payload).unwrap();
                         pending.push((frame, message));
                     }
                 }
@@ -463,7 +463,7 @@ async fn hold_final_ack(
             .unwrap()
             .unwrap();
         assert_eq!(message.reply.as_deref(), Some(flow.as_str()));
-        match serde_json::from_slice::<ReplyFrame>(&message.payload).unwrap() {
+        match sinex_transport::chunks::reply(message.headers.as_ref(), &message.payload).unwrap() {
             ReplyFrame::Data {
                 stream, sequence, ..
             } => {
@@ -1120,28 +1120,29 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
             })
     })
     .await;
-    // Check every captured event across both server lifetimes.
-    let frames = received.lock().unwrap();
-    let events: Vec<_> = frames
-        .values()
-        .filter_map(|frame| match frame {
-            Ingress::Events { events, .. } => Some(events),
-            _ => None,
-        })
-        .flatten()
-        .collect();
-    let payloads: std::collections::HashSet<_> = events
-        .iter()
-        .map(|event| event.payload.to_string())
-        .collect();
-    assert_eq!(payloads.len(), events.len());
-    assert_eq!(events.len(), captured.len());
-    assert!(!events.is_empty());
-    assert!(
-        !ingress.is_finished(),
-        "the daemon survived its interrupted reply"
-    );
-    drop(frames);
+    {
+        // Check every captured event across both server lifetimes.
+        let frames = received.lock().unwrap();
+        let events: Vec<_> = frames
+            .values()
+            .filter_map(|frame| match frame {
+                Ingress::Events { events, .. } => Some(events),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let payloads: std::collections::HashSet<_> = events
+            .iter()
+            .map(|event| event.payload.to_string())
+            .collect();
+        assert_eq!(payloads.len(), events.len());
+        assert_eq!(events.len(), captured.len());
+        assert!(!events.is_empty());
+        assert!(
+            !ingress.is_finished(),
+            "the daemon survived its interrupted reply"
+        );
+    }
     ingress.abort();
     assert!(ingress.await.unwrap_err().is_cancelled());
     drop(held_recipient);
@@ -1478,13 +1479,15 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
         )
         .unwrap()
     );
-    let hello =
-        |lives: &[Live]| declaration(lives.iter().map(|live| live.source.as_ref()), &context);
+    let hello = |lives: &[Live]| {
+        declaration(lives.iter().map(|live| live.source.as_ref()), &context).unwrap()
+    };
     assert!(
         hello(&lives)
             .event_types
             .iter()
-            .any(|kind| kind == "window.focused")
+            .any(|kind| kind.kind.name == "window.focused"
+                && kind.recall_class == sinex_model::event_types::RecallClass::State)
     );
     integration.settings.class = Some(sinex_model::Class::Sealed);
     assert!(
@@ -1505,7 +1508,11 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
     let updated = hello(&lives);
     assert_eq!(updated.class, sinex_model::Class::Sealed);
     assert_eq!(
-        updated.event_types,
+        updated
+            .event_types
+            .iter()
+            .map(|entry| entry.kind.name.as_str())
+            .collect::<Vec<_>>(),
         ["capture.gap", "command.reported", "terminal.reported"]
     );
 }
@@ -1562,4 +1569,45 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
     note_unavailable(&unavailable("capture requires hyprland"), &mut previous);
     note_unavailable(&CapturePlan::default(), &mut previous);
     assert_eq!(live_stream::unable(), []);
+}
+
+#[devkit::test]
+fn consecutive_finite_captures_do_not_report_an_outage() {
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, segments};
+    let spool = tempfile::tempdir().unwrap();
+    let (_, input) = binding(
+        "journald",
+        spool.path(),
+        "host",
+        serde_json::json!({"follow":false}),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let count = capture_once(
+            CaptureMode::Standalone,
+            |input, _, _| {
+                let mut writer = SpoolWriter::open(&input.input, Rotation::default())
+                    .map_err(|e| e.to_string())?;
+                writer
+                    .append(sinex_model::Timestamp::now(), b"finite")
+                    .and_then(|()| writer.sync())
+                    .map_err(|e| e.to_string())?;
+                Ok(1)
+            },
+            &input,
+            &DiscoveryContext::default(),
+            &CaptureStop::new(None),
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+    }
+    let indices = segments(spool.path()).unwrap();
+    assert_eq!(indices.len(), 2);
+    for index in indices {
+        let content =
+            std::fs::read_to_string(spool.path().join(format!("{index:012}.ndjson"))).unwrap();
+        assert_eq!(content.lines().count(), 1);
+        let record: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(record["line"], "finite");
+    }
 }

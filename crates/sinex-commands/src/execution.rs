@@ -44,10 +44,9 @@ pub fn project(
         return context;
     }
 
-    let origin = match report["extra"]["execution_origin"].as_str() {
-        Some(origin @ ("automation" | "assisted")) => origin,
-        _ => "unknown",
-    };
+    let origin = report["extra"]["execution_origin"]
+        .as_str()
+        .unwrap_or("unknown");
     context["command"] = json!({
         "state": "reported", "reference": reference(command),
         "origin": origin, "exit_code": report["exit_code"],

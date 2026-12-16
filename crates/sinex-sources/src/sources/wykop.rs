@@ -160,7 +160,7 @@ impl StatelessParser for WykopParser {
             })
         };
         match kind.as_str() {
-            "action" => return Ok(action(row)?),
+            "action" => return action(row),
             "notification" | "notification_group_item" => {
                 return Ok(vec![notification(row)?]);
             }
@@ -486,7 +486,7 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| Stateless(WykopParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "wykop")]),
-    plan: |input, settings| Ok(binding::per_file(&SPEC, input, settings, false, is_own)),
+    plan: |input, settings| binding::per_file(&SPEC, input, settings, false, is_own),
     reader: shared(driver),
 } }
 

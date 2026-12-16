@@ -273,7 +273,7 @@ async fn telemetry_uses_admission_commit_order_and_visibility(db: devkit::pg::Te
         .await
         .unwrap();
     assert!(committed > 0);
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![event_id],
@@ -343,14 +343,21 @@ async fn focus_alias_marks_withheld_fields(db: devkit::pg::TestDatabase) {
     let answer = ask(&mut conn, "focus").await;
     assert_eq!(answer.total, 1);
     for field in ["app", "title", "start", "end", "duration"] {
-        assert_eq!(column(&answer, field), [withheld.clone()], "{field}");
+        assert_eq!(
+            column(&answer, field),
+            std::slice::from_ref(&withheld),
+            "{field}"
+        );
     }
     let selected = ask(
         &mut conn,
         "focus | fields title as caption, duration | sort by duration",
     )
     .await;
-    assert_eq!(column(&selected, "caption"), [withheld.clone()]);
+    assert_eq!(
+        column(&selected, "caption"),
+        std::slice::from_ref(&withheld)
+    );
     assert_eq!(column(&selected, "duration"), [withheld]);
     let filtered = ask(&mut conn, "focus where app = editor").await;
     assert_eq!(filtered.total, 0);

@@ -6,7 +6,18 @@ use crate::{EventId, MaterialId, OperationId, RunId, Timestamp};
 use serde::{Deserialize, Serialize};
 
 /// Which lifecycle act an operation performs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, crate::DbCheck)]
+#[derive(
+    schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Hash,
+    Serialize,
+    Deserialize,
+    crate::DbCheck,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Act {
     /// Live to archived.
@@ -22,7 +33,7 @@ pub enum Act {
 
 /// What an operation acts on, as given and stored with it. A scope never
 /// defaults to everything: each form names its members.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Scope {
     /// Readings named by reference, or the rows a query selected.

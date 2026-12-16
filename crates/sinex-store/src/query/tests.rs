@@ -467,7 +467,7 @@ async fn delayed_search_page_keeps_only_surviving_commands(db: devkit::pg::TestD
         .await
         .unwrap();
     let ids = admit_commands(&mut conn, &[("orchid", "/"), ("marigold", "/")]).await;
-    let page = crate::commit_log::after(&mut conn, 0, 10, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, i64::MAX)
         .await
         .unwrap();
     catch_up_search_text(&mut conn).await.unwrap();
@@ -633,6 +633,16 @@ async fn grouping_makes_rows_of_groups(db: devkit::pg::TestDatabase) {
     assert_eq!(a.rows.len(), 1);
     assert_eq!(a.rows[0]["day"], json!("2026-09-14"));
     assert_eq!(a.rows[0]["sum_duration"].as_f64(), Some(10.0));
+    assert_eq!(a.units["sum_duration"], "seconds");
+    let renamed = ask(
+        &mut conn,
+        "commands | fields duration as elapsed, exit_code as duration",
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&renamed.units).unwrap(),
+        json!({"elapsed":"seconds"})
+    );
     let a = ask(
         &mut conn,
         "events | group by source | count | sort by source",
@@ -660,7 +670,7 @@ async fn as_of_reads_what_was_live_at_a_commit_position(db: devkit::pg::TestData
     // would leave its member to be read as the command (docs/derivations.md:
     // "A consumer of a fused family reads the fused records plus the family's
     // unmatched source records").
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![EventId(ids[0].1)],
@@ -728,7 +738,8 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
     assert_eq!(transition_lookups(&mut conn).await, before);
 
     let target = EventId(ids[1].1);
-    crate::lifecycle::move_events(&mut conn, Act::Archive, vec![target], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, vec![target], &NoDerivations)
+        .await;
     let after_archive = current_seq(&mut conn).await.unwrap();
     let before = transition_lookups(&mut conn).await;
     let current = ask(&mut conn, question).await;
@@ -750,7 +761,8 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
     assert_eq!(continued.recall, initial.recall);
     assert!(transition_lookups(&mut conn).await > before);
 
-    crate::lifecycle::move_events(&mut conn, Act::Restore, vec![target], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Restore, vec![target], &NoDerivations)
+        .await;
     assert_eq!(ask(&mut conn, question).await.rows, initial.rows);
     let archived = ask(
         &mut conn,
@@ -936,19 +948,19 @@ async fn read_only_sql_reads_and_cannot_write(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     world(&mut conn).await;
-    let rows = read_sql::run(
+    let rows = read_all_sql(
         &mut conn,
         "SELECT event_type, count(*) AS n FROM core.visible_events GROUP BY 1 ORDER BY 1;",
     )
     .await
     .unwrap();
     assert_eq!(rows[0], json!({"event_type": "command.executed", "n": 5}));
-    let e = read_sql::run(&mut conn, "DELETE FROM core.events RETURNING id")
+    let e = read_all_sql(&mut conn, "DELETE FROM core.events RETURNING id")
         .await
         .unwrap_err();
     assert!(!e.to_string().is_empty());
     assert_eq!(
-        read_sql::run(&mut conn, "SELECT count(*) AS n FROM core.visible_events")
+        read_all_sql(&mut conn, "SELECT count(*) AS n FROM core.visible_events")
             .await
             .unwrap()[0],
         json!({"n": 10})
@@ -1290,6 +1302,7 @@ async fn selected_event_identity_survives_a_renamed_projection(db: devkit::pg::T
         "events | fields text as id",
         &context,
         &Page::default(),
+        None,
     )
     .await
     .unwrap();
@@ -1409,4 +1422,136 @@ async fn a_zero_writer_lock_wait_does_not_block(db: devkit::pg::TestDatabase) {
     .expect("a zero wait returned")
     .unwrap();
     assert!(!claimed);
+}
+
+/// Read at an already accepted position without rewriting a query's text or
+/// adding a relation stage to provenance walks. Continuations keep that position.
+pub(super) async fn read_at(
+    conn: &mut PgConnection,
+    text: &str,
+    ctx: &Context,
+    page: &Page,
+    position: i64,
+) -> Result<QueryPage> {
+    run_inner(
+        conn,
+        ReadInput::Text(text),
+        None,
+        ctx,
+        page,
+        false,
+        Some(position),
+        None,
+        None,
+    )
+    .await
+    .map(|selected| selected.answer)
+}
+
+/// Every row of a read-only statement, through the paged reader.
+async fn read_all_sql(conn: &mut PgConnection, statement: &str) -> Result<Vec<Json>> {
+    read_sql::begin(conn, statement).await?;
+    let mut all = Vec::new();
+    loop {
+        match read_sql::fetch(conn, read_sql::DEFAULT_ROWS).await {
+            Ok(page) => {
+                all.extend(page.rows);
+                if page.done {
+                    read_sql::end(conn).await?;
+                    return Ok(all);
+                }
+            }
+            Err(e) => {
+                read_sql::end(conn).await?;
+                return Err(e);
+            }
+        }
+    }
+}
+
+#[devkit::test]
+async fn explain_binds_a_short_logical_day_without_opening_events(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    sqlx::query("ALTER VIEW core.visible_events RENAME TO unavailable_events")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let ctx = Context::new(
+        "2026-03-29T12:00:00Z".parse().unwrap(),
+        jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+        jiff::civil::Time::constant(4, 0, 0, 0),
+    );
+    let plan = explain(
+        &mut conn,
+        "events where when in yesterday | fields id",
+        &ctx,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.zone, "Europe/Warsaw");
+    assert_eq!(plan.day_start, "04:00:00");
+    assert_eq!(plan.from.as_deref(), Some("2026-03-28T03:00:00Z"));
+    assert_eq!(plan.until.as_deref(), Some("2026-03-29T02:00:00Z"));
+    assert_eq!(plan.fields, ["id"]);
+    assert!(plan.statement.unwrap().contains("visible_events"));
+}
+
+#[devkit::test]
+async fn windows_parameter_joins_outer_rows(db: devkit::pg::TestDatabase) {
+    use sinex_model::query_reply::QueryWindow;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands(&mut conn, &[("first", "/"), ("second", "/")]).await;
+    let at = |delta| Timestamp::from_unix_secs(BASE + delta).unwrap();
+    let windows = [
+        QueryWindow {
+            from: at(0),
+            until: at(60),
+        },
+        QueryWindow {
+            from: at(-1),
+            until: at(61),
+        },
+    ];
+    let query = "commands | sort by when | fields command";
+    let mut page = Page::first(1);
+    let mut rows = Vec::new();
+    for expected in 0..3 {
+        let answer = read_page(&mut conn, query, &ctx(), &page, Some(&windows))
+            .await
+            .unwrap()
+            .answer;
+        assert_eq!(answer.total, 3);
+        rows.extend(answer.rows);
+        page.cursor = answer.page.cursor;
+        assert_eq!(page.cursor.is_some(), expected < 2);
+        if expected == 0 {
+            assert!(
+                read_page(&mut conn, query, &ctx(), &page, Some(&windows[..1]))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(
+        rows,
+        [
+            json!({"window_index":0,"command":"first"}),
+            json!({"window_index":1,"command":"first"}),
+            json!({"window_index":1,"command":"second"}),
+        ]
+    );
+    assert!(
+        read_page(&mut conn, query, &ctx(), &page, Some(&[]))
+            .await
+            .unwrap()
+            .answer
+            .rows
+            .is_empty()
+    );
 }

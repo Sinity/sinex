@@ -275,9 +275,9 @@ input_format! {
     parser: |_b| ArbttParser,
     discovery: DiscoverySpec::system(&[Location::new("home", ".arbtt/capture.log")]),
     plan: |input, settings| {
-        Ok(binding::per_file(&SPEC, input, settings, true, |p| {
+        binding::per_file(&SPEC, input, settings, true, |p| {
             p.file_name().is_some_and(|n| n == "capture.log")
-        }))
+        })
     },
     reader: appended(driver),
 } }

@@ -9,10 +9,12 @@
 //! Segments are linked as parts of one input, like a growing file's parts.
 use super::{Acquired, DriverError, NewMaterial};
 use crate::binding::Reader;
+use crate::input::InputAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RevisionChange, Timestamp};
+use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -22,6 +24,7 @@ pub fn whole(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
 }
 
 pub struct Media {
+    pub staged: Option<InputAccess>,
     pub spool: PathBuf,
     pub input: InputRef,
 }
@@ -36,9 +39,13 @@ pub struct Cursor {
 
 /// Complete segments in `dir`, oldest first: (stem, data file).
 pub fn complete(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
+    complete_in(dir, &InputAccess::Local)
+}
+
+fn complete_in(dir: &Path, inputs: &InputAccess) -> std::io::Result<Vec<(String, PathBuf)>> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let path = entry?.path();
+    for entry in inputs.entries(dir)? {
+        let path = dir.join(entry?.file_name());
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
@@ -49,8 +56,11 @@ pub fn complete(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
         let Some((stem, _ext)) = name.rsplit_once('.') else {
             continue;
         };
-        if dir.join(format!("{stem}.json")).exists() {
-            out.push((stem.to_owned(), path));
+        match inputs.metadata(&dir.join(format!("{stem}.json"))) {
+            Ok(_) => out.push((stem.to_owned(), path)),
+            // A producer publishes both files before a segment is complete.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(e),
         }
     }
     out.sort();
@@ -58,6 +68,11 @@ pub fn complete(dir: &Path) -> std::io::Result<Vec<(String, PathBuf)>> {
 }
 
 impl Reader for Media {
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.staged = Some(access);
+        Ok(())
+    }
+
     fn spool(&self) -> Option<super::spool_health::Spool> {
         Some(super::spool_health::Spool::Segments)
     }
@@ -70,7 +85,8 @@ impl Reader for Media {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         let io = |e: std::io::Error| DriverError::file(&self.spool, e);
-        let next = complete(&self.spool)
+        let inputs = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        let next = complete_in(&self.spool, inputs)
             .map_err(io)?
             .into_iter()
             .find(|(stem, _)| previous.last.as_ref().is_none_or(|last| stem > last));
@@ -89,10 +105,16 @@ impl Reader for Media {
                 cursor_without_material: cursor.clone(),
             });
         };
-        let bytes = std::fs::read(&path).map_err(io)?;
-        let sidecar: Value = serde_json::from_slice(
-            &std::fs::read(self.spool.join(format!("{stem}.json"))).map_err(io)?,
-        )
+        let mut bytes = Vec::new();
+        inputs
+            .open(&path)
+            .and_then(|mut file| file.read_to_end(&mut bytes))
+            .map_err(io)?;
+        let sidecar: Value = serde_json::from_reader(std::io::BufReader::new(
+            inputs
+                .open(&self.spool.join(format!("{stem}.json")))
+                .map_err(io)?,
+        ))
         .map_err(|e| DriverError::Cursor(format!("segment sidecar {stem}.json: {e}")))?;
         let mut manifest: sinex_model::Manifest = serde_json::from_value(sidecar)
             .map_err(|e| DriverError::Cursor(format!("segment sidecar {stem}.json: {e}")))?;
@@ -150,6 +172,10 @@ impl Reader for Media {
     /// Delete segments up to the committed cursor: their bytes are in the
     /// content store.
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+        // A staged read never owns the producer's spool.
+        if self.staged.is_some() {
+            return Ok(0);
+        }
         (|| -> std::io::Result<usize> {
             let Ok(Cursor {
                 last: Some(last), ..
@@ -167,7 +193,12 @@ impl Reader for Media {
                 });
                 if stem <= last && !keep {
                     std::fs::remove_file(&path)?;
-                    let _ = std::fs::remove_file(self.spool.join(format!("{stem}.json")));
+                    // A segment may have no sidecar. Other cleanup errors belong to the caller.
+                    if let Err(e) = std::fs::remove_file(self.spool.join(format!("{stem}.json")))
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(e);
+                    }
                     n += 1;
                 }
             }

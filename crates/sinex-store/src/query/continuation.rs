@@ -23,9 +23,14 @@ pub async fn seal_key(conn: &mut PgConnection) -> Result<CursorSeal> {
     let key: Vec<u8> = sqlx::query_scalar("SELECT secret FROM core.query_cursor_key WHERE id")
         .fetch_one(conn)
         .await?;
-    Ok(CursorSeal::new(key.try_into().map_err(|_| {
-        Error::Invalid("invalid query cursor key".into())
-    })?))
+    Ok(CursorSeal::new(key.try_into().map_err(
+        |bytes: Vec<u8>| {
+            Error::Invalid(format!(
+                "invalid query cursor key (got {} bytes)",
+                bytes.len()
+            ))
+        },
+    )?))
 }
 pub fn identity(surface: &str, question: &Json, grants: &str) -> Result<QueryId> {
     let bytes = serde_json::to_vec(&(surface, question, grants))

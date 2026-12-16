@@ -236,3 +236,20 @@ fn tool_refuses_step_above_its_access() {
     );
     assert!(declarations.parse_mcp_call("sinex_act", note).is_ok());
 }
+
+#[devkit::test]
+fn raw_view_refused_over_mcp() {
+    let table = sinex_commands::declarations();
+    let id = sinex_model::MaterialId::new();
+    for request in [
+        json!({"arguments":{"selection":format!("sinex:material/{id}"),"steps":[{"verb":"read","view":"raw"}]}}),
+        json!({"operation":"material_bytes","arguments":sinex_protocol::FetchMaterial::new(id)}),
+    ] {
+        for tool in ["sinex_read", "sinex_write", "sinex_act"] {
+            assert!(
+                table.parse_mcp_call(tool, request.clone()).is_err(),
+                "{tool}: {request}"
+            );
+        }
+    }
+}

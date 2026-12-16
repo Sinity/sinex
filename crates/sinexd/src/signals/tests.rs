@@ -1122,7 +1122,7 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
         },
     );
     {
-        let _serial = context.writer.lock_watches().await;
+        let _serial: crate::writer::WatchTurn = context.writer.lock_watches().await;
         let mut conn = api.reads.acquire().await.unwrap();
         persist(
             &api,
@@ -1367,4 +1367,54 @@ fn local_and_forwarded_intents_share_quiet_hours_and_budget() {
         == Decision::Passive {
             reason: PassiveReason::RateLimit
         }));
+}
+
+#[devkit::test]
+fn storage_crossings_reach_the_host_once_and_rearm_on_recovery() {
+    let mut state = state();
+    let mut delivered = Vec::new();
+    for (i, days) in [15, 14, 13, 12, 3, 2, 1, 16, 13].into_iter().enumerate() {
+        let at = (i as i64 + 1) * 60_000;
+        let event = EventId::new();
+        let sample = sinex_store::telemetry::Sample {
+            component: "filesystem".into(),
+            name: "7".into(),
+            sampled_at: timestamp(at).unwrap(),
+            measures: BTreeMap::from([("seconds_left".into(), f64::from(days) * 86400.)]),
+        };
+        evaluate::observe_storage(
+            &mut state,
+            &calendar(),
+            (event, &sample),
+            at,
+            mark(),
+            &mut BTreeSet::new(),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        let output = state
+            .evaluator
+            .advance(at, &calendar(), &mut state.host)
+            .unwrap();
+        for delivery in &output.deliveries {
+            let interrupt = match delivery.decision {
+                ::signals::Decision::Show { .. } => true,
+                ::signals::Decision::Passive { .. } => false,
+                ref other => panic!("unexpected delivery {other:?}"),
+            };
+            delivered.push((i, interrupt));
+        }
+        let (events, _records) = record_output(
+            &config(true),
+            &mut state,
+            output,
+            mark(),
+            timestamp(at).unwrap(),
+        )
+        .unwrap();
+        for (emitted, _) in events {
+            assert_eq!(parents(&emitted), vec![event]);
+        }
+    }
+    assert_eq!(delivered, [(2, false), (5, true), (8, false)]);
 }

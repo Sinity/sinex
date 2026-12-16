@@ -27,7 +27,7 @@ Discovery gives every input one availability before any record is read: **captur
 
 **A discovery dry run** prints every input with its availability and reason, and the **unimplemented census**: catalog sources with no implementation whose provider's data exists on this host (a Firefox profile, a nushell history), found by checking only their canonical locations. How much of the catalog the host has becomes measurable, and source work can be ordered by what the host has.
 
-**Exclusion narrows capture scope:** `exclude.<source> = { reason = "…"; }`, optionally narrowed to one input. Status lists each exclusion and its reason. Typed source settings supply accounts, devices, declared roots and the source's explicit acquisition or interpretation choices. [Privacy](privacy.md) controls what can be read from captured evidence.
+**Exclusion narrows capture scope.** A source declaration can supply a default exclusion with its reason. An explicit null includes the source and an explicit reason replaces the default. Status reports the effective exclusion in either case where capture is excluded. Use `exclude.<source> = { reason = "…"; }`, optionally narrowed to one input. Status lists each exclusion and its reason. Typed source settings supply accounts, devices, declared roots and the source's explicit acquisition or interpretation choices. [Privacy](privacy.md) controls what can be read from captured evidence.
 
 **Unavailable is a state, never zero.** An unavailable credential, an unreadable path, a missing device or an inapplicable provider is shown as "awaiting credentials", "permission denied" (with the grant it needs), "not present" or "not applicable". None of these is out of scope, and none reads as an empty source.
 

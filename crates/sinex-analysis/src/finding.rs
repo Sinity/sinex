@@ -201,10 +201,12 @@ impl Finding {
                     number(*r)
                 );
                 if let Some([lo, hi]) = ci95 {
-                    let _ = write!(t, ", 95% interval {} to {}", number(*lo), number(*hi));
+                    write!(t, ", 95% interval {} to {}", number(*lo), number(*hi))
+                        .expect("writing to a String");
                 }
                 if let Some(q) = q {
-                    let _ = write!(t, ", q = {} across {family_size} tested pairs", number(*q));
+                    write!(t, ", q = {} across {family_size} tested pairs", number(*q))
+                        .expect("writing to a String");
                 }
                 t
             }
@@ -300,7 +302,7 @@ impl Finding {
                 Caveat::Provisional => "the day is not over".into(),
                 Caveat::Excluded { units } => format!("{units} unit(s) excluded for missing data"),
             };
-            let _ = write!(s, " [{note}]");
+            write!(s, " [{note}]").expect("writing to a String");
         }
         one_line(&s)
     }

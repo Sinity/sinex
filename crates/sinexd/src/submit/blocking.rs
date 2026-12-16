@@ -132,7 +132,8 @@ impl Batches {
         let worker = tokio::task::spawn_blocking(move || {
             let _budget = budget;
             if let Err(error) = work(sender) {
-                let _ = send.blocking_send(Err(error));
+                // If the consumer cancelled, there is no second error recipient.
+                send.blocking_send(Err(error)).ok();
             }
         });
         Ok(Self {

@@ -253,7 +253,7 @@ impl StatelessParser for AttachmentParser {
         let (category, row, column) = attachment_of(path).record_with(|| {
             format!("{path}: not a jsons/<type>/<x>/<datauuid>.<column>.json member")
         })?;
-        let value: Value = serde_json::from_slice(record).record_with(|| format!("{path}"))?;
+        let value: Value = serde_json::from_slice(record).record_with(|| path.to_string())?;
         let category = format!("{category}.{column}");
         let millis = |v: &Map<String, Value>, name: &str| {
             v.i64(name)
@@ -359,9 +359,9 @@ super::input_format! {
     accepts: [Structure::ArchiveLayout(select)],
     plan: |input, settings| {
         let zip = |p: &std::path::Path| p.extension().is_some_and(|e| e == "zip");
-        let mut out = binding::per_file(&SPEC, input, settings, true, zip);
+        let mut out = binding::per_file(&SPEC, input, settings, true, zip)?;
         out.extend(
-            binding::per_file(&ATTACHMENTS, input, settings, true, zip)
+            binding::per_file(&ATTACHMENTS, input, settings, true, zip)?
                 .into_iter()
                 .map(|b| b.named("attachments")),
         );

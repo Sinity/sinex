@@ -11,3 +11,14 @@ fn the_day_setting_is_the_one_figures_are_derived_under() {
 }
 
 mod database;
+
+pub(crate) fn keyed() -> Vec<Box<dyn sinex_derivations::AnyKeyed>> {
+    keyed_with(&sinex_derivations::Configuration::default())
+}
+
+impl Settings {
+    pub(crate) fn operator_default() -> Self {
+        let time_settings = TimeSettings::new("Europe/Warsaw", 4, 0).expect("fixture day setting");
+        Self { time_settings }
+    }
+}
