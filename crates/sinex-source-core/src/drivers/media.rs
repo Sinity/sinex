@@ -24,7 +24,7 @@ pub fn whole(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
 }
 
 pub struct Media {
-    pub inputs: InputAccess,
+    pub staged: Option<InputAccess>,
     pub spool: PathBuf,
     pub input: InputRef,
 }
@@ -69,8 +69,8 @@ fn complete_in(dir: &Path, inputs: &InputAccess) -> std::io::Result<Vec<(String,
 }
 
 impl Reader for Media {
-    fn set_inputs(&mut self, access: InputAccess) -> Result<(), String> {
-        self.inputs = access;
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.staged = Some(access);
         Ok(())
     }
 
@@ -86,7 +86,8 @@ impl Reader for Media {
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
         let io = |e: std::io::Error| DriverError::file(&self.spool, e);
-        let next = complete_in(&self.spool, &self.inputs)
+        let inputs = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        let next = complete_in(&self.spool, inputs)
             .map_err(io)?
             .into_iter()
             .find(|(stem, _)| previous.last.as_ref().is_none_or(|last| stem > last));
@@ -106,12 +107,12 @@ impl Reader for Media {
             });
         };
         let mut bytes = Vec::new();
-        self.inputs
+        inputs
             .open(&path)
             .and_then(|mut file| file.read_to_end(&mut bytes))
             .map_err(io)?;
         let sidecar: Value = serde_json::from_reader(std::io::BufReader::new(
-            self.inputs
+            inputs
                 .open(&self.spool.join(format!("{stem}.json")))
                 .map_err(io)?,
         ))
@@ -173,7 +174,7 @@ impl Reader for Media {
     /// content store.
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
         // A staged read never owns the producer's spool.
-        if !matches!(self.inputs, InputAccess::Local) {
+        if self.staged.is_some() {
             return Ok(0);
         }
         (|| -> std::io::Result<usize> {

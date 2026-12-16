@@ -422,7 +422,7 @@ impl LibraryReader {
 }
 
 impl sinex_source_core::binding::Reader for LibraryReader {
-    fn set_inputs(&mut self, access: InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
         self.state.inputs = access;
         Ok(())
     }
@@ -1279,13 +1279,16 @@ impl FileSystems {
         let st_dev = metadata.dev();
         let system = match self.0.get(&st_dev) {
             Some(system) => Some(*system),
-            None => inputs
-                .facts(path)
-                .ok()
-                .and_then(|facts| facts.device)
-                .inspect(|&system| {
-                    self.0.insert(st_dev, system);
-                }),
+            None => match inputs.facts(path) {
+                Ok(facts) => facts.device,
+                Err(error) => {
+                    eprintln!("cannot identify filesystem for {}: {error}", path.display());
+                    None
+                }
+            }
+            .inspect(|&system| {
+                self.0.insert(st_dev, system);
+            }),
         };
         (metadata.len(), modified, system, Some(metadata.ino()))
     }

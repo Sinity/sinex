@@ -465,7 +465,7 @@ pub struct LiveStream {
     /// What is being captured, such as `{kind: "socket", locator:
     /// "hyprland:socket2"}`.
     pub input: InputRef,
-    access: InputAccess,
+    staged: Option<InputAccess>,
     more: bool,
 }
 
@@ -474,7 +474,7 @@ impl LiveStream {
         Self {
             spool,
             input,
-            access: InputAccess::Local,
+            staged: None,
             more: false,
         }
     }
@@ -492,8 +492,8 @@ pub struct Cursor {
 }
 
 impl Reader for LiveStream {
-    fn set_inputs(&mut self, access: InputAccess) -> Result<(), String> {
-        self.access = access;
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.staged = Some(access);
         Ok(())
     }
 
@@ -509,13 +509,11 @@ impl Reader for LiveStream {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let present = match segments_in(&self.spool, &self.access) {
+        let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        let present = match segments_in(&self.spool, access) {
             Ok(present) => present,
             // Capture has not created its spool yet.
-            Err(e)
-                if matches!(self.access, InputAccess::Local)
-                    && e.kind() == std::io::ErrorKind::NotFound =>
-            {
+            Err(e) if self.staged.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
                 Vec::new()
             }
             Err(e) => {
@@ -550,8 +548,7 @@ impl Reader for LiveStream {
                 framer: crate::Framer::incremental(lines),
             };
             // A spool only grows, so there is no rewrite to align against.
-            let mut acquired =
-                file.acquire(&state.inner, &mut AppendState::default(), &self.access)?;
+            let mut acquired = file.acquire(&state.inner, &mut AppendState::default(), access)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
                 let inner_part = material.part_index;
@@ -591,9 +588,7 @@ impl Reader for LiveStream {
             }
             // An inaccessible staged segment is not an exhausted one. Keep
             // its position even when another segment follows it.
-            if matches!(self.access, InputAccess::Within(_))
-                && acquired.observation.unavailable.is_some()
-            {
+            if self.staged.is_some() && acquired.observation.unavailable.is_some() {
                 acquired.cursor_without_material = cursor.clone();
                 return Ok(acquired);
             }
@@ -626,7 +621,7 @@ impl Reader for LiveStream {
     /// content store by then, so the spool copy is no longer needed.
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
         // Staged files are source evidence, not owned capture buffers.
-        if matches!(self.access, InputAccess::Within(_)) {
+        if self.staged.is_some() {
             return Ok(0);
         }
         (|| -> std::io::Result<usize> {

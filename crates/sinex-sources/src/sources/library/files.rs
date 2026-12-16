@@ -170,18 +170,37 @@ pub(super) fn ffprobe(
         // Probe the same seekable file we hashed. A playlist must not
         // authorize additional files or network requests.
         use std::io::Seek;
-        file.rewind().ok()?;
+        if let Err(error) = file.rewind() {
+            eprintln!(
+                "cannot rewind {} for media metadata: {error}",
+                path.display()
+            );
+            return None;
+        }
         command
             .args(["-protocol_whitelist", "fd", "-fd", "0", "fd:"])
             .stdin(file);
     } else {
         command.arg(path).stdin(std::process::Stdio::null());
     }
-    let out = command.output().ok()?;
-    if !out.status.success() {
-        return None;
-    }
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let out = match command.output() {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            eprintln!("ffprobe failed for {}: {}", path.display(), out.status);
+            return None;
+        }
+        Err(error) => {
+            eprintln!("cannot run ffprobe for {}: {error}", path.display());
+            return None;
+        }
+    };
+    let v: Value = match serde_json::from_slice(&out.stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("invalid ffprobe response for {}: {error}", path.display());
+            return None;
+        }
+    };
     let stream = v
         .array("streams")
         .and_then(|s| s.iter().find(|s| s.get("width").is_some()));

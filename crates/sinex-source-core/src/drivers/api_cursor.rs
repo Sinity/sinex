@@ -29,7 +29,7 @@ pub struct Page {
 
 /// What a source implements to be read through `ApiCursor`.
 pub trait Api {
-    fn set_inputs(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
         inputs.require_local()
     }
 
@@ -60,8 +60,8 @@ pub struct ApiCursor<A> {
 }
 
 impl<A: Api + Send> Reader for ApiCursor<A> {
-    fn set_inputs(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
-        self.api.set_inputs(inputs)
+    fn stage_from(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
+        self.api.stage_from(inputs)
     }
 
     fn looked(&self) -> bool {

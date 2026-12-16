@@ -172,7 +172,10 @@ impl DirSnapshot {
         };
         // Sorted walk: a stable order makes materials and part cuts repeatable.
         let mut found = BTreeMap::new();
-        let boundary = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let boundary = match &state.access {
+            crate::input::InputAccess::Local => crate::binding::resolved(&self.root),
+            crate::input::InputAccess::Within(_) => self.root.clone(),
+        };
         let excluded: Vec<_> = excluded
             .iter()
             .filter_map(|path| {

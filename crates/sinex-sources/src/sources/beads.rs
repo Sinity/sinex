@@ -172,7 +172,7 @@ fn invalid_export(path: &std::path::Path, reason: impl std::fmt::Display) -> Dri
 }
 
 impl Api for Export {
-    fn set_inputs(&mut self, inputs: sinex_source_core::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, inputs: sinex_source_core::input::InputAccess) -> Result<(), String> {
         self.inputs = inputs;
         Ok(())
     }

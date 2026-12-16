@@ -35,23 +35,25 @@ pub(crate) struct BindingReader {
 }
 impl BindingReader {
     pub(crate) fn new(kind: &InputFormat, binding: Binding) -> Result<Self> {
-        Self::reading_from(kind, binding, sinex_source_core::input::InputAccess::Local)
+        Self::reading_from(kind, binding, None)
     }
 
     pub(crate) fn reading_from(
         kind: &InputFormat,
         mut binding: Binding,
-        inputs: sinex_source_core::input::InputAccess,
+        stage: Option<sinex_source_core::input::InputAccess>,
     ) -> Result<Self> {
-        binding.settings.inputs = inputs;
+        if let Some(inputs) = &stage {
+            binding.settings.inputs = inputs.clone();
+        }
         let reader = kind
             .reader
             .ok_or_else(|| Error::internal(format!("{} is not read by a driver", kind.name)))?;
         let mut reading = reader(&binding).map_err(Error::bad_value)?;
-        if let sinex_source_core::Reading::Polled(reader) = &mut reading {
-            reader
-                .set_inputs(binding.settings.inputs.clone())
-                .map_err(Error::bad_request)?;
+        if let Some(inputs) = stage
+            && let sinex_source_core::Reading::Polled(reader) = &mut reading
+        {
+            reader.stage_from(inputs).map_err(Error::bad_request)?;
         }
         Self::with_reading(kind, binding, reading)
     }

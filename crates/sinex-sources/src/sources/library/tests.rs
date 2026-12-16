@@ -880,7 +880,7 @@ fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
             .unwrap()
             .into_polled()
             .unwrap();
-        reader.set_inputs(settings.inputs.clone()).unwrap();
+        reader.stage_from(settings.inputs.clone()).unwrap();
         reader.poll(&Value::Null).unwrap()
     };
     let material = poll().material.unwrap();

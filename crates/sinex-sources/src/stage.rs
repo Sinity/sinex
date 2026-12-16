@@ -92,7 +92,12 @@ pub fn plan(
     for item in items {
         access
             .metadata(&item.path)
-            .map_err(|error| format!("{}: {error}", item.path.display()))?;
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    format!("{}: no such file or directory", item.path.display())
+                }
+                _ => format!("{}: {error}", item.path.display()),
+            })?;
         match &item.parser {
             Some(name) => files.extend(named(formats, name, &item.path, settings, access)?),
             None => {

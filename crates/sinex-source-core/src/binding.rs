@@ -251,7 +251,7 @@ impl StoredMaterial {
 /// reader reads on from the committed cursor.
 pub trait Reader: Send {
     /// A reader must explicitly carry the stage permission to each file it opens.
-    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         access.require_local()
     }
     /// Metadata used to skip an unchanged, fully consumed append input.
@@ -445,12 +445,31 @@ fn walk(
     let mut visited = std::collections::HashSet::new();
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        let meta = access.metadata(&dir)?;
-        if !visited.insert((meta.dev(), meta.ino())) {
-            continue;
-        }
-        for entry in access.entries(&dir)? {
-            let entry = entry?;
+        let listing = access.metadata(&dir).and_then(|meta| {
+            if !visited.insert((meta.dev(), meta.ino())) {
+                return Ok(None);
+            }
+            access.entries(&dir).map(Some)
+        });
+        let entries = match listing {
+            Ok(Some(entries)) => entries,
+            Ok(None) => continue,
+            Err(error) if matches!(access, crate::input::InputAccess::Local) && dir != path => {
+                // A disappearing subtree must not hide its readable siblings.
+                eprintln!("cannot list {} during discovery: {error}", dir.display());
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) if matches!(access, crate::input::InputAccess::Local) => {
+                    eprintln!("cannot read directory entry in {}: {error}", dir.display());
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
             let name = dir.join(entry.file_name());
             let directory = match access {
                 crate::input::InputAccess::Local => name.is_dir(),
@@ -507,16 +526,22 @@ pub fn appended(driver: AppendFile) -> Reading {
 }
 
 impl Reader for Appended {
-    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         self.access = access;
         Ok(())
     }
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
         // Failed lookups invalidate the skip hint. The poll reports the reason.
-        self.access
-            .open(&self.driver.path)
-            .and_then(|file| crate::drivers::file_facts_of(&file))
-            .ok()
+        match self.access.facts(&self.driver.path) {
+            Ok(facts) => Some(facts),
+            Err(error) => {
+                eprintln!(
+                    "cannot check append input {} before polling: {error}",
+                    self.driver.path.display()
+                );
+                None
+            }
+        }
     }
 
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
@@ -596,7 +621,7 @@ pub fn rows(driver: SqliteRows) -> Reading {
 
 #[cfg(feature = "sqlite")]
 impl Reader for Rows {
-    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         self.state.access = access;
         Ok(())
     }
@@ -674,7 +699,7 @@ pub fn walked_excluding(driver: DirSnapshot, excluded: Vec<PathBuf>) -> Reading 
 }
 
 impl Reader for Walked {
-    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+    fn stage_from(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
         self.state.access = access;
         Ok(())
     }

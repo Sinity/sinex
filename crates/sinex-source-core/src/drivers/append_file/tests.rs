@@ -1085,7 +1085,7 @@ fn a_staged_reader_uses_the_granted_input_at_poll_time() {
     };
     let mut reader = crate::binding::appended(driver).into_polled().unwrap();
     reader
-        .set_inputs(InputAccess::within(vec![root.clone()]))
+        .stage_from(InputAccess::within(vec![root.clone()]))
         .unwrap();
     std::fs::rename(&path, root.join("renamed")).unwrap();
     std::os::unix::fs::symlink(root.join("renamed"), &path).unwrap();

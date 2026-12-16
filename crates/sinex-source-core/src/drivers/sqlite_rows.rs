@@ -1121,7 +1121,10 @@ impl DatabaseInput {
                     return Err(changed());
                 }
                 let mut output = std::fs::File::create_new(destination)?;
-                let size = io::copy(&mut source.by_ref().take(expected.length), &mut output)?;
+                let size = io::copy(
+                    &mut Read::by_ref(&mut source).take(expected.length),
+                    &mut output,
+                )?;
                 if size != expected.length || FileState::of(&source.metadata()?) != *expected {
                     return Err(changed());
                 }

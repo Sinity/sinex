@@ -60,7 +60,7 @@ fn staged_spools_use_current_grants_and_leave_segments_intact() {
 
     let mut reader = stream(&spool);
     reader
-        .set_inputs(InputAccess::within(vec![spool.clone()]))
+        .stage_from(InputAccess::within(vec![spool.clone()]))
         .unwrap();
     let unavailable = reader.poll(&Value::Null).unwrap();
     assert!(unavailable.material.is_none());
@@ -77,7 +77,7 @@ fn staged_spools_use_current_grants_and_leave_segments_intact() {
     assert_eq!(reader.committed(&cursor).unwrap(), 0);
     assert_eq!(segments(&spool).unwrap(), vec![0, 1]);
 
-    reader.set_inputs(InputAccess::within(vec![])).unwrap();
+    reader.stage_from(InputAccess::within(vec![])).unwrap();
     assert!(reader.poll(&cursor).is_err());
 }
 

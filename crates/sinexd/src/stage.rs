@@ -245,9 +245,8 @@ impl Request {
         settings
     }
 
-    /// Plan every path. Reads only listings and the few bytes detection
-    /// tests, but blocks on the file system, so callers run it off the
-    /// async workers.
+    /// Planning can inspect a database or convert an archive, so callers
+    /// run it off the async workers.
     pub(crate) fn plan(&self) -> Result<StagePlan> {
         for item in &self.items {
             if !item.path.is_absolute() {
@@ -294,8 +293,15 @@ impl Request {
             &self.settings(),
             &InputAccess::within(roots.to_vec()),
         )
-        .map_err(|_| refused())?;
-        within_roots(planned_paths(&plan), roots).map_err(|_| refused())?;
+        .map_err(|reason| {
+            // Only the operator may see names discovered during planning.
+            eprintln!("sinexd: refused agent stage during planning: {reason}");
+            refused()
+        })?;
+        within_roots(planned_paths(&plan), roots).map_err(|error| {
+            eprintln!("sinexd: refused planned input for agent stage: {error}");
+            refused()
+        })?;
         Ok(plan)
     }
 }
@@ -534,7 +540,7 @@ impl Staging<'_> {
                     match crate::binding_reader::BindingReader::reading_from(
                         format,
                         binding.clone(),
-                        inputs,
+                        Some(inputs),
                     ) {
                         Ok(mut reader) => {
                             reader.batch_events = request.batch_events;

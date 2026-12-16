@@ -15,7 +15,7 @@ fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
     // A segment still being written is not complete.
     std::fs::write(dir.join("000003-000004.screen.jpg.partial"), b"c").unwrap();
     let mut media = Media {
-        inputs: InputAccess::Local,
+        staged: None,
         spool: dir.clone(),
         input: InputRef {
             kind: "media".into(),
@@ -103,7 +103,7 @@ fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
     std::fs::write(&data, b"picture").unwrap();
     std::fs::write(&sidecar, b"{}").unwrap();
     let mut media = Media {
-        inputs: InputAccess::within(vec![spool.clone()]),
+        staged: Some(InputAccess::within(vec![spool.clone()])),
         spool,
         input: InputRef {
             kind: "media".into(),
@@ -118,6 +118,15 @@ fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
         0
     );
     assert!(data.exists() && sidecar.exists());
+    media.stage_from(InputAccess::Local).unwrap();
+    assert_eq!(
+        media.committed(&(material.cursor_at)(7).unwrap()).unwrap(),
+        0
+    );
+    assert!(data.exists() && sidecar.exists());
+    media
+        .stage_from(InputAccess::within(vec![media.spool.clone()]))
+        .unwrap();
     for path in [data, sidecar] {
         let target = dir.path().join(path.file_name().unwrap());
         std::fs::rename(&path, &target).unwrap();
