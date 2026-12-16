@@ -2,6 +2,7 @@
 use crate::support::daemon::{Daemon, OPERATOR};
 use serde_json::{Value, json};
 use std::path::Path;
+use std::time::Duration;
 
 fn stage(daemon: &Daemon, path: &Path, parser: &str) -> Value {
     let report = daemon.call(
@@ -86,6 +87,17 @@ async fn restarted_directory_reader_observes_files_removed_after_its_committed_c
     daemon.stop().await;
 }
 
+// Keyed derivations have no stream cursor. Admission marks their inputs
+// synchronously, and only a result covering the mark retires it.
+async fn pending_fusion(conn: &mut sqlx::PgConnection) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT min(last_dirty_seq) FROM derivation.dirty WHERE derivation = 'command.fusion'",
+    )
+    .fetch_one(conn)
+    .await
+    .unwrap()
+}
+
 #[devkit::test]
 async fn a_changed_input_replaces_outputs_downstream() {
     let mut daemon = Daemon::new(&[]);
@@ -96,7 +108,11 @@ async fn a_changed_input_replaces_outputs_downstream() {
             exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT, deleted_at INTEGER);
          INSERT INTO history VALUES ('1', 1718438400000000000, 2000000000, 0, 'make', '/p', 's', 'box:u', NULL);"
     ).unwrap();
+    // Pause fusion so even a fast runner cannot retire the marks before
+    // we see which command positions it must cover.
+    daemon.config["derivations"]["command.fusion"] = json!(false);
     daemon.start().await;
+    let mut inspector = daemon.inspect().await;
     let mut confirmed = daemon.confirmed().await;
     let mut previous = None;
     for (exit, failed) in [(0, 0), (2, 1)] {
@@ -111,6 +127,11 @@ async fn a_changed_input_replaces_outputs_downstream() {
         }
         stage(&daemon, &path, "atuin");
         let command = confirmed.event("command.executed").await;
+        let pending = pending_fusion(&mut inspector).await;
+        assert!(
+            pending.is_some_and(|seq| seq >= command.commit_seq),
+            "fusion must cover {command:?}, oldest pending mark: {pending:?}"
+        );
         let session = confirmed.event("shell.session").await;
         assert!(session.commit_seq > command.commit_seq);
         let sessions = daemon.rows(
@@ -142,6 +163,21 @@ async fn a_changed_input_replaces_outputs_downstream() {
             assert_ne!(session.event, old);
         }
     }
+    daemon.stop().await;
+    daemon.config["derivations"]["command.fusion"] = json!(true);
+    daemon.start().await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while pending_fusion(&mut inspector).await.is_some() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| {
+        panic!(
+            "fusion did not consume the pending commands: {}",
+            daemon.log()
+        )
+    });
     let fused = daemon.rows(OPERATOR, "events where event_type = command.fused");
     assert_eq!(fused["total"], 0, "one shell saw it: {fused}");
     daemon.stop().await;
