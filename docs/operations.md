@@ -52,8 +52,12 @@ identifies both packages. The package exports its durable schema version in
 
 The workload checks the installed version, runs the upgrade and checks the
 result with the candidate's schema command. It starts the candidate without
-capture bindings and runs the deployed client's `status` and
-`analysis-catalog` against its private socket. A passing run requires the
+capture bindings and sends the installed client's `status` to its private
+socket. If the declared protocols differ, the daemon must explicitly refuse
+the old client and advise a restart ([interfaces](interfaces.md)). The ledger
+reports `restart_required` in that case. An undecodable reply or unreachable
+daemon fails the run. The matching `sinexctl` beside the candidate daemon
+must always read `status` and `analysis-catalog`. A passing run requires the
 new schema version, an active writer, a populated catalog, no remaining
 client sessions and a stopped postmaster. The host owns the snapshot and
 removes it on unit exit, including cancellation. Verify the host job exit

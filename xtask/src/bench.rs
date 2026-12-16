@@ -32,7 +32,7 @@
 //! history of small events into its own PostgreSQL and records the rate under
 //! `synthetic-admission`.
 mod cases;
-mod measurements;
+pub(crate) mod measurements;
 
 use devkit::bench::{self, Candidate, Limit, LoadMonitor, Manifest, Process};
 use devkit::history::Store;

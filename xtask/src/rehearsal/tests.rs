@@ -24,3 +24,22 @@ fn deployed_reads_require_the_upgraded_writer_and_real_metrics() {
     )
     .unwrap();
 }
+
+#[devkit::test]
+fn only_a_server_refusal_can_require_a_client_restart() {
+    let failure = |code: &str, message: &str| {
+        json!({"daemon":{"error":{
+            "kind":"not_running", "code":code, "message":message
+        }}})
+    };
+    let refusal = "this client (build old) speaks another protocol than the daemon (build new); start the client again from the installed build";
+    assert!(protocol_refusal(&failure(
+        "daemon_protocol_mismatch",
+        refusal
+    )));
+    assert!(!protocol_refusal(&failure("daemon_unreachable", refusal)));
+    assert!(!protocol_refusal(&failure(
+        "daemon_protocol_mismatch",
+        "the daemon answered status in a shape this build does not read"
+    )));
+}

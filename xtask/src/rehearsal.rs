@@ -1,7 +1,7 @@
 //! Run only inside a disposable whole-state lab. PostgreSQL and the daemon
 //! never see production sockets, configuration, tokens or ingress.
+use crate::bench::measurements::Process;
 use crate::{Result, development};
-use devkit::process::Process;
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -16,9 +16,6 @@ pub(crate) struct Options {
     /// Prebuilt sinexd visible inside the lab.
     #[arg(long)]
     candidate: PathBuf,
-    /// Installed client for the wire compatibility check.
-    #[arg(long, default_value = "/run/current-system/sw/bin/sinexctl")]
-    client: PathBuf,
 }
 
 pub(crate) fn execute(options: Options) -> ExitCode {
@@ -34,8 +31,8 @@ pub(crate) fn execute(options: Options) -> ExitCode {
         Ok(ledger) => {
             println!("{ledger}");
             println!(
-                "VERDICT PASS rehearse-upgrade {seconds:.3}s schema={} upgrade_ms={} client_reads=2",
-                ledger["after"], ledger["upgrade_ms"]
+                "VERDICT PASS rehearse-upgrade {seconds:.3}s schema={}->{} upgrade_ms={} deployed_client={} candidate_reads=2",
+                ledger["before"], ledger["after"], ledger["upgrade_ms"], ledger["deployed_client"]
             );
             ExitCode::SUCCESS
         }
@@ -156,19 +153,49 @@ fn measure(options: &Options, dir: &Path, store: &Path) -> Result<Value> {
     if after < before {
         return Err("schema version regressed".into());
     }
-    clients(options, dir, store, &database, after)?;
+    let deployed = clients(options, dir, store, &database, after)?;
+    // The backend can outlive the client while finishing an in-flight
+    // statement. Wait for PostgreSQL to acknowledge the disconnect.
+    let drain = Instant::now();
+    loop {
+        let sessions = sql(
+            dir,
+            "SELECT count(*) FROM pg_stat_activity WHERE backend_type='client backend' AND pid <> pg_backend_pid()",
+            "client drain",
+        )?;
+        if sessions == 0 {
+            break;
+        }
+        if drain.elapsed() >= Duration::from_secs(15) {
+            return Err(format!("{sessions} client sessions remain"));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
     let stats = sql(
         dir,
         include_str!("rehearsal/ledger.sql"),
         "PostgreSQL ledger",
     )?;
-    if !stats["statements"].is_array() || !stats["io"].is_array() || stats["sessions"] != 0 {
-        return Err("incomplete ledger or client sessions remain".into());
+    for field in ["statements", "io"] {
+        if !stats[field]
+            .as_array()
+            .is_some_and(|values| !values.is_empty())
+        {
+            return Err(format!("empty PostgreSQL {field} ledger"));
+        }
     }
-    Ok(json!({"before":before,"after":after,"upgrade_ms":upgrade_ms,"postgres":stats}))
+    Ok(
+        json!({"before":before,"after":after,"upgrade_ms":upgrade_ms,"postgres":stats,"deployed_client":deployed}),
+    )
 }
 
-fn clients(options: &Options, dir: &Path, store: &Path, database: &str, version: u64) -> Result {
+fn clients(
+    options: &Options,
+    dir: &Path,
+    store: &Path,
+    database: &str,
+    version: u64,
+) -> Result<&'static str> {
     let nats = devkit::nats::Server::start()?;
     let socket = dir.join("api.sock");
     let token = dir.join("read.token");
@@ -187,15 +214,18 @@ fn clients(options: &Options, dir: &Path, store: &Path, database: &str, version:
         &socket,
         None,
     );
-    let mut daemon = Process::start(
+    let mut daemon = Process(
         command
             .args(["--zone", "UTC"])
             .stdout(Stdio::null())
-            .stderr(Stdio::null()),
-    )?;
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|e| e.to_string())?,
+        None,
+    );
     let started = Instant::now();
     while !development::ready(&socket) {
-        if let Some(status) = daemon.poll()? {
+        if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
             return Err(format!("candidate exited before readiness ({status})"));
         }
         if started.elapsed() > Duration::from_secs(90) {
@@ -203,29 +233,69 @@ fn clients(options: &Options, dir: &Path, store: &Path, database: &str, version:
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+    let request = |client: &Path, verb: &str| {
+        Command::new(client)
+            .args([
+                verb,
+                "--json",
+                "--deadline",
+                "60000",
+                "--endpoint",
+                &format!("unix:{}", socket.display()),
+                "--token-file",
+            ])
+            .arg(&token)
+            .output()
+            .map_err(|e| format!("{verb}: {e}"))
+    };
+    let installed = Path::new("/run/current-system/sw/bin/sinexctl");
+    let candidate = options.candidate.with_file_name("sinexctl");
+    let status = request(installed, "status")?;
+    let reply: Value =
+        serde_json::from_slice(&status.stdout).map_err(|_| "invalid deployed status")?;
+    let deployed = if status.status.success() {
+        validate_read("status", &reply, version)?;
+        "compatible"
+    } else if status.status.code() == Some(6)
+        && protocol_refusal(&reply)
+        && installed.canonicalize().map_err(|e| e.to_string())?
+            != candidate.canonicalize().map_err(|e| e.to_string())?
+    {
+        "restart_required"
+    } else {
+        return Err(format!("deployed status ({})", status.status));
+    };
     for verb in ["status", "analysis-catalog"] {
-        let bytes = checked(
-            Command::new(&options.client)
-                .args([
-                    verb,
-                    "--json",
-                    "--deadline",
-                    "60000",
-                    "--endpoint",
-                    &format!("unix:{}", socket.display()),
-                    "--token-file",
-                ])
-                .arg(&token),
-            verb,
-        )?;
-        let value: Value =
-            serde_json::from_slice(&bytes).map_err(|_| format!("invalid {verb} response"))?;
+        let output = request(&candidate, verb)?;
+        if !output.status.success() {
+            return Err(format!("candidate {verb} ({})", output.status));
+        }
+        let value: Value = serde_json::from_slice(&output.stdout)
+            .map_err(|_| format!("invalid {verb} response"))?;
         validate_read(verb, &value, version)?;
     }
-    if daemon.poll()?.is_some() {
+    if daemon.0.try_wait().map_err(|e| e.to_string())?.is_some() {
         return Err("candidate exited during client checks".into());
     }
-    daemon.stop()
+    let stopped = daemon.stop()?;
+    if !stopped.success() {
+        return Err(format!("candidate shutdown ({stopped})"));
+    }
+    Ok(deployed)
+}
+
+// A stale client can also synthesize daemon_protocol_mismatch when it
+// cannot decode a response. Only the server's explicit refusal names both
+// builds and tells the operator to reconnect.
+fn protocol_refusal(reply: &Value) -> bool {
+    let error = &reply["daemon"]["error"];
+    error["kind"] == "not_running"
+        && error["code"] == "daemon_protocol_mismatch"
+        && error["message"].as_str().is_some_and(|m| {
+            m.starts_with("this client (build ")
+                && m.contains("another protocol than the daemon (build ")
+                && m.contains("start the client again")
+        })
 }
 
 fn validate_read(verb: &str, value: &Value, version: u64) -> Result {
@@ -237,7 +307,7 @@ fn validate_read(verb: &str, value: &Value, version: u64) -> Result {
         _ => false,
     };
     if !complete || value.get("error").is_some() || value["daemon"].get("error").is_some() {
-        return Err(format!("incomplete deployed client response for {verb}"));
+        return Err(format!("incomplete client response for {verb}"));
     }
     Ok(())
 }
