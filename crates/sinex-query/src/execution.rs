@@ -282,10 +282,18 @@ impl std::fmt::Debug for Expr {
 pub struct Words {
     /// Normalized words: case-folded, NFC.
     pub words: Vec<String>,
-    /// A quoted phrase: the words in order, adjacent.
-    pub phrase: bool,
-    /// A trailing `*`: the last word is a prefix.
-    pub prefix: bool,
+    pub mode: query_language::ast::TextMode,
+}
+impl Words {
+    pub fn prefix(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Prefix
+    }
+    pub fn phrase(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Phrase
+    }
+    pub fn approximate(&self) -> bool {
+        self.mode == query_language::ast::TextMode::Approximate
+    }
 }
 
 /// A value a condition compares. Arithmetic and the functions nest one level
@@ -848,8 +856,21 @@ pub enum Value {
     Operand(Box<Operand>),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ChildWindow {
+    First(u64),
+    Last(u64),
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Stage {
+    /// Direct provenance children, in time and identity order. The window
+    /// limits the children of each parent independently.
+    Attach {
+        name: String,
+        child: Box<Plan>,
+        window: Option<ChildWindow>,
+    },
     /// A filter on the rows of the stage before it (after a grouping, on the
     /// groups).
     Where(Expr),

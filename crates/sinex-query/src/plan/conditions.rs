@@ -228,8 +228,7 @@ impl Planner<'_> {
                         operand: lhs,
                         words: Words {
                             words: vec![self.scalar(value, at)?.to_lowercase()],
-                            phrase: false,
-                            prefix: false,
+                            mode: syntax::TextMode::Word,
                         },
                     });
                 }
@@ -394,16 +393,16 @@ impl Planner<'_> {
                     Expr::Similar { reference }
                 }
                 C::Text { text, mode } => {
-                    if *mode == syntax::TextMode::Approximate {
-                        return Err(QueryError::not_built(at, "approximate search is not built"));
-                    }
                     let words = text::words(text);
                     if words.is_empty() {
                         return Err(QueryError::at(at, "search contains no words"));
                     }
                     Expr::Words(Words {
-                        phrase: *mode == syntax::TextMode::Phrase || words.len() > 1,
-                        prefix: *mode == syntax::TextMode::Prefix,
+                        mode: if *mode == syntax::TextMode::Word && words.len() > 1 {
+                            syntax::TextMode::Phrase
+                        } else {
+                            *mode
+                        },
                         words,
                     })
                 }

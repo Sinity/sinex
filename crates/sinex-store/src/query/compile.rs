@@ -583,7 +583,7 @@ impl<'c> Compiler<'c> {
             )
             && q.filter
                 .as_ref()
-                .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix))
+                .is_some_and(|filter| matches!(filter, Expr::Words(words) if !words.prefix()))
             && q.stages
                 .iter()
                 .all(|stage| matches!(stage, Stage::Fields(_)))
@@ -636,6 +636,11 @@ impl<'c> Compiler<'c> {
                 Stage::Join(join) => self.join_stage(state, join, join::Rows::Pairs)?,
                 Stage::Match(join) => self.join_stage(state, join, join::Rows::Optional)?,
                 Stage::Fields(operands) => self.fields_stage(state, operands)?,
+                Stage::Attach {
+                    name,
+                    child,
+                    window,
+                } => self.attach(state, name, child, *window)?,
                 Stage::AsOf(_) => {
                     self.alias("r");
                 }
@@ -954,8 +959,11 @@ impl<'c> Compiler<'c> {
             let event = self.alias("event");
             let first = Words {
                 words: words.words.iter().take(1).cloned().collect(),
-                phrase: false,
-                prefix: words.prefix && words.words.len() == 1,
+                mode: if words.prefix() && words.words.len() == 1 {
+                    query_language::ast::TextMode::Prefix
+                } else {
+                    query_language::ast::TextMode::Word
+                },
             };
             let visible = self.alias("visible");
             // The first word is necessary on every selected row. Use the
@@ -967,11 +975,23 @@ impl<'c> Compiler<'c> {
             if search.order_candidates {
                 from.push("SELECT * FROM (");
             }
-            from.push("SELECT DISTINCT ON (event_id) event_id, text, ts_rank(tsv, plainto_tsquery('simple', ")
-                .param(search.words.join(" "))
-                .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
-                .append(Self::word_query(&first))
-                .push(") ORDER BY event_id, rank DESC, part");
+            from.push("SELECT DISTINCT ON (event_id) event_id, text, ");
+            if words.approximate() {
+                // Compare with a matching extent of each piece, so an
+                // unrelated paragraph does not dilute the word's score.
+                let term = words.words.join(" ");
+                from.push("word_similarity(")
+                    .param(term.clone())
+                    .push(", text) AS rank FROM core.search_text WHERE trigram AND text %> ")
+                    .param(term);
+            } else {
+                from.push("ts_rank(tsv, plainto_tsquery('simple', ")
+                    .param(search.words.join(" "))
+                    .push(")) AS rank FROM core.search_text WHERE tsv @@ (")
+                    .append(Self::word_query(&first))
+                    .push(")");
+            }
+            from.push(" ORDER BY event_id, rank DESC, part");
             if search.order_candidates {
                 from.push(") pieces ORDER BY rank DESC NULLS LAST");
             }
@@ -981,6 +1001,54 @@ impl<'c> Compiler<'c> {
             from.push(Self::template(base, "{t}"));
         }
         from
+    }
+
+    fn attach(
+        &mut self,
+        state: &mut CompileState,
+        name: &str,
+        child: &Plan,
+        window: Option<sinex_query::ChildWindow>,
+    ) -> Result<()> {
+        use sinex_query::ChildWindow;
+        if state.columns.iter().any(|column| column == name) {
+            return Err(invalid(format!("duplicate attached column {name}")));
+        }
+        let parent = self.alias("parent");
+        let column = self.alias("children");
+        let compiled = self.inner_compiler(child)?.compile(child)?;
+        let object = compiled.json_object();
+        // Restrict candidates to the direct edges of this parent. The
+        // normal child plan still applies visibility and the same read cut.
+        let mut attached = SqlFragment::text(format!(
+            "SELECT {parent}.*, (SELECT coalesce(jsonb_agg(child.value ORDER BY child._t NULLS LAST,child._event_id),'[]'::jsonb) FROM (SELECT {object} AS value,q._t,q._event_id FROM core.event_children_of({parent}._event_id) edge JOIN ("
+        ));
+        attached
+            .append(compiled.answer)
+            .push(") q ON q._event_id=edge.child");
+        if let Some(window) = window {
+            let count = match window {
+                ChildWindow::First(n) => {
+                    attached.push(" ORDER BY q._t NULLS LAST,q._event_id");
+                    n
+                }
+                ChildWindow::Last(n) => {
+                    attached.push(" ORDER BY q._t DESC NULLS FIRST,q._event_id DESC");
+                    n
+                }
+            };
+            attached
+                .push(" LIMIT ")
+                .param(i64::try_from(count).unwrap_or(i64::MAX));
+        }
+        attached
+            .push(format!(") child) AS {} FROM (", quote(&column)))
+            .append(std::mem::take(&mut state.rel))
+            .push(format!(") {parent}"));
+        state.rel = attached;
+        state.columns.push(name.to_owned());
+        state.set_column(name.to_owned(), column, false);
+        Ok(())
     }
 
     fn sort_stage(
