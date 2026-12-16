@@ -372,3 +372,97 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
     .unwrap();
     assert_eq!(total - visits, 4, "one row per direction and grouping mode");
 }
+
+/// Original time, not the UUID day, decides whether a compressed chunk
+/// can contain a neighbour. A late arrival can win from the newest day.
+#[devkit::test]
+async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::pg::TestDatabase) {
+    use sqlx::{Connection, Executor};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let ids = fixture(&mut conn).await;
+    let chunks: Vec<String> = sqlx::query_scalar(
+        "SELECT tableoid::regclass::text FROM core.events GROUP BY tableoid ORDER BY min(ts_orig)",
+    )
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(chunks.len(), 3);
+    // Place the third day's timed reading just after the first day's first
+    // reading. Both sides of this boundary have a different correct answer.
+    sqlx::query("UPDATE core.events SET ts_orig = to_timestamp(1800000000.5) WHERE id = $1")
+        .bind(ids[4].0)
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
+        .await
+        .unwrap();
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT compressed.relid::regclass::text
+         FROM unnest($1::text[]) WITH ORDINALITY source(name, ordinal)
+         JOIN _timescaledb_catalog.chunk original ON original.relid = source.name::regclass
+         JOIN _timescaledb_catalog.compression_chunk_size sizes ON sizes.chunk_id = original.id
+         JOIN _timescaledb_catalog.chunk compressed ON compressed.id = sizes.compressed_chunk_id
+         ORDER BY source.ordinal",
+    )
+    .bind(&chunks)
+    .fetch_all(&mut *conn)
+    .await
+    .unwrap();
+    assert_eq!(names.len(), 3);
+    let mut read = PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut tx = read.begin().await.unwrap();
+    tx.execute("SET LOCAL plan_cache_mode = force_generic_plan")
+        .await
+        .unwrap();
+    let n = Neighbour {
+        kinds: vec![Kind::all(LogEntry::EVENT_TYPE)],
+        per: None,
+        count: 1,
+        lifetime: None,
+    };
+    let base = Timestamp::from_unix_secs(1_800_000_000).unwrap();
+    for (millis, expected) in [(250, ids[0]), (750, ids[4])] {
+        let start = Timestamp(base.0 + time::Duration::milliseconds(millis));
+        let bounds = Bounds::window(start, Timestamp(start.0 + time::Duration::SECOND)).unwrap();
+        let rows = nearest(&mut tx, bounds, &n, false, &[], &mut Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.event.id).collect::<Vec<_>>(),
+            [expected]
+        );
+        let statement: String = sqlx::query_scalar(
+            "SELECT quote_ident(name) FROM pg_prepared_statements
+             WHERE statement LIKE 'SELECT %' AND parameter_types = ARRAY[
+               'text[]'::regtype,'boolean','jsonb[]','jsonb[]','text','bigint','timestamptz[]','timestamptz[]']",
+        ).fetch_one(&mut *tx).await.unwrap();
+        let explain = format!(
+            r#"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE {statement}(
+               ARRAY['operator_log.entry'], false, ARRAY['[{{}}]'::jsonb],
+               ARRAY['null'::jsonb], NULL, 1, ARRAY[NULL::timestamptz],
+               ARRAY[to_timestamp(1800000000 + {millis}/1000.0)])"#
+        );
+        let plan: Value = sqlx::query_scalar(&explain)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+        let mut scans = Vec::new();
+        let mut pending = vec![&plan[0]["Plan"]];
+        while let Some(node) = pending.pop() {
+            if node["Actual Loops"].as_u64().unwrap_or_default() > 0
+                && let Some(name) = node["Relation Name"].as_str()
+            {
+                scans.push(name);
+            }
+            if let Some(children) = node["Plans"].as_array() {
+                pending.extend(children);
+            }
+        }
+        let visited: Vec<_> = names
+            .iter()
+            .map(|name| scans.contains(&name.rsplit('.').next().unwrap()))
+            .collect();
+        assert_eq!(visited, [true, false, millis == 750], "{scans:?}");
+    }
+}
