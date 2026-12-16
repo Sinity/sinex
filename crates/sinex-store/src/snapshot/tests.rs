@@ -17,6 +17,7 @@ async fn snapshot_reads_selected_classes_and_checks_registered_definitions(
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     sinex_schema::kinds::register(&mut conn, "synthetic", std::slice::from_ref(&declaration))
         .await

@@ -53,8 +53,11 @@ pub use fused::CommandFused;
 use serde_json::Value;
 pub use shell::{CommandExecuted, CommandImported, CommandReported, ShellSession};
 
-/// Presentation metadata is independent of the immutable stored declaration.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// A kind's role when reading a time span.
+#[derive(
+    Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize, crate::DbCheck,
+)]
+#[serde(rename_all = "snake_case")]
 pub enum RecallClass {
     State,
     Act,
@@ -62,19 +65,6 @@ pub enum RecallClass {
     Ambient,
     Measure,
     Presentation,
-}
-
-impl RecallClass {
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::State => "state",
-            Self::Act => "act",
-            Self::Incident => "incident",
-            Self::Ambient => "ambient",
-            Self::Measure => "measure",
-            Self::Presentation => "presentation",
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug)]

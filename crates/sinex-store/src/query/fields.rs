@@ -68,7 +68,7 @@ static RECALL_CLASS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
             sql.push_str(&format!("WHEN {{t}}.event_type = {name} AND {{t}}.payload->>{field} IN ({values}) THEN 'incident' "));
         }
         groups
-            .entry(kind.recall_class.name())
+            .entry(sinex_model::DbCheck::as_db(&kind.recall_class))
             .or_default()
             .push(name);
     }
@@ -78,13 +78,14 @@ static RECALL_CLASS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
             kinds.join(",")
         ));
     }
-    sql.push_str("ELSE 'unclassified' END)");
+    sql.push_str("ELSE (SELECT k.recall_class FROM registry.event_types k WHERE k.name={t}.event_type AND k.version={t}.kind_version) END)");
     sql
 });
 
-pub(super) fn recall_class(kind: &str, payload: &str) -> String {
+pub(super) fn recall_class(kind: &str, version: &str, payload: &str) -> String {
     RECALL_CLASS
         .replace("{t}.event_type", kind)
+        .replace("{t}.kind_version", version)
         .replace("{t}.payload", payload)
 }
 

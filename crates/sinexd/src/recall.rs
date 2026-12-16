@@ -171,7 +171,9 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     });
     if let Some(entries) = entries {
         for entry in entries {
-            let class = entry["recall_class"].as_str().unwrap_or("unclassified");
+            let class = entry["recall_class"]
+                .as_str()
+                .unwrap_or("unknown recall class");
             let source = entry["source"].as_str().unwrap_or_default();
             sections.push(Section {
                 title: format!("{class} · {source} · {} readings", entry["events"]),

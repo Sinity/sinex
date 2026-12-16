@@ -11,6 +11,7 @@ fn declared_context() -> Context {
                 version: 1,
             },
             "example".into(),
+            Some(sinex_model::event_types::RecallClass::Act),
         );
         d.payload_schema = Some(json!({"type":"object","properties":{
             "text":{"type":"string"},

@@ -698,8 +698,7 @@ async fn polylogue_session_reads_like_other_events(db: devkit::pg::TestDatabase)
                 name: format!("polylogue.{name}"),
                 version: 2,
             },
-            "polylogue".into(),
-        );
+            "polylogue".into(), Some(sinex_model::event_types::RecallClass::Act));
         if name == "session" {
             // The public query resolves payload paths from this source's
             // registered schema, independently of its payload values.
@@ -2164,7 +2163,13 @@ async fn producer_configuration_is_refused_at_connect_before_any_frame(
     hello.class = sinex_model::Class::Sealed;
     let sealed = hello.clone();
     hello = ProducerHello::default();
-    hello.event_types = vec!["not.declared".into()];
+    hello.event_types = vec![sinex_protocol::HelloKind {
+        kind: sinex_model::KindRef {
+            name: "not.declared".into(),
+            version: 1,
+        },
+        recall_class: sinex_model::event_types::RecallClass::Act,
+    }];
     for declaration in [unknown_version, sealed, hello] {
         let connected = sinex_source_core::drivers::producer::Producer::connect(
             h.nats.url(),

@@ -790,12 +790,13 @@ async fn run_in_snapshot(
             // admitting them as activity or provenance of the preview.
             let bare =
                 query.filter.is_none() && query.stages.iter().all(|s| matches!(s, Stage::AsOf(_)));
-            let mut census = as_events.clone();
+            let mut population_summary = as_events.clone();
             if bare {
-                census.filter = Some(selection.filter());
+                population_summary.filter = Some(selection.filter());
             }
-            let (mut account, present) =
-                selection.account(tx, read.seq, &census, &read.ctx).await?;
+            let (mut account, present) = selection
+                .account(tx, read.seq, &population_summary, &read.ctx)
+                .await?;
             if !bare && let Some(entries) = account["classes"].as_array_mut() {
                 for entry in entries {
                     entry.as_object_mut().expect("class entry").remove("query");

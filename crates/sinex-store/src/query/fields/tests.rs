@@ -118,7 +118,7 @@ async fn recall_sql_applies_every_catalog_class_and_promotion(db: devkit::pg::Te
     for kind in ALL {
         names.push(kind.event_type);
         payloads.push(serde_json::json!({}));
-        expected.push(kind.recall_class.name());
+        expected.push(sinex_model::DbCheck::as_db(&kind.recall_class));
         for rule in kind.incidents {
             for value in rule.values {
                 names.push(kind.event_type);
@@ -127,13 +127,25 @@ async fn recall_sql_applies_every_catalog_class_and_promotion(db: devkit::pg::Te
             }
         }
     }
-    names.push("outside.synthetic");
+    let outside = sinex_model::KindDeclaration::schemaless(
+        sinex_model::KindRef {
+            name: "example.synthetic".into(),
+            version: 1,
+        },
+        "example".into(),
+        Some(sinex_model::event_types::RecallClass::State),
+    );
+    sinex_schema::kinds::register(&mut conn, "example", &[outside])
+        .await
+        .unwrap();
+    names.push("example.synthetic");
     payloads.push(serde_json::json!({"priority": 0}));
-    expected.push("unclassified");
+    expected.push("state");
     let sql = format!(
         "SELECT {} FROM unnest($1::text[], $2::jsonb[]) WITH ORDINALITY AS e(event_type,payload,n) ORDER BY n",
         field(FieldId::Event(EventField::RecallClass))
             .unwrap()
+            .replace("{t}.kind_version", "1")
             .replace("{t}", "e")
     );
     let actual: Vec<String> = sqlx::query_scalar(&sql)

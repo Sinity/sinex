@@ -39,6 +39,7 @@ fn declaration(name: &str, raw: bool) -> KindDeclaration {
             version: 1,
         },
         name.split('.').next().unwrap().into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.payload_schema = Some(
         json!({"type":"object","properties":{"copy":{"type":"string"},"id":{"type":"string"},"text":{"type":"string"}},"required":["copy","id","text"],"additionalProperties":false}),
@@ -117,7 +118,10 @@ async fn two_authenticated_hosts_share_family_definitions_and_preserve_raw_copie
             &h.client,
             h.subjects.connect(producer),
             serde_json::to_vec(&ProducerHello {
-                event_types: vec![raw.kind.name.clone()],
+                event_types: vec![sinex_protocol::HelloKind {
+                    kind: raw.kind.clone(),
+                    recall_class: sinex_model::event_types::RecallClass::Act,
+                }],
                 ..Default::default()
             })
             .unwrap()

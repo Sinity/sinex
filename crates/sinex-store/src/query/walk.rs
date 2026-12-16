@@ -423,7 +423,12 @@ pub(crate) async fn recall_summary(
     let id = compiled.output_column("id")?;
     let kind = compiled.output_column("event_type")?;
     let payload = compiled.output_column("payload")?;
-    let class = super::fields::recall_class(&format!("q.{kind}"), &format!("q.{payload}"));
+    let version = compiled.output_column("kind_version")?;
+    let class = super::fields::recall_class(
+        &format!("q.{kind}"),
+        &format!("q.{version}"),
+        &format!("q.{payload}"),
+    );
     // Rank only IDs and times. Expand the selected IDs with the normal
     // privacy-aware projection, never the payloads of the whole window.
     let mut account = super::SqlFragment::text(format!(
@@ -440,7 +445,7 @@ pub(crate) async fn recall_summary(
          SELECT jsonb_build_object(
            'summary', jsonb_build_object('source', source, 'events', count(*), 'first', min(at_time), 'last', max(at_time)),
            'latest', to_jsonb(max(ROW(at_time IS NOT NULL, at_time, id))) ->> 'f3',
-           'recall_class', category,
+           'recall_class', category, 'source_total', grouping(category) = 1,
            'sample', jsonb_agg(id ORDER BY n) FILTER (WHERE category IN ('state','act','incident')
                 AND (total <= 9 OR mod((n-1)*8, nullif(total-1,0)) < 8))
          ) FROM ranked GROUP BY GROUPING SETS ((source, (category = 'presentation')), (source, category))
@@ -462,7 +467,7 @@ pub(crate) async fn recall_summary(
             serde_json::from_value::<String>(summary["source"].clone())
                 .map_err(|e| Error::Invalid(e.to_string()))?,
         );
-        if row["recall_class"].is_null() {
+        if row["source_total"] == true {
             let id = row["latest"]
                 .as_str()
                 .and_then(|id| id.parse::<Uuid>().ok());
@@ -470,6 +475,11 @@ pub(crate) async fn recall_summary(
             latest_ids.push(id);
             by_source.push(summary);
         } else {
+            if row["recall_class"].is_null() {
+                return Err(Error::Invalid(
+                    "a historical kind has no declared recall class".into(),
+                ));
+            }
             summary["recall_class"] = row["recall_class"].take();
             let sample = row["sample"].take();
             wanted.extend(

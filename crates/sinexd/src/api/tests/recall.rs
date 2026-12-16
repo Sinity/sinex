@@ -808,7 +808,9 @@ async fn period_recall_reads_the_exact_latest_event_for_each_source(db: devkit::
 }
 
 #[devkit::test]
-async fn recall_census_keeps_the_cut_across_admission_and_archive(db: devkit::pg::TestDatabase) {
+async fn recall_population_summary_keeps_the_cut_across_admission_and_archive(
+    db: devkit::pg::TestDatabase,
+) {
     let w = world(db).await;
     let mut old = command("outside the window", -2 * 24 * 60);
     old.source = "synthetic.older".into();
