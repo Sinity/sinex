@@ -97,6 +97,7 @@ in
 {
   options.services.sinex = {
     enable = mkEnableOption "Sinex";
+    machineResources = mkEnableOption "one-second Linux process, host, control group and device sampling";
     package = mkOption {
       type = types.package;
       default = defaultPackage;
@@ -783,6 +784,17 @@ in
           exec ${cfg.package}/bin/sinex-session capture journald \
             --spool ${cfg.stateDir}/spool/journald --sources /etc/sinex/system-sources.json
         '';
+      };
+
+      systemd.services.sinex-capture-resources = mkIf (cfg.machineResources && cfg.exclude."machine.resources" == null) {
+        description = "Sinex Linux resource capture";
+        wantedBy = [ "multi-user.target" ];
+        unitConfig = startLimit;
+        serviceConfig = restartPolicy // {
+          User = cfg.user;
+          Group = cfg.group;
+          ExecStart = "${cfg.package}/bin/sinex-session capture linux-resources --spool ${cfg.stateDir}/spool/resources --sources /etc/sinex/system-sources.json";
+        };
       };
 
       systemd.services.sinex-capture-udev = mkIf (cfg.exclude."machine.udev" == null) {
