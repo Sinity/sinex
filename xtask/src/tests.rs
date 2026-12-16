@@ -303,3 +303,20 @@ fn development_commands_have_the_shared_surface() {
     }
     cli.debug_assert();
 }
+
+#[devkit::test]
+fn build_preserves_the_compiler_artifact_stream_request() {
+    let args = [
+        "-p",
+        "sinexd",
+        "--bin",
+        "sinexd",
+        "--profile",
+        "profiling",
+        "--message-format=json-render-diagnostics",
+    ];
+    let Cli::Build(build) = command(&with_command("build", &args)) else {
+        panic!("expected build")
+    };
+    assert_eq!(build.arguments(), args);
+}
