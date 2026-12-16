@@ -40,17 +40,16 @@ async fn lookup_cost(
     field: CopyField,
     values: &[String],
 ) -> (Vec<Value>, i64) {
+    // The backend may still have unflushed counts from earlier lookups.
+    // Take both samples inside the same transaction so only this call contributes.
+    let reads = "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
+                 WHERE relid='core.library_copy_fields'::regclass";
     let mut tx = conn.begin().await.unwrap();
+    let before: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
     let found = live_copies(&mut tx, field, values).await.unwrap();
-    let tuples = sqlx::query_scalar(
-        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables
-         WHERE relid='core.library_copy_fields'::regclass",
-    )
-    .fetch_one(&mut *tx)
-    .await
-    .unwrap();
+    let after: i64 = sqlx::query_scalar(reads).fetch_one(&mut *tx).await.unwrap();
     tx.rollback().await.unwrap();
-    (found, tuples)
+    (found, after - before)
 }
 
 /// A copy lookup reads only the candidates its hashes select: what it reads
