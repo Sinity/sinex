@@ -29,6 +29,10 @@ pub struct Page {
 
 /// What a source implements to be read through `ApiCursor`.
 pub trait Api {
+    fn set_inputs(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
+        inputs.require_local()
+    }
+
     fn input(&self) -> InputRef;
     /// Everything new since `cursor` (`Null` the first time).
     fn fetch(&self, cursor: &Value) -> Result<Page, DriverError>;
@@ -56,6 +60,10 @@ pub struct ApiCursor<A> {
 }
 
 impl<A: Api + Send> Reader for ApiCursor<A> {
+    fn set_inputs(&mut self, inputs: crate::input::InputAccess) -> Result<(), String> {
+        self.api.set_inputs(inputs)
+    }
+
     fn looked(&self) -> bool {
         !self.api.held()
     }

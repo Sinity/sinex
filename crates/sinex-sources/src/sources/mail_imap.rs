@@ -894,6 +894,7 @@ input_format! {
     },
     discover: discover,
     plan: |input, settings| {
+        settings.inputs.require_local()?;
         let config = config(input)?;
         let mut b = binding::Binding::of(&SPEC, input, settings.clone());
         b.name = format!(
@@ -903,6 +904,7 @@ input_format! {
         Ok(vec![b])
     },
     reader: |b| {
+        b.settings.inputs.require_local()?;
         Ok(binding::Reading::Polled(Box::new(ImapReader::new(
             ImapMail {
                 config: config(&b.input)?,

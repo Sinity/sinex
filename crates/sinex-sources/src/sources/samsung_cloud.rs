@@ -387,7 +387,7 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| SamsungCloudParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "samsung-account")]),
-    plan: |input, settings| Ok(binding::per_file(&SPEC, input, settings, true, is_table)),
+    plan: |input, settings| binding::per_file(&SPEC, input, settings, true, is_table),
     reader: shared(driver),
 } }
 

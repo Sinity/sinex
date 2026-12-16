@@ -84,6 +84,10 @@ pub fn plan(
     settings: &Settings,
     access: &InputAccess,
 ) -> Result<StagePlan, String> {
+    let settings = &Settings {
+        inputs: access.clone(),
+        ..settings.clone()
+    };
     let mut files = Vec::new();
     for item in items {
         access
@@ -92,14 +96,12 @@ pub fn plan(
         match &item.parser {
             Some(name) => files.extend(named(formats, name, &item.path, settings, access)?),
             None => {
-                for path in sinex_source_core::binding::walk(
+                for path in sinex_source_core::binding::files(
                     &item.path,
                     true,
                     sinex_source_core::binding::any,
                     access,
-                )
-                .map_err(|error| format!("{}: {error}", item.path.display()))?
-                {
+                )? {
                     files.extend(detect(formats, &path, settings, access)?);
                 }
             }
@@ -213,6 +215,7 @@ fn detect(
     access: &InputAccess,
 ) -> Result<Vec<StagedFile>, String> {
     let (container, listed, size) = listing(path, access)?;
+    let mut probe = sinex_source_core::stage::FileProbe::new(path, access);
     let archive = is_archive(container);
     let mut whole_file: Vec<&'static InputFormat> = Vec::new();
     let mut archive_formats: Vec<&'static InputFormat> = Vec::new();
@@ -221,7 +224,7 @@ fn detect(
             let matched = if structure.is_archive_layout() {
                 archive && listed.iter().any(|m| structure.matches_member(&m.name))
             } else {
-                structure.matches_file(path, access)?
+                structure.matches_file(&mut probe)?
             };
             if matched {
                 let list = if structure.is_archive_layout() {

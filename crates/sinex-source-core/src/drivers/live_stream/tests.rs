@@ -47,6 +47,41 @@ fn captured_lines_are_acquired_once_in_order() {
 }
 
 #[devkit::test]
+fn staged_spools_use_current_grants_and_leave_segments_intact() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let spool = root.join("staged");
+    std::fs::create_dir(&spool).unwrap();
+    let first = segment_path(&spool, 0);
+    let outside = root.join("outside");
+    std::fs::write(&outside, frame(Timestamp::now(), b"outside")).unwrap();
+    std::os::unix::fs::symlink(&outside, &first).unwrap();
+    std::fs::write(segment_path(&spool, 1), frame(Timestamp::now(), b"second")).unwrap();
+
+    let mut reader = stream(&spool);
+    reader
+        .set_inputs(InputAccess::within(vec![spool.clone()]))
+        .unwrap();
+    let unavailable = reader.poll(&Value::Null).unwrap();
+    assert!(unavailable.material.is_none());
+    assert!(unavailable.observation.unavailable.is_some());
+    assert_eq!(unavailable.cursor_without_material, Value::Null);
+
+    std::fs::remove_file(&first).unwrap();
+    std::fs::write(&first, frame(Timestamp::now(), b"first")).unwrap();
+    let acquired = reader.poll(&Value::Null).unwrap();
+    assert_eq!(lines_of(&acquired), vec!["first"]);
+    let next = reader.poll(&end_cursor(&acquired)).unwrap();
+    assert_eq!(lines_of(&next), vec!["second"]);
+    let cursor = end_cursor(&next);
+    assert_eq!(reader.committed(&cursor).unwrap(), 0);
+    assert_eq!(segments(&spool).unwrap(), vec![0, 1]);
+
+    reader.set_inputs(InputAccess::within(vec![])).unwrap();
+    assert!(reader.poll(&cursor).is_err());
+}
+
+#[devkit::test]
 fn parts_continue_across_segments() {
     let spool = dir();
     let rotation = Rotation {

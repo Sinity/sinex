@@ -5,6 +5,7 @@ use serde_json::json;
 use sinex_model::event_types::finance::{IncludeTarget, IncludedFrom};
 use sinex_model::json::JsonExt;
 use sinex_source_core::binding::{Binding, Settings};
+use sinex_source_core::input::InputAccess;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -18,8 +19,8 @@ pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, St
     }
     let mut out = Vec::new();
     let mut active = BTreeSet::new();
-    let roots = if input.is_dir() {
-        journals(input)?
+    let roots = if settings.inputs.is_dir(input).map_err(|e| e.to_string())? {
+        journals(input, &settings.inputs)?
     } else {
         vec![input.to_path_buf()]
     };
@@ -29,17 +30,27 @@ pub(super) fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, St
     Ok(out)
 }
 
-fn journals(root: &Path) -> Result<Vec<PathBuf>, String> {
+// Confined paths have no symlinks or parent components. Canonicalizing them
+// through the ambient filesystem would repeat the lookup outside the grant.
+fn identity(inputs: &InputAccess, path: &Path) -> std::io::Result<PathBuf> {
+    match inputs {
+        InputAccess::Local => std::fs::canonicalize(path),
+        InputAccess::Within(_) => inputs.metadata(path).map(|_| path.to_path_buf()),
+    }
+}
+
+fn journals(root: &Path, inputs: &InputAccess) -> Result<Vec<PathBuf>, String> {
     let mut found = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     let mut seen = BTreeSet::new();
     while let Some(dir) = dirs.pop() {
-        if !seen.insert(std::fs::canonicalize(&dir).map_err(|e| e.to_string())?) {
+        if !seen.insert(identity(inputs, &dir).map_err(|e| e.to_string())?) {
             continue;
         }
-        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            if path.is_dir() {
+        for entry in inputs.entries(&dir).map_err(|e| e.to_string())? {
+            let path = dir.join(entry.map_err(|e| e.to_string())?.file_name());
+            let is_dir = inputs.is_dir(&path).map_err(|e| e.to_string())?;
+            if is_dir {
                 dirs.push(path);
             } else if matches!(
                 path.extension().and_then(|s| s.to_str()),
@@ -63,8 +74,11 @@ fn visit(
     active: &mut BTreeSet<PathBuf>,
     out: &mut Vec<Binding>,
 ) -> Result<(), String> {
-    let identity = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let inputs = &settings.inputs;
+    let id = identity(inputs, path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut file = inputs
+        .open(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     let mut prefix = Vec::new();
     file.by_ref()
         .take(512)
@@ -74,7 +88,7 @@ fn visit(
         || prefix.starts_with(b"PK\x03\x04")
         || prefix.starts_with(b"PK\x05\x06")
         || prefix.get(257..262) == Some(b"ustar");
-    active.insert(identity.clone());
+    active.insert(id.clone());
     let result = (|| -> Result<(), String> {
         let mut includes = BTreeMap::<String, Vec<IncludeTarget>>::new();
         let mut year = initial_year;
@@ -136,6 +150,7 @@ fn visit(
                 let target = target.split(';').next().unwrap().trim();
                 let targets = match resolve(path, target, settings) {
                     Ok(targets) => targets,
+                    Err(reason) if matches!(inputs, InputAccess::Within(_)) => return Err(reason),
                     Err(reason) => {
                         includes.entry(key).or_default().push(IncludeTarget {
                             path: target.trim().into(),
@@ -145,7 +160,10 @@ fn visit(
                     }
                 };
                 for target in targets {
-                    let reason = match std::fs::canonicalize(&target) {
+                    let reason = match identity(inputs, &target) {
+                        Err(e) if matches!(inputs, InputAccess::Within(_)) => {
+                            return Err(format!("{}: {e}", target.display()));
+                        }
                         Err(e) => Some(format!("{}: {e}", target.display())),
                         Ok(id) if active.contains(&id) => Some("include cycle".into()),
                         Ok(_) => {
@@ -158,7 +176,7 @@ fn visit(
                                 .unwrap_or_default();
                             options.insert("journal_format".into(), json!(format));
                             child_settings.options = options.into();
-                            visit(
+                            let result = visit(
                                 &target,
                                 journal,
                                 &child_settings,
@@ -166,8 +184,14 @@ fn visit(
                                 Some(from.clone()),
                                 active,
                                 out,
-                            )
-                            .err()
+                            );
+                            match inputs {
+                                InputAccess::Local => result.err(),
+                                InputAccess::Within(_) => {
+                                    result?;
+                                    None
+                                }
+                            }
                         }
                     };
                     includes
@@ -205,7 +229,7 @@ fn visit(
         out.push(binding);
         Ok(())
     })();
-    active.remove(&identity);
+    active.remove(&id);
     result
 }
 
@@ -284,17 +308,19 @@ fn resolve(parent: &Path, target: &str, settings: &Settings) -> Result<Vec<PathB
             regex::Regex::new(&glob_expression(&pattern[..end])?).map_err(|e| e.to_string())
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let current = std::fs::canonicalize(&parent).map_err(|e| e.to_string())?;
+    let inputs = &settings.inputs;
+    let current = identity(inputs, &parent).map_err(|e| e.to_string())?;
     let mut paths = Vec::new();
     let mut dirs = vec![root.to_path_buf()];
     let mut seen = BTreeSet::new();
     while let Some(dir) = dirs.pop() {
-        let id = std::fs::canonicalize(&dir).map_err(|e| e.to_string())?;
+        let id = identity(inputs, &dir).map_err(|e| e.to_string())?;
         if !seen.insert(id) {
             continue;
         }
-        for entry in std::fs::read_dir(&dir).map_err(|e| e.to_string())? {
-            let path = entry.map_err(|e| e.to_string())?.path();
+        for entry in inputs.entries(&dir).map_err(|e| e.to_string())? {
+            let path = dir.join(entry.map_err(|e| e.to_string())?.file_name());
+            let is_dir = inputs.is_dir(&path).map_err(|e| e.to_string())?;
             if path
                 .file_name()
                 .is_some_and(|s| s.as_encoded_bytes().starts_with(b"."))
@@ -304,19 +330,19 @@ fn resolve(parent: &Path, target: &str, settings: &Settings) -> Result<Vec<PathB
                     .to_str()
                     .is_some_and(|path| hidden_names.iter().any(|name| name.is_match(path)));
                 let nested_directory =
-                    pattern.contains("**") && path.is_dir() && relative.components().count() > 1;
+                    pattern.contains("**") && is_dir && relative.components().count() > 1;
                 if !literal_hidden && !nested_directory {
                     continue;
                 }
             }
-            if path.is_dir() {
+            if is_dir {
                 if pattern.contains("**")
                     || dir.components().count() < Path::new(pattern).components().count() - 1
                 {
                     dirs.push(path);
                 }
             } else if path.to_str().is_some_and(|s| matcher.is_match(s))
-                && std::fs::canonicalize(&path).map_err(|e| e.to_string())? != current
+                && identity(inputs, &path).map_err(|e| e.to_string())? != current
             {
                 paths.push(path);
             }

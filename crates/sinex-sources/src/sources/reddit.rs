@@ -263,9 +263,9 @@ super::input_format! {
     discovery: DiscoverySpec::system(&[Location::new("input", "reddit")]),
     accepts: [Structure::ArchiveLayout(select)],
     plan: |input, settings| {
-        Ok(binding::per_file(&SPEC, input, settings, false, |p| {
+        binding::per_file(&SPEC, input, settings, false, |p| {
             p.extension().is_some_and(|e| e == "zip")
-        }))
+        })
     },
     reader: shared(driver),
 } }

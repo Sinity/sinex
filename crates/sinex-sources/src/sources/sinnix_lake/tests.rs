@@ -289,6 +289,7 @@ fn day_files_skip_index_and_sidecars() {
         &root,
         "synthetic-host",
         lake_source("desktop.notifications").unwrap(),
+        &InputAccess::Local,
     )
     .unwrap();
     assert_eq!(files.len(), 1);
@@ -308,6 +309,7 @@ fn no_host_coupling_in_lake_machine_lanes() {
         root.path(),
         "synthetic-host",
         lake_source("network.netflow").unwrap(),
+        &InputAccess::within(vec![root.path().to_owned()]),
     )
     .unwrap();
     assert_eq!(

@@ -29,6 +29,9 @@ pub fn zone(name: Option<&str>) -> Result<jiff::tz::TimeZone, String> {
 /// its materials exactly as the capture did (no guessed zones).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
+    /// Runtime authority, supplied afresh when a stage is planned or resumed.
+    #[serde(skip)]
+    pub inputs: crate::input::InputAccess,
     /// The host the input is on.
     pub host: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -181,7 +184,10 @@ impl Binding {
             source: spec.name.to_owned(),
             parser: spec.parser.to_owned(),
             input: input.to_path_buf(),
-            key_input: resolved(input),
+            key_input: match &settings.inputs {
+                crate::input::InputAccess::Local => resolved(input),
+                crate::input::InputAccess::Within(_) => input.to_path_buf(),
+            },
             part: None,
             settings,
         }
@@ -246,12 +252,7 @@ impl StoredMaterial {
 pub trait Reader: Send {
     /// A reader must explicitly carry the stage permission to each file it opens.
     fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
-        match access {
-            crate::input::InputAccess::Local => Ok(()),
-            crate::input::InputAccess::Within(_) => {
-                Err("reader does not support confined inputs".into())
-            }
-        }
+        access.require_local()
     }
     /// Metadata used to skip an unchanged, fully consumed append input.
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
@@ -399,11 +400,11 @@ pub fn per_file(
     settings: &Settings,
     recursive: bool,
     keep: fn(&Path) -> bool,
-) -> Vec<Binding> {
-    files(input, recursive, keep)
+) -> Result<Vec<Binding>, String> {
+    Ok(files(input, recursive, keep, &settings.inputs)?
         .into_iter()
         .map(|f| Binding::of(spec, &f, settings.clone()))
-        .collect()
+        .collect())
 }
 
 /// One binding of `spec` on `input` as given.
@@ -421,16 +422,16 @@ pub fn any(_: &Path) -> bool {
 /// followed, since an operator may link a directory into a declared
 /// location; each directory is entered once, by device and inode, so a link
 /// back up the tree does not loop.
-pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
-    walk(path, recursive, keep, &crate::input::InputAccess::Local).unwrap_or_else(|error| {
-        eprintln!("cannot list inputs under {}: {error}", path.display());
-        Vec::new()
-    })
+pub fn files(
+    path: &Path,
+    recursive: bool,
+    keep: fn(&Path) -> bool,
+    access: &crate::input::InputAccess,
+) -> Result<Vec<PathBuf>, String> {
+    walk(path, recursive, keep, access).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// Enumerate logical names through the same authority used to inspect them.
-/// Links found in a confined walk are returned for an explicit refusal.
-pub fn walk(
+fn walk(
     path: &Path,
     recursive: bool,
     keep: fn(&Path) -> bool,
@@ -595,6 +596,11 @@ pub fn rows(driver: SqliteRows) -> Reading {
 
 #[cfg(feature = "sqlite")]
 impl Reader for Rows {
+    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.state.access = access;
+        Ok(())
+    }
+
     /// An appended table needs only its cursor, so it reads no history.
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         match self.driver.changes {

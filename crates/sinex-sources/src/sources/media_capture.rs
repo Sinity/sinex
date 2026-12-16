@@ -186,6 +186,7 @@ pub(crate) struct ScreenPrograms<'a> {
 
 pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
     Media {
+        inputs: Default::default(),
         spool,
         input: InputRef {
             kind: "media".into(),

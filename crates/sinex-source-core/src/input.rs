@@ -14,6 +14,15 @@ pub enum InputAccess {
 }
 
 impl InputAccess {
+    /// A file grant cannot authorize a reader to use an account or invoke
+    /// a service configured by a staged file.
+    pub fn require_local(&self) -> Result<(), String> {
+        match self {
+            Self::Local => Ok(()),
+            Self::Within(_) => Err("this reader needs operator access".into()),
+        }
+    }
+
     pub fn within(roots: Vec<PathBuf>) -> Self {
         Self::Within(roots.into())
     }
@@ -37,7 +46,24 @@ impl InputAccess {
     }
 
     pub fn facts(&self, path: &Path) -> io::Result<sinex_model::ObservationFacts> {
-        crate::drivers::file_facts_of(&self.open(path)?)
+        match self {
+            Self::Local => crate::drivers::file_facts(path),
+            Self::Within(roots) => crate::drivers::file_facts_of(&open(roots, path, OFlags::PATH)?),
+        }
+    }
+
+    pub fn is_dir(&self, path: &Path) -> io::Result<bool> {
+        match self {
+            Self::Local => Ok(path.is_dir()),
+            Self::Within(_) => self.metadata(path).map(|m| m.is_dir()),
+        }
+    }
+
+    pub fn symlink_metadata(&self, path: &Path) -> io::Result<Metadata> {
+        match self {
+            Self::Local => std::fs::symlink_metadata(path),
+            Self::Within(roots) => open(roots, path, OFlags::PATH | OFlags::NOFOLLOW)?.metadata(),
+        }
     }
 
     pub fn metadata(&self, path: &Path) -> io::Result<Metadata> {

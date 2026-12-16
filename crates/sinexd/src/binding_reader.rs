@@ -19,7 +19,6 @@ enum Reading {
     Shared(Box<dyn sinex_source_core::shared_pass::SharedPass>),
 }
 pub(crate) struct BindingReader {
-    inputs: sinex_source_core::input::InputAccess,
     pub binding: Binding,
     pub source: Arc<dyn Source>,
     reading: Reading,
@@ -41,21 +40,20 @@ impl BindingReader {
 
     pub(crate) fn reading_from(
         kind: &InputFormat,
-        binding: Binding,
+        mut binding: Binding,
         inputs: sinex_source_core::input::InputAccess,
     ) -> Result<Self> {
+        binding.settings.inputs = inputs;
         let reader = kind
             .reader
             .ok_or_else(|| Error::internal(format!("{} is not read by a driver", kind.name)))?;
         let mut reading = reader(&binding).map_err(Error::bad_value)?;
         if let sinex_source_core::Reading::Polled(reader) = &mut reading {
             reader
-                .set_inputs(inputs.clone())
+                .set_inputs(binding.settings.inputs.clone())
                 .map_err(Error::bad_request)?;
         }
-        let mut result = Self::with_reading(kind, binding, reading)?;
-        result.inputs = inputs;
-        Ok(result)
+        Self::with_reading(kind, binding, reading)
     }
 
     pub(crate) fn with_reading(
@@ -64,7 +62,6 @@ impl BindingReader {
         reading: sinex_source_core::Reading,
     ) -> Result<Self> {
         Ok(Self {
-            inputs: sinex_source_core::input::InputAccess::Local,
             source: sinex_sources::sources::source_for(&binding)
                 .map_err(Error::bad_value)?
                 .into(),
@@ -329,7 +326,14 @@ pub(crate) async fn read(
         if let Reading::Shared(pass) = &mut b.reading {
             let choice = async {
                 pass.refresh()?;
-                let facts = b.inputs.facts(pass.path())?;
+                // A converted pass reads its private output. The original
+                // acquisition is always opened under the binding's own roots.
+                let inputs = if pass.acquisition().is_some() {
+                    sinex_source_core::input::InputAccess::within(vec![pass.path().to_owned()])
+                } else {
+                    b.binding.settings.inputs.clone()
+                };
+                let facts = inputs.facts(pass.path())?;
                 let cursor = positions::load(conn, &b.binding.name)
                     .await?
                     .map(|(cursor, _)| cursor)
@@ -348,15 +352,15 @@ pub(crate) async fn read(
                     .settings
                     .export_order()
                     .map_err(Error::bad_value)?;
-                Ok::<_, Error>((resume, facts, class, export_order))
+                Ok::<_, Error>((resume, facts, class, export_order, inputs))
             }
             .await;
             match choice {
-                Ok((SharedReadStart::Read(stored), facts, class, export_order)) => {
+                Ok((SharedReadStart::Read(stored), facts, class, export_order, inputs)) => {
                     // Host and effective class are the acquisition/privacy context. File
                     // identity facts permit aliases without conflating configured input identities.
                     let compatible = passes.iter_mut().find(|g| {
-                        g.inputs == b.inputs
+                        g.inputs == inputs
                             && g.class == class
                             && class != Class::Sealed
                             && drivers::same_file(&g.facts, &facts)
@@ -368,7 +372,7 @@ pub(crate) async fn read(
                         group.stored = group.stored.take().or(stored);
                     } else {
                         passes.push(SharedFileRead {
-                            inputs: b.inputs.clone(),
+                            inputs,
                             indices: vec![index],
                             stored,
                             facts,

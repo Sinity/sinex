@@ -862,3 +862,34 @@ fn selected_downloads_keep_locations_and_neighboring_files_keep_bytes() {
     assert_eq!(locations[0].payload["located"], true);
     assert!(locations[0].payload["content"].is_null());
 }
+
+#[devkit::test]
+fn staged_library_reads_only_the_selected_file_and_rechecks_it_at_poll() {
+    let root = tempfile::tempdir().unwrap();
+    let selected = root.path().join("selected.png");
+    let other = root.path().join("other.png");
+    std::fs::write(&selected, png(10, 20)).unwrap();
+    std::fs::write(&other, png(30, 40)).unwrap();
+    let mut settings = sinex_source_core::Settings::new("synthetic");
+    settings.inputs = InputAccess::within(vec![selected.clone()]);
+    let plan = FORMAT.plan.unwrap();
+    assert!(plan(&other, &settings).is_err());
+    let binding = &plan(&selected, &settings).unwrap()[0];
+    let poll = || {
+        let mut reader = (FORMAT.reader.unwrap())(binding)
+            .unwrap()
+            .into_polled()
+            .unwrap();
+        reader.set_inputs(settings.inputs.clone()).unwrap();
+        reader.poll(&Value::Null).unwrap()
+    };
+    let material = poll().material.unwrap();
+    assert_eq!(material.owned_files.len(), 1);
+    assert_eq!(material.owned_files[0].path, selected);
+    assert_eq!(material.owned_files[0].inputs, settings.inputs);
+    std::fs::remove_file(&selected).unwrap();
+    std::os::unix::fs::symlink(other, selected).unwrap();
+    let refused = poll();
+    assert!(refused.material.is_none());
+    assert!(refused.observation.unavailable.is_some());
+}

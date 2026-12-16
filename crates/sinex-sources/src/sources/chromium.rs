@@ -16,6 +16,7 @@ use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drain::RecordContext;
 use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser, binding};
 use std::path::{Path, PathBuf};
@@ -228,20 +229,34 @@ pub fn urls_driver(history: PathBuf, host: String) -> SqliteRows {
 /// Every profile under a browser's user-data directory
 /// (`~/.config/google-chrome`, `~/.config/chromium`): each directory holding
 /// a `History` database, named `<browser dir>/<profile dir>`.
-fn profiles(user_data: &Path) -> Result<Vec<(String, PathBuf)>, String> {
-    if user_data.is_file() {
+fn profiles(user_data: &Path, inputs: &InputAccess) -> Result<Vec<(String, PathBuf)>, String> {
+    if inputs
+        .metadata(user_data)
+        .map_err(|error| format!("{}: {error}", user_data.display()))?
+        .is_file()
+    {
         return Ok(vec![(
             profile_of(&user_data.display().to_string()),
             user_data.to_owned(),
         )]);
     }
-    let entries = std::fs::read_dir(user_data)
+    let entries = inputs
+        .entries(user_data)
         .map_err(|error| format!("{}: {error}", user_data.display()))?;
     let mut out = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| format!("{}: {error}", user_data.display()))?;
-        let history = entry.path().join("History");
-        match std::fs::metadata(&history) {
+        // Chromium keeps unrelated links such as SingletonSocket beside profiles.
+        if matches!(inputs, InputAccess::Within(_))
+            && !entry
+                .file_type()
+                .map_err(|error| format!("{}: {error}", user_data.display()))?
+                .is_dir()
+        {
+            continue;
+        }
+        let history = user_data.join(entry.file_name()).join("History");
+        match inputs.metadata(&history) {
             Ok(metadata) if metadata.is_file() => {
                 out.push((profile_of(&history.display().to_string()), history));
             }
@@ -281,7 +296,7 @@ input_format! {
         Location::new("input", "chromium"),
     ]),
     plan: |input, settings| {
-        Ok(profiles(input)?
+        Ok(profiles(input, &settings.inputs)?
             .into_iter()
             .flat_map(|(profile, history)| {
                 [&VISITS, &URLS].map(|spec| {

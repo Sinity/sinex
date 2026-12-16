@@ -247,3 +247,20 @@ fn a_directory_plans_each_database_and_table_it_has() {
         assert_eq!(source.spec().parser, b.parser);
     }
 }
+
+#[devkit::test]
+fn confined_table_discovery_checks_the_database_sidecars() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = database(&dir.path().join("telemetry.sqlite"), false);
+    let mut settings = Settings::new("box");
+    settings.inputs = sinex_source_core::input::InputAccess::within(vec![dir.path().to_owned()]);
+    let bindings = plan(dir.path(), &settings).unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert!(bindings.iter().all(|binding| binding.input == path));
+    std::os::unix::fs::symlink("other", dir.path().join("telemetry.sqlite-wal")).unwrap();
+    assert!(
+        plan(dir.path(), &settings)
+            .unwrap_err()
+            .contains("telemetry.sqlite")
+    );
+}

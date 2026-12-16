@@ -359,9 +359,9 @@ super::input_format! {
     accepts: [Structure::ArchiveLayout(select)],
     plan: |input, settings| {
         let zip = |p: &std::path::Path| p.extension().is_some_and(|e| e == "zip");
-        let mut out = binding::per_file(&SPEC, input, settings, true, zip);
+        let mut out = binding::per_file(&SPEC, input, settings, true, zip)?;
         out.extend(
-            binding::per_file(&ATTACHMENTS, input, settings, true, zip)
+            binding::per_file(&ATTACHMENTS, input, settings, true, zip)?
                 .into_iter()
                 .map(|b| b.named("attachments")),
         );

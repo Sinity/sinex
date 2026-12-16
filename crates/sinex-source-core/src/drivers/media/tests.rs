@@ -15,6 +15,7 @@ fn segments_are_stored_one_per_poll_in_order_and_removed_after() {
     // A segment still being written is not complete.
     std::fs::write(dir.join("000003-000004.screen.jpg.partial"), b"c").unwrap();
     let mut media = Media {
+        inputs: InputAccess::Local,
         spool: dir.clone(),
         input: InputRef {
             kind: "media".into(),
@@ -90,4 +91,38 @@ fn publish_segment_syncs_before_rename() {
         .unwrap(),
         json!({"kind": "audio"})
     );
+}
+
+#[devkit::test]
+fn staged_segments_stay_in_the_spool_and_require_regular_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let spool = dir.path().join("spool");
+    std::fs::create_dir(&spool).unwrap();
+    let data = spool.join("01.screen.jpg");
+    let sidecar = spool.join("01.screen.json");
+    std::fs::write(&data, b"picture").unwrap();
+    std::fs::write(&sidecar, b"{}").unwrap();
+    let mut media = Media {
+        inputs: InputAccess::within(vec![spool.clone()]),
+        spool,
+        input: InputRef {
+            kind: "media".into(),
+            locator: "screen".into(),
+            host: "h".into(),
+        },
+    };
+    let material = media.poll(&Value::Null).unwrap().material.unwrap();
+    assert_eq!(material.bytes, b"picture");
+    assert_eq!(
+        media.committed(&(material.cursor_at)(7).unwrap()).unwrap(),
+        0
+    );
+    assert!(data.exists() && sidecar.exists());
+    for path in [data, sidecar] {
+        let target = dir.path().join(path.file_name().unwrap());
+        std::fs::rename(&path, &target).unwrap();
+        std::os::unix::fs::symlink(&target, &path).unwrap();
+        assert!(media.poll(&Value::Null).is_err());
+        std::fs::rename(target, path).unwrap();
+    }
 }

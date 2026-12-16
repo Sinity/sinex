@@ -486,7 +486,7 @@ super::input_format! {
     specs: [SPEC],
     parser: |_b| Stateless(WykopParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "wykop")]),
-    plan: |input, settings| Ok(binding::per_file(&SPEC, input, settings, false, is_own)),
+    plan: |input, settings| binding::per_file(&SPEC, input, settings, false, is_own),
     reader: shared(driver),
 } }
 

@@ -27,7 +27,7 @@ use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
 use sinex_source_core::drivers::dir_snapshot::DirSnapshot;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
-use sinex_source_core::{Stateless, StatelessParser};
+use sinex_source_core::{Binding, Settings, Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
 
 const fn line_spec(
@@ -469,27 +469,29 @@ fn spec_of(parser: &str) -> Result<&'static SourceSpec, String> {
 
 /// The bindings under `input`: the machine root (each known file present), or
 /// one of its files or the experiment directory named directly.
-fn plan(input: &Path, settings: &sinex_source_core::Settings) -> Vec<sinex_source_core::Binding> {
+fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
     let named = input.file_name().and_then(|n| n.to_str());
     if let Some((spec, _)) = FILES.iter().find(|(_, name)| Some(*name) == named) {
-        return vec![sinex_source_core::Binding::of(
-            spec,
-            input,
-            settings.clone(),
-        )];
+        return Ok(vec![Binding::of(spec, input, settings.clone())]);
     }
-    FILES
-        .iter()
-        .map(|(spec, name)| (spec, input.join(name)))
-        .filter(|(spec, path)| {
-            if spec.parser == EXPERIMENTS.parser {
-                path.is_dir()
-            } else {
-                path.is_file()
-            }
-        })
-        .map(|(spec, path)| sinex_source_core::Binding::of(spec, &path, settings.clone()))
-        .collect()
+    let mut bindings = Vec::new();
+    for (spec, name) in FILES {
+        let path = input.join(name);
+        let metadata = match settings.inputs.metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{}: {error}", path.display())),
+        };
+        let selected = if spec.parser == EXPERIMENTS.parser {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if selected {
+            bindings.push(Binding::of(spec, &path, settings.clone()));
+        }
+    }
+    Ok(bindings)
 }
 
 pub fn line_driver(path: PathBuf, host: String) -> AppendFile {
@@ -521,7 +523,7 @@ super::input_format! {
         Location::new("declared", "machine"),
         Location::new("input", "machine-records"),
     ]),
-    plan: |input, settings| Ok(plan(input, settings)),
+    plan: |input, settings| plan(input, settings),
     reader: |b| {
         let spec = spec_of(&b.parser)?;
         Ok(if spec.parser == EXPERIMENTS.parser {

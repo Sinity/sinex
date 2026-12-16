@@ -184,9 +184,9 @@ super::input_format! {
     parser: |_b| CsvParser,
     discovery: DiscoverySpec::system(&[Location::new("input", "outlook-csv")]),
     plan: |input, settings| {
-        Ok(binding::per_file(&CSV, input, settings, true, |p| {
+        binding::per_file(&CSV, input, settings, true, |p| {
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("csv"))
-        }))
+        })
     },
     reader: shared(csv_driver),
 } }

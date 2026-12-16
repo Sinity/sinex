@@ -267,7 +267,12 @@ super::input_format! { pub FORMAT = "documents" {
             return Err("document acquisition needs a root".into());
         }
         let input = std::path::absolute(input).map_err(|e| e.to_string())?;
-        if input.is_file() {
+        let is_file = match settings.inputs.metadata(&input) {
+            Ok(metadata) => metadata.is_file(),
+            Err(_) if matches!(settings.inputs, sinex_source_core::input::InputAccess::Local) => false,
+            Err(error) => return Err(format!("{}: {error}", input.display())),
+        };
+        if is_file {
             return Err("document acquisition needs a directory root".into());
         }
         Ok(vec![

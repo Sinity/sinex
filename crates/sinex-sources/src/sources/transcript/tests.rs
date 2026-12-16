@@ -518,3 +518,25 @@ fn imported_text_options_are_typed_and_do_not_enable_models() {
         }
     }
 }
+
+#[devkit::test]
+fn confined_imports_keep_logical_paths_and_refuse_linked_children() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("import");
+    let nested = root.join("nested");
+    std::fs::create_dir_all(&nested).unwrap();
+    let file = nested.join("example.json");
+    std::fs::write(&file, "[]").unwrap();
+    let mut settings = Settings::new("example-host");
+    settings.inputs = sinex_source_core::input::InputAccess::within(vec![root.clone()]);
+    let formats = [&JSON_FORMAT, &super::super::ocr_import::JSON_FORMAT];
+    for format in formats {
+        let bindings = (format.plan.unwrap())(&root, &settings).unwrap();
+        assert_eq!(bindings.len(), 1);
+        assert_eq!(bindings[0].input, file);
+    }
+    std::os::unix::fs::symlink(&file, nested.join("link.json")).unwrap();
+    for format in formats {
+        assert!((format.plan.unwrap())(&root, &settings).is_err());
+    }
+}

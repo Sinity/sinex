@@ -100,7 +100,7 @@ super::input_format! {
     plan: |input, settings| {
         let zoned = settings.clone().with_zone()?;
         let mut out = Vec::new();
-        for file in binding::files(input, false, binding::any) {
+        for file in binding::files(input, false, binding::any,&settings.inputs)? {
             out.push(Binding::of(&super::calendar::SPEC, &file, zoned.clone()));
             out.extend(
                 PRODUCTS
