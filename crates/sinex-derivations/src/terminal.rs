@@ -87,15 +87,22 @@ fn replay(recording: &str, inputs: &[Event]) -> Result<Vec<Event>, BuildError> {
 
     // A live tail can begin without a header. Use conventional terminal
     // dimensions for unknown geometry, without manufacturing a header reading.
-    let dimension = |value: Option<i64>, fallback| {
-        value
-            .and_then(|v| usize::try_from(v).ok())
-            .filter(|&v| v > 0)
-            .unwrap_or(fallback)
+    let dimension = |value: Option<i64>, fallback| match value {
+        None => Ok(fallback),
+        Some(size) if size > 0 => usize::try_from(size).map_err(|error| {
+            BuildError::Payload(
+                TerminalSession::EVENT_TYPE.into(),
+                format!("terminal size: {error}"),
+            )
+        }),
+        Some(size) => Err(BuildError::Payload(
+            TerminalSession::EVENT_TYPE.into(),
+            format!("invalid terminal size {size}"),
+        )),
     };
     let mut screen = screen::Screen::new(
-        dimension(header.as_ref().and_then(|(_, h)| h.cols), 80),
-        dimension(header.as_ref().and_then(|(_, h)| h.rows), 24),
+        dimension(header.as_ref().and_then(|(_, h)| h.cols), 80)?,
+        dimension(header.as_ref().and_then(|(_, h)| h.rows), 24)?,
     );
     let mut outputs = Vec::new();
     for (index, &(sequence, event)) in frames.iter().enumerate() {
@@ -115,6 +122,7 @@ fn replay(recording: &str, inputs: &[Event]) -> Result<Vec<Event>, BuildError> {
         })?;
         for (change, row) in screen
             .push(index, &frame.code, &data)
+            .map_err(|error| invalid(&format!("record {sequence}: {error}")))?
             .into_iter()
             .enumerate()
         {

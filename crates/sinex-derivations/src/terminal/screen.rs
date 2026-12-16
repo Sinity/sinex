@@ -27,7 +27,12 @@ impl Screen {
         }
     }
 
-    pub(super) fn push(&mut self, index: usize, code: &str, data: &str) -> Vec<Change> {
+    pub(super) fn push(
+        &mut self,
+        index: usize,
+        code: &str,
+        data: &str,
+    ) -> Result<Vec<Change>, String> {
         let term = &mut self.terminal;
         term.index = index;
         match code {
@@ -44,23 +49,30 @@ impl Screen {
                 self.parser.advance(term, &data.as_bytes()[start..]);
             }
             "r" => {
-                if let Some((w, h)) = data.split_once('x')
-                    && let (Ok(cols), Ok(rows)) = (w.parse::<usize>(), h.parse::<usize>())
-                    && cols > 0
-                    && rows > 0
-                {
-                    term.cols = cols;
-                    term.rows = rows;
-                    term.active.resize(cols, rows);
-                    if let Some(main) = &mut term.main {
-                        main.resize(cols, rows);
-                    }
+                let (w, h) = data
+                    .split_once('x')
+                    .ok_or("resize needs columns and rows")?;
+                let cols = w
+                    .parse::<usize>()
+                    .map_err(|error| format!("resize columns: {error}"))?;
+                let rows = h
+                    .parse::<usize>()
+                    .map_err(|error| format!("resize rows: {error}"))?;
+                if cols == 0 || rows == 0 {
+                    return Err("resize dimensions must be positive".into());
+                }
+                term.cols = cols;
+                term.rows = rows;
+                term.active.resize(cols, rows);
+                if let Some(main) = &mut term.main {
+                    main.resize(cols, rows);
                 }
             }
-            _ => return Vec::new(),
+            // Input, markers and extensions are not display output.
+            _ => return Ok(Vec::new()),
         }
         term.flush();
-        std::mem::take(&mut term.changes)
+        Ok(std::mem::take(&mut term.changes))
     }
 }
 
