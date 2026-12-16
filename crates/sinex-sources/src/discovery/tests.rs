@@ -873,3 +873,23 @@ fn declared_chromium_roots_bind_each_profile_once_and_an_unlistable_roster_is_un
         );
     }
 }
+
+#[devkit::test]
+fn machine_sampling_requires_an_explicit_choice_on_a_capture_node() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let selected = |context: &DiscoveryContext| {
+        captures(context, CapturedBy::System)
+            .unwrap()
+            .bindings
+            .into_iter()
+            .any(|(_, b)| b.source == "machine.resources")
+    };
+    assert!(!selected(&context));
+    context
+        .sources
+        .entry("machine.resources".into())
+        .or_default()
+        .options = json!({"enabled":true});
+    assert!(selected(&context));
+}

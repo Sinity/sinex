@@ -97,7 +97,6 @@ in
 {
   options.services.sinex = {
     enable = mkEnableOption "Sinex";
-    machineResources = mkEnableOption "one-second Linux process, host, control group and device sampling";
     package = mkOption {
       type = types.package;
       default = defaultPackage;
@@ -786,7 +785,7 @@ in
         '';
       };
 
-      systemd.services.sinex-capture-resources = mkIf (cfg.machineResources && cfg.exclude."machine.resources" == null) {
+      systemd.services.sinex-capture-resources = mkIf (((cfg.sources."machine.resources".options.enabled or false) == true) && cfg.exclude."machine.resources" == null) {
         description = "Sinex Linux resource capture";
         wantedBy = [ "multi-user.target" ];
         unitConfig = startLimit;

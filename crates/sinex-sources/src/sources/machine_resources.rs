@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::telemetry::ResourceSampled;
 use sinex_model::{Class, InputRef, Timestamp};
-use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec, Location};
+use sinex_source_core::discovery::{
+    CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec, Location,
+};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
@@ -304,12 +306,17 @@ super::input_format! {
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "resources")],
-        streams: &[CaptureStream { spool: "resources", options: &[], capabilities: &[] }],
+        streams: &[CaptureStream { spool: "resources", options: &[CaptureOption {name:"enabled",value:CaptureValue::Boolean(false)}], capabilities: &[] }],
         ..DiscoverySpec::DEFAULT
     },
     plan: single,
     reader: polled(driver),
-    capture: |b, _context, stop| capture(&b.input, stop).map_err(|e| e.to_string()),
+    capture: |b, _context, stop| capture(&b.input, stop).map_err(|error| {
+        match live_stream::mark_unable(&b.input,Timestamp::now(),live_stream::Outage::CaptureFailed,&error.to_string()) {
+            Ok(())=>error.to_string(),
+            Err(mark)=>format!("{error}; cannot record resource capture interruption: {mark}"),
+        }
+    }),
 } }
 
 #[cfg(test)]

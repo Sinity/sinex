@@ -970,6 +970,53 @@
       "class": "guarded",
       "discovery": [
         {
+          "capture": true,
+          "description": {
+            "capabilities": [],
+            "captured_by": "system",
+            "credentials": [],
+            "locations": [
+              {
+                "path": "resources",
+                "root": "spool"
+              }
+            ],
+            "streams": [
+              {
+                "capabilities": [],
+                "options": [
+                  {
+                    "name": "enabled",
+                    "value": false
+                  }
+                ],
+                "spool": "resources"
+              }
+            ]
+          },
+          "format": "linux-resources"
+        }
+      ],
+      "eventTypes": [
+        "resource.sampled",
+        "capture.gap"
+      ],
+      "expect": {
+        "everySeconds": null,
+        "kind": "continuous",
+        "silentAfterSeconds": 86400
+      },
+      "expiresAfterSeconds": null,
+      "name": "machine.resources",
+      "purpose": "kernel resource counters by boot, process, control group and device",
+      "shapes": [
+        "live-stream"
+      ]
+    },
+    {
+      "class": "guarded",
+      "discovery": [
+        {
           "capture": false,
           "description": {
             "capabilities": [],

@@ -137,7 +137,7 @@ struct ReportCommand {
 #[derive(clap::Args)]
 struct Live {
     /// The live format (`hyprland`, `notifications`, `players`,
-    /// `clipboard`, `producers`, `media`, `file-watch`, `journald`).
+    /// `clipboard`, `producers`, `media`, `file-watch`, `journald`, `linux-resources`).
     format: String,
     #[arg(long)]
     spool: PathBuf,

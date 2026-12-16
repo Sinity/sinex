@@ -582,6 +582,11 @@ fn capture_format_inputs(
             }
             options.as_object_mut().unwrap().extend(configured.clone());
         }
+        if stream.options.iter().any(|option| option.name == "enabled")
+            && options["enabled"] != true
+        {
+            continue;
+        }
         let input = context.spool.join(stream.spool);
         let settings = Settings {
             host: context.host.clone(),
