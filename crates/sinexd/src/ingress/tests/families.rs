@@ -1052,7 +1052,7 @@ async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
     .unwrap();
     let changed = offer(winner_frame.frame(), derivation, wanted, vec![]);
     let conflict = ingester
-        .handle("host-a", &serde_json::to_vec(&changed).unwrap())
+        .handle("host-a", None, &serde_json::to_vec(&changed).unwrap())
         .await
         .unwrap();
     assert_eq!(
@@ -1233,7 +1233,7 @@ async fn keyed_writes_preserve_historical_live_memberships(db: devkit::pg::TestD
         }),
     };
     let refusal = revoked
-        .handle("host-b", &serde_json::to_vec(&revoked_clear).unwrap())
+        .handle("host-b", None, &serde_json::to_vec(&revoked_clear).unwrap())
         .await
         .unwrap();
     assert_eq!(
