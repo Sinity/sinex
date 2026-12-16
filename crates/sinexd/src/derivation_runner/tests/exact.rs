@@ -1,18 +1,19 @@
 use super::*;
-struct ExactTargets {
-    ids: Vec<sinex_model::EventId>,
-}
+struct ExactTargets;
 impl Keyed for ExactTargets {
     type Key = Value;
     const NAME: &'static str = "fixture.exact_targets";
     const VERSION: u32 = 1;
     const INPUTS: &'static [&'static str] = &["operator_log.entry"];
     const OUTPUTS: &'static [&'static str] = &["command.fused"];
-    fn keys_for(&self, _: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
-        vec![json!("all")]
+    fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
+        match input.payload["text"].as_str() {
+            Some("a" | "b") => vec![json!("selected")],
+            _ => Vec::new(),
+        }
     }
-    fn exact_inputs(&self, _: &Self::Key, _: &Env) -> Option<Vec<sinex_model::EventId>> {
-        Some(self.ids.clone())
+    fn stores_inputs(&self, _: &Self::Key) -> bool {
+        true
     }
     fn inputs(&self, _: &Self::Key, _: &Env) -> Option<InputQuery> {
         None
@@ -21,7 +22,7 @@ impl Keyed for ExactTargets {
         assert_eq!(
             inputs.len(),
             2,
-            "a missing target is not replaced with an unrelated row"
+            "only records assigned to this key belong in its inputs"
         );
         assert!(inputs.iter().all(|event| event.ts_orig.at.is_none()));
         let mut labels: Vec<_> = inputs
@@ -59,7 +60,9 @@ impl Keyed for ExactTargets {
     }
 }
 #[devkit::test]
-async fn exact_input_hook_runs_without_a_temporal_window(db: devkit::pg::TestDatabase) {
+async fn stored_inputs_preserve_unknown_time_and_exclude_unrelated_records(
+    db: devkit::pg::TestDatabase,
+) {
     use sinex_model::event_types::operator::LogEntry;
     let make = |text: &str, record_offset| {
         Event::build(
@@ -77,12 +80,9 @@ async fn exact_input_hook_runs_without_a_temporal_window(db: devkit::pg::TestDat
         .unwrap()
     };
     let inputs = [make("a", 1), make("b", 2), make("unrelated", 3)];
-    let ids = vec![inputs[0].id, inputs[1].id, sinex_model::EventId::new()];
-    let w = World::with_keys(db, vec![Box::new(ExactTargets { ids: ids.clone() })]).await;
+    let w = World::with_keys(db, vec![Box::new(ExactTargets)]).await;
     w.admit(inputs.to_vec()).await;
-    let mut runner = w
-        .driver_with(vec![Box::new(ExactTargets { ids })], vec![])
-        .await;
+    let mut runner = w.driver_with(vec![Box::new(ExactTargets)], vec![]).await;
     runner.catch_up().await.unwrap();
     let outputs = w.live::<CommandFused>().await;
     assert_eq!(outputs.len(), 1);
