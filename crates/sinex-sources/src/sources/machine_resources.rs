@@ -180,26 +180,30 @@ struct Collector<'a> {
 }
 
 impl Collector<'_> {
-    fn read(&mut self, path: &Path) -> io::Result<()> {
+    fn record(
+        &mut self,
+        path: &Path,
+        read: impl FnOnce() -> io::Result<(u64, Vec<u8>)>,
+    ) -> io::Result<()> {
         let clock = rustix::time::clock_gettime(rustix::time::ClockId::Boottime);
         let received = Timestamp::now();
-        let mut inode = None;
-        let data = File::open(path)
-            .and_then(|mut file| {
-                inode = Some(file.metadata()?.ino());
-                let mut bytes = Vec::new();
-                file.read_to_end(&mut bytes)?;
-                Ok(STANDARD.encode(bytes))
-            })
-            .map_err(|error| error.to_string());
+        let (inode, data) = match read() {
+            Ok((inode, bytes)) => (Some(inode), Ok(STANDARD.encode(bytes))),
+            Err(error) => (None, Err(error.to_string())),
+        };
         let name = path.strip_prefix(self.root).map_err(io::Error::other)?;
+        // Escape percent itself so a literal %FF cannot alias a non-UTF-8 name.
+        let mut path = String::new();
+        for &byte in name.as_os_str().as_encoded_bytes() {
+            if byte.is_ascii_graphic() && byte != b'%' {
+                path.push(char::from(byte));
+            } else {
+                use std::fmt::Write;
+                write!(path, "%{byte:02X}").expect("writing to String cannot fail");
+            }
+        }
         let sample = Sample {
-            path: name
-                .to_str()
-                .ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::InvalidData, "counter path is not UTF-8")
-                })?
-                .to_owned(),
+            path,
             boot_id: self.boot_id.clone(),
             boot_ns: clock.tv_sec * 1_000_000_000 + clock.tv_nsec,
             ticks_per_second: rustix::param::clock_ticks_per_second(),
@@ -212,57 +216,73 @@ impl Collector<'_> {
         Ok(())
     }
 
+    fn read(&mut self, path: &Path) -> io::Result<()> {
+        self.record(path, || {
+            let mut file = File::open(path)?;
+            let inode = file.metadata()?.ino();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            Ok((inode, bytes))
+        })
+    }
+
+    fn entries(
+        &mut self,
+        dir: &Path,
+        mut visit: impl FnMut(&mut Self, fs::DirEntry) -> io::Result<()>,
+    ) -> io::Result<()> {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) => return self.record(dir, || Err(error)),
+        };
+        for result in entries {
+            match result {
+                Ok(entry) => visit(self, entry)?,
+                Err(error) => self.record(dir, || Err(error))?,
+            }
+        }
+        Ok(())
+    }
+
     fn collect(&mut self) -> io::Result<()> {
         self.read(&self.root.join("proc/stat"))?;
-        for entry in fs::read_dir(self.root.join("proc"))? {
-            let entry = entry?;
+        self.entries(&self.root.join("proc"), |collector, entry| {
             if entry
                 .file_name()
                 .as_encoded_bytes()
                 .iter()
                 .all(u8::is_ascii_digit)
             {
-                self.read(&entry.path().join("stat"))?;
+                collector.read(&entry.path().join("stat"))?;
             }
-        }
+            Ok(())
+        })?;
         let mut pending = vec![self.root.join("sys/fs/cgroup")];
         while let Some(group) = pending.pop() {
             self.read(&group.join("cpu.stat"))?;
-            let entries = match fs::read_dir(&group) {
-                Ok(entries) => entries,
-                Err(error) if error.kind() == io::ErrorKind::NotFound => continue, // A transient cgroup can end during a sample.
-                Err(error) => return Err(error),
-            };
-            for entry in entries {
-                let entry = entry?;
-                if entry.file_type()?.is_dir() {
-                    pending.push(entry.path());
+            self.entries(&group, |collector, entry| {
+                match entry.file_type() {
+                    Ok(kind) if kind.is_dir() => pending.push(entry.path()),
+                    Ok(_) => {}
+                    Err(error) => collector.record(&entry.path(), || Err(error))?,
                 }
-            }
+                Ok(())
+            })?;
         }
         for (directory, prefix, file) in [
             ("sys/block", "", "stat"),
             ("sys/class/thermal", "thermal_zone", "temp"),
         ] {
-            let path = self.root.join(directory);
-            match fs::read_dir(&path) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry?;
-                        if entry
-                            .file_name()
-                            .as_encoded_bytes()
-                            .starts_with(prefix.as_bytes())
-                        {
-                            self.read(&entry.path().join(file))?;
-                        }
-                    }
+            self.entries(&self.root.join(directory), |collector, entry| {
+                if entry
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(prefix.as_bytes())
+                {
+                    collector.read(&entry.path().join(file))?;
                 }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                    self.read(&path.join(file))?
-                }
-                Err(error) => return Err(error),
-            }
+                Ok(())
+            })?;
         }
         self.writer.sync()
     }

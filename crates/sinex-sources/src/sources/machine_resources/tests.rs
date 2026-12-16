@@ -128,3 +128,52 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     assert_eq!(rows[2].values["sectors_written"], 5);
     assert_ne!(rows[0].row_id, rows[3].row_id);
 }
+
+#[test]
+fn unavailable_subtrees_and_non_unicode_group_names_leave_other_scopes_readable() {
+    use std::os::unix::ffi::OsStrExt;
+    let root = tempfile::tempdir().unwrap();
+    let spool = root.path().join("spool");
+    let group = root
+        .path()
+        .join("sys/fs/cgroup")
+        .join(std::ffi::OsStr::from_bytes(b"x\xff"));
+    fs::create_dir_all(&group).unwrap();
+    fs::write(group.join("cpu.stat"), "usage_usec 23\n").unwrap();
+    fs::create_dir_all(root.path().join("sys/class/thermal/thermal_zone1")).unwrap();
+    fs::write(
+        root.path().join("sys/class/thermal/thermal_zone1/temp"),
+        "55000\n",
+    )
+    .unwrap();
+    let mut collector = Collector {
+        root: root.path(),
+        boot_id: "b".into(),
+        writer: SpoolWriter::open(&spool, Rotation::default()).unwrap(),
+        count: 0,
+    };
+    collector.collect().unwrap();
+    let index = live_stream::segments(&spool).unwrap()[0];
+    let data = fs::read_to_string(spool.join(format!("{index:012}.ndjson"))).unwrap();
+    let parser = Resources {
+        host: "host".into(),
+    };
+    let rows = data
+        .lines()
+        .map(|line| {
+            parser
+                .parse(&serde_json::from_str(line).unwrap(), &RecordContext::none())
+                .unwrap()
+                .remove(0)
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        rows.iter()
+            .any(|row| row.table.ends_with("x%FF/cpu.stat") && row.values["usage_usec"] == 23)
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row.table.ends_with("sys/block") && row.values.contains_key("unavailable"))
+    );
+    assert_eq!(rows.last().unwrap().values["millidegrees_celsius"], 55000);
+}
