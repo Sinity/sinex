@@ -51,6 +51,8 @@ fn formats_come_from_the_bytes_and_text_from_the_extension() {
     );
     let other = zip_of(&[("x.txt", "x")]);
     assert_eq!(format("application/zip", "/a/b.zip", &other).unwrap(), None);
+    let truncated = &other[..other.len() / 2];
+    assert!(format("application/zip", "/a/b.zip", truncated).is_err());
 }
 
 #[devkit::test]
@@ -125,21 +127,73 @@ fn a_stored_document_requires_its_bytes_and_a_referenced_copy_gives_no_text() {
     let mut referenced = event.clone();
     referenced.payload["stored"] = serde_json::json!(false);
     assert_eq!(d.reads_for(&referenced), Reads::Nothing);
+    let out = d
+        .read_events(Input {
+            event: &referenced,
+            bytes: None,
+        })
+        .unwrap();
+    assert_eq!(out.len(), 1);
+    let reason = out[0].payload_as::<DocumentNoText>().unwrap();
+    assert_eq!(reason.reason, NoTextReason::Located);
+    assert_eq!(
+        out[0].origin,
+        Origin::Derived {
+            parents: vec![referenced.id]
+        }
+    );
+    assert_eq!(out[0].class, referenced.class);
     assert!(
-        d.derive(
-            Input {
-                event: &referenced,
-                bytes: None
-            },
-            &Env::at(
-                sinex_model::Timestamp::now(),
-                sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
-                    .expect("fixture day setting")
-            )
-        )
+        d.read_events(Input {
+            event: &video,
+            bytes: None
+        })
         .unwrap()
         .is_empty()
     );
+
+    let mut pdf = event.clone();
+    pdf.payload["media_type"] = serde_json::json!("application/pdf");
+    let graphics = pdf_document("10 10 40 50 re f\n");
+    let outputs = DocumentText {
+        pdf_reader: Some(pdf_reader().unwrap()),
+    }
+    .read_events(Input {
+        event: &pdf,
+        bytes: Some(&graphics),
+    })
+    .unwrap();
+    assert_eq!(outputs.len(), 1);
+    assert_eq!(
+        outputs[0].payload_as::<DocumentNoText>().unwrap().reason,
+        NoTextReason::NoExtractablePdfText
+    );
+
+    let archive = zip_of(&[("other.txt", "payload")]);
+    for (media, bytes, reason) in [
+        ("text/csv", None, NoTextReason::StructuredData),
+        (
+            "application/zip",
+            Some(archive.as_slice()),
+            NoTextReason::UnsupportedArchive,
+        ),
+        ("text/plain", Some(b"".as_slice()), NoTextReason::Empty),
+    ] {
+        let mut original = event.clone();
+        original.payload["media_type"] = serde_json::json!(media);
+        original.payload["path"] = serde_json::json!("/lib/example");
+        let outputs = d
+            .read_events(Input {
+                event: &original,
+                bytes,
+            })
+            .unwrap();
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            outputs[0].payload_as::<DocumentNoText>().unwrap().reason,
+            reason
+        );
+    }
 
     let env = Env::at(
         sinex_model::Timestamp::now(),
@@ -254,8 +308,7 @@ fn installing_or_updating_the_pdf_reader_reprocesses_earlier_inputs() {
     assert_ne!(PerEvent::version(&installed), PerEvent::version(&updated));
 }
 
-fn pdf_document() -> Vec<u8> {
-    let contents = "BT /F1 12 Tf 50 700 Td (Synthetic PDF) Tj ET\n";
+fn pdf_document(contents: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
@@ -286,7 +339,13 @@ fn the_local_pdf_reader_extracts_the_stored_document() {
         pdf_reader().is_ok(),
         "the development shell provides pdftotext"
     );
-    assert_eq!(pdf_pages(&pdf_document()).unwrap(), ["Synthetic PDF"]);
+    assert_eq!(
+        pdf_pages(&pdf_document(
+            "BT /F1 12 Tf 50 700 Td (Synthetic PDF) Tj ET\n"
+        ))
+        .unwrap(),
+        ["Synthetic PDF"]
+    );
 }
 
 #[devkit::test]

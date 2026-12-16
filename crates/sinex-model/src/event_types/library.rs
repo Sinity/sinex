@@ -523,3 +523,24 @@ pub struct DocumentText {
     /// The copy's modification time.
     pub modified_at: Option<Timestamp>,
 }
+
+/// Why a document observation yielded no searchable text. A failed read
+/// remains a derivation failure and can be retried.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 1, type = "document.no_text", key = ["record"], replace = newer,
+    time = modified_at, quality = file_mtime)]
+pub struct DocumentNoText {
+    pub record: String,
+    pub reason: NoTextReason,
+    pub modified_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoTextReason {
+    Located,
+    StructuredData,
+    UnsupportedArchive,
+    NoExtractablePdfText,
+    Empty,
+}

@@ -349,6 +349,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<operator::SteeringRow>(),
     // Library
     info::<library::FileCopy>(),
+    info::<library::DocumentNoText>(),
     info::<library::DocumentText>(),
     info::<library::Item>(),
     info::<library::Rendition>(),
