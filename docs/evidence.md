@@ -268,15 +268,14 @@ Budgets are p95, warm, at ten years of daily and two years of hourly data per me
 
 ## A selected draft
 
-The analysis library can replay confirmed edits for one explicitly selected
+The analysis library can reconstruct text from confirmed edits for one explicitly selected
 editor and half-open time range. It requires an ordinary field and a known
-starting text. It excludes other editors and sensitive or unidentified fields.
-A selection records the exact UTF-8 byte range. A paste requires evidence of
+starting text. It ignores other editors. A sensitive or unidentified field in the selected editor ends the known span without exposing the field contents.
+The selected byte range must have valid UTF-8 boundaries. A paste requires evidence of
 the inserted text. A clipboard offer by itself cannot establish a paste.
 
 The result is one text span with the ordered citations that establish it.
 A gap, unresolved movement or uncertain composition ends the known portion
-at the last established version. Only another observed snapshot can restart
-it. Without a snapshot there is no established text. The caller must supply
+at the last established version. A contradictory snapshot ends the span too. Start a separate reconstruction at a later known snapshot. Without a snapshot there is no established text. The caller must supply
 the focus, coverage and committed edit evidence. Physical key names alone
 cannot establish those facts.

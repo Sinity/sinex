@@ -4,7 +4,7 @@ use Edit::*;
 #[devkit::test]
 fn draft_preserves_citations_through_selection_paste_and_correction() {
     let time = |s| Timestamp::from_unix_secs(s).unwrap();
-    let row = |n, editor, field, edit| Observation {
+    let row = |n, editor, field, edit| EditRecord {
         at: time(n),
         editor,
         field,
@@ -16,8 +16,8 @@ fn draft_preserves_citations_through_selection_paste_and_correction() {
         selected(0, Snapshot("before")),
         selected(1, Snapshot("red cat")),
         row(2, "elsewhere", Field::Ordinary, Insert("elsewhere")),
-        row(3, "note", Field::Sensitive, Insert("excluded")),
-        row(4, "note", Field::Unknown, Insert("unknown")),
+        row(3, "elsewhere", Field::Sensitive, Insert("excluded")),
+        row(4, "elsewhere", Field::Unknown, Insert("unknown")),
         selected(5, Select(0..3)),
         selected(6, Paste(Some(("blue", 60)))),
         selected(7, Select(7..8)),
@@ -41,7 +41,7 @@ fn draft_preserves_citations_through_selection_paste_and_correction() {
 fn draft_never_invents_a_paste_or_splits_a_character() {
     let at = Timestamp::from_unix_secs(1).unwrap();
     let end = Timestamp::from_unix_secs(2).unwrap();
-    let row = |citation, edit| Observation {
+    let row = |citation, edit| EditRecord {
         at,
         editor: "note",
         field: Field::Ordinary,
@@ -57,6 +57,36 @@ fn draft_never_invents_a_paste_or_splits_a_character() {
         ];
         let partial = recover("note", at..end, &events).unwrap();
         assert_eq!(partial.text(), "é");
+        assert_eq!(partial.uncertain, Some(2));
+    }
+}
+
+#[devkit::test]
+fn draft_stops_before_uncertain_fields_and_contradictory_snapshots() {
+    let time = |s| Timestamp::from_unix_secs(s).unwrap();
+    let row = |n, field, edit| EditRecord {
+        at: time(n),
+        editor: "note",
+        field,
+        citation: n,
+        edit,
+    };
+    for (field, edit) in [
+        (Field::Unknown, Insert("unknown")),
+        (Field::Sensitive, Snapshot("excluded")),
+        (Field::Ordinary, Snapshot("changed")),
+    ] {
+        let edits = [
+            row(1, Field::Ordinary, Snapshot("known")),
+            row(2, field, edit),
+            row(3, Field::Ordinary, Select(0..1)),
+            row(4, Field::Ordinary, Insert("x")),
+            row(5, Field::Ordinary, Snapshot("later")),
+        ];
+        let partial = recover("note", time(0)..time(6), &edits).unwrap();
+        assert_eq!(partial.text(), "known");
+        assert_eq!(partial.coverage, time(1)..time(2));
+        assert_eq!(partial.evidence, [1]);
         assert_eq!(partial.uncertain, Some(2));
     }
 }
