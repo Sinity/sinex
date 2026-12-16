@@ -44,7 +44,7 @@ fn tool_examples_follow_the_table() {
     assert_eq!(
         read.input_schema["properties"]["operation"]["enum"],
         json!([
-            "rows", "status", "sql", "kinds", "fields", "saved", "complete", "discover"
+            "rows", "status", "sql", "kinds", "fields", "saved", "complete", "coverage", "discover"
         ])
     );
     let request = sinex_commands::declarations().parse_mcp_call("sinex_read", json!({
