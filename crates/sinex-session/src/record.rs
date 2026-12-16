@@ -104,7 +104,7 @@ impl Record {
             "[session]\ncapture_input = false\ncapture_env = \"\"\n[notifications]\nenabled = false\n",
         )?;
         // asciinema runs /bin/sh -c. Keep values out of shell syntax and cast metadata.
-        // Mark the PTY handoff so a truncated cast never launches a second shell.
+        // Mark when the shell starts so a truncated cast cannot start it twice.
         let mut command = String::from(
             r#": > "$ASCIINEMA_CONFIG_HOME/started" || exit 1
 if [ "${SINEX_PREVIOUS_CONFIG+x}" = x ]; then
