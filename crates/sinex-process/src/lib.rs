@@ -32,7 +32,7 @@ impl Control {
 
     fn signal(&self, signal: Signal) {
         if let Some(pid) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            let _ = kill_process_group(pid, signal);
+            let _cleanup = kill_process_group(pid, signal);
         }
     }
 
@@ -86,7 +86,7 @@ impl Child {
             ) {
                 Ok(Some(_)) => {
                     let _reaping = SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = kill_process_group(pid, Signal::KILL);
+                    let _cleanup = kill_process_group(pid, Signal::KILL);
                     let status = self.child.wait()?;
                     reap_group(pid)?;
                     *registered = None;
@@ -108,9 +108,9 @@ impl Drop for Child {
         let mut pid = self.control.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(process) = *pid {
             let _reaping = SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = kill_process_group(process, Signal::KILL);
-            let _ = self.child.wait();
-            let _ = reap_group(process);
+            let _cleanup = kill_process_group(process, Signal::KILL);
+            let _reap = self.child.wait();
+            let _reap = reap_group(process);
             *pid = None;
         }
     }

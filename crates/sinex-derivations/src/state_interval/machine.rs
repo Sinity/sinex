@@ -160,10 +160,9 @@ pub(super) fn compute(key: &MachineKey, inputs: &[Event], env: &Env) -> Computed
     for event in &events {
         if event.event_type == "boot.started"
             && let Some(previous) = open.take()
+            && previous.ts_orig.at < event.ts_orig.at
         {
-            if previous.ts_orig.at < event.ts_orig.at {
-                outputs.push(interval(previous, None, Some(event), state));
-            }
+            outputs.push(interval(previous, None, Some(event), state));
         }
         if event.event_type == begin {
             if let Some(previous) = open.replace(event) {

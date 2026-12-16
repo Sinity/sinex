@@ -67,12 +67,12 @@ fn blind_copies_are_distinct_from_visible_copies() {
     assert_eq!(messages[0].bcc, ["bcc@example.org"]);
 }
 
+type MessageParts = Result<(Option<String>, Option<String>, Vec<String>), String>;
+
 /// Each member's rows read in order through the drain, the header carried
 /// from one part of a member to the next: the outcome at each row, the
 /// message's subject, body and recipients or the failure.
-fn read_parts(
-    parts: &[(&str, &[u8])],
-) -> Vec<Result<(Option<String>, Option<String>, Vec<String>), String>> {
+fn read_parts(parts: &[(&str, &[u8])]) -> Vec<MessageParts> {
     use sinex_model::{MaterialId, ReadingOrder, RecordOutcome};
     let mut carry = serde_json::Value::Null;
     let mut out = Vec::new();
@@ -111,11 +111,7 @@ fn read_parts(
     out
 }
 
-fn message(
-    subject: &str,
-    body: &str,
-    to: &str,
-) -> Result<(Option<String>, Option<String>, Vec<String>), String> {
+fn message(subject: &str, body: &str, to: &str) -> MessageParts {
     Ok((Some(subject.into()), Some(body.into()), vec![to.into()]))
 }
 

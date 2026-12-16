@@ -174,7 +174,7 @@ pub(super) async fn read_shared(
     // Drop the watch Ref from select before awaiting the owned file worker.
     let Some((blob, length, captured)) = prepared else {
         cancel.0.store(true, Ordering::Relaxed);
-        let _ = preparing.await;
+        let _thread_exit = preparing.await;
         return Err(Error::new(
             command_surface::FailureKind::Cancelled,
             "capture cancelled",
@@ -223,8 +223,10 @@ pub(super) async fn read_shared(
                     acquired,
                     ack,
                 })
-                .map_err(|_| drivers::DriverError::Cancelled)?;
-                answer.recv().map_err(|_| drivers::DriverError::Cancelled)
+                .map_err(|_cause| drivers::DriverError::Cancelled)?;
+                answer
+                    .recv()
+                    .map_err(|_cause| drivers::DriverError::Cancelled)
             },
         )
         .map(|work| (work, captured))
@@ -301,7 +303,7 @@ pub(super) async fn read_shared(
         if let Err(e) = result {
             totals[slot] = Err(e.failure());
         }
-        let _ = delivery.ack.send(keep);
+        let _receiver_gone = delivery.ack.send(keep);
     }
     drop(receive);
     let result = worker.await?;

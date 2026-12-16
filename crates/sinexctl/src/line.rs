@@ -140,7 +140,7 @@ fn listing(
         "--page-size" => {
             let size = argument()?
                 .parse::<u64>()
-                .map_err(|_| bad("page-size needs a positive integer"))?;
+                .map_err(|_invalid_argument| bad("page-size needs a positive integer"))?;
             if size == 0 {
                 return Err(bad("page-size needs a positive integer"));
             }
@@ -494,7 +494,7 @@ fn print_answer<T: serde::Serialize>(
 ) -> std::process::ExitCode {
     // The complete typed envelope keeps receipts, partial results and ready
     // requests available to scripts as well as a person reading the JSON.
-    let value = serde_json::to_value(&answer).expect("answer serializes");
+    let value = serde_json::to_value(answer).expect("answer serializes");
     super::print_json(&value);
     if !line.options.json {
         let mut program = "sinexctl".to_string();

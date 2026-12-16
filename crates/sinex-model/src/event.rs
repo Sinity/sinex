@@ -116,7 +116,7 @@ impl Event {
         class: Class,
     ) -> Result<Self, BuildError> {
         let value = serde_json::to_value(payload)
-            .map_err(|_| BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
+            .map_err(|_cause| BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
         if !value.is_object() {
             return Err(BuildError::NotAnObject(P::EVENT_TYPE.into()));
         }

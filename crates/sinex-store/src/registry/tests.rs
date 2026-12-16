@@ -64,14 +64,15 @@ async fn expectations_as_data_store_each_declaration_unchanged(db: devkit::pg::T
         },
     ];
     write_sources(&mut conn, &declared).await.unwrap();
-    let rows: Vec<(
+    type SourceRow = (
         String,
         String,
         Option<f64>,
         Option<f64>,
         Option<f64>,
         Vec<String>,
-    )> = sqlx::query_as(
+    );
+    let rows: Vec<SourceRow> = sqlx::query_as(
         "SELECT name, expectation, extract(epoch FROM silent_after)::float8,
                extract(epoch FROM every)::float8, extract(epoch FROM expires_after)::float8, shapes
              FROM registry.sources ORDER BY name",

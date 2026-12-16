@@ -119,7 +119,7 @@ fn capture_sees_changes_including_in_new_directories() {
     };
     until_seen(root.join("f"), &|p| std::fs::write(p, b"x").unwrap());
     until_seen(root.join("new"), &|p| {
-        let _ = std::fs::create_dir(p);
+        std::fs::create_dir_all(p).unwrap();
         std::fs::write(p.join("touch"), b"t").unwrap();
     });
     until_seen(root.join("new/g"), &|p| std::fs::write(p, b"y").unwrap());

@@ -54,7 +54,7 @@ pub(super) async fn stage_and_classify(
         .map(|(i, e)| {
             i64::try_from(i)
                 .map(|ord| (ord, e))
-                .map_err(|_| Error::Invalid("batch ordinal beyond i64".into()))
+                .map_err(|_parse_error| Error::Invalid("batch ordinal beyond i64".into()))
         })
         .collect::<Result<_>>()?;
     let started = std::time::Instant::now();

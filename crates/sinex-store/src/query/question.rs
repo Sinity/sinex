@@ -171,7 +171,7 @@ impl Question {
             let ids = ids
                 .into_iter()
                 .map(|id| {
-                    id.parse::<uuid::Uuid>().map_err(|_| {
+                    id.parse::<uuid::Uuid>().map_err(|_parse_error| {
                         Error::Invalid(
                             "lifecycle selection contains a row without a subject identity".into(),
                         )

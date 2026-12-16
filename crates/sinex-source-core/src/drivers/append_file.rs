@@ -268,7 +268,7 @@ impl AppendFile {
         let id = reference.id;
         let admitted = material.admitted_through()?;
         let prefix = usize::try_from(admitted)
-            .map_err(|_| append_error(id, "admitted prefix exceeds address space"))?;
+            .map_err(|_cause| append_error(id, "admitted prefix exceeds address space"))?;
         let begins = reference
             .manifest
             .file_offset
@@ -905,9 +905,8 @@ impl<'a> Locations<'a> {
         let manifest = &reference.manifest;
         let kept = match manifest.details.get("kept") {
             None => Vec::new(),
-            Some(runs) => {
-                Vec::<Kept>::deserialize(runs).map_err(|_| append_error(id, "invalid kept runs"))?
-            }
+            Some(runs) => Vec::<Kept>::deserialize(runs)
+                .map_err(|_parse_error| append_error(id, "invalid kept runs"))?,
         };
         let fresh = manifest.records.as_deref();
         let mut remaining = fresh.unwrap_or_default();

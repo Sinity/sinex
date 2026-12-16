@@ -120,8 +120,8 @@ todo = "warn"
 # Line tables keep backtraces useful at a fraction of the binary size.
 [profile.dev]
 debug = "line-tables-only"
-# Debug info stays in the object files, so each test binary links smaller.
-split-debuginfo = "unpacked"
+# Cache hits must include the complete line tables.
+split-debuginfo = "off"
 
 [profile.dev.package.blake3]
 opt-level = 3
@@ -139,4 +139,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.dev.package."*"]
+opt-level = 2
 debug = false
+
+[profile.profiling]
+inherits = "release"
+debug = true
+strip = false

@@ -159,7 +159,7 @@ async fn value_https_preserves_certificate_validation_and_sanitizes_its_response
             let mut request = [0; 1024];
             if tls.read(&mut request).await.unwrap_or(0) > 0 {
                 observed.fetch_add(1, Ordering::SeqCst);
-                let _ = tls
+                let _disconnected = tls
                     .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
                     .await;
             }
@@ -198,7 +198,7 @@ async fn accepted_value_http_does_not_require_an_unrelated_streaming_response_bo
     });
     let result = http_value(&url, b"synthetic-value".to_vec(), DEADLINE).await;
     task.abort();
-    let _ = task.await;
+    let _thread_exit = task.await;
     assert_eq!(result, AttemptResult::Delivered);
 }
 

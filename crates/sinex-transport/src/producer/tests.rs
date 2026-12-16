@@ -513,7 +513,7 @@ async fn query_without_continuations_keeps_old_wire_shape() {
                 assert_eq!(previous.after, 0);
                 serde_json::json!({"acknowledgments":[],"next":null})
             };
-            let _ = crate::replies::respond_json(
+            let _disconnected = crate::replies::respond_json(
                 &daemon,
                 request.reply.unwrap().to_string(),
                 async move { Some(value) },

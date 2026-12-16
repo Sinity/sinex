@@ -536,6 +536,10 @@ pub async fn producer_materials(
 }
 
 /// Record a producer replay's acknowledgment in its replacement transaction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub async fn record_replay_frame(
     conn: &mut PgConnection,
     producer: &str,

@@ -37,8 +37,7 @@ async fn provision(
             cache: "synthetic-index".into(),
             status_only: false,
         })
-        .unwrap()
-        .into(),
+        .unwrap(),
     )
     .await
     .unwrap();
@@ -235,8 +234,7 @@ async fn confirmed_consumers_filter_metadata_and_replay_a_restored_index(
             cache: "synthetic-index".into(),
             status_only: true,
         })
-        .unwrap()
-        .into(),
+        .unwrap(),
     )
     .await
     .unwrap();

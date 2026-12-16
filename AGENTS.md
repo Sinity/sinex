@@ -44,7 +44,7 @@ Unrelated target capabilities are not release prerequisites.
   payload and enum derives; `sinexd` runtime;
   `sinexctl` clients; `sinex-process` child lifetimes; `sinex-session/capture`
   external producers. `nix/` owns service modules and generated catalog.
-  `cargo xtask boundaries` enforces crate dependencies.
+  The boundary check enforces crate dependencies.
 
 ## Engineering
 
@@ -66,18 +66,10 @@ evidence. Original source material is not silently rewritten. Sources read
 native outside formats; per-user facts are configuration, vendor facts live
 in source declarations. Unknown, incomplete and refused are distinct.
 
-Before bumping a kind or source version, refresh
-`crates/sinexd/src/catalog/registered.txt` from the deployed registry
-(`sudo -u sinex psql sinex -Atc "SELECT l FROM (SELECT 'kind '||name||' '||version||' '||definition_hash
-AS l FROM registry.event_types UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
-FROM registry.source_declarations) s ORDER BY l COLLATE \"C\""`), adding its lines to the
-file's earlier ones (the registry holds only current versions) and pick a
-number above every registered one. Run a new upgrade step on a restored copy
-of the live database, not only the template: restore the newest backup pair
-([operations](docs/operations.md#the-deployed-archive-pair)) into a scratch
-database with `sinexd admin restore-database`, then run `sinexd admin upgrade`
-on it through the `measure_run` operation. `backup_restore_check_sinex` (a
-Sinnix operation) only verifies the pair's files and then discards them.
+Before bumping a kind or source version, refresh the registration history
+from the deployed registry and choose a version above every registered one.
+Preserve prior definitions. Verify upgrades on a disposable copy of deployed
+state. A template or backup integrity check alone cannot qualify an upgrade.
 
 Valid input is not arbitrarily refused or truncated. Use streaming,
 continuation and measured resource limits. Pass typed configuration and
@@ -93,7 +85,7 @@ irrelevant names or duplicate existing coverage. A test needing its own
 database uses `devkit::pg::test_database()`. SQLx checked queries compile
 against the current schema; no offline query cache by default.
 `docs/testing.md` describes the database contract. Measure representative
-paired runs with `cargo xtask bench`: CPU, WAL/bytes per event, memory and
+paired runs with the benchmark suite: CPU, WAL/bytes per event, memory and
 rates. Do not assert wall time in tests or substitute machine tuning for
 general architecture.
 
@@ -109,27 +101,14 @@ none exists.
 
 ## Development and delivery
 
-[Development](docs/development.md) owns environment and commands. On the
-workstation run every Cargo or xtask build, check and test as a declared
-operation: `agentctl job start --project <checkout> compile -- -p <crate>
---tests`, `focused -- -p <crate> -E 'test(<name>)'`, `check` or `test`.
-Cargo started from an agent shell has no memory ceiling and has caused a
-host OOM. Plain `cargo xtask` in `nix develop` is for cloud sessions. xtask supplies
-the live schema database; `cargo xtask db ensure` prepares it. Devkit uses a
-per-user PostgreSQL service or an owned temporary cluster. Regenerate
-`nix/catalog.json` from source declarations using the `catalog` operation
-or `cargo xtask db exec` with `sinexd admin catalog` when those declarations
-change.
+[Development](docs/development.md) owns commands, environments and local overrides.
+Select packages and targets for the affected work. Verify actual behavior
+through the relevant clients and retire disposable run data.
 
 Change all connected callers, tests and docs together. Branch from
 `origin/master`; preserve other changes and stage explicit paths. Commits
-explain why. Master requires hosted `quick` and `check`. A pull request's
-`quick` runs formatting, Clippy and query checks but no tests; test evidence
-for a head comes from `gh workflow run check.yml --ref <branch> -f rev=<sha>`
-or the `test` operation. `check` comes from the landing queue, which tests
-the combined staged tree and merges ready PRs. It runs as the `land_queue`
-operation; never start `cargo xtask land --queue` by hand. Leave unfinished
-work as a draft PR, which the queue skips. Rebase for actual conflicts.
+explain why. Master requires a signed local check of the exact commit. Use the landing
+queue for ready pull requests. Leave unfinished work as a draft PR, which the queue skips. Rebase for actual conflicts.
 Retain hooks and protection. A PR description states the changed behavior,
 rationale, verification and remaining limits. Repair an actually broken
 default branch.
@@ -146,10 +125,9 @@ private.
 
 Share only common mechanics with polylogue-sinex-common, following its
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository).
-Use `cargo xtask link-common [<path>]` locally for connected changes;
-unlink before committing Cargo.lock. Qualify both product consumers, land
-common first, and deliver changed callers with the exact published pin.
-Reuse lock-update branches where appropriate.
+Verify both products against the shared change. Land common first, then
+publish its exact master pin with the caller changes. Keep local links
+out of committed locks.
 
 Cloud sessions include the common repo and source
 `"${CLOUD_PREFIX:-../.cloud}/env.sh"` in command shells when present; otherwise

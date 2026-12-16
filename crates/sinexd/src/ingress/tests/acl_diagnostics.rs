@@ -79,7 +79,7 @@ pub(super) fn report<T>(
     let log = server.log();
     let lines = log.as_deref().unwrap_or("").lines().collect::<Vec<_>>();
     let count = |needle: &str| lines.iter().filter(|line| line.contains(needle)).count();
-    let subject_lines = subjects.map(|subject| count(subject));
+    let subject_lines = subjects.map(&count);
     let permissions = lines
         .iter()
         .filter(|line| line.to_ascii_lowercase().contains("permissions violation"))
@@ -126,10 +126,10 @@ fn save_log(log: &str) -> Result<std::path::PathBuf, &'static str> {
         .recursive(true)
         .mode(0o700)
         .create(&base)
-        .map_err(|_| "durable_root_create_failed")?;
+        .map_err(|_cause| "durable_root_create_failed")?;
     let base = base
         .canonicalize()
-        .map_err(|_| "durable_root_resolve_failed")?;
+        .map_err(|_cause| "durable_root_resolve_failed")?;
     if let Ok(disposable) = std::env::temp_dir().canonicalize()
         && base.starts_with(disposable)
     {
@@ -139,19 +139,19 @@ fn save_log(log: &str) -> Result<std::path::PathBuf, &'static str> {
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
-        .map_err(|_| "private_directory_create_failed")?;
+        .map_err(|_cause| "private_directory_create_failed")?;
     let path = directory.join("server.log");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&path)
-        .map_err(|_| "private_log_create_failed")?;
+        .map_err(|_cause| "private_log_create_failed")?;
     file.write_all(log.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|_| "private_log_sync_failed")?;
+        .map_err(|_cause| "private_log_sync_failed")?;
     std::fs::File::open(&directory)
         .and_then(|directory| directory.sync_all())
-        .map_err(|_| "private_directory_sync_failed")?;
+        .map_err(|_cause| "private_directory_sync_failed")?;
     Ok(path)
 }

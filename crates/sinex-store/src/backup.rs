@@ -144,7 +144,7 @@ pub async fn segments(conn: &mut PgConnection, id: OperationId) -> Result<Vec<Se
             Ok(Segment {
                 name: row.segment,
                 committed_end: u64::try_from(row.committed_end)
-                    .map_err(|_| Error::Invalid("negative backup prefix".into()))?,
+                    .map_err(|_parse_error| Error::Invalid("negative backup prefix".into()))?,
             })
         })
         .collect()
@@ -154,7 +154,7 @@ pub async fn segments(conn: &mut PgConnection, id: OperationId) -> Result<Vec<Se
 /// Append-only allocation guarantees an extent never starts before an older prefix and ends beyond it.
 pub async fn covers(conn: &mut PgConnection, segment: &str, offset: u64) -> Result<bool> {
     let offset = i64::try_from(offset)
-        .map_err(|_| Error::Invalid("backup offset exceeds PostgreSQL range".into()))?;
+        .map_err(|_parse_error| Error::Invalid("backup offset exceeds PostgreSQL range".into()))?;
     Ok(sqlx::query_scalar!(
         r#"SELECT core.backup_covers($1,$2) AS "covered!""#,
         segment,
@@ -180,7 +180,7 @@ pub(crate) async fn open_prefixes(
             Ok((
                 row.segment,
                 u64::try_from(row.committed_end)
-                    .map_err(|_| Error::Invalid("negative backup prefix".into()))?,
+                    .map_err(|_parse_error| Error::Invalid("negative backup prefix".into()))?,
             ))
         })
         .collect()

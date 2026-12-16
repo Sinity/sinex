@@ -2,11 +2,11 @@ use super::*;
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
 
-const FIRST: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000001);
-const SECOND: Uuid = Uuid::from_u128(0x01801000_0000_7000_8000_0000_00000002);
-const MATERIAL: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000003);
-const SKELETON: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000004);
-const ORPHAN: Uuid = Uuid::from_u128(0x01800000_0000_7000_8000_0000_00000005);
+const FIRST: Uuid = Uuid::from_u128(0x0180_0000_0000_7000_8000_0000_0000_0001);
+const SECOND: Uuid = Uuid::from_u128(0x0180_1000_0000_7000_8000_0000_0000_0002);
+const MATERIAL: Uuid = Uuid::from_u128(0x0180_0000_0000_7000_8000_0000_0000_0003);
+const SKELETON: Uuid = Uuid::from_u128(0x0180_0000_0000_7000_8000_0000_0000_0004);
+const ORPHAN: Uuid = Uuid::from_u128(0x0180_0000_0000_7000_8000_0000_0000_0005);
 const DERIVED: &str = "INSERT INTO core.events (
     id,event_type,source,run_id,ts_quality,commit_seq,payload,reading_order,record_hash)
     VALUES ($1,'test.lineage','fixture',$1,'unknown',1,'{}',1,sha256('fixture'))";

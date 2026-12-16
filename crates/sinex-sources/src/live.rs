@@ -126,7 +126,7 @@ impl CaptureTask {
     fn stop(&mut self) {
         self.stop.stop();
         if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+            let _thread_exit = thread.join();
         }
     }
 }
@@ -229,7 +229,7 @@ fn start(
                 // An unwritable spool is unrecoverable here. Source socket
                 // and child failures can instead be retried within capture.
                 if let Err(error) = check_spool(&b.input) {
-                    let _ = failed.send(format!("{} spool: {error}", b.name));
+                    let _receiver_gone = failed.send(format!("{} spool: {error}", b.name));
                     return;
                 }
                 if last_failure.as_ref() != Some(&error) {
@@ -260,6 +260,10 @@ fn start(
 }
 
 /// Produce captured spools while rechecking discovery without restarting unchanged captures.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub async fn run<F>(
     connection: Connection,
     store: &Store,
@@ -462,6 +466,10 @@ fn declaration<'a>(
     declaration
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 async fn produce_spools<F>(
     connection: Connection,
     store: &Store,

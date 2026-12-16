@@ -390,9 +390,9 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
             eprintln!("{error}");
-            let _ = self.signal("KILL");
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            let _reap = self.signal("KILL");
+            let _reap = self.0.kill();
+            let _reap = self.0.wait();
         }
     }
 }

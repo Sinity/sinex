@@ -210,7 +210,7 @@ impl Blobs {
         self.0
             .state
             .lock()
-            .map_err(|_| crate::Error::Invalid("blob writer lock poisoned".into()))
+            .map_err(|_parse_error| crate::Error::Invalid("blob writer lock poisoned".into()))
     }
     /// Whether a commit's owner record could not be synced. A writer that
     /// sees this must stop answering: the commit is in the database but not
@@ -316,7 +316,7 @@ impl Blobs {
             .0
             .pending_claims
             .read()
-            .map_err(|_| claim_lock_error())?;
+            .map_err(|_poisoned| claim_lock_error())?;
         self.state()?.require_known_punch()?;
         let mut whole = blake3::Hasher::new();
         let mut total = 0u64;
@@ -664,7 +664,7 @@ impl Blobs {
         self.0
             .owner
             .lock()
-            .map_err(|_| crate::Error::Invalid("owner record lock poisoned".into()))
+            .map_err(|_parse_error| crate::Error::Invalid("owner record lock poisoned".into()))
     }
 
     /// Overwrite the record's end after a database commit and sync it before
@@ -792,7 +792,7 @@ pub(crate) fn parse(name: &str) -> Result<Hash> {
     }
     let mut raw = [0; 32];
     for (i, byte) in raw.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| invalid())?;
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_parse_error| invalid())?;
     }
     Ok(Hash(raw))
 }

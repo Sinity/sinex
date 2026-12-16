@@ -23,7 +23,7 @@ pub async fn seal_key(conn: &mut PgConnection) -> Result<CursorSeal> {
     let key: Vec<u8> = sqlx::query_scalar("SELECT secret FROM core.query_cursor_key WHERE id")
         .fetch_one(conn)
         .await?;
-    Ok(CursorSeal::new(key.try_into().map_err(|_| {
+    Ok(CursorSeal::new(key.try_into().map_err(|_cause| {
         Error::Invalid("invalid query cursor key".into())
     })?))
 }

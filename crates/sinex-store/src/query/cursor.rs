@@ -168,7 +168,7 @@ impl Pending {
                 invalid()
             }
         })?;
-        let metadata = serde_json::from_str(metadata).map_err(|_| invalid())?;
+        let metadata = serde_json::from_str(metadata).map_err(|_parse_error| invalid())?;
         Ok(Self {
             authenticated,
             metadata,
@@ -242,7 +242,7 @@ impl Cursor {
             BTreeMap::from([("events".into(), seq.to_string())]),
             BTreeMap::from([(
                 METADATA_KEY.into(),
-                serde_json::to_string(&m).map_err(|_| invalid())?,
+                serde_json::to_string(&m).map_err(|_parse_error| invalid())?,
             )]),
             after,
         )
@@ -269,7 +269,7 @@ pub(super) fn question_identity(
 }
 pub(super) fn digest(value: &Json) -> Result<String> {
     Ok(canonical_json::canonical_hash("sinex-query-digest", value)
-        .map_err(|_| invalid())?
+        .map_err(|_parse_error| invalid())?
         .to_hex()
         .to_string())
 }

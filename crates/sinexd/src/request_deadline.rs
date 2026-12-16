@@ -30,7 +30,7 @@ pub(crate) async fn with_cleanup<T>(operation: impl Future<Output = T>) -> T {
 async fn drain_cleanup(cleanup: &Cleanup) {
     let tasks = std::mem::take(&mut *cleanup.lock().expect("request cleanup"));
     for task in tasks {
-        let _ = task.await;
+        let _thread_exit = task.await;
     }
 }
 
@@ -262,15 +262,16 @@ impl Drop for ReadConnection {
             let pool = self.pool.clone();
             let pid = self.pid;
             let cleanup = tokio::spawn(async move {
-                let _ = tokio::time::timeout(Duration::from_millis(100), async move {
+                let _timed_out = tokio::time::timeout(Duration::from_millis(100), async move {
                     if let Some(pid) = pid
                         && let Ok(mut cancel) = pool.acquire().await
                     {
                         // The target remains owned and detached until cancellation
                         // completes, so its PID cannot name a reused pool request.
-                        let _ = sinex_store::query::cancel_backend(&mut cancel, pid).await;
+                        let _already_finished =
+                            sinex_store::query::cancel_backend(&mut cancel, pid).await;
                     }
-                    let _ = conn.close().await;
+                    let _cleanup = conn.close().await;
                 })
                 .await;
             });

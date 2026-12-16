@@ -88,7 +88,7 @@ pub(crate) async fn finish_deleting_extents(
             .0
             .pending_claims
             .write()
-            .map_err(|_| claim_lock_error())?;
+            .map_err(|_poisoned| claim_lock_error())?;
         let mut state = blobs.state()?;
         state.require_known_punch()?;
         let mut pending: BTreeMap<Hash, Vec<&Extent>> = BTreeMap::new();

@@ -1125,7 +1125,7 @@ async fn every_polylogue_repeat_kind_is_replaced_atomically_and_an_archived_reco
             },
         })
         .unwrap();
-        let answer = rpc(&h.client, h.subjects.replay_scope("polylogue"), body.into())
+        let answer = rpc(&h.client, h.subjects.replay_scope("polylogue"), body)
             .await
             .unwrap();
         let sinex_protocol::ReplayReply::Materials { page } =

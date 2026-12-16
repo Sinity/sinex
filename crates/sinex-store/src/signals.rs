@@ -21,6 +21,10 @@ pub struct Rule {
 /// Removed once its attempt is recorded, so a restart never sends twice.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outlet", rename_all = "snake_case")]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "avoid an extra allocation for the owned message"
+)]
 pub enum Pending {
     Notice {
         notice: ::signals::notifications::Notice,
@@ -121,8 +125,9 @@ pub async fn load(conn: &mut PgConnection, host: &str) -> Result<Option<Saved>> 
             .await?;
     row.map(|(revision, state)| {
         Ok(Saved {
-            revision: u64::try_from(revision)
-                .map_err(|_| Error::Invalid("negative watch checkpoint revision".into()))?,
+            revision: u64::try_from(revision).map_err(|_parse_error| {
+                Error::Invalid("negative watch checkpoint revision".into())
+            })?,
             checkpoint: serde_json::from_value(state)
                 .map_err(|error| Error::Invalid(format!("watch checkpoint: {error}")))?,
         })
@@ -142,15 +147,16 @@ pub async fn save(
         .unwrap_or(0)
         .checked_add(1)
         .ok_or_else(|| Error::Invalid("watch checkpoint revision exceeds u64".into()))?;
-    let stored = i64::try_from(next)
-        .map_err(|_| Error::Invalid("watch checkpoint revision exceeds bigint".into()))?;
+    let stored = i64::try_from(next).map_err(|_parse_error| {
+        Error::Invalid("watch checkpoint revision exceeds bigint".into())
+    })?;
     let state =
         serde_json::to_value(checkpoint).map_err(|error| Error::Invalid(error.to_string()))?;
     let changed=match expected {
         None=>sqlx::query("INSERT INTO core.signal_checkpoints(host,revision,state) VALUES($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(host).bind(stored).bind(state).execute(conn).await?.rows_affected(),
         Some(expected)=>sqlx::query("UPDATE core.signal_checkpoints SET revision=$2,state=$3 WHERE host=$1 AND revision=$4")
-            .bind(host).bind(stored).bind(state).bind(i64::try_from(expected).map_err(|_|Error::Invalid("watch checkpoint revision exceeds bigint".into()))?).execute(conn).await?.rows_affected(),
+            .bind(host).bind(stored).bind(state).bind(i64::try_from(expected).map_err(|_parse_error|Error::Invalid("watch checkpoint revision exceeds bigint".into()))?).execute(conn).await?.rows_affected(),
     };
     if changed != 1 {
         return Err(Error::StaleCheckpoint);
@@ -208,8 +214,9 @@ pub async fn public_host_policy(
             reason: "host_policy_settings_changed".into(),
         });
     }
-    let now = i64::try_from(at.unix_ns() / 1_000_000)
-        .map_err(|_| Error::Invalid("host policy observation clock exceeds milliseconds".into()))?;
+    let now = i64::try_from(at.unix_ns() / 1_000_000).map_err(|_parse_error| {
+        Error::Invalid("host policy observation clock exceeds milliseconds".into())
+    })?;
     if now < saved.checkpoint.evaluator.now() {
         return Ok(HostPolicyView::Pending {
             reason: "daemon_clock_precedes_checkpoint".into(),
@@ -218,9 +225,9 @@ pub async fn public_host_policy(
     let budget = &saved.checkpoint.host.budget;
     // The host budget records only charged (agent and producer) interrupting deliveries.
     let used = u64::try_from(budget.used(now))
-        .map_err(|_| Error::Invalid("interrupt budget count exceeds u64".into()))?;
+        .map_err(|_parse_error| Error::Invalid("interrupt budget count exceeds u64".into()))?;
     let per_hour = u64::try_from(budget.per_hour)
-        .map_err(|_| Error::Invalid("interrupt budget limit exceeds u64".into()))?;
+        .map_err(|_parse_error| Error::Invalid("interrupt budget limit exceeds u64".into()))?;
     Ok(HostPolicyView::Available {
         checkpoint_revision: saved.revision,
         settings_identity: saved.checkpoint.settings_identity,

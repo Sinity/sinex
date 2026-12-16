@@ -61,7 +61,12 @@ fn the_default_judge_set_is_the_operator_and_agents_change_nothing_in_it() {
         judges: judge_set(None),
         ..ranking::FitOptions::default()
     };
-    let alone = ranking::fit(&items, &judgments(&[operator.clone()], "liking"), &options).unwrap();
+    let alone = ranking::fit(
+        &items,
+        &judgments(std::slice::from_ref(&operator), "liking"),
+        &options,
+    )
+    .unwrap();
     let with_agent =
         ranking::fit(&items, &judgments(&[operator, agent], "liking"), &options).unwrap();
     assert_eq!(alone, with_agent);

@@ -335,7 +335,8 @@ fn chain(snapshot: &Snapshot, zsh: bool) -> Check<Vec<(&Part, usize)>> {
         } else {
             number(&snapshot.cursor, "through")?
         };
-        let consumed = usize::try_from(consumed).map_err(|_| "through exceeds address space")?;
+        let consumed =
+            usize::try_from(consumed).map_err(|_cause| "through exceeds address space")?;
         require(consumed <= part.bytes.len(), "through exceeds the material")?;
         require(
             consumed == 0
@@ -515,8 +516,8 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                     .filter(|(_, end)| end <= consumed)
                 {
                     let raw = &part.bytes[start..end];
-                    let row: Value =
-                        serde_json::from_slice(raw).map_err(|_| "invalid captured SQLite row")?;
+                    let row: Value = serde_json::from_slice(raw)
+                        .map_err(|_parse_error| "invalid captured SQLite row")?;
                     let rowid = row["_rowid"].as_i64().ok_or("missing captured rowid")?;
                     require(
                         rowid > 0 && rowid <= *rows as i64,
@@ -567,7 +568,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 "reader memory has an incomplete entry",
             )?;
             let mut loaded = BTreeMap::new();
-            for entry in entries.chunks_exact(64) {
+            for entry in entries.as_chunks::<64>().0 {
                 let rowid = i64::from_le_bytes(entry[..8].try_into().unwrap());
                 let hash: [u8; 32] = entry[8..40].try_into().unwrap();
                 let material = Uuid::from_bytes(entry[40..56].try_into().unwrap());
@@ -636,7 +637,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 {
                     let i = grains;
                     let second = 1_600_000_000 + i as i64;
-                    let command = if i % 97 == 0 {
+                    let command = if i.is_multiple_of(97) {
                         format!("printf '%s' \nline {i}")
                     } else {
                         format!("cmd {i}")

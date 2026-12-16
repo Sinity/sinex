@@ -519,6 +519,10 @@ impl Appended {
 
 /// Data acknowledgments come before a cumulative completion marker; a partly
 /// published position leaves the position checkpoint where it was.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 async fn publish_chunk(
     conn: &mut PgConnection,
     js: &jetstream::Context,

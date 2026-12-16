@@ -165,7 +165,7 @@ fn failure(
 ) -> Value {
     use std::os::unix::process::ExitStatusExt;
     let stderr = std::fs::read(errors).unwrap_or_default();
-    let _ = std::fs::remove_file(errors);
+    let _cleanup = std::fs::remove_file(errors);
     let mut failure = json!({"program": program, "stderr": String::from_utf8_lossy(&stderr)});
     match ended {
         Ok(status) => {
@@ -177,11 +177,13 @@ fn failure(
     failure
 }
 
+type Outputs<'a> =
+    dyn Fn(&sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> + Sync + 'a;
+
 /// The programs screen capture runs, so a test can stand in for them.
 pub(crate) struct ScreenPrograms<'a> {
     pub still: &'a std::ffi::OsStr,
-    pub outputs:
-        &'a (dyn Fn(&sinex_source_core::capture::CaptureStop) -> Vec<(String, u32, u32)> + Sync),
+    pub outputs: &'a Outputs<'a>,
 }
 
 pub fn driver(spool: PathBuf, host: String, kind: &str) -> Media {
@@ -258,17 +260,17 @@ pub(crate) fn capture_screen(
             let ended = match stop.status(&mut grim) {
                 // Capture stopped before or while the still was taken.
                 Ok(None) => {
-                    let _ = std::fs::remove_file(&partial);
-                    let _ = std::fs::remove_file(&errors);
+                    let _cleanup = std::fs::remove_file(&partial);
+                    let _cleanup = std::fs::remove_file(&errors);
                     break;
                 }
                 Ok(Some(status)) => Ok(status),
                 Err(error) => Err(error),
             };
             if !ended.as_ref().is_ok_and(|status| status.success()) || !partial.exists() {
-                let _ = std::fs::remove_file(&partial);
+                let _cleanup = std::fs::remove_file(&partial);
                 if stop.stopped() {
-                    let _ = std::fs::remove_file(&errors);
+                    let _cleanup = std::fs::remove_file(&errors);
                     break;
                 }
                 publish_gap(
@@ -281,7 +283,7 @@ pub(crate) fn capture_screen(
                 )?;
                 continue;
             }
-            let _ = std::fs::remove_file(&errors);
+            let _cleanup = std::fs::remove_file(&errors);
             media::publish_segment(
                 spool,
                 &partial,
@@ -332,7 +334,7 @@ fn capture_audio(
         command.stderr(std::fs::File::create(&errors)?);
         let ended = match stop.spawn(&mut command) {
             Ok(None) => {
-                let _ = std::fs::remove_file(&errors);
+                let _cleanup = std::fs::remove_file(&errors);
                 break;
             }
             Ok(Some(mut child)) => {
@@ -349,7 +351,7 @@ fn capture_audio(
         let end = Timestamp::now();
         if !wav.exists() {
             if stop.stopped() && ended.is_ok() {
-                let _ = std::fs::remove_file(&errors);
+                let _cleanup = std::fs::remove_file(&errors);
                 break;
             }
             publish_gap(
@@ -362,7 +364,7 @@ fn capture_audio(
             )?;
             continue;
         }
-        let _ = std::fs::remove_file(&errors);
+        let _cleanup = std::fs::remove_file(&errors);
         let st = stem(start, end, "audio");
         let (file, ext, mime) = if encode {
             let ogg = spool.join(format!(".{}.ogg.partial", start.unix_ns()));

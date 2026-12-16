@@ -363,7 +363,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
         let result = source_handle
             .submit_source(writer::Priority::Bulk, submitted, Arc::new(|| Ok(())), None)
             .await;
-        let _ = source_done.send(result);
+        let _receiver_gone = source_done.send(result);
         Ok(())
     });
     // The source owns an admitted writer and publication read guard.
@@ -426,7 +426,7 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
     tasks.spawn(
         "API",
         api::serve(config, api, commits, models, async move {
-            let _ = api_stop.wait_for(|s| *s).await;
+            let _disconnected = api_stop.wait_for(|s| *s).await;
         }),
     );
     // The real API listener accepts.

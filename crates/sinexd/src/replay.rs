@@ -83,14 +83,17 @@ impl Scope {
         let bad = |what: &str| Error::internal(format!("stored replay scope: bad {what}"));
         Ok(Self {
             materials: serde_json::from_value(v["materials"].clone())
-                .map_err(|_| bad("materials"))?,
-            binding: serde_json::from_value(v["binding"].clone()).map_err(|_| bad("binding"))?,
+                .map_err(|_invalid_argument| bad("materials"))?,
+            binding: serde_json::from_value(v["binding"].clone())
+                .map_err(|_invalid_argument| bad("binding"))?,
             event_types: serde_json::from_value(v["event_types"].clone())
-                .map_err(|_| bad("event_types"))?,
-            from: serde_json::from_value(v["from"].clone()).map_err(|_| bad("from"))?,
-            until: serde_json::from_value(v["until"].clone()).map_err(|_| bad("until"))?,
+                .map_err(|_invalid_argument| bad("event_types"))?,
+            from: serde_json::from_value(v["from"].clone())
+                .map_err(|_invalid_argument| bad("from"))?,
+            until: serde_json::from_value(v["until"].clone())
+                .map_err(|_invalid_argument| bad("until"))?,
             batch_events: serde_json::from_value(v["batch_events"].clone())
-                .map_err(|_| bad("batch_events"))?,
+                .map_err(|_invalid_argument| bad("batch_events"))?,
         })
     }
 }
@@ -652,14 +655,16 @@ fn read_sequence_into(
             id: MaterialId(m.id),
             input: m.input.map(sinex_model::InputId),
             blob: m.blob.clone(),
-            length: u64::try_from(m.length)
-                .map_err(|_| Error::internal(format!("material {}: negative length", m.id)))?,
-            part_index: u32::try_from(m.part_index)
-                .map_err(|_| Error::internal(format!("material {}: negative part", m.id)))?,
+            length: u64::try_from(m.length).map_err(|_overflow| {
+                Error::internal(format!("material {}: negative length", m.id))
+            })?,
+            part_index: u32::try_from(m.part_index).map_err(|_overflow| {
+                Error::internal(format!("material {}: negative part", m.id))
+            })?,
             previous_part: m.previous.map(MaterialId),
             parser: m.parsed_with().map_err(Error::refused)?.0.to_owned(),
             parser_version: u32::try_from(m.parsed_with().map_err(Error::refused)?.1).map_err(
-                |_| Error::internal(format!("material {}: negative parser version", m.id)),
+                |_negative| Error::internal(format!("material {}: negative parser version", m.id)),
             )?,
             manifest: m.manifest.clone(),
         };
@@ -746,11 +751,11 @@ fn read_sequence_into(
                 .collect();
             for location in offered.drain(..) {
                 let start = usize::try_from(location.record_offset)
-                    .map_err(|_| Error::internal("record offset exceeds address space"))?;
+                    .map_err(|_cause| Error::internal("record offset exceeds address space"))?;
                 let end = records_at
                     .binary_search_by_key(&start, |&(start, _)| start)
                     .map(|i| records_at[i].1)
-                    .map_err(|_| Error::internal("offered record is not framed"))?;
+                    .map_err(|_cause| Error::internal("offered record is not framed"))?;
                 let record = sinex_source_core::drain::RecordBytes::Reader(&*stored)
                     .record(start, end)
                     .map_err(|e| Error::internal(format!("material {}: {e}", m.id)))?;

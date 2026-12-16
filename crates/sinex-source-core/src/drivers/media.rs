@@ -167,7 +167,8 @@ impl Reader for Media {
                 });
                 if stem <= last && !keep {
                     std::fs::remove_file(&path)?;
-                    let _ = std::fs::remove_file(self.spool.join(format!("{stem}.json")));
+                    let _thread_exit =
+                        std::fs::remove_file(self.spool.join(format!("{stem}.json")));
                     n += 1;
                 }
             }

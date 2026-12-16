@@ -32,7 +32,7 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
             "`{raw}` is not a reference; use an event ID, sinex:ev/<id>, sinex:record/..., sinex:key/..., sinex:at/... or sinex:window/..."
         ))
     };
-    let parsed = references::Reference::parse(raw).map_err(|_| unknown())?;
+    let parsed = references::Reference::parse(raw).map_err(|_parse_error| unknown())?;
     let Target::Object(object) = parsed.target() else {
         return Err(unknown());
     };
@@ -48,7 +48,7 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
     match object.kind() {
         "ev" => Uuid::parse_str(identity)
             .map(Reference::Event)
-            .map_err(|_| QueryError::new("the identity in sinex:ev is not an event ID")),
+            .map_err(|_cause| QueryError::new("the identity in sinex:ev is not an event ID")),
         "record" => {
             let parts: Vec<&str> = identity.split('/').collect();
             if !(2..=4).contains(&parts.len()) {
@@ -57,15 +57,16 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
                 ));
             }
             let material = Uuid::parse_str(parts[0])
-                .map_err(|_| QueryError::new("the material in sinex:record is not an ID"))?;
-            let offset = parts[1]
-                .parse()
-                .map_err(|_| QueryError::new("the offset in sinex:record is not a byte offset"))?;
+                .map_err(|_cause| QueryError::new("the material in sinex:record is not an ID"))?;
+            let offset = parts[1].parse().map_err(|_cause| {
+                QueryError::new("the offset in sinex:record is not a byte offset")
+            })?;
             let output = parts
                 .get(3)
                 .map(|o| {
-                    o.parse()
-                        .map_err(|_| QueryError::new("the output in sinex:record is not a number"))
+                    o.parse().map_err(|_cause| {
+                        QueryError::new("the output in sinex:record is not a number")
+                    })
                 })
                 .transpose()?;
             Ok(Reference::Record {
@@ -94,7 +95,7 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
             let (time, event_type) = identity
                 .split_once('/')
                 .ok_or_else(|| QueryError::new("sinex:at/<RFC3339 time>/<event type>"))?;
-            let at = time.parse::<Timestamp>().map_err(|_| {
+            let at = time.parse::<Timestamp>().map_err(|_parse_error| {
                 QueryError::new("sinex:at requires an absolute RFC3339 time with offset")
             })?;
             if event_type.is_empty() || event_type.contains('/') {
@@ -109,12 +110,12 @@ pub fn parse_reference(raw: &str) -> Result<Reference, QueryError> {
             let (from, to) = identity
                 .split_once('/')
                 .ok_or_else(|| QueryError::new("sinex:window/<from>/<to>"))?;
-            let from = from
-                .parse::<Timestamp>()
-                .map_err(|_| QueryError::new("window start requires an absolute RFC3339 time"))?;
-            let to = to
-                .parse::<Timestamp>()
-                .map_err(|_| QueryError::new("window end requires an absolute RFC3339 time"))?;
+            let from = from.parse::<Timestamp>().map_err(|_cause| {
+                QueryError::new("window start requires an absolute RFC3339 time")
+            })?;
+            let to = to.parse::<Timestamp>().map_err(|_cause| {
+                QueryError::new("window end requires an absolute RFC3339 time")
+            })?;
             if from >= to {
                 return Err(QueryError::new("window end must follow its start"));
             }

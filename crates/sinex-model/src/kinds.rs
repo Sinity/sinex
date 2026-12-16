@@ -328,7 +328,7 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|_parse_error| format!("invalid date-time at /{field}"))?,
                         quality,
                     )
                 }
@@ -350,7 +350,7 @@ impl KindDeclaration {
                         present(field)
                             .map(|value| serde_json::from_value::<Timestamp>(value.clone()))
                             .transpose()
-                            .map_err(|_| format!("invalid date-time at /{field}"))?,
+                            .map_err(|_parse_error| format!("invalid date-time at /{field}"))?,
                         quality,
                     )
                 }
@@ -363,7 +363,7 @@ impl KindDeclaration {
                     None => TsOrig::unknown(),
                     Some((field, value)) => {
                         let at: Timestamp = serde_json::from_value(value.clone())
-                            .map_err(|_| format!("invalid date-time at /{field}"))?;
+                            .map_err(|_parse_error| format!("invalid date-time at /{field}"))?;
                         if *quality == TimeQuality::Unknown {
                             return Err("known time needs a quality".into());
                         }

@@ -2,9 +2,9 @@
 mod arguments;
 mod bench;
 mod boundaries;
-mod common_link;
 mod database;
 mod development;
+mod generate;
 mod test_selection;
 
 use arguments::{Cli, Compilation, TestRun};
@@ -17,12 +17,23 @@ type Result<T = ()> = std::result::Result<T, String>;
 
 fn main() -> ExitCode {
     match arguments::parse(std::env::args().collect()).unwrap_or_else(|error| error.exit()) {
-        Cli::Vm(options) => recorded("vm", &invocation(), |run| {
-            devkit::vm::execute(
-                run,
-                &options,
-                &["module", "vm-stack", "vm-topology", "vm-restore"],
-            )
+        Cli::Tools(devkit::cli::tools::Tools::Fuzz(options))
+            if !matches!(options, devkit::fuzz::Fuzz::List) =>
+        {
+            recorded("fuzz", &invocation(), |run| {
+                with_services(run, Services::DATABASE, |run, env| {
+                    devkit::fuzz::execute(run, &options, env)
+                })
+            })
+        }
+        Cli::Tools(command) => devkit::cli::tools::tools(
+            "sinex",
+            command,
+            &["module", "vm-stack", "vm-topology", "vm-restore"],
+            generate::generate,
+        ),
+        Cli::Build(compilation) => recorded("build", &invocation(), |run| {
+            compile(run, "build", &compilation)
         }),
         Cli::Run(options) => recorded("run", &invocation(), |run| {
             development::execute(run, &options)
@@ -32,15 +43,30 @@ fn main() -> ExitCode {
                 devkit::coverage::execute(run, &options, env)
             })
         }),
-        Cli::Check => recorded("check", &[], check),
+        Cli::Lint => recorded("lint", &[], lint),
+        Cli::Check => recorded("check", &[], |run| {
+            lint(run)?;
+            run.command(
+                "PostgreSQL checks",
+                std::process::Command::new("nix").args([
+                    "build",
+                    "--no-link",
+                    "--print-build-logs",
+                    ".#checks.x86_64-linux.postgresql-array-receive",
+                    ".#checks.x86_64-linux.postgresql-compression",
+                    ".#checks.x86_64-linux.postgresql-uuid-bounds",
+                ]),
+            )?;
+            test(run, &TestRun::default())
+        }),
         Cli::Warm => recorded("warm", &[], |run| {
             // A lint failure on master must not leave the test builds cold.
             let tests = build_tests(run);
             clippy(run).and(tests)
         }),
-        Cli::Compile(compilation) => {
-            recorded("compile", &invocation(), |run| compile(run, &compilation))
-        }
+        Cli::Compile(compilation) => recorded("compile", &invocation(), |run| {
+            compile(run, "check", &compilation)
+        }),
         Cli::Test { no_run: true, .. } => recorded("test", &["--no-run".into()], build_tests),
         Cli::Test { run: selection, .. } => {
             let inherited = std::env::var("NEXTEST_TEST_THREADS").ok();
@@ -78,8 +104,7 @@ fn main() -> ExitCode {
             }
         }
         Cli::Bench(command) => bench::execute(command),
-        Cli::LinkCommon { checkout } => exit_code(common_link::link(checkout)),
-        Cli::UnlinkCommon => exit_code(common_link::unlink()),
+        Cli::CommonLink(command) => devkit::cli::common_link(command, &[]),
         Cli::Shared(command) => devkit::cli::execute("sinex", command),
     }
 }
@@ -104,7 +129,7 @@ fn recorded(command: &str, args: &[String], steps: impl FnOnce(&mut Run) -> Resu
 
 /// Format, boundaries, replaced words and clippy. The store's queries are checked at compile
 /// time, so clippy runs against the schema database.
-fn check(run: &mut Run) -> Result {
+fn lint(run: &mut Run) -> Result {
     run.command(
         "fmt",
         devkit::cargo_command().args(["fmt", "--all", "--", "--check"]),
@@ -120,29 +145,35 @@ fn check(run: &mut Run) -> Result {
 /// database.
 fn clippy(run: &mut Run) -> Result {
     with_services(run, Services::DATABASE, |run, env| {
-        run.cargo_with(
-            "clippy",
-            &["clippy", "--locked", "--workspace", "--all-targets"],
-            env,
-        )?;
+        run.clippy(&[], env)?;
         Ok(())
     })
 }
 
-fn compile(run: &mut Run, compilation: &Compilation) -> Result {
+fn compile(run: &mut Run, verb: &str, compilation: &Compilation) -> Result {
     let arguments = compilation.arguments();
-    let selected: Vec<&str> = ["check", "--locked"]
+    let selected: Vec<&str> = [verb, "--locked"]
         .into_iter()
         .chain(arguments.iter().map(String::as_str))
         .collect();
-    if boundaries::compiles_without_database(&run.root, &compilation.selection)? {
-        run.cargo_with("compile", &selected, &[])?;
-        return Ok(());
-    }
-    with_services(run, Services::DATABASE, |run, env| {
-        run.cargo_with("compile", &selected, env)?;
+    let execute = |run: &mut Run, env: &[(String, String)]| -> Result {
+        if verb == "build" {
+            // Preserve the caller's message format and compiler-artifact stream.
+            run.command(
+                verb,
+                devkit::cargo_command()
+                    .args(&selected)
+                    .envs(env.iter().cloned()),
+            )
+        } else {
+            run.cargo_with("compile", &selected, env)
+        }?;
         Ok(())
-    })
+    };
+    if boundaries::compiles_without_database(&run.root, &compilation.selection)? {
+        return execute(run, &[]);
+    }
+    with_services(run, Services::DATABASE, execute)
 }
 
 struct Running {

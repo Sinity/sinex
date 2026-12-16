@@ -27,7 +27,8 @@ fn acquisition(id: &str) -> drivers::Acquired {
 }
 
 async fn request_run(conn: &mut PgConnection, expected_events: i64) {
-    let rows: Vec<(String, String, String, Vec<String>, String, i64, bool)> = sqlx::query_as(
+    type RequestRun = (String, String, String, Vec<String>, String, i64, bool);
+    let rows: Vec<RequestRun> = sqlx::query_as(
         "SELECT m.name,m.version,m.build,m.emits,r.host,r.events,r.ended_at IS NOT NULL FROM core.runs r JOIN core.manifests m ON m.id=r.manifest_id WHERE m.name='forecast.request'"
     ).fetch_all(&mut *conn).await.unwrap();
     assert_eq!(
@@ -396,7 +397,7 @@ impl SlowSink {
                 .lock()
                 .unwrap()
                 .recv_timeout(std::time::Duration::from_secs(5))
-                .map_err(|_| "runtime did not progress during storage".to_owned())?;
+                .map_err(|_cause| "runtime did not progress during storage".to_owned())?;
         }
         Ok(())
     }

@@ -130,19 +130,19 @@ pub(crate) fn split_password(database: &str) -> Result<Connection> {
         });
     }
     let mut url = url::Url::parse(database)
-        .map_err(|_| Error::bad_value("invalid PostgreSQL connection URI"))?;
+        .map_err(|_parse_error| Error::bad_value("invalid PostgreSQL connection URI"))?;
     let mut password = url
         .password()
         .map(|encoded| {
             percent_encoding::percent_decode_str(encoded)
                 .decode_utf8()
                 .map(|password| password.into_owned())
-                .map_err(|_| Error::bad_value("PostgreSQL password is not UTF-8"))
+                .map_err(|_utf8| Error::bad_value("PostgreSQL password is not UTF-8"))
         })
         .transpose()?;
     if url.password().is_some() {
         url.set_password(None)
-            .map_err(|_| Error::bad_value("cannot remove PostgreSQL URI password"))?;
+            .map_err(|_cause| Error::bad_value("cannot remove PostgreSQL URI password"))?;
     }
     let mut public = Vec::new();
     for (key, value) in url.query_pairs() {

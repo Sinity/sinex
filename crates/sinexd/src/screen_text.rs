@@ -97,7 +97,7 @@ fn read_within(
         let stopped = stop.load(Ordering::Relaxed);
         if stopped || Instant::now() >= deadline {
             control.kill();
-            let _ = waiter.join();
+            let _thread_exit = waiter.join();
             return Err(Error::internal(if stopped {
                 "the OCR engine was stopped at shutdown".to_owned()
             } else {
@@ -112,7 +112,7 @@ fn read_within(
     }
     let status = waiter
         .join()
-        .map_err(|_| Error::internal("the OCR waiter panicked"))?
+        .map_err(|_panic| Error::internal("the OCR waiter panicked"))?
         .map_err(|e| Error::from(e).within("tesseract"))?;
     if !status.success() {
         return Err(Error::internal(format!("tesseract exited with {status}")));
@@ -121,7 +121,7 @@ fn read_within(
         .map_err(|e| Error::from(e).within("tesseract output"))?;
     String::from_utf8(text)
         .map(|text| text.trim().to_owned())
-        .map_err(|_| Error::internal("tesseract returned text that is not UTF-8"))
+        .map_err(|_utf8| Error::internal("tesseract returned text that is not UTF-8"))
 }
 
 fn text_for(

@@ -11,6 +11,10 @@ use sinex_model::{EventPayload, Timestamp};
 use sinex_query::Context;
 use sqlx::PgConnection;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub(crate) async fn question(
     conn: &mut PgConnection,
     ctx: &Context,

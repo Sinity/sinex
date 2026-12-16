@@ -31,10 +31,10 @@ pub(super) async fn assign(
         let location = match event.location() {
             Some((record, output)) if equivalence.is_none() => Some((
                 record.material.0,
-                i64::try_from(record.record_offset).map_err(|_| {
+                i64::try_from(record.record_offset).map_err(|_cause| {
                     crate::Error::Invalid("record offset exceeds stored range".into())
                 })?,
-                i64::try_from(output).map_err(|_| {
+                i64::try_from(output).map_err(|_cause| {
                     crate::Error::Invalid("record output exceeds stored range".into())
                 })?,
             )),

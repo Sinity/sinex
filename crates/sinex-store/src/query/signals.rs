@@ -241,8 +241,10 @@ async fn select_rows(conn: &mut PgConnection, query: &mut WatchQuery) -> Result<
         // Walk nodes have fixed event metadata but a grant-masked payload.
         let mut rows = Vec::new();
         for result in walk::walk_at(conn, *walk, reference, query.seq, query.scope.head).await? {
-            let id: EventId = serde_json::from_value(result["id"].clone())
-                .map_err(|_| Error::Invalid("watch walk lost its reading identity".into()))?;
+            let id: EventId =
+                serde_json::from_value(result["id"].clone()).map_err(|_parse_error| {
+                    Error::Invalid("watch walk lost its reading identity".into())
+                })?;
             rows.push(Selected {
                 identity: id.to_string(),
                 event: Some(id),
@@ -395,14 +397,14 @@ fn occurrence(
         Identity::Event => {
             let id = identity
                 .parse()
-                .map_err(|_| Error::Invalid("invalid watched event identity".into()))?;
+                .map_err(|_parse_error| Error::Invalid("invalid watched event identity".into()))?;
             Ok(reading(readings, EventId(id))?.identity.clone())
         }
         Identity::Pair(left, right) => {
             // Each nested pair is itself a string. Metadata IDs can also be
             // integers. Never infer the shape from a value or the parent set.
             let parts: [Json; 2] = serde_json::from_str(identity)
-                .map_err(|_| Error::Invalid("invalid watched pair identity".into()))?;
+                .map_err(|_parse_error| Error::Invalid("invalid watched pair identity".into()))?;
             let part = |shape: &Identity, value: &Json| match value {
                 Json::String(text) => occurrence(shape, text, readings, key),
                 Json::Number(number) if matches!(shape, Identity::Text) => Ok(number.to_string()),

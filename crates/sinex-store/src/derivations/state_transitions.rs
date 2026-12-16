@@ -42,11 +42,13 @@ impl Row {
             (Some(material), Some(offset)) => Some((
                 RecordLocation {
                     material: MaterialId(material),
-                    record_offset: u64::try_from(offset)
-                        .map_err(|_| crate::Error::Invalid("negative record offset".into()))?,
+                    record_offset: u64::try_from(offset).map_err(|_parse_error| {
+                        crate::Error::Invalid("negative record offset".into())
+                    })?,
                 },
-                u64::try_from(self.output_index)
-                    .map_err(|_| crate::Error::Invalid("negative output_index".into()))?,
+                u64::try_from(self.output_index).map_err(|_parse_error| {
+                    crate::Error::Invalid("negative output_index".into())
+                })?,
             )),
             _ => None,
         };
@@ -62,7 +64,9 @@ impl Row {
                 self.record_hash
                     .as_slice()
                     .try_into()
-                    .map_err(|_| crate::Error::Invalid("invalid record hash size".into()))?,
+                    .map_err(|_parse_error| {
+                        crate::Error::Invalid("invalid record hash size".into())
+                    })?,
             )
             .ok_or_else(|| {
                 crate::Error::Invalid("state transition has no record identity".into())

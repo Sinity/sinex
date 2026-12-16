@@ -99,7 +99,7 @@ impl Reader {
             report_timings: measure,
         } = self;
         if models.is_empty() {
-            let _ = stop.wait_for(|s| *s).await;
+            let _disconnected = stop.wait_for(|s| *s).await;
             return Ok(());
         }
         loop {

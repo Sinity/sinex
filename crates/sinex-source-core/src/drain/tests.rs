@@ -15,7 +15,7 @@ impl Parser for Lines {
         _context: &crate::RecordContext<'_>,
     ) -> Result<(Vec<CommandImported>, u32), RecordError> {
         let text = std::str::from_utf8(record)
-            .map_err(|_| RecordError::new("utf8"))?
+            .map_err(|_utf8| RecordError::new("utf8"))?
             .trim_end();
         if text == "panic" {
             panic!("boom");

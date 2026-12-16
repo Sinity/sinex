@@ -752,7 +752,7 @@ async fn persist_update(host: &Host<'_>, update: delivery::NotificationUpdate) -
         &_serial,
     )
     .await?;
-    let _ = update.persisted.send(());
+    let _receiver_gone = update.persisted.send(());
     Ok(())
 }
 

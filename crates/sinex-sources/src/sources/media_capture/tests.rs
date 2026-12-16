@@ -51,7 +51,7 @@ fn a_stored_segment_drains_to_one_event_from_its_manifest() {
     assert_eq!(events[0].event_type, "media.segment");
     assert_eq!(events[0].payload["width"], 3840);
     assert_eq!(events[0].payload["bytes"], 6);
-    let _ = std::fs::remove_dir_all(dir);
+    let _cleanup = std::fs::remove_dir_all(dir);
 }
 
 #[devkit::test]

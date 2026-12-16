@@ -435,7 +435,7 @@ pub fn recorded_removals(
         return Ok(Vec::new());
     }
     let end = usize::try_from(end)
-        .map_err(|_| DriverError::Read("SQLite rows part exceeds addressable size".into()))?;
+        .map_err(|_cause| DriverError::Read("SQLite rows part exceeds addressable size".into()))?;
     let bytes = RecordBytes::Reader(body);
     let reader = bytes.reader(start, end)?;
     let pass: FullPass<'_> = serde_json::from_reader(std::io::BufReader::new(reader))
@@ -728,12 +728,12 @@ impl SqliteRows {
         drop(stmt);
         connection.execute_batch("COMMIT").ok();
         drop(connection);
-        if let Some(before) = &private_index {
-            if LogFacts::of(&self.path).ok().as_ref() != Some(before) {
-                return Ok(unavailable(
-                    "provider changed the log during a private-index read".into(),
-                ));
-            }
+        if let Some(before) = &private_index
+            && LogFacts::of(&self.path).ok().as_ref() != Some(before)
+        {
+            return Ok(unavailable(
+                "provider changed the log during a private-index read".into(),
+            ));
         }
         match file_facts(&self.path) {
             Ok(after) if after.device == facts.device && after.inode == facts.inode => {}

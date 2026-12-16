@@ -126,7 +126,7 @@ pub fn capture(
     let stdout = child.stdout().expect("piped stdout");
     let n =
         live_stream::capture_lines(BufReader::new(stdout), &mut writer, Duration::from_secs(1))?;
-    let _ = child.wait();
+    let _reap = child.wait();
     Ok(n)
 }
 

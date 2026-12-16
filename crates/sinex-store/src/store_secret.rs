@@ -9,5 +9,5 @@ pub async fn key(conn: &mut sqlx::PgConnection) -> Result<[u8; 32]> {
         .await?;
     bytes
         .try_into()
-        .map_err(|_| Error::Invalid("the database secret must be 32 bytes".into()))
+        .map_err(|_parse_error| Error::Invalid("the database secret must be 32 bytes".into()))
 }

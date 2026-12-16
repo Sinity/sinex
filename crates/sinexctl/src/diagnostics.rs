@@ -111,7 +111,7 @@ async fn backup_process(
             let status = child.wait();
             let stdout = reader
                 .join()
-                .map_err(|_| std::io::Error::other("backup output reader panicked"))?;
+                .map_err(|_panic| std::io::Error::other("backup output reader panicked"))?;
             written?;
             Ok(std::process::Output {
                 status: status?,

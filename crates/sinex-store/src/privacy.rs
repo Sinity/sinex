@@ -487,7 +487,7 @@ pub(crate) async fn hash_key(conn: &mut PgConnection) -> Result<[u8; 32]> {
         .await?;
     stored
         .try_into()
-        .map_err(|_| Error::Invalid("privacy.settings.hash_key is not 32 bytes".into()))
+        .map_err(|_parse_error| Error::Invalid("privacy.settings.hash_key is not 32 bytes".into()))
 }
 
 /// The rules and minimum classes in force for `sources`.

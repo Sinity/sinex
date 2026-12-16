@@ -61,7 +61,7 @@ pub async fn begin(conn: &mut PgConnection, statement: &str) -> Result<()> {
     }
     .await;
     if opened.is_err() {
-        let _ = end(conn).await;
+        let _cleanup = end(conn).await;
     }
     opened
 }
@@ -130,7 +130,7 @@ pub async fn run(conn: &mut PgConnection, statement: &str) -> Result<Vec<Json>> 
                 }
             }
             Err(e) => {
-                let _ = end(conn).await;
+                let _cleanup = end(conn).await;
                 return Err(e);
             }
         }

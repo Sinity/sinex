@@ -173,7 +173,7 @@ impl Inputs {
 
 impl Drop for Inputs {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        let _cleanup = std::fs::remove_dir_all(&self.dir);
     }
 }
 

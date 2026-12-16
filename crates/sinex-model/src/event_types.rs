@@ -108,7 +108,7 @@ fn build_from_json<P: EventPayload>(
 }
 fn normalize_from_json<P: EventPayload>(payload: &Value) -> Result<Value, crate::BuildError> {
     let value = serde_json::to_value(decode_payload::<P>(payload)?)
-        .map_err(|_| crate::BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
+        .map_err(|_cause| crate::BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
     if !value.is_object() {
         return Err(crate::BuildError::NotAnObject(P::EVENT_TYPE.into()));
     }

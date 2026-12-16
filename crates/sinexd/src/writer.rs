@@ -273,12 +273,14 @@ pub(crate) enum SideWrite {
     Signals(Box<sinex_store::signals::Commit>),
 }
 
+type ResponseBuilder = Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>;
+
 /// The committed answer is computed from admission's actual outcome.
 #[derive(Clone)]
 pub(crate) struct RequestStep {
     pub operation: OperationId,
     pub index: usize,
-    pub response: Arc<dyn Fn(&Outcome) -> Result<Value> + Send + Sync>,
+    pub response: ResponseBuilder,
 }
 
 pub(crate) struct Admitted {
@@ -829,15 +831,18 @@ impl WriterHandle {
             Priority::Bulk => &self.bulk,
         };
         let queued_at = std::time::Instant::now();
-        let permit = channel.reserve().await.map_err(|_| WriteError::Stopped)?;
+        let permit = channel
+            .reserve()
+            .await
+            .map_err(|_disconnected| WriteError::Stopped)?;
         let work = make(reply);
         if matches!(&work, WriterJob::BeginRequest { .. }) {
-            crate::request_deadline::check_read().map_err(|_| WriteError::ReadDeadline)?;
+            crate::request_deadline::check_read().map_err(|_elapsed| WriteError::ReadDeadline)?;
         } else {
-            crate::request_deadline::admit().map_err(|_| WriteError::ReadDeadline)?;
+            crate::request_deadline::admit().map_err(|_elapsed| WriteError::ReadDeadline)?;
         }
         permit.send(Job { queued_at, work });
-        answer.await.map_err(|_| WriteError::Stopped)?
+        answer.await.map_err(|_disconnected| WriteError::Stopped)?
     }
 }
 
@@ -1175,7 +1180,7 @@ async fn answer<R>(
         }
         Err(_) => connection.ping().await.err(),
     };
-    let _ = reply.send(result);
+    let _receiver_gone = reply.send(result);
     match lost {
         Some(cause) => Err(Error::internal(format!(
             "the writer lost its database connection: {cause}"

@@ -53,7 +53,7 @@ async fn references(
 async fn available_evidence(conn: &mut PgConnection, refs: &[String]) -> Result<bool> {
     for reference in refs {
         let id = uuid::Uuid::parse_str(reference)
-            .map_err(|_| Error::bad_request("resolution has an invalid evidence ID"))?;
+            .map_err(|_parse_error| Error::bad_request("resolution has an invalid evidence ID"))?;
         let row = sinex_store::live::class_and_payload(conn, id).await?;
         if !row.is_some_and(|(class, payload)| {
             class != "sealed"

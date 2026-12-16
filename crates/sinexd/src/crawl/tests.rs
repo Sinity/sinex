@@ -185,7 +185,7 @@ fn page_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic:
                     "<title>Synthetic</title>".to_owned(),
                 )
             };
-            let _ = write!(
+            let _disconnected = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\nretry-after: 0\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()

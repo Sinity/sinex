@@ -149,7 +149,7 @@ fn capture_until(
         std::fs::create_dir_all(dir)?;
     }
     // A socket left by a previous run is stale: nothing listens on it.
-    let _ = std::fs::remove_file(socket);
+    let _cleanup = std::fs::remove_file(socket);
     let listener = UnixListener::bind(socket)?;
     let result = (|| {
         use std::os::unix::fs::PermissionsExt;
@@ -240,7 +240,7 @@ fn capture_connections(
         if last_sync.elapsed() >= SYNC_EVERY {
             if let Err(error) = writer
                 .lock()
-                .map_err(|_| std::io::Error::other("spool lock poisoned"))
+                .map_err(|_poisoned| std::io::Error::other("spool lock poisoned"))
                 .and_then(|mut writer| writer.sync())
             {
                 failure.get_or_insert(error);
@@ -275,7 +275,7 @@ fn capture_connections(
     }
     writer
         .lock()
-        .map_err(|_| std::io::Error::other("spool lock poisoned"))?
+        .map_err(|_poisoned| std::io::Error::other("spool lock poisoned"))?
         .sync()?;
     Ok(count)
 }
@@ -283,7 +283,7 @@ fn capture_connections(
 fn join_connection(handler: std::thread::JoinHandle<std::io::Result<u64>>) -> std::io::Result<u64> {
     handler
         .join()
-        .map_err(|_| std::io::Error::other("integration socket reader panicked"))?
+        .map_err(|_panic| std::io::Error::other("integration socket reader panicked"))?
 }
 
 fn capture_connection(stream: UnixStream, writer: &Mutex<SpoolWriter>) -> std::io::Result<u64> {
@@ -302,7 +302,7 @@ fn capture_connection(stream: UnixStream, writer: &Mutex<SpoolWriter>) -> std::i
         if !body.is_empty() {
             let mut writer = writer
                 .lock()
-                .map_err(|_| std::io::Error::other("spool lock poisoned"))?;
+                .map_err(|_poisoned| std::io::Error::other("spool lock poisoned"))?;
             writer.append(Timestamp::now(), body)?;
             count += 1;
         }
@@ -557,7 +557,7 @@ pub fn git_identity(cwd: &Path, timeout: Duration, roots: Option<&Path>) -> Opti
     if known.as_ref() != Some(&next)
         && let Some(path) = &cache
     {
-        let _ = save_roots(path, &next);
+        let _optional_cache = save_roots(path, &next);
     }
     Some(GitIdentity {
         common_dir: identity.common_dir,
@@ -642,7 +642,7 @@ fn drain_reports(socket: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::Re
     }
     let mut writer = writer
         .lock()
-        .map_err(|_| std::io::Error::other("spool lock poisoned"))?;
+        .map_err(|_poisoned| std::io::Error::other("spool lock poisoned"))?;
     for path in &reports {
         writer.append(Timestamp::now(), &std::fs::read(path)?)?;
     }

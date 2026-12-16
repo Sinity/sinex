@@ -76,8 +76,8 @@ fn pdf_pages_within(bytes: &[u8], limit: std::time::Duration, reader: &str) -> R
             break status;
         }
         if std::time::Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
+            let _reap = child.kill();
+            let _reap = child.wait();
             return Err(Error::internal(format!(
                 "pdftotext did not finish a {} byte PDF within {} s",
                 bytes.len(),
@@ -90,7 +90,7 @@ fn pdf_pages_within(bytes: &[u8], limit: std::time::Duration, reader: &str) -> R
         return Err(Error::internal(format!("pdftotext exited with {status}")));
     }
     let mut text = String::from_utf8(std::fs::read(&text_file)?)
-        .map_err(|_| Error::internal("pdftotext returned text that is not UTF-8"))?;
+        .map_err(|_utf8| Error::internal("pdftotext returned text that is not UTF-8"))?;
     text.retain(|c| c != '\0');
     // Pages end with a form feed, the last one too.
     let mut pages: Vec<String> = text.split('\u{c}').map(|p| p.trim().to_owned()).collect();

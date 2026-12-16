@@ -1,18 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
 git diff --cached --check
-mapfile -d '' -t paths < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
-if (( ${#paths[@]} == 0 )); then
-    exit 0
-fi
-if [[ -z "${IN_NIX_SHELL:-}" ]] || ! command -v rustfmt >/dev/null; then
-    # Formatting uses no compiler artifacts; entering the shell must not seed them.
-    export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$PWD/target}"
-    exec nix develop --command bash "$0" "$@"
-fi
-for path in "${paths[@]}"; do
-    # Format the staged blob, including when the worktree has later edits.
-    # rustfmt --check on stdin does not report a formatting difference.
-    git show ":$path" | rustfmt --edition 2024 --emit stdout |
-        diff -u --label "staged:$path" --label "formatted:$path" <(git show ":$path") -
-done
+git diff --cached --quiet --diff-filter=ACMR -- '*.rs' && exit 0
+exec nix develop .#format --command check-staged

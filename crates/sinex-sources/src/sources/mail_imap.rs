@@ -438,7 +438,7 @@ impl ImapMail {
                 }
             }
             let w = c.reader.get_mut();
-            let _ = w.write_all(b"DONE\r\n").and_then(|()| w.flush());
+            let _disconnected = w.write_all(b"DONE\r\n").and_then(|()| w.flush());
             while let Ok(l) = c.read_line() {
                 if l.text.starts_with(&tag) {
                     break;
@@ -456,7 +456,7 @@ impl ImapMail {
         let renumbered = previous.uid_validity.is_some() && previous.uid_validity != uid_validity;
         if uid_validity.is_none() {
             // Without it nothing says which numbering the UIDs belong to.
-            let _ = c.run("LOGOUT", "logout");
+            let _cleanup = c.run("LOGOUT", "logout");
             return Err(io("select", "the server gave no UIDVALIDITY"));
         }
         // Read messages whose flags are no longer the ones last seen.
@@ -526,7 +526,7 @@ impl ImapMail {
         // Only an advertised assigned range permits skipping absent UIDs.
         // Without it, future messages could still receive those identifiers.
         let examined_next = known_next.map_or(start, |_| end.saturating_add(1));
-        let _ = c.run("LOGOUT", "logout");
+        let _cleanup = c.run("LOGOUT", "logout");
         let now = Timestamp::now();
         if messages.is_empty() && again.is_empty() && expunged.is_empty() && !renumbered {
             let next = Cursor {
@@ -727,11 +727,9 @@ fn search(c: &mut Connection, highest: u32) -> Result<HashSet<u32>, DriverError>
         if let Some(rest) = line.text.strip_prefix("* SEARCH") {
             answered = true;
             for uid in rest.split_whitespace() {
-                present.insert(
-                    uid.parse::<u32>().map_err(|_| {
-                        io("search", "the answer holds something that is not a UID")
-                    })?,
-                );
+                present.insert(uid.parse::<u32>().map_err(|_parse_error| {
+                    io("search", "the answer holds something that is not a UID")
+                })?);
             }
         }
     }
@@ -1023,7 +1021,7 @@ impl sinex_source_core::binding::Reader for ImapReader {
         let admitted = material.admitted_through()?;
         let uids = |key: &str| -> Result<Vec<u32>, DriverError> {
             serde_json::from_value(manifest.detail(key).clone())
-                .map_err(|_| invalid("an IMAP material lists invalid UIDs"))
+                .map_err(|_parse_error| invalid("an IMAP material lists invalid UIDs"))
         };
         for uid in uids("expunged")? {
             self.decided.insert(uid);
@@ -1034,7 +1032,7 @@ impl sinex_source_core::binding::Reader for ImapReader {
         let record_flags: Vec<Option<Vec<String>>> = match manifest.detail("flags") {
             Value::Null => Vec::new(),
             flags => serde_json::from_value(flags.clone())
-                .map_err(|_| invalid("an IMAP material lists invalid flags"))?,
+                .map_err(|_parse_error| invalid("an IMAP material lists invalid flags"))?,
         };
         for (at, (uid, (start, end))) in uids("uids")?.into_iter().zip(records).enumerate() {
             if uid != NO_UID && end as u64 <= admitted && self.decided.insert(uid) {

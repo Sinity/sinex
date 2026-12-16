@@ -146,8 +146,8 @@ async fn command_effect(command: &Command, reference: &str, deadline: Duration) 
         // A spawned process may already have acted; stopping it never turns
         // that into a claim that nothing happened.
         Ok(Err(_)) | Err(_) => {
-            let _ = child.start_kill();
-            let _ = child.wait().await;
+            let _cleanup = child.start_kill();
+            let _reap = child.wait().await;
             AttemptResult::Unknown
         }
     }

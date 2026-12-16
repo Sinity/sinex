@@ -26,7 +26,7 @@ impl PolledReader {
         crate::submit::blocking::run(crate::writer::Priority::Bulk, move || {
             reader
                 .lock()
-                .map_err(|_| Error::internal(STOPPED))?
+                .map_err(|_disconnected| Error::internal(STOPPED))?
                 .follow_from()
                 .map_err(Error::from)
         })
@@ -44,7 +44,9 @@ impl PolledReader {
         };
         let reader = self.reader.clone();
         crate::submit::blocking::run(priority, move || {
-            let mut reader = reader.lock().map_err(|_| Error::internal(STOPPED))?;
+            let mut reader = reader
+                .lock()
+                .map_err(|_poisoned| Error::internal(STOPPED))?;
             let acquired = reader.poll(&cursor)?;
             let more = reader.has_more();
             Ok::<_, Error>((acquired, more, reader.looked()))
@@ -66,7 +68,7 @@ impl PolledReader {
     fn state(&self) -> Result<std::sync::MutexGuard<'_, Box<dyn Reader>>, drivers::DriverError> {
         self.reader
             .lock()
-            .map_err(|_| drivers::DriverError::Read(STOPPED.into()))
+            .map_err(|_disconnected| drivers::DriverError::Read(STOPPED.into()))
     }
 }
 

@@ -358,7 +358,7 @@ async fn orphan_extents_are_marked_before_punch_and_committed_siblings_survive(
     let result = delete_unreferenced_extents(&mut conn, &blobs)
         .await
         .unwrap();
-    assert_eq!(result, [orphan.clone()]);
+    assert_eq!(result, std::slice::from_ref(&orphan));
     assert!(!blobs.contains(&mut conn, &orphan).await.unwrap());
     assert_eq!(
         blobs

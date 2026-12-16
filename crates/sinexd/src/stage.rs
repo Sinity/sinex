@@ -326,10 +326,10 @@ impl Request {
             sources::formats(),
             &self.items,
             &self.settings(),
-            Some(&|path| within_roots([path], roots).map_err(|_| String::new())),
+            Some(&|path| within_roots([path], roots).map_err(|_cause| String::new())),
         )
-        .map_err(|_| refused())?;
-        within_roots(planned_paths(&plan), roots).map_err(|_| refused())?;
+        .map_err(|_cause| refused())?;
+        within_roots(planned_paths(&plan), roots).map_err(|_cause| refused())?;
         Ok(plan)
     }
 }
@@ -512,7 +512,7 @@ impl Staging<'_> {
         begun: tokio::sync::oneshot::Sender<Report>,
     ) -> Result<Report> {
         // The caller may have stopped waiting; the stage reads on.
-        let _ = begun.send(Report {
+        let _receiver_gone = begun.send(Report {
             operation,
             result: None,
             inventory: progress.inventory(),

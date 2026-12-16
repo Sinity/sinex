@@ -122,7 +122,7 @@ impl Ingest {
             memory: None,
         };
         let order = i64::try_from(at.unix_ns())
-            .map_err(|_| Check::Unavailable("arrival order exceeds bigint".into()))?;
+            .map_err(|_disconnected| Check::Unavailable("arrival order exceeds bigint".into()))?;
         let events = records
             .iter()
             .enumerate()
@@ -135,7 +135,7 @@ impl Ingest {
                                 material,
                                 record_offset: 0,
                             },
-                            output_index: u64::try_from(index).map_err(|_| {
+                            output_index: u64::try_from(index).map_err(|_cause| {
                                 Check::Unavailable("forwarded output index exceeds u64".into())
                             })?,
                         },

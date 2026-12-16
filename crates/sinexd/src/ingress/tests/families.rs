@@ -120,8 +120,7 @@ async fn two_authenticated_hosts_share_family_definitions_and_preserve_raw_copie
                 event_types: vec![raw.kind.name.clone()],
                 ..Default::default()
             })
-            .unwrap()
-            .into(),
+            .unwrap(),
         )
         .await
         .unwrap();
@@ -212,7 +211,7 @@ async fn two_authenticated_hosts_share_family_definitions_and_preserve_raw_copie
     let reply = rpc(
         &h.client,
         h.subjects.fetch_material("reader"),
-        serde_json::to_vec(&request).unwrap().into(),
+        serde_json::to_vec(&request).unwrap(),
     )
     .await
     .unwrap();
@@ -392,7 +391,7 @@ async fn historical_material_family_is_unknown_until_explicitly_mapped(
     let reply = rpc(
         &h.client,
         h.subjects.fetch_material("host-a"),
-        serde_json::to_vec(&FetchMaterial::new(id)).unwrap().into(),
+        serde_json::to_vec(&FetchMaterial::new(id)).unwrap(),
     )
     .await
     .unwrap();

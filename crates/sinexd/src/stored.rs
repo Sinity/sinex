@@ -33,7 +33,7 @@ impl StoredReader {
         let mut reader = self
             .reader
             .lock()
-            .map_err(|_| Error::internal("stored reader poisoned"))?;
+            .map_err(|_poisoned| Error::internal("stored reader poisoned"))?;
         reader.rewind()?;
         drivers::stored_records_from(manifest, &mut *reader, framer).map_err(Error::from)
     }
@@ -46,7 +46,7 @@ impl sinex_source_core::drain::RecordRead for StoredReader {
         let mut reader = self
             .reader
             .lock()
-            .map_err(|_| std::io::Error::other("stored reader poisoned"))?;
+            .map_err(|_poisoned| std::io::Error::other("stored reader poisoned"))?;
         reader.seek(SeekFrom::Start(start))?;
         reader.read_exact(bytes)
     }

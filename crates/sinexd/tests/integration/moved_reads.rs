@@ -409,7 +409,7 @@ async fn every_moved_read_command_has_a_line() {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in stderr.lines() {
-            let _ = ready.send(line.unwrap());
+            let _receiver_gone = ready.send(line.unwrap());
         }
     });
     // The notice says the stream holds its starting position.

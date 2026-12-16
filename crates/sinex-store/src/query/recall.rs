@@ -176,8 +176,9 @@ impl Selection {
 }
 
 fn mark_offset(number: u64) -> Result<i64> {
-    i64::try_from(number.saturating_sub(1))
-        .map_err(|_| Error::Invalid("mark number is outside the archive's row range".into()))
+    i64::try_from(number.saturating_sub(1)).map_err(|_parse_error| {
+        Error::Invalid("mark number is outside the archive's row range".into())
+    })
 }
 
 /// A dynamic window belongs to the evaluation snapshot. Its selector
@@ -281,7 +282,7 @@ async fn mark_links(
         .ok_or_else(|| Error::Invalid("mark time unavailable".into()))?;
     let at: jiff::Timestamp = at
         .parse()
-        .map_err(|_| Error::Invalid("mark time invalid".into()))?;
+        .map_err(|_parse_error| Error::Invalid("mark time invalid".into()))?;
     let ctx = Context::utc(at);
     let quote = |s: &str| serde_json::to_string(s).expect("strings serialize");
     let mut questions = Vec::new();

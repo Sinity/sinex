@@ -185,6 +185,10 @@ impl Library<'_> {
 }
 
 /// Run one library command: reads need only `conn`; writes need the writer.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub(crate) async fn dispatch(
     conn: &mut PgConnection,
     writer: Option<&WriterHandle>,

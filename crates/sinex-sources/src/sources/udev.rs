@@ -44,7 +44,7 @@ pub struct UdevParser;
 fn first(properties: &Map<String, Value>, names: &[&str]) -> Option<String> {
     names
         .iter()
-        .find_map(|name| properties.str(*name))
+        .find_map(|name| properties.str(name))
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
 }

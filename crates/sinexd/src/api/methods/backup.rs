@@ -6,7 +6,7 @@ use sinex_model::OperationId;
 use tokio::sync::watch;
 
 async fn cancelled(cancel: &mut watch::Receiver<bool>) {
-    let _ = cancel.wait_for(|stopped| *stopped).await;
+    let _disconnected = cancel.wait_for(|stopped| *stopped).await;
 }
 
 fn stopped() -> Error {
@@ -239,7 +239,7 @@ impl Api {
         if let Err(error) = crate::backup::record_boundary(&output, &snapshot.hold) {
             release_producers(&paused).await;
             // The snapshot's transaction ends before the writer is asked.
-            let _ = snapshot.close().await;
+            let _cleanup = snapshot.close().await;
             return Err(error.with_note(release(hold).await));
         }
         let boundary = snapshot.hold.clone();
@@ -290,7 +290,7 @@ impl Api {
         release_producers(&paused).await;
         drop(local_guard);
         let Some((acquired, local)) = acquired else {
-            let _ = snapshot.close().await;
+            let _cleanup = snapshot.close().await;
             return Err(stopped().with_note(release(hold).await));
         };
         producer_snapshots.extend(acquired);
@@ -330,7 +330,7 @@ impl Api {
         );
         if let Err(error) = refused {
             // The snapshot's transaction ends before the writer is asked.
-            let _ = snapshot.close().await;
+            let _cleanup = snapshot.close().await;
             return Err(error.with_note(format!(
                 "{}; incomplete output {}",
                 release(hold).await,
@@ -339,7 +339,7 @@ impl Api {
         }
         let stop_requested = *cancel.borrow();
         if stop_requested {
-            let _ = snapshot.close().await;
+            let _cleanup = snapshot.close().await;
             return Err(stopped().with_note(release(hold).await));
         }
         Ok(StartedBackup { snapshot, job })

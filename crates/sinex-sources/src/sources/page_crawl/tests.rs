@@ -80,10 +80,10 @@ fn robots_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomi
         for (stream, status) in listener.incoming().zip(statuses) {
             let mut stream = stream.unwrap();
             let mut buffer = [0; 4096];
-            let _ = stream.read(&mut buffer);
+            let _disconnected = stream.read(&mut buffer);
             served.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let body = "User-agent: *\nDisallow: /private\n";
-            let _ = write!(
+            let _disconnected = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
@@ -149,7 +149,7 @@ fn site(responses: Vec<&'static str>) -> (String, std::sync::Arc<Mutex<Vec<(Stri
             } else {
                 responses.next().unwrap_or(OK)
             };
-            let _ = stream.write_all(response.as_bytes());
+            let _disconnected = stream.write_all(response.as_bytes());
         }
     });
     (address, log)

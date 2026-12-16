@@ -87,6 +87,6 @@ pub(crate) fn read_limits(length: u64) -> Result<sinex_store::blobs::SealedReadL
     Ok(sinex_store::blobs::SealedReadLimits {
         frame_bytes: frame,
         index_bytes: usize::try_from(index)
-            .map_err(|_| Error::internal("sealed index exceeds address space"))?,
+            .map_err(|_cause| Error::internal("sealed index exceeds address space"))?,
     })
 }

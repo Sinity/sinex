@@ -313,15 +313,15 @@ impl Planner<'_> {
                     matched.expose(&mut slots);
                     Stage::Where(expression)
                 }
-                T::AsOf { value, sequence } => Stage::AsOf(if *sequence {
-                    AsOf::Seq(
-                        self.scalar(value, at)?
-                            .parse()
-                            .map_err(|_| QueryError::at(at, "invalid commit position"))?,
-                    )
-                } else {
-                    AsOf::Time(self.instant(value, at)?)
-                }),
+                T::AsOf { value, sequence } => {
+                    Stage::AsOf(if *sequence {
+                        AsOf::Seq(self.scalar(value, at)?.parse().map_err(|_parse_error| {
+                            QueryError::at(at, "invalid commit position")
+                        })?)
+                    } else {
+                        AsOf::Time(self.instant(value, at)?)
+                    })
+                }
                 T::Group { keys } => {
                     let keys = keys
                         .iter()

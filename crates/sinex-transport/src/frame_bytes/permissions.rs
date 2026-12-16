@@ -19,7 +19,7 @@ pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>,
     let mut at = root.to_owned();
     for component in leaf
         .strip_prefix(root)
-        .map_err(|_| {
+        .map_err(|_cause| {
             super::Error::Invalid("producer frame directory leaves the store root".into())
         })?
         .components()

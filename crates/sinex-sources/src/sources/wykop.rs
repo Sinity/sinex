@@ -160,7 +160,7 @@ impl StatelessParser for WykopParser {
             })
         };
         match kind.as_str() {
-            "action" => return Ok(action(row)?),
+            "action" => return action(row),
             "notification" | "notification_group_item" => {
                 return Ok(vec![notification(row)?]);
             }

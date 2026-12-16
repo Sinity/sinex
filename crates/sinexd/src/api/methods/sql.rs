@@ -63,13 +63,13 @@ impl Api {
         let page = match read {
             Ok(page) => page,
             Err(e) => {
-                let _ = read_sql::end(&mut held.conn).await;
+                let _cleanup = read_sql::end(&mut held.conn).await;
                 return Err(e);
             }
         };
         let count = page.rows.len();
         let next = if page.done {
-            let _ = read_sql::end(&mut held.conn).await;
+            let _cleanup = read_sql::end(&mut held.conn).await;
             None
         } else {
             let token = token();

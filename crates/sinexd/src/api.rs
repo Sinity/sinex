@@ -161,6 +161,10 @@ fn respond(reply: Reply) -> Response {
     (status, Json(reply)).into_response()
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "return the HTTP response directly to the handler"
+)]
 fn authorize(state: &AppState, headers: &HeaderMap, needs: Access) -> Result<Access, Response> {
     credential(state, headers, needs)
         .map_err(|(status, failure)| (status, Json(Reply::failed(failure))).into_response())
@@ -451,7 +455,7 @@ async fn follow(
         let mut last = match position(api.clone()).await {
             Ok(last) => last,
             Err(failure) => {
-                let _ = tx.send(error(failure)).await;
+                let _receiver_gone = tx.send(error(failure)).await;
                 return;
             }
         };
@@ -480,7 +484,7 @@ async fn follow(
             {
                 Ok(now) => now,
                 Err(failure) => {
-                    let _ = tx.send(error(failure)).await;
+                    let _receiver_gone = tx.send(error(failure)).await;
                     return;
                 }
             };
@@ -511,7 +515,7 @@ async fn follow(
                 {
                     Ok(answer) => answer,
                     Err(failure) => {
-                        let _ = tx.send(error(failure)).await;
+                        let _receiver_gone = tx.send(error(failure)).await;
                         return;
                     }
                 };
@@ -563,7 +567,7 @@ async fn backup_prepare(
         let caller = api.caller(granted).await;
         let stop = api.stop.clone();
         let stopped = |mut stop: watch::Receiver<bool>| async move {
-            let _ = stop.wait_for(|stopped| *stopped).await;
+            let _disconnected = stop.wait_for(|stopped| *stopped).await;
         };
         // The guard is the active-copy owner and a shutdown completion barrier.
         let _copy = tokio::select! {
@@ -576,7 +580,7 @@ async fn backup_prepare(
             Ok(writer) => writer.clone(),
             Err(error) => {
                 let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-                let _ = tx
+                let _receiver_gone = tx
                     .send(Ok(Event::default().event("error").data(failure)))
                     .await;
                 return;
@@ -591,11 +595,11 @@ async fn backup_prepare(
             let started = tokio::select! {
                 biased;
                 _ = stopped(stop.clone()) => {
-                    let _ = cancel.send(true);
+                    let _receiver_gone = cancel.send(true);
                     preparing.await
                 }
                 () = tx.closed() => {
-                    let _ = cancel.send(true);
+                    let _receiver_gone = cancel.send(true);
                     preparing.await
                 }
                 started = &mut preparing => started,
@@ -633,7 +637,7 @@ async fn backup_prepare(
         if let Err(error) = result {
             eprintln!("sinexd backup {operation}: {error}");
             let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-            let _ = tx
+            let _receiver_gone = tx
                 .send(Ok(Event::default().event("error").data(failure)))
                 .await;
         }
@@ -668,7 +672,7 @@ fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
             if entry.file_name().to_string_lossy().starts_with(&prefix)
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
             {
-                let _ = std::fs::remove_dir_all(entry.path());
+                let _cleanup = std::fs::remove_dir_all(entry.path());
             }
         }
     }
@@ -731,7 +735,7 @@ pub(crate) async fn serve(
     let unix_task = tokio::spawn(
         axum::serve(unix, app.clone())
             .with_graceful_shutdown(async move {
-                let _ = unix_stop.wait_for(|s| *s).await;
+                let _disconnected = unix_stop.wait_for(|s| *s).await;
             })
             .into_future(),
     );
@@ -749,7 +753,7 @@ pub(crate) async fn serve(
             Some(tokio::spawn(
                 axum::serve(tcp, app)
                     .with_graceful_shutdown(async move {
-                        let _ = tcp_stop.wait_for(|s| *s).await;
+                        let _disconnected = tcp_stop.wait_for(|s| *s).await;
                     })
                     .into_future(),
             ))
@@ -758,14 +762,14 @@ pub(crate) async fn serve(
     };
     crate::notify::ready(config.notify.as_ref());
     shutdown.await;
-    let _ = stop.send(true);
+    let _receiver_gone = stop.send(true);
     // No detached copy can keep policy or snapshot ownership past API shutdown.
     drop(backup_copy.lock().await);
     unix_task.await??;
     if let Some(t) = tcp_task {
         t.await??;
     }
-    let _ = std::fs::remove_file(&config.socket);
+    let _cleanup = std::fs::remove_file(&config.socket);
     Ok(())
 }
 

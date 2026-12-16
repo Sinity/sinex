@@ -230,7 +230,7 @@ fn report_command(
     let execution: uuid::Uuid = report
         .execution
         .parse()
-        .map_err(|_| "invalid execution UUID")?;
+        .map_err(|_parse_error| "invalid execution UUID")?;
     if execution.get_version_num() != 7 {
         return Err("invalid execution UUID: expected version 7".into());
     }
@@ -356,7 +356,7 @@ fn capture_source(
     )?;
     binding.settings.class = configured.class;
     binding.settings.zone = configured.zone;
-    (format.capture.expect("live formats capture"))(&binding, &context, stop)
+    (format.capture.expect("live formats capture"))(&binding, context, stop)
 }
 
 /// The rendered configuration a producer runs with, resolved once at start:

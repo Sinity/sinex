@@ -73,7 +73,7 @@ async fn dropping_an_unbounded_call_closes_its_http_driver() {
     });
     waiting.await.unwrap();
     call.abort();
-    let _ = call.await;
+    let _thread_exit = call.await;
     server.await.unwrap();
 }
 

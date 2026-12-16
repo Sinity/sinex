@@ -48,7 +48,8 @@ pub(crate) async fn upgrade(conn: &mut PgConnection) -> Result<(), crate::Error>
             .filter(|(at, base_id, _)| *at == input && Some(base_id) == previous_part.as_ref())
             .map(|(_, _, cursor)| cursor);
         let cursor = rebuild(&manifest, base.as_ref()).map_err(fail)?;
-        let part = u32::try_from(part_index).map_err(|_| fail("negative part index".into()))?;
+        let part =
+            u32::try_from(part_index).map_err(|_overflow| fail("negative part index".into()))?;
         let encoded = encode(&manifest, base.as_ref(), part, &cursor).map_err(fail)?;
         if encoded != manifest {
             sqlx::query("UPDATE raw.materials SET manifest = $2 WHERE id = $1::uuid")

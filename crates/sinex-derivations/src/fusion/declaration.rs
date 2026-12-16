@@ -425,7 +425,7 @@ fn family(text: &FamilyText) -> Result<Family, String> {
             *namespaces.entry(namespace).or_default() += 1;
             identifiers.push((leak(namespace), f));
         }
-        for (field, _) in &m.only {
+        for field in m.only.keys() {
             if !member_fields.iter().any(|known| known == field) {
                 return Err(format!("{} has no field {field}", m.event_type));
             }

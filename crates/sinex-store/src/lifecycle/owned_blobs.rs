@@ -151,13 +151,13 @@ pub(crate) async fn respect_released_blobs(
             indices.push(i64::try_from(index).expect("event index fits bigint"));
             materials.push(location.material.0);
             offsets.push(
-                i64::try_from(location.record_offset)
-                    .map_err(|_| Error::Invalid("record offset exceeds bigint".into()))?,
+                i64::try_from(location.record_offset).map_err(|_parse_error| {
+                    Error::Invalid("record offset exceeds bigint".into())
+                })?,
             );
-            outputs.push(
-                i64::try_from(output_index)
-                    .map_err(|_| Error::Invalid("record output index exceeds bigint".into()))?,
-            );
+            outputs.push(i64::try_from(output_index).map_err(|_parse_error| {
+                Error::Invalid("record output index exceeds bigint".into())
+            })?);
             blobs.push(blob.blob.clone());
         }
     }

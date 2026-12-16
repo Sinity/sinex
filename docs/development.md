@@ -11,7 +11,8 @@ The compiler and LLVM tools come from `rust-toolchain.toml`.
 
 | Command | Does |
 |---|---|
-| `cargo xtask check` | formatting, boundaries and workspace Clippy for all targets against the schema database |
+| `cargo xtask check` | lint, PostgreSQL provider checks and the full test suite |
+| `cargo xtask lint` | formatting, boundaries and workspace Clippy for all targets against the schema database |
 | `cargo xtask compile -p <crate> [--tests]` | compile selected packages, preparing the schema database when needed |
 | `cargo xtask test -p <crate> -E 'test(<name>)'` | selected Rust tests under nextest |
 | `cargo xtask test` | every Rust test and bounded fuzz-corpus replay |
@@ -48,9 +49,6 @@ locks` workflow. The shared
 [dependency guide](https://github.com/Sinity/polylogue-sinex-common#depending-on-this-repository)
 describes the route.
 
-AgentCTL reuses the evaluated Nix shell between jobs in each checkout. Each
-job still runs the shell hook to select its Cargo target.
-
 Compile-time staging queries use `core,public` as their database search path, resolving the declared staging template. The admission writer uses `pg_temp,core,public`, resolving its private clone of that same declaration. The xtask environment, benchmark compiler and package build set the compile-time path together.
 
 `cargo xtask test` declares one option of its own, `--test-threads N`
@@ -83,18 +81,11 @@ targets and their separately built executables. Integration tests that use
 `CARGO_BIN_EXE_*` still need their integration target selected; the full
 workspace run includes them.
 
-A completed `focused` attempt returns its checkout, Git revision and tree,
-dirty state, arguments, test counts and run ID through
-`agentctl job result ID --job-id JOB --attempt N --json` under `value`.
-Match the job, attempt, source and selection before reusing the result.
-A launch or build failure can leave no report. Use the job outcome and log
-in that case and the run ID for individual test results.
-
 For repeated edits, put `--incremental` before the test selection to keep
 Cargo's incremental state for the selected targets.
 
 ```sh
-agentctl job start --project "$PWD" focused -- \
+cargo xtask test \
   --incremental --test-threads 2 -p sinexd --bin sinexd --build-jobs 2 \
   -E 'test(api::tests::queries::)'
 ```
@@ -231,3 +222,26 @@ The package workflow builds VM verification derivations one at a time, keeping
 each scenario's CPU and memory budget independent of other scenarios. For manual
 dispatch, the workflow ref selects the workflow code; the existing `rev` input
 selects the immutable product revision to build and verify.
+
+
+## Shared development commands
+
+In the development shell, use `cargo xtask doctor` to verify tools and the
+locked dependency graph. Use `lint` for formatting and strict Clippy,
+`test` for nextest and `check` for the full gate. Use `compile` to type-check
+and `build` to produce binaries. The profiling profile keeps debug symbols.
+The shell links with mold, keeps frame pointers and uses an available
+sccache server for non-incremental units without SQLx externs. Run
+`nix develop .#format -c cargo fmt --all` to format without building.
+
+`cargo xtask gen --check` compares generated files without rewriting them.
+Generation reads the deployed registry through a read-only psql query as
+the service user. Keep all previous registrations. An unavailable registry
+or a new hash for an existing version fails generation. The catalog comes
+from the schema-backed daemon and the protocol from sinex-commands.
+
+Use `cargo xtask reproduce JOB` with the local job ID reported by the landing queue.
+Use `fuzz list` to find targets, `coverage --output DIR` for coverage and
+`vm --output DIR` to run exported checks. See `run --help` and `bench --help`
+for workspace workloads. Where labd is installed, `lab -- /absolute/program`
+runs a prebuilt program in a disposable product lab.

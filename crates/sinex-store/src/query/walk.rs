@@ -45,7 +45,7 @@ pub async fn resolve(conn: &mut PgConnection, reference: &Reference) -> Result<U
             let output = output
                 .map(i64::try_from)
                 .transpose()
-                .map_err(|_| Error::Invalid("output index beyond i64".into()))?;
+                .map_err(|_parse_error| Error::Invalid("output index beyond i64".into()))?;
             let live = sqlx::query!(
                 r#"SELECT e.id AS "event_id!", e.event_type AS "event_type!" FROM core.visible_events e
                    WHERE e.material_id = $1 AND e.record_offset = $2

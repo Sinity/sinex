@@ -148,7 +148,7 @@ impl Library<'_> {
                 let file = std::fs::File::open(&o)?;
                 let size = file.metadata()?.len();
                 let blob = blobs.put_seekable(std::io::BufReader::new(file))?;
-                let _ = std::fs::remove_file(&o);
+                let _cleanup = std::fs::remove_file(&o);
                 Ok((sinex_model::OwnedBlob { blob, size }, w, h))
             },
         )

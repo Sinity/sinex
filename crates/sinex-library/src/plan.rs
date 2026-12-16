@@ -1403,16 +1403,19 @@ impl Resolver<'_> {
                             .snapshot
                             .current()?
                             .into_iter()
-                            .chain(self.drafts.iter().filter_map(|d| {
-                                (d.kind == CurationKind::TagRelation).then(|| Curation {
-                                    key: match &d.key {
-                                        Key::Text(k) => Some(k.clone()),
-                                        _ => None,
-                                    },
-                                    value: d.value.clone(),
-                                    ..placeholder(CurationKind::TagRelation)
-                                })
-                            }))
+                            .chain(
+                                self.drafts
+                                    .iter()
+                                    .filter(|&d| d.kind == CurationKind::TagRelation)
+                                    .map(|d| Curation {
+                                        key: match &d.key {
+                                            Key::Text(k) => Some(k.clone()),
+                                            _ => None,
+                                        },
+                                        value: d.value.clone(),
+                                        ..placeholder(CurationKind::TagRelation)
+                                    }),
+                            )
                             .filter(|r| {
                                 r.kind == CurationKind::TagRelation
                                     && r.key.as_deref() == Some("implies")

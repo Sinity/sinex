@@ -185,7 +185,7 @@ fn traffic_rows_of_closed_periods_are_keyed() {
         sinex_model::EquivalenceKey::of(
             DeviceTrafficSampled::EVENT_TYPE,
             &["period", "mac", "ip", "family", "proto", "port", "layer7"],
-            &serde_json::to_value(&month).unwrap()
+            &serde_json::to_value(month).unwrap()
         )
     );
     assert_eq!(

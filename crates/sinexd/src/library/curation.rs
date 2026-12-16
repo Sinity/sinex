@@ -164,7 +164,7 @@ impl Library<'_> {
         let started = seconds
             .map(|s| Timestamp::from_unix_ns(now.unix_ns() - (s * 1e9) as i128))
             .transpose()
-            .map_err(|_| {
+            .map_err(|_cause| {
                 Error::bad_request("a view's duration reaches before the earliest recordable time")
             })?
             .unwrap_or(now);

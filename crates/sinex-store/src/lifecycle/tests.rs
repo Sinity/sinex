@@ -835,7 +835,17 @@ async fn tombstone_only_archived(db: devkit::pg::TestDatabase) {
     for event in [&e, &child] {
         assert_eq!(state(&mut conn, event).await, "tombstoned");
     }
-    let skeleton: (String, String, bool, String, Option<uuid::Uuid>, Option<i64>, Option<i64>, Option<String>) =
+    type SkeletonRow = (
+        String,
+        String,
+        bool,
+        String,
+        Option<uuid::Uuid>,
+        Option<i64>,
+        Option<i64>,
+        Option<String>,
+    );
+    let skeleton: SkeletonRow =
         sqlx::query_as(
             "SELECT source, event_type, ts_quality IS NOT NULL AND key_hash IS NOT NULL, operation_id::text,
                material_id, record_offset, output_index, reason
@@ -921,7 +931,7 @@ async fn tombstone_allows_new_readings(db: devkit::pg::TestDatabase) {
 
     // A replay of the live material reads the record again.
     let read_again = reading("again", 1, 1, kept, 0);
-    let (_, replay_outcome) = replay(&mut conn, kept, &[read_again.clone()]).await;
+    let (_, replay_outcome) = replay(&mut conn, kept, std::slice::from_ref(&read_again)).await;
     assert_eq!(
         (replay_outcome.admitted, replay_outcome.replay_archived),
         (1, 0),
@@ -1219,7 +1229,7 @@ async fn undo_of_operation_with_unreadable_scope_is_refused(db: devkit::pg::Test
     let old = reading("replayed", 1, 1, m, 0);
     admit(&mut conn, &batch(vec![old.clone()])).await;
     let new = reading("replayed", 1, 2, m, 0);
-    let (replayed, _) = replay(&mut conn, m, &[new.clone()]).await;
+    let (replayed, _) = replay(&mut conn, m, std::slice::from_ref(&new)).await;
     for scope in [
         json!({}),
         json!({"selected_materials": "unreadable"}),
@@ -1261,7 +1271,7 @@ async fn undo_swaps_forever(db: devkit::pg::TestDatabase) {
     admit(&mut conn, &batch(vec![child.clone()])).await;
 
     let new = reading("replayed", 1, 2, m, 0);
-    let (replayed, _) = replay(&mut conn, m, &[new.clone()]).await;
+    let (replayed, _) = replay(&mut conn, m, std::slice::from_ref(&new)).await;
     assert_eq!(state(&mut conn, &old).await, "archived");
     assert_eq!(state(&mut conn, &child).await, "archived");
     assert_eq!(state(&mut conn, &new).await, "live");
@@ -1814,7 +1824,7 @@ async fn as_of_reads_match_the_live_set_at_each_position(db: devkit::pg::TestDat
     operation(&operate(&mut conn, Act::Archive, events(&[&a]), 16).await);
     expected.push(live(&[&b]));
     // A replay archives at one position and admits at the next.
-    replay(&mut conn, m, &[b_again.clone()]).await;
+    replay(&mut conn, m, std::slice::from_ref(&b_again)).await;
     expected.push(live(&[]));
     expected.push(live(&[&b_again]));
     operation(&operate(&mut conn, Act::Restore, events(&[&a]), 16).await);
@@ -1991,7 +2001,7 @@ async fn deleting_a_direct_blob_preserves_its_bytes_as_a_held_chunk_then_reclaim
         )
         .unwrap();
     let (removed, left) = remove_unreferenced(&mut conn, &blobs).await.unwrap();
-    assert_eq!(removed, [direct.clone()]);
+    assert_eq!(removed, std::slice::from_ref(&direct));
     assert!(left.is_empty());
     assert_eq!(
         blobs

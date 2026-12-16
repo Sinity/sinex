@@ -159,7 +159,7 @@ impl Refusal {
         reference
             .map(Uuid::parse_str)
             .transpose()
-            .map_err(|_| Error::LifecycleGrant)
+            .map_err(|_cause| Error::LifecycleGrant)
     }
 
     fn extend_disclosed_events(refusals: &[Self], events: &mut Vec<Uuid>) -> Result<()> {

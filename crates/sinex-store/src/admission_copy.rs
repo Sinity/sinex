@@ -34,11 +34,11 @@ impl CopyText<'_> {
                 Field::Small(location.material.0.to_string()),
                 Field::Small(
                     i64::try_from(location.record_offset)
-                        .map_err(|_| Error::Invalid("record_offset beyond i64".into()))?
+                        .map_err(|_parse_error| Error::Invalid("record_offset beyond i64".into()))?
                         .to_string(),
                 ),
                 i64::try_from(*output_index)
-                    .map_err(|_| Error::Invalid("output index beyond i64".into()))?,
+                    .map_err(|_parse_error| Error::Invalid("output index beyond i64".into()))?,
                 Field::Null,
             ),
             Origin::Derived { parents } => (Field::Null, Field::Null, 0, Field::Parents(parents)),
@@ -46,14 +46,14 @@ impl CopyText<'_> {
         let timestamp = match e.ts_orig.at {
             Some(t) => Field::Small(
                 t.0.format(&time::format_description::well_known::Rfc3339)
-                    .map_err(|_| Error::Invalid("unformattable ts_orig".into()))?,
+                    .map_err(|_parse_error| Error::Invalid("unformattable ts_orig".into()))?,
             ),
             None => Field::Null,
         };
         use std::fmt::Write;
         let mut hash = String::from("\\x");
         for byte in e.record_hash {
-            let _ = write!(hash, "{byte:02x}");
+            write!(hash, "{byte:02x}").expect("writing to a String");
         }
         let fields = [
             Field::Small(ord.to_string()),

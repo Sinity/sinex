@@ -139,7 +139,6 @@ pub trait Keyed: Send + Sync {
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery>;
 
     /// The live readings this key needs, named by event ID, including readings with unknown time.
-
     fn exact_inputs(&self, _: &Self::Key, _: &Env) -> Option<Vec<EventId>> {
         None
     }

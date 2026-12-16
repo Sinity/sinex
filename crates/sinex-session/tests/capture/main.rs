@@ -151,15 +151,15 @@ impl Drop for Session {
             if self.reaped {
                 return;
             }
-            let _ = Command::new("sh")
+            let _already_exited = Command::new("sh")
                 .args(["-c", "kill -TERM $1", "fixture", &child.id().to_string()])
                 .status();
             let until = Instant::now() + Duration::from_secs(1);
             while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let _ = child.kill();
-            let _ = child.wait();
+            let _reap = child.kill();
+            let _reap = child.wait();
         }
     }
 }

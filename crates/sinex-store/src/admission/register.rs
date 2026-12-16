@@ -147,11 +147,11 @@ async fn material_matches(
     material: &sinex_model::MaterialRef,
 ) -> Result<Option<bool>> {
     let length = i64::try_from(material.length)
-        .map_err(|_| Error::Invalid("material length beyond i64".into()))?;
+        .map_err(|_parse_error| Error::Invalid("material length beyond i64".into()))?;
     let part = i32::try_from(material.part_index)
-        .map_err(|_| Error::Invalid("material part beyond i32".into()))?;
+        .map_err(|_parse_error| Error::Invalid("material part beyond i32".into()))?;
     let version = i32::try_from(material.parser_version)
-        .map_err(|_| Error::Invalid("material parser version beyond i32".into()))?;
+        .map_err(|_parse_error| Error::Invalid("material parser version beyond i32".into()))?;
     Ok(sqlx::query_scalar!(
         r#"SELECT (m.blob = $2 AND m.length = $3 AND m.part_index = $4
                    AND m.previous_part_id IS NOT DISTINCT FROM $5
@@ -182,8 +182,8 @@ async fn material(
     revision: Uuid,
     m: &sinex_model::MaterialRef,
 ) -> Result<bool> {
-    let length =
-        i64::try_from(m.length).map_err(|_| Error::Invalid("material length beyond i64".into()))?;
+    let length = i64::try_from(m.length)
+        .map_err(|_parse_error| Error::Invalid("material length beyond i64".into()))?;
     crate::blobs::register(conn, std::slice::from_ref(&m.blob), &[length]).await?;
     Ok(sqlx::query!(
         r#"INSERT INTO raw.materials (id, input_id, revision_id, part_index, previous_part_id, blob, length, manifest, parser, parser_version)
@@ -191,13 +191,13 @@ async fn material(
         m.id.0,
         input,
         revision,
-        i32::try_from(m.part_index).map_err(|_| Error::Invalid("part index beyond i32".into()))?,
+        i32::try_from(m.part_index).map_err(|_parse_error| Error::Invalid("part index beyond i32".into()))?,
         m.previous_part.map(|p| p.0),
         m.blob,
         length,
         serde_json::to_value(&m.manifest).expect("manifests serialize"),
         m.parser,
-        i32::try_from(m.parser_version).map_err(|_| Error::Invalid("parser version beyond i32".into()))?,
+        i32::try_from(m.parser_version).map_err(|_parse_error| Error::Invalid("parser version beyond i32".into()))?,
     )
     .execute(&mut *conn)
     .await?

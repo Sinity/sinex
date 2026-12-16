@@ -673,8 +673,9 @@ async fn removed_at_source(
     let offsets: Vec<_> = locations
         .iter()
         .map(|l| {
-            i64::try_from(l.record_offset)
-                .map_err(|_| crate::Error::Invalid("record offset exceeds stored range".into()))
+            i64::try_from(l.record_offset).map_err(|_parse_error| {
+                crate::Error::Invalid("record offset exceeds stored range".into())
+            })
         })
         .collect::<Result<_>>()?;
     let readings = sqlx::query_file_as!(

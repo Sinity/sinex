@@ -158,7 +158,7 @@ impl Drop for CaptureStop {
     fn drop(&mut self) {
         self.stop();
         if let Some(deadline) = self.deadline.take() {
-            let _ = deadline.join();
+            let _thread_exit = deadline.join();
         }
     }
 }
@@ -191,7 +191,7 @@ impl CaptureStatus {
             )
         };
         for (_, reader) in readers {
-            let _ = reader.shutdown(std::net::Shutdown::Read);
+            let _disconnected = reader.shutdown(std::net::Shutdown::Read);
         }
         for child in &children {
             child.interrupt();

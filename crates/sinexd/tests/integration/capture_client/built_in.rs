@@ -104,8 +104,8 @@ impl Bus {
 }
 impl Drop for Bus {
     fn drop(&mut self) {
-        let _ = self.process.kill();
-        let _ = self.process.wait();
+        let _reap = self.process.kill();
+        let _reap = self.process.wait();
     }
 }
 struct Notifications(AtomicU32);

@@ -520,8 +520,7 @@ async fn text_cast_preserves_identity_strings_and_refuses_json_arrays(
         &Page::default(),
     )
     .await
-    .err()
-    .expect("array is not text");
+    .expect_err("array is not text");
     assert!(
         matches!(error,Error::Invalid(ref message) if message.contains("text() requires a string")),
         "{error}"

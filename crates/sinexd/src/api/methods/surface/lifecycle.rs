@@ -57,7 +57,7 @@ impl Api {
         {
             let operation = text
                 .parse::<uuid::Uuid>()
-                .map_err(|_| Error::bad_request("op: needs an operation ID"))?;
+                .map_err(|_cause| Error::bad_request("op: needs an operation ID"))?;
             Population {
                 scope: Scope::Operation {
                     operation: OperationId(operation),

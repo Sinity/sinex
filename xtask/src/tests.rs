@@ -293,3 +293,13 @@ fn fixture_selection_never_guesses_from_filters_or_unknown_arguments() {
         assert_eq!(packages(&args), None, "{args:?}");
     }
 }
+
+#[test]
+fn development_commands_have_the_shared_surface() {
+    use clap::CommandFactory;
+    let cli = crate::arguments::Cli::command();
+    for verb in devkit::cli::tools::VERBS {
+        assert!(cli.find_subcommand(verb).is_some(), "missing {verb}");
+    }
+    cli.debug_assert();
+}

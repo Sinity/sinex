@@ -132,7 +132,7 @@ impl Batches {
         let worker = tokio::task::spawn_blocking(move || {
             let _budget = budget;
             if let Err(error) = work(sender) {
-                let _ = send.blocking_send(Err(error));
+                let _receiver_gone = send.blocking_send(Err(error));
             }
         });
         Ok(Self {

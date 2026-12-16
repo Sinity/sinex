@@ -10,8 +10,8 @@ struct Daemon(Child);
 impl Drop for Daemon {
     fn drop(&mut self) {
         if self.0.try_wait().unwrap().is_none() {
-            let _ = signal(self.0.id(), "KILL");
-            let _ = self.0.wait();
+            let _cleanup = signal(self.0.id(), "KILL");
+            let _reap = self.0.wait();
         }
     }
 }
@@ -451,7 +451,7 @@ async fn sigterm_during_nats_outage_preserves_confirmed_progress() {
     assert!((first..second).contains(&position));
     daemon.stop().await;
     relay.abort();
-    let _ = relay.await;
+    let _thread_exit = relay.await;
     assert_eq!(publisher_position(&mut conn).await, position);
     let summary = fixture.summary("outage");
     assert!(

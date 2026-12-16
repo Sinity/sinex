@@ -533,7 +533,7 @@ impl Ingest {
         )
         .await
         .map_err(planned_read_failure)?;
-        let _ = tx.rollback().await;
+        let _cleanup = tx.rollback().await;
         match changes {
             None => Err(Check::Stale(format!(
                 "the planned read's position {} is too old to check within {} ms; read again",
@@ -1716,7 +1716,7 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
             .map(str::to_owned)
         else {
             // Not a subject a producer can send on: drop it for good.
-            let _ = message.ack_with(AckKind::Term).await;
+            let _disconnected = message.ack_with(AckKind::Term).await;
             continue;
         };
         match ingest.handle(&producer, &message.payload).await {
@@ -1725,7 +1725,7 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
                     number: ack.number,
                     frame_hash: blake3::hash(ack.frame.as_bytes()).to_hex().to_string(),
                 };
-                let _ = client
+                let _ack_hint = client
                     .publish(
                         ingest.subjects.ack(&producer),
                         serde_json::to_vec(&hint)
@@ -1740,7 +1740,7 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
             }
             Err(error) => {
                 eprintln!("sinexd: ingress frame from {producer} delayed: {error}");
-                let _ = message
+                let _redelivery = message
                     .ack_with(AckKind::Nak(Some(Duration::from_secs(5))))
                     .await;
             }
@@ -1794,7 +1794,7 @@ async fn serve(
     // every producer request subscription on this connection.
     ready
         .send(())
-        .map_err(|_| Error::internal("producer request startup receiver closed"))?;
+        .map_err(|_disconnected| Error::internal("producer request startup receiver closed"))?;
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(REQUESTS_AT_ONCE));
     let mut running = tokio::task::JoinSet::new();
     loop {
@@ -1819,7 +1819,7 @@ async fn serve(
         let slot = slots.clone().acquire_owned().await?;
         let (client, requests) = (client.clone(), requests.clone());
         running.spawn(async move {
-            let _ = sinex_transport::replies::respond_json(
+            let _disconnected = sinex_transport::replies::respond_json(
                 &client,
                 reply.to_string(),
                 requests.answer(&request.subject, &request.payload),

@@ -281,6 +281,10 @@ pub(crate) async fn request(
 
 /// [`request`] for records planned against the committed state:
 /// admitted only while `precondition` holds in the admitting transaction.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub(crate) async fn request_planned(
     conn: &mut PgConnection,
     writer: &WriterHandle,
@@ -305,6 +309,10 @@ pub(crate) async fn request_planned(
 }
 
 /// A request's authored records and its response commit together.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub(crate) async fn request_step(
     conn: &mut PgConnection,
     writer: &WriterHandle,
@@ -329,6 +337,10 @@ pub(crate) async fn request_step(
 }
 
 /// What a request's admission must also hold.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "avoid an extra allocation for the owned message"
+)]
 enum Admission<'a> {
     Plain,
     Signals(&'a WatchTurn, sinex_store::signals::Commit),
@@ -336,6 +348,10 @@ enum Admission<'a> {
     Request(crate::writer::RequestStep),
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 pub(crate) async fn request_checkpoint(
     conn: &mut PgConnection,
     writer: &WriterHandle,
@@ -360,6 +376,10 @@ pub(crate) async fn request_checkpoint(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "keep independent inputs explicit at this call boundary"
+)]
 async fn request_inner(
     conn: &mut PgConnection,
     writer: &WriterHandle,

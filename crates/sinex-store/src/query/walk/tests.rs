@@ -451,7 +451,7 @@ async fn trace_and_show_read_selected_events_in_compressed_history(db: devkit::p
         crate::payloads::live_derived(&mut conn, source, key, kind)
             .await
             .unwrap(),
-        [payload.clone()]
+        std::slice::from_ref(&payload)
     );
     let unrelated: Vec<_> = (0..8192)
         .map(|index| derived(&[unrelated_id], &format!("unrelated-{index}")))
@@ -562,7 +562,7 @@ async fn trace_and_show_read_selected_events_in_compressed_history(db: devkit::p
         crate::payloads::live_derived(&mut conn, source, key, kind)
             .await
             .unwrap(),
-        [payload.clone()]
+        std::slice::from_ref(&payload)
     );
     assert!(
         crate::payloads::live_derived(&mut conn, source, &json!("absent"), kind)

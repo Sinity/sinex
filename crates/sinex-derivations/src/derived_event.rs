@@ -14,8 +14,8 @@ pub fn derived<'a, P: EventPayload>(
     derivation: &str,
     inputs: impl IntoIterator<Item = &'a Event>,
 ) -> Result<Event, BuildError> {
-    let value =
-        serde_json::to_value(payload).map_err(|_| BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
+    let value = serde_json::to_value(payload)
+        .map_err(|_decode_error| BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
     build(&value, inputs, |origin, hash, class| {
         Event::build(payload, derivation, origin, ReadingOrder(0), hash, class)
     })

@@ -35,17 +35,19 @@ impl TimeSettings {
         day_start_hour: u8,
         day_start_minute: u8,
     ) -> Result<Self, TimeSettingsError> {
-        let tz =
-            TimeZone::get(zone).map_err(|_| TimeSettingsError::UnknownZone(zone.to_owned()))?;
+        let tz = TimeZone::get(zone)
+            .map_err(|_parse_error| TimeSettingsError::UnknownZone(zone.to_owned()))?;
         let day_starts_at = Time::new(
-            i8::try_from(day_start_hour)
-                .map_err(|_| TimeSettingsError::BadDayStart(day_start_hour, day_start_minute))?,
-            i8::try_from(day_start_minute)
-                .map_err(|_| TimeSettingsError::BadDayStart(day_start_hour, day_start_minute))?,
+            i8::try_from(day_start_hour).map_err(|_cause| {
+                TimeSettingsError::BadDayStart(day_start_hour, day_start_minute)
+            })?,
+            i8::try_from(day_start_minute).map_err(|_cause| {
+                TimeSettingsError::BadDayStart(day_start_hour, day_start_minute)
+            })?,
             0,
             0,
         )
-        .map_err(|_| TimeSettingsError::BadDayStart(day_start_hour, day_start_minute))?;
+        .map_err(|_cause| TimeSettingsError::BadDayStart(day_start_hour, day_start_minute))?;
         Ok(Self {
             zone: tz,
             zone_name: zone.to_owned(),
@@ -76,12 +78,12 @@ impl TimeSettings {
 
     fn instant(t: Timestamp) -> Result<jiff::Timestamp, TimeSettingsError> {
         jiff::Timestamp::from_nanosecond(t.unix_ns())
-            .map_err(|_| TimeSettingsError::OutOfRange(format!("{t:?}")))
+            .map_err(|_overflow| TimeSettingsError::OutOfRange(format!("{t:?}")))
     }
 
     fn back(t: jiff::Timestamp) -> Result<Timestamp, TimeSettingsError> {
         Timestamp::from_unix_ns(t.as_nanosecond())
-            .map_err(|_| TimeSettingsError::OutOfRange(t.to_string()))
+            .map_err(|_overflow| TimeSettingsError::OutOfRange(t.to_string()))
     }
 
     /// Resolve a local date-time to an instant. In a fold, `prefer` picks the
@@ -110,7 +112,7 @@ impl TimeSettings {
         };
         let t = offset
             .to_timestamp(dt)
-            .map_err(|_| TimeSettingsError::OutOfRange(dt.to_string()))?;
+            .map_err(|_overflow| TimeSettingsError::OutOfRange(dt.to_string()))?;
         Self::back(t)
     }
 
@@ -124,7 +126,7 @@ impl TimeSettings {
             .second(0)
             .subsec_nanosecond(0)
             .build()
-            .map_err(|_| TimeSettingsError::OutOfRange(zoned.to_string()))?;
+            .map_err(|_overflow| TimeSettingsError::OutOfRange(zoned.to_string()))?;
         self.resolve(floored, Some(zoned.offset()))
     }
 
@@ -132,14 +134,14 @@ impl TimeSettings {
     pub fn hour_end(&self, start: Timestamp) -> Result<Timestamp, TimeSettingsError> {
         let next = Self::instant(start)?
             .checked_add(jiff::SignedDuration::from_hours(1))
-            .map_err(|_| TimeSettingsError::OutOfRange(format!("{start:?}")))?;
+            .map_err(|_overflow| TimeSettingsError::OutOfRange(format!("{start:?}")))?;
         self.hour_start(Self::back(next)?)
     }
 
     /// The shared logical-day setting; unnamed zones are refused.
     pub fn day_setting(&self) -> Result<query_language::time::DaySetting, TimeSettingsError> {
         query_language::time::DaySetting::new(self.zone.clone(), self.day_starts_at)
-            .map_err(|_| TimeSettingsError::UnknownZone(self.zone_name.clone()))
+            .map_err(|_parse_error| TimeSettingsError::UnknownZone(self.zone_name.clone()))
     }
     pub fn day(&self, t: Timestamp) -> Result<Date, TimeSettingsError> {
         self.day_setting()?

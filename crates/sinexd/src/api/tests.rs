@@ -111,7 +111,7 @@ async fn submit_for_run(w: &World, events: Vec<Event>, run: Option<RunId>) -> i6
             .submit(
                 writer::Priority::Live,
                 Batch {
-                    run: run.unwrap_or_else(RunId::new),
+                    run: run.unwrap_or_default(),
                     kind: BatchKind::Api {
                         actor: "test".into(),
                     },

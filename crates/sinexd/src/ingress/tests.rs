@@ -527,8 +527,8 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        let _ = self.stop.send(true);
-        let _ = std::fs::remove_dir_all(&self.store_dir);
+        let _receiver_gone = self.stop.send(true);
+        let _cleanup = std::fs::remove_dir_all(&self.store_dir);
     }
 }
 
@@ -1023,20 +1023,20 @@ async fn producers_are_limited_to_their_own_subjects() {
         let mut seen = daemon
             .subscribe("sx.ingress.*")
             .await
-            .map_err(|_| "subscribe")?;
-        daemon.flush().await.map_err(|_| "flush")?;
+            .map_err(|_cause| "subscribe")?;
+        daemon.flush().await.map_err(|_cause| "flush")?;
         acl_diagnostics::ready(&daemon).await?;
-        kitty = Some(connect("kitty", "kpw").await.map_err(|_| "connect")?);
+        kitty = Some(connect("kitty", "kpw").await.map_err(|_cause| "connect")?);
         let kitty = kitty.as_ref().unwrap();
         kitty
             .publish("sx.ingress.phone", "forged".into())
             .await
-            .map_err(|_| "publish")?;
+            .map_err(|_cause| "publish")?;
         kitty
             .publish("sx.ingress.kitty", "mine".into())
             .await
-            .map_err(|_| "publish")?;
-        kitty.flush().await.map_err(|_| "flush")?;
+            .map_err(|_cause| "publish")?;
+        kitty.flush().await.map_err(|_cause| "flush")?;
         let first = seen.next().await.ok_or("subscriber_closed")?;
         Ok::<_, &'static str>((seen, first))
     })
@@ -1082,16 +1082,16 @@ async fn producers_are_limited_to_their_own_subjects() {
         let mut api = daemon
             .subscribe("$JS.API.>")
             .await
-            .map_err(|_| "subscribe")?;
-        daemon.flush().await.map_err(|_| "flush")?;
+            .map_err(|_cause| "subscribe")?;
+        daemon.flush().await.map_err(|_cause| "flush")?;
         acl_diagnostics::ready(&daemon).await?;
         for subject in api_subjects {
             kitty
                 .publish(subject, "{}".into())
                 .await
-                .map_err(|_| "publish")?;
+                .map_err(|_cause| "publish")?;
         }
-        kitty.flush().await.map_err(|_| "flush")?;
+        kitty.flush().await.map_err(|_cause| "flush")?;
         let allowed = api.next().await.ok_or("subscriber_closed")?;
         Ok::<_, &'static str>((api, allowed))
     })
@@ -2514,12 +2514,12 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
                 h.fixture_blob(chunk);
                 new += 1;
             } else {
-                let _ = std::fs::remove_file(
+                let _cleanup = std::fs::remove_file(
                     h.fixture_path(&format!("blake3:{}", blake3::hash(chunk).to_hex())),
                 );
             }
         }
-        let _ = std::fs::remove_file(h.fixture_path(&inner.blob));
+        let _cleanup = std::fs::remove_file(h.fixture_path(&inner.blob));
         (material, chunks.len(), new)
     };
     let (frame, total, new) = frame_for("rewrite-1", &first);
@@ -2590,7 +2590,7 @@ async fn chunks_that_are_not_the_material_are_refused(db: devkit::pg::TestDataba
     let Ingress::Material { material, .. } = &mut frame else {
         unreachable!()
     };
-    let _ = std::fs::remove_file(h.fixture_path(&material.blob));
+    let _cleanup = std::fs::remove_file(h.fixture_path(&material.blob));
     let wrong = h.fixture_blob(b"other bytes");
     material.chunks = vec![sinex_protocol::MaterialChunk {
         blob: wrong,
