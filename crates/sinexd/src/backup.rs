@@ -348,24 +348,7 @@ pub(crate) async fn local_sources(
     }
 }
 
-/// Every required producer's state was copied, exactly once.
-pub(crate) fn producers_complete(
-    producer_snapshots: &[sinex_model::backup::ProducerSnapshot],
-    required_producers: &Option<Vec<String>>,
-) -> bool {
-    required_producers.as_ref().is_some_and(|required| {
-        required.len() == producer_snapshots.len()
-            && required.iter().all(|producer| {
-                producer_snapshots
-                    .iter()
-                    .filter(|snapshot| {
-                        &snapshot.producer == producer && snapshot.unavailable.is_none()
-                    })
-                    .count()
-                    == 1
-            })
-    })
-}
+pub(crate) use sinex_store::backup::producers_complete;
 
 /// Record the boundary in `output`, and refuse a backup whose producer set
 /// is incomplete before either dump or any segment copying, keeping the
