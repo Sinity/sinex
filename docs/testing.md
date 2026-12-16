@@ -51,7 +51,11 @@ produces a new database and recompiles only the query-checking crates. After
 preparing that database, xtask supplies its content-addressed name as
 `SINEX_SCHEMA_IDENTITY`; checked-query builds track that identity instead of
 the server's transport address. Restarting a disposable server at another
-socket therefore reuses the same checked queries. A parser, model or
+socket therefore reuses the same checked queries. Both `sinex-store` and
+`sinexd` pass the schema identity to rustc as a configuration argument, so
+a compiler cache sees a different invocation when the DDL changes. For
+manual URLs without a schema identity, the build scripts track the URL and
+the shared compiler wrapper must bypass caching for SQLx dependencies. A parser, model or
 payload-value change that leaves DDL alone keeps the same schema identity.
 
 `SINEX_SCHEMA_IDENTITY` belongs to xtask's prepared-schema environment. A

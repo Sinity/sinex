@@ -348,7 +348,7 @@ pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, Strin
     Ok(counts)
 }
 
-struct Process(Child, Option<String>);
+pub(crate) struct Process(pub(crate) Child, pub(crate) Option<String>);
 impl Process {
     fn signal(&mut self, signal: &str) -> Result<(), String> {
         let status = if let Some(unit) = &self.1 {
@@ -368,7 +368,7 @@ impl Process {
         }
     }
 
-    fn stop(&mut self) -> Result<std::process::ExitStatus, String> {
+    pub(crate) fn stop(&mut self) -> Result<std::process::ExitStatus, String> {
         if let Some(status) = self.0.try_wait().map_err(|e| e.to_string())? {
             return Ok(status);
         }

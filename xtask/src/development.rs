@@ -35,7 +35,7 @@ pub struct Development {
     pub seconds: Option<u64>,
 }
 
-fn ready(socket: &std::path::Path) -> bool {
+pub(crate) fn ready(socket: &std::path::Path) -> bool {
     let Ok(mut stream) = UnixStream::connect(socket) else {
         return false;
     };
@@ -226,7 +226,7 @@ pub fn execute(run: &mut Run, options: &Development) -> Result {
     }
 }
 
-fn daemon_arguments(
+pub(crate) fn daemon_arguments(
     command: &mut Command,
     database: &str,
     store: &std::path::Path,

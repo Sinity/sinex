@@ -38,12 +38,21 @@ async fn main() -> std::process::ExitCode {
                 return std::process::ExitCode::from(2);
             }
         },
+        [cmd] if cmd == "formats" => {
+            println!(
+                r#"{{"durable":{{"schema":{}}},"rebuild":{{}}}}"#,
+                sinex_schema::VERSION
+            );
+            return std::process::ExitCode::SUCCESS;
+        }
         [cmd] if cmd == "hash" => {
             println!("{}", sinex_schema::declaration_hash());
             return std::process::ExitCode::SUCCESS;
         }
         _ => {
-            eprintln!("usage: sinex-schema apply [DATABASE_URL] | sinex-schema hash");
+            eprintln!(
+                "usage: sinex-schema apply [DATABASE_URL] | sinex-schema hash | sinex-schema formats"
+            );
             return std::process::ExitCode::from(2);
         }
     };

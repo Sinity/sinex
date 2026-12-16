@@ -5,6 +5,7 @@ mod boundaries;
 mod database;
 mod development;
 mod generate;
+mod rehearsal;
 mod test_selection;
 
 use arguments::{Cli, Compilation, TestRun};
@@ -103,6 +104,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cli::RehearseUpgrade(options) => rehearsal::execute(options),
         Cli::Bench(command) => bench::execute(command),
         Cli::CommonLink(command) => devkit::cli::common_link(command, &[]),
         Cli::Shared(command) => devkit::cli::execute("sinex", command),
