@@ -886,6 +886,29 @@ fn atomic_snapshot_entries_cite_only_the_snapshot_and_unknown_times_are_visible(
 }
 
 #[devkit::test]
+fn polylogue_work_snapshot_requires_message_role_for_attribution() {
+    let env = Env::at(
+        at(100),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0).unwrap(),
+    );
+    let compute = |snapshot: Event| {
+        crate::AnyKeyed::compute(&WorkActs, &json!({"session":"atomic"}), &[snapshot], &env).outputs
+    };
+    let mut snapshot = prompt("atomic", 0);
+    let acts = compute(snapshot.clone());
+    assert!(acts.iter().any(|event| event.event_type == "work.act"));
+
+    let message = &mut snapshot.payload["record"]["snapshot"]["messages"][0];
+    message.as_object_mut().unwrap().remove("role").unwrap();
+    let outputs = compute(snapshot);
+    assert_eq!(outputs.len(), 1, "polylogue.work_snapshot missing role");
+    let coverage = outputs[0].payload_as::<WorkCoverage>().unwrap();
+    assert_eq!(coverage.state, WorkCoverageState::Unavailable);
+    assert_eq!(coverage.eligible_entries, None);
+    assert_eq!(coverage.reasons["invalid_snapshot"], 1);
+}
+
+#[devkit::test]
 fn empty_snapshot_and_newer_unsupported_reducer_do_not_fall_back_to_old_acts() {
     let env = Env::at(
         at(100),
