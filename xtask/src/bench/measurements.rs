@@ -527,6 +527,47 @@ fn publisher_caught_up(positions: &Value) -> bool {
         .is_some_and(|(position, head)| position == head)
 }
 
+pub(super) fn consumer_sources(
+    catalog: &Value,
+    discovered: &BTreeMap<&str, Vec<PathBuf>>,
+) -> Result<Value, String> {
+    let derivations: serde_json::Map<String, Value> = catalog["derivations"]
+        .as_array()
+        .ok_or("catalog has no derivations")?
+        .iter()
+        .filter_map(|d| {
+            d["name"]
+                .as_str()
+                .map(|name| (name.to_owned(), json!(false)))
+        })
+        .collect();
+    let mut exclude = serde_json::Map::new();
+    let mut sources = serde_json::Map::new();
+    for source in catalog["sources"]
+        .as_array()
+        .ok_or("catalog has no sources")?
+    {
+        let name = source["name"].as_str().ok_or("source has no name")?;
+        if source["discovery"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["format"].as_str())
+            .any(|format| discovered.contains_key(format))
+        {
+            sources.insert(name.into(), json!({"class":"open"}));
+        } else {
+            exclude.insert(
+                name.into(),
+                json!({"reason":"outside the synthetic workload"}),
+            );
+        }
+    }
+    Ok(
+        json!({"discovery":{"inputs":discovered}, "exclude":exclude, "sources":sources, "derivations":derivations}),
+    )
+}
+
 pub(super) fn with_consumers(
     binary: &Path,
     cluster: &Cluster,
@@ -573,27 +614,25 @@ pub(super) fn with_consumers(
         return Err("sinexd admin catalog failed".into());
     }
     let catalog: Value = serde_json::from_slice(&catalog.stdout).map_err(|e| e.to_string())?;
-    let derivations: serde_json::Map<String, Value> = catalog["derivations"]
-        .as_array()
-        .ok_or("catalog has no derivations")?
-        .iter()
-        .filter_map(|d| {
-            d["name"]
-                .as_str()
-                .map(|name| (name.to_owned(), json!(false)))
-        })
-        .collect();
-    let mut discovered: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
-    for input in inputs.iter() {
-        discovered
-            .entry(input.format)
-            .or_default()
-            .push(input.path.as_ref());
+    let mut discovered: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+    let mut histories = Vec::new();
+    for input in inputs {
+        // Discovery defers existing history for operator acceptance. Bind
+        // an empty file first, then append the generated records as live data.
+        let path = if input.format == "zsh" {
+            let path = input.path.with_extension("live");
+            fs::File::create_new(&path).map_err(|e| e.to_string())?;
+            histories.push((&input.path, path.clone()));
+            path
+        } else {
+            input.path.clone()
+        };
+        discovered.entry(input.format).or_default().push(path);
     }
     save(
         out,
         "sources.json",
-        &json!({"discovery": {"inputs": discovered}, "derivations": derivations}),
+        &consumer_sources(&catalog, &discovered)?,
     )?;
     let runtime = tempfile::Builder::new()
         .prefix("r")
@@ -628,6 +667,8 @@ pub(super) fn with_consumers(
             .args([
                 "--report-timings",
                 "run",
+                "--zone",
+                "UTC",
                 "--database",
                 &cluster.url(),
                 "--nats",
@@ -652,6 +693,33 @@ pub(super) fn with_consumers(
         Some(format!("{unit}.scope")),
     );
     let measured = (|| {
+        if !histories.is_empty() {
+            while query(
+                cluster,
+                "SELECT count(*) FROM raw.bindings WHERE source = 'terminal.zsh-history'",
+            )?
+            .as_u64()
+                != Some(histories.len() as u64)
+            {
+                if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!(
+                        "benchmark daemon exited before binding history: {status}"
+                    ));
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    return Err("daemon did not bind the empty benchmark history".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for (input, path) in histories {
+                let mut source = fs::File::open(input).map_err(|e| e.to_string())?;
+                let mut live = fs::OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+                std::io::copy(&mut source, &mut live).map_err(|e| e.to_string())?;
+            }
+        }
         let mut admission_s = None;
         let mut search_s = None;
         let mut publication_s = None;

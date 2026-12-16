@@ -289,6 +289,11 @@ performance is measured, never asserted: no test checks elapsed time.
 - Benchmark PostgreSQL directories are released after shutdown. Temporary
   stores, synthetic inputs, copied binaries and runtime state leave with
   the processes that use them. Manifests, measurements and logs stay.
+- `bench synthetic --consumers` starts only the sources for the generated
+  workload. It binds the empty shell history before appending commands so
+  they arrive as live input. The run includes that wait and the append. It
+  checks admission, search and confirmed publication against the same input.
+  With no new inputs, `bench cases` runs the readers on the staged store.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.
 - Reports carry the hardware-independent figures (bytes and WAL written per
