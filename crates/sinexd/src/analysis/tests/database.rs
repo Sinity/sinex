@@ -328,7 +328,8 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         day("2026-09-16"),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .gaps;
     let spans: Vec<(&str, &str, &str)> = all
         .iter()
         .map(|g| {
@@ -363,7 +364,8 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         day("2026-09-14"),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .gaps;
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].state, "unknown");
     // A read that succeeded without known bounds is no evidence of a gap.
@@ -376,7 +378,8 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         day("2026-09-14"),
     )
     .await
-    .unwrap();
+    .unwrap()
+    .gaps;
     let rows: Vec<_> = unbounded
         .iter()
         .map(|g| (g.from.as_deref(), g.to.as_deref(), g.state.as_str()))
@@ -442,7 +445,8 @@ async fn gaps_report_a_recorded_capture_gap_with_its_bounds(db: devkit::pg::Test
         day,
     )
     .await
-    .unwrap();
+    .unwrap()
+    .gaps;
     let rows: Vec<_> = rows
         .iter()
         .map(|g| {

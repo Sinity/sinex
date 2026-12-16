@@ -5,61 +5,62 @@ use crate::Result;
 use sinex_model::coverage::{self, Coverage};
 use sinex_model::span::{Span, SpanSet};
 use sinex_model::time_settings::TimeSettings;
-use sinex_protocol::reads::Gap;
+use sinex_protocol::reads::{CoverageReply, Gap};
 use sqlx::PgConnection;
 
-/// A recorded capture gap's span within `range`, with each unknown bound
-/// left open to the range, its reason and its known bounds. `None` when the
-/// gap lies outside the range, or when its payload is withheld from the
-/// caller, for whom that stretch stays unknown.
-fn recorded(
-    payload: Option<serde_json::Value>,
-    range: Span,
-) -> Option<(Span, String, Option<i64>, Option<i64>)> {
-    let micros = |t: sinex_model::Timestamp| {
-        i64::try_from(t.unix_ns() / 1000).expect("timestamps fit microseconds")
-    };
-    let gap = serde_json::from_value::<sinex_model::event_types::capture::Gap>(payload?).ok()?;
-    let (start, end) = (gap.start.map(micros), gap.end.map(micros));
-    let span = Span::new(start.unwrap_or(range.start), end.unwrap_or(range.end));
-    let inside = range.intersect(&span)?;
-    Some((inside, gap.reason, start, end))
-}
-
-/// Where each of `sources` (every source with events when `None`) could not
-/// have recorded between the days `from` and `to`, at the current commit
-/// position: its recorded capture gaps, with their reasons and the bounds
-/// their streams knew, and the stretches its coverage does not reach.
+/// Compare source observations to the requested days. The hourly facet
+/// reports deliveries and liveness, which are independent of the intervals
+/// a source has explicitly reported reading. Both use the same recorded gaps.
 pub(crate) async fn gaps(
     conn: &mut PgConnection,
     settings: &TimeSettings,
     sources: Option<&[String]>,
     from: jiff::civil::Date,
     to: jiff::civil::Date,
-) -> Result<Vec<Gap>> {
+) -> Result<CoverageReply> {
     let range = settings.day_span(from, to)?;
 
     let names: Vec<String> = match sources {
         Some(s) => s.to_vec(),
         None => sinex_store::coverage::sources(conn).await?,
     };
-    let captured = sinex_store::live::capture_gaps(conn, &names).await?;
+    let scope = sinex_query::CoverageScope {
+        from: jiff::Timestamp::from_microsecond(range.start)?,
+        to: jiff::Timestamp::from_microsecond(range.end)?,
+        kinds: None,
+        sources: Some(names.into_iter().collect()),
+    };
+    let seq = sinex_store::query::current_seq(conn).await?;
+    let coverage = sinex_store::coverage::facet(conn, &scope, seq).await?;
     let observations = observed(conn).await?;
     let mut out = Vec::new();
-    for name in &names {
+    for source in &coverage.sources {
+        let name = &source.source;
         let mut rows = Vec::new();
         let mut held = Vec::new();
-        for (_, payload) in captured.iter().filter(|(source, _)| source == name) {
-            let Some((span, reason, start, end)) = recorded(payload.clone(), range) else {
-                continue;
-            };
-            held.push(span);
+        for gap in &source.gaps {
+            // Keep the stream's actual bounds in the reply. Only the overlap
+            // with the requested days displaces inferred stretches.
+            let bound = |s: &str| s.parse::<jiff::Timestamp>().map(|t| t.as_microsecond());
+            let start = gap
+                .from
+                .as_deref()
+                .map(bound)
+                .transpose()?
+                .unwrap_or(range.start);
+            let end = gap
+                .to
+                .as_deref()
+                .map(bound)
+                .transpose()?
+                .unwrap_or(range.end);
+            held.push(Span::new(start.max(range.start), end.min(range.end)));
             rows.push(Gap {
                 source: name.clone(),
-                from: start.map(rfc3339),
-                to: end.map(rfc3339),
+                from: gap.from.clone(),
+                to: gap.to.clone(),
                 state: "gap".into(),
-                reason: Some(reason),
+                reason: Some(gap.reason.clone()),
             });
         }
         // Only an observation with known bounds shows where the source could
@@ -90,7 +91,11 @@ pub(crate) async fn gaps(
         rows.sort_by(|a, b| a.from.cmp(&b.from));
         out.extend(rows);
     }
-    Ok(out)
+    Ok(CoverageReply {
+        coverage,
+        day_setting: settings.label(),
+        gaps: out,
+    })
 }
 
 /// The coverage of every live source observation the caller may read.

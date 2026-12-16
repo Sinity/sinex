@@ -181,17 +181,11 @@ impl Operation for CoverageOperation {
                 let mut conn = api.acquire(&caller).await?;
                 let mut tx = conn.begin().await?;
                 sinex_store::query::read_one_snapshot(&mut tx).await?;
-                let gaps =
+                let reply =
                     crate::gaps::gaps(&mut tx, &settings, request.source.as_deref(), first, last)
                         .await?;
                 tx.commit().await?;
-                Ok((
-                    CoverageReply {
-                        day_setting: settings.label(),
-                        gaps,
-                    },
-                    None,
-                ))
+                Ok((reply, None))
             })
             .await
         })

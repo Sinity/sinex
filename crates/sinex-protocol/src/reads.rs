@@ -49,6 +49,8 @@ pub struct Coverage {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CoverageReply {
+    /// The hourly reading and liveness evidence used by timed event queries.
+    pub coverage: sinex_model::query_reply::CoverageFacet,
     pub day_setting: String,
     pub gaps: Vec<Gap>,
 }

@@ -342,6 +342,16 @@ async fn every_moved_read_command_has_a_line() {
     );
     assert!(discovered["value"].get("inputs").is_some(), "{discovered}");
 
+    let facet = &coverage["value"]["coverage"];
+    assert_eq!(facet["lower_bound"], true);
+    let sources = facet["sources"].as_array().unwrap();
+    assert_eq!(sources.len(), 2);
+    for (source, name) in sources.iter().zip(["quiet.one", "quiet.two"]) {
+        assert_eq!(source["source"], name);
+        assert_eq!(source["unknown_hours"], 24);
+        assert_eq!(source["empty_hours"], 0);
+        assert_eq!(source["covered_fraction"], 0.0);
+    }
     let gaps = coverage["value"]["gaps"].as_array().unwrap();
     assert_eq!(gaps.len(), 2);
     for (gap, name) in gaps.iter().zip(["quiet.one", "quiet.two"]) {

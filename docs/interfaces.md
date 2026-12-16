@@ -304,7 +304,10 @@ through the reader role while the daemon is down.
   ([tables](query.md#tables)). The `status coverage FIRST LAST` view compares recorded
   gaps with observed coverage over inclusive logical days. Repeat `--source` to select
   sources. The same `coverage` read is available through `sinex_read` and `/v1/coverage`.
-  An unobserved source has unknown coverage, even if there are no gap records.
+  The hourly coverage facet is the same as on a timed event query. It distinguishes
+  quiet hours of a live source from unknown hours. The gap list separately compares
+  the requested days with the spans the source reports reading. Both use the same
+  recorded outages and read position.
 - A historical `sources` query returns visible readings, gap records and coverage at
   its cut; current health is unknown there. A zero gap count only says no gap record is
   visible.
