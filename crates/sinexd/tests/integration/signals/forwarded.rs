@@ -132,7 +132,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
     );
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"values":{},"actions":{},"outlet_timeout_ms":2000});
+    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"outlets":{"values":{},"actions":{},"deadline_ms":2000}});
     std::fs::write(
         root.join("sources.json"),
         serde_json::to_vec(&config).unwrap(),

@@ -231,7 +231,7 @@ in
     signals = mkOption {
       type = types.nullOr types.attrs;
       default = null;
-      description = "The host deliverer's policy (interrupt budget, quiet hours) and deployment-owned outlets for watch deliveries. The daemon validates interrupt_budget_per_hour, quiet_hours, notifications (bus_address, away_command, open_command), values, actions and outlet_timeout_ms as one configuration.";
+      description = "The host deliverer's policy (interrupt budget, quiet hours) and deployment-owned outlets for watch deliveries. The daemon validates interrupt_budget_per_hour, quiet_hours, notifications (bus_address) and outlets (values, actions, away_command, open_command, deadline_ms) as one configuration.";
     };
 
     nats = {

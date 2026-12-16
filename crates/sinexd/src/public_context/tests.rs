@@ -6,14 +6,22 @@ fn day() -> DaySettingWire {
     serde_json::from_value(json!({"zone":"UTC","start":"04:00:00"})).unwrap()
 }
 fn config() -> crate::signals::Config {
-    serde_json::from_value(json!({"interrupt_budget_per_hour":2,"quiet_hours":{"from":1320,"to":480},"notifications":null,"outlet_timeout_ms":1000})).unwrap()
+    serde_json::from_value(json!({"interrupt_budget_per_hour":2,"quiet_hours":{"from":1320,"to":480},"notifications":null,"outlets":{"deadline_ms":1000}})).unwrap()
 }
 #[test]
 fn identity_tracks_day_and_public_policy_without_private_outlets() {
     let day = day();
     let mut config = config();
     let baseline = settings_identity(&day, "host-a", &config).unwrap();
-    config.outlet_timeout_ms = 2000;
+    config.outlets = delivery::outlets::Outlets::new(
+        delivery::outlets::OutletSettings {
+            deadline_ms: 2000,
+            ..Default::default()
+        },
+        &[],
+        delivery::outlets::Loopback::Allowed,
+    )
+    .unwrap();
     assert_eq!(
         baseline,
         settings_identity(&day, "host-a", &config).unwrap()

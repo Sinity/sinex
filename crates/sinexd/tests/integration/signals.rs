@@ -133,7 +133,7 @@ async fn quiet_daemon(
     for enabled in config["derivations"].as_object_mut().unwrap().values_mut() {
         *enabled = false.into();
     }
-    config["signals"] = json!({"interrupt_budget_per_hour":4,"quiet_hours":null,"notifications":null,"values":{},"actions":{},"outlet_timeout_ms":1000});
+    config["signals"] = json!({"interrupt_budget_per_hour":4,"quiet_hours":null,"notifications":null,"outlets":{"values":{},"actions":{},"deadline_ms":1000}});
     std::fs::write(
         root.join("sources.json"),
         serde_json::to_vec(&config).unwrap(),
@@ -251,7 +251,7 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
     );
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"values":{"recorded":{"kind":"file","path":value}},"actions":{"controlled":{"program":script,"arguments":[action_log,entered,release]}},"outlet_timeout_ms":10000});
+    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":null,"outlets":{"values":{"recorded":{"kind":"file","path":value}},"actions":{"controlled":{"program":script,"arguments":[action_log,entered,release]}},"deadline_ms":10000}});
     std::fs::write(
         root.join("sources.json"),
         serde_json::to_vec(&config).unwrap(),

@@ -185,13 +185,7 @@ async fn load(
         Checkpoint {
             settings_identity: host.settings_identity.into(),
             evaluator: ::signals::Evaluator::new(start, vec![], host.calendar)?,
-            host: ::signals::HostPolicy::new(
-                host.config.host_settings(),
-                ::signals::InterruptBudget {
-                    per_hour: host.config.interrupt_budget_per_hour,
-                    charged: vec![],
-                },
-            ),
+            host: host.config.host_policy(),
             notifications: Default::default(),
             rules: Default::default(),
             cancelled: Default::default(),
@@ -225,10 +219,14 @@ async fn step(
     let now = clock();
     let (revision, mut state) = load(host, &mut conn, now).await?;
     let at = millis(now)?;
-    let settings_changed = state.settings_identity != host.settings_identity;
+    // Outlet settings are private and deliberately absent from the public identity.
+    let settings = config.host_settings();
+    let settings_changed = state.settings_identity != host.settings_identity
+        || state.host.settings() != &settings
+        || state.host.budget.per_hour != config.interrupt_budget_per_hour;
     if settings_changed {
         state.settings_identity = host.settings_identity.into();
-        state.host.set_settings(config.host_settings());
+        state.host.set_settings(settings);
         state.host.budget.per_hour = config.interrupt_budget_per_hour;
     }
     sinex_store::query::initialize_calendar(&mut conn).await?;

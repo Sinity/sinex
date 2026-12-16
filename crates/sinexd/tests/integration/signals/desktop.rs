@@ -72,7 +72,7 @@ fn desktop(root: &Path, bus: &Bus) {
     );
     let mut config: Value =
         serde_json::from_slice(&std::fs::read(root.join("sources.json")).unwrap()).unwrap();
-    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":{"away_command":null,"bus_address":bus.address},"values":{},"actions":{},"outlet_timeout_ms":1500});
+    config["signals"] = json!({"interrupt_budget_per_hour":1,"quiet_hours":null,"notifications":{"bus_address":bus.address},"outlets":{"values":{},"actions":{},"deadline_ms":1500}});
     std::fs::write(
         root.join("sources.json"),
         serde_json::to_vec(&config).unwrap(),
