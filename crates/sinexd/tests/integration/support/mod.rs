@@ -1,4 +1,5 @@
 pub(crate) mod daemon;
+pub(crate) mod producer;
 
 use sqlx::PgConnection;
 

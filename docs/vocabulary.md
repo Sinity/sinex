@@ -46,12 +46,14 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **placement**: the one host whose producer polls a host-free input such as an account.
 - **host-bound**, **host-free**: an input whose identity includes its host (a file, a device), or does not (an account, an API).
 - **contact**: whether a producer's last frame is within its host's out-of-contact deadline.
-- **held**: data a remote producer captured but has not yet delivered; a coverage and input state, never a gap. Not a backup hold (under Admission and storage) and not a held firing (under Reading and asking).
+- **held**: data a remote producer captured but has not yet delivered; a coverage and input state, never a gap. Not a backup hold (under Admission and storage) or a held firing (under Reading and asking). A held file describes storage instead (under Materials and records).
 - **capture report**: a producer's per-input `captured_through`, held data, free spool space and capture state, carried in `progress`.
 - **transfer class**: when a producer sends a source's data: immediate, unmetered or charging. A sending rule, never a capture rule.
 - **clock offset**: a host's measured difference from the Sinex host's clock, with its uncertainty; a label on an event's time, never a rewrite.
 
 ## Materials and records
+
+- **held file** or **held revision**: Sinex stores the observed file bytes independently of the source path. For a **located file**, Sinex retains the listing and the bytes remain external ([held and located files](materials.md#held-and-located-files)).
 
 - **material**: stored, immutable, source-shaped bytes that events cite: a file revision, a part of a growing file, a capture segment, an export, a set of database rows ([materials](materials.md)).
 - **part**: one closed piece of a growing input; an input's parts form its **part sequence**.

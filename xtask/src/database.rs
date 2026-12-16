@@ -6,7 +6,9 @@ use devkit::pg::{ClusterOptions, Schema, SchemaDatabases, Server};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const ROLES: &[&str] = &["sinex_writer", "sinex_reader"];
+/// `sinex_inspector` is the tests' read-only inspection login; each test database
+/// grants it SELECT.
+pub const ROLES: &[&str] = &["sinex_writer", "sinex_reader", "sinex_inspector"];
 
 /// TimescaleDB settings for a throwaway server; the per-user service is
 /// configured the same way by Sinnix.

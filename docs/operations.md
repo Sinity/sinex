@@ -132,6 +132,30 @@ Discovery follows new activity and presents existing history with a plan before 
 
 Retained material is independent of its original path ([held and located files](materials.md#held-and-located-files)). Deleting or changing a path changes the observations about that path, while what Sinex holds stays readable under its material's lifecycle. Sinex's backup covers the observations and the bytes Sinex actually holds; a located file's external copies need their own. A separately authorized move retires an original path only after Sinex has verified that it holds the bytes.
 
+### Plan an explicit intake
+
+For a selected file use `sinexctl stage /absolute/file --follow`. Supplying a directory instead selects its tree. Review the entire selection first. Staging starts work immediately. Use `sinexctl stage-list` and `sinexctl stage-show OPERATION` to reconcile the results with each selected member. An operation that ended with refused files leaves those files unverified. A parser may capture a listing, rows or a transformed snapshot. Verify which material actually contains original file bytes before counting a file as held.
+
+Estimate separately for each selection. Record logical input bytes, previously held content, the destination filesystem and its available space. For example, for 8 GiB of distinct incompressible files:
+
+| Choice | Initial cost and recovery |
+|---|---|
+| Held file, including across filesystems | Budget 8 GiB of payload in the configured segment store in addition to the originals. Add framing, temporary space, database rows, indexes and WAL. Plan for another 8 GiB of payload in an independent backup before deduplication. |
+| Same-filesystem clone (planned) | A successful clone can initially share the 8 GiB, with new metadata and framing. Budget up to another 8 GiB as writes diverge. A clone still needs independent backup of all 8 GiB. Never assume shared blocks across filesystems. |
+| Located file | Budget for the listing, its readings and their backup. The original 8 GiB still needs separate protection. |
+
+Measure actual allocated bytes, row and index growth and backup increments on an approved representative selection before extrapolating. Compression, sharing, snapshots and parser output can change each separately. A change from cloning to copying needs a revised estimate before proceeding. No second store or default selection is implied.
+
+### Verify a held revision
+
+The current CLI has no general file extraction command. A stage result or metadata query alone cannot verify recovery. The client for [material readback](materials.md#reading-bytes-back) must meet the following requirements before a selected file can pass custody verification.
+
+- **Identify the revision.** Compare the selected observation, material ID, expected length, independent BLAKE3 digest and available metadata. For a growing file use the committed byte boundary and ordered part chain at that observation. An append tomorrow leaves today's boundary unchanged. Observation time, file modification time and timestamps inside the file answer different questions. None determines the committed offset.
+- **Read independently.** After [restoring the paired backup](#restore) in isolation, an authorized [producer](producers.md#the-producer-client) can send `FetchMaterial` with the original ID, offset zero, no end and a positive byte budget. The client must check ID, length, blob digest and requested offset on every page. Each `next_offset` must advance by the bytes received. A refusal, changed identity, gap or premature end leaves the revision unverified.
+- **Check and publish.** The client must stream to a private temporary file on the authorized destination filesystem and check each part against its length and BLAKE3 digest. For linked append parts it reconstructs only the cited ranges in order, excluding overlap at the previous boundary. It compares the complete result with the independent original length and digest and reports missing metadata separately. It must sync the verified file, publish without replacement at a fresh authorized path and sync the directory. A recorded path never authorizes a write.
+
+Keep originals until recovery is proven and the operator separately authorizes removal.
+
 ## Logical day
 
 One configurable day boundary per deployment, used by every day- and hour-grain value Sinex produces: queries, derivations, analysis, recall and briefs.

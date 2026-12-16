@@ -75,7 +75,7 @@ The producer client is the Rust implementation of this contract, in the `sinex-t
 - **Fetch by ID.** The client fetches material bytes and ranges, and events in pages by ID (`FetchEvents`), each under the caller's grants ([privacy](privacy.md#output-parity)). A page answers each ID in request order: the complete event, its tombstone skeleton, or a typed refusal (`denied`, `missing`, `locked`, `unavailable`) for that event alone; a caller with no read grant, or a malformed request, is refused as a whole.
 - **Transfer classes and connect on demand** for producers on metered or battery-powered hosts ([hosts](hosts.md#producer-identity-credentials-and-sending)).
 
-**Producer conformance.** Exercise resend, crash recovery, refusal, outage and `have` against a test Sinex. Use the producer's own versioned declaration and payload. Check that public queries can bind the fields used by consumers and that admission refuses a payload violating the declaration.
+**One client, one conformance kit.** The shared Rust client in `sinex-transport` exposes wire types only. Polylogue's planned primary mode will use it without keeping a separate client. Every producer, including Sinex's own, Polylogue and producers written in other languages, must pass the same devkit conformance kit against a test Sinex. The kit exercises resend, crash recovery, refusal, outage and `have`. Use the producer's own versioned declaration and payload. Check that public queries can bind the fields used by consumers and that admission refuses a payload violating the declaration.
 
 ## Refusals
 
@@ -184,7 +184,9 @@ An application outside the daemon publishes results through the same admission a
 
 A kind declaration has the same shape for an outside producer as for Sinex's own kinds: name, version, payload fields, [field hints](privacy.md#field-hints) per field, keying, and search participation (`none`, `words` or `words_and_trigram`). Admission checks every event against its registered kind, so an outside kind gets the same checks, read models and output rules as a built-in one. The per-kind typed views are generated from the registry over live readings.
 
-**Polylogue runs standalone.** Its planned primary mode would supply its own catalog and register its kinds through the same producer protocol. The existing [work reader](higher-layer.md) consumes historical snapshots. A message role inside a snapshot does not establish that a separately queryable message kind is installed.
+Every outside producer declares a [recall class](recall.md#recall-classes) for each kind in `hello`. Registration refuses a kind with no recall class. This classification is independent of the privacy classes the producer may submit.
+
+**Polylogue in primary mode** owns the declarations of `polylogue.session`, `polylogue.prompt`, `polylogue.tool_call`, `polylogue.live_interval`, `polylogue.commit_link`, `polylogue.delivery` and `polylogue.assertion`. The operator installs the generated catalog before producers register changed definitions. Sinex must know none of these kinds by name. Recall, agency and episodes read them through their declarations.
 
 ## Lifecycle requests
 

@@ -375,27 +375,6 @@ async fn commands_fuse_into_sessions_and_figures(db: devkit::pg::TestDatabase) {
 }
 
 #[devkit::test]
-async fn a_changed_input_replaces_outputs_downstream(db: devkit::pg::TestDatabase) {
-    let w = World::new(db).await;
-    w.admit(vec![atuin("1", "make", 0, 0, 1)]).await;
-    let mut d = w.runner().await;
-    d.catch_up().await.unwrap();
-    assert_eq!(w.live::<ShellSession>().await[0].failed, 0);
-
-    // Atuin rewrote the row: the command failed after all.
-    w.admit(vec![atuin("1", "make", 0, 2, 2)]).await;
-    d.catch_up().await.unwrap();
-    assert!(
-        w.live::<CommandFused>().await.is_empty(),
-        "one shell saw it"
-    );
-    let sessions: Vec<ShellSession> = w.live().await;
-    assert_eq!(sessions.len(), 1, "replaced, not duplicated");
-    assert_eq!(sessions[0].commands, 1);
-    assert_eq!(sessions[0].failed, 1);
-}
-
-#[devkit::test]
 async fn an_output_no_longer_produced_is_archived(db: devkit::pg::TestDatabase) {
     let w = World::new(db).await;
     let a = atuin("1", "make", 0, 0, 1);

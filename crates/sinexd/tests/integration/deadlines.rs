@@ -1,10 +1,9 @@
 //! The real CLI budget reaches the real daemon and releases its query backend.
-use crate::support::daemon::{self, Process};
+use crate::support::daemon;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
     let mut command = std::process::Command::new(binary);
@@ -22,19 +21,6 @@ fn cli(binary: &Path, root: &Path, budget: &str) -> std::process::Command {
             "SELECT count(*) AS found FROM core.visible_events",
         ]);
     command
-}
-async fn ready(process: &mut Process, root: &Path) {
-    let limit = Instant::now() + Duration::from_secs(15);
-    while !root
-        .join("api.sock")
-        .metadata()
-        .is_ok_and(|metadata| metadata.file_type().is_socket())
-        || !root.join("tokens/read.token").is_file()
-    {
-        process.running();
-        assert!(Instant::now() < limit, "{}", process.log());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
 }
 fn clients() -> (PathBuf, PathBuf) {
     let daemon = PathBuf::from(env!("CARGO_BIN_EXE_sinexd"));
@@ -59,17 +45,16 @@ async fn cli_deadline_cancels_a_locked_read_and_none_waits_for_release() {
         "deadline-test-read-token",
     )
     .unwrap();
-    let mut process = daemon::daemon(
+    let process = daemon::daemon(
         &binary,
         &database,
         &root.path().join("store"),
         root.path(),
         &nats,
-    );
-    ready(&mut process, root.path()).await;
+    )
+    .await;
     let mut lock = PgConnection::connect(&database).await.unwrap();
-    // Wait for the API pool to be installed; socket creation precedes
-    // the first completed request during startup.
+    // Check the same client succeeds before the lock is held.
     let mut initial = cli(&client, root.path(), "none");
     let initial = tokio::task::spawn_blocking(move || initial.output().unwrap())
         .await

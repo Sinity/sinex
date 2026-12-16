@@ -309,7 +309,7 @@ impl ShutdownFixture {
     ) -> crate::support::daemon::Process {
         let root = self.root.path();
         let socket = root.join(format!("{round}.sock"));
-        let mut process = crate::support::daemon::Process::start(
+        crate::support::daemon::Process::start_daemon(
             run(
                 &self.database,
                 &root.join("store"),
@@ -330,14 +330,8 @@ impl ShutdownFixture {
             .arg("--sources")
             .arg(root.join("sources.json")),
             root.join(format!("{round}.log")),
-        );
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
-            process.running();
-            assert!(Instant::now() < deadline, "{}", process.log());
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        process
+        )
+        .await
     }
 
     fn summary(&self, round: &str) -> serde_json::Value {
