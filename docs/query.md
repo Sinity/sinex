@@ -39,6 +39,11 @@ number, saved name or `-` (one reference per stdin line). Plain words search;
 `sinex vacuum` is a ranked word search. A complete time expression selects the
 moment/window/period, and its default rendering is a timeline. `sinex yesterday`
 and `sinex 'last week' recall` ask different presentations of time selections.
+Use `--from yesterday --until today` for the half-open selection
+`yesterday..today`, or `--around '14:05 ±2m'` for a moment. Both bounds use the
+same logical clock. `read --at POSITION` reads the selected records at that
+commit position.
+
 A time listing groups points by source within each page. Each point gives the
 kind, time and event citation. Use `read` for full records or `read --view timeline`
 to arrange a selected page of events into the same lanes. Unknown times remain

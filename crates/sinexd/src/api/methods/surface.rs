@@ -204,15 +204,17 @@ impl Api {
         if let [Step::Recall(recall)] = request.steps.as_slice() {
             return self.recall_line(&request, recall, caller, metadata).await;
         }
-        let selected_reference = request
-            .selection
-            .as_deref()
-            .and_then(|text| query::parse_reference(text).ok());
+        let selected_reference = match request.selection.as_deref() {
+            Some(text) if text.starts_with("sinex:") || uuid::Uuid::try_parse(text).is_ok() => {
+                Some(query::parse_reference(text).map_err(|error| error.failure(text))?)
+            }
+            _ => None,
+        };
         let time = matches!(selected_reference, Some(query::Reference::Window { .. }))
             || request
                 .selection
                 .as_deref()
-                .is_some_and(query_language::time::is_time_expression);
+                .is_some_and(sinex_model::query_definition::time_selection);
         if time && request.steps.is_empty() {
             request.steps.push(Step::Read(sinex_protocol::rows::Read {
                 view: ReadView::Timeline,
