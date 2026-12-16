@@ -213,7 +213,6 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
             .count(),
         full.len()
     );
-    assert_eq!(state.files_hashed(), full.len());
     let owned: std::collections::BTreeSet<_> = material
         .owned_files
         .iter()
@@ -232,6 +231,11 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
     let memory = state.memory();
     let mut restarted = ScanState::default();
     restarted.remember_saved(&memory).unwrap();
+    // A restart trusts the remembered digests: reading any file now fails.
+    for name in &full {
+        std::fs::set_permissions(root.path().join(name), std::fs::Permissions::from_mode(0o0))
+            .unwrap();
+    }
     assert!(
         scanner
             .poll(&cursor, &mut restarted)
@@ -239,7 +243,6 @@ fn ollama_metadata_does_not_read_weights_and_other_model_files_stay_full() {
             .material
             .is_none()
     );
-    assert_eq!(restarted.files_hashed(), 0);
     assert!(restarted.files[&blob].content.is_none());
     assert!(restarted.files[&blob].sha256.is_none());
     assert!(restarted.files[&blob].md5.is_none());
@@ -325,11 +328,9 @@ fn selecting_metadata_keeps_existing_full_copy_facts_and_never_prepares_a_move()
             .count(),
         2
     );
-    assert_eq!(
-        state.files_hashed(),
-        3,
-        "only the full moved copy is prepared"
-    );
+    // Both weights are unreadable, so preparing either as a move candidate
+    // would have reported a partial scan above.
+    assert!(state.unreadable.is_empty());
     assert!(copies.iter().any(|c| c.content == old && c.stored));
     // Existing saved full-copy strings deserialize as known digests, without
     // rereading or discarding the admitted bytes during policy adoption.

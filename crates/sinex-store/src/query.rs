@@ -238,31 +238,6 @@ pub async fn run(
     .map(|selected| selected.answer)
 }
 
-/// Read at an already accepted position without rewriting a query's text or
-/// adding a relation stage to provenance walks. Continuations keep that position.
-#[cfg(test)]
-async fn read_at(
-    conn: &mut PgConnection,
-    text: &str,
-    ctx: &Context,
-    page: &Page,
-    position: i64,
-) -> Result<QueryPage> {
-    run_inner(
-        conn,
-        ReadInput::Text(text),
-        None,
-        ctx,
-        page,
-        false,
-        Some(position),
-        None,
-        None,
-    )
-    .await
-    .map(|selected| selected.answer)
-}
-
 /// Trace an accepted reading at its cut without reinterpreting a displayed citation.
 pub async fn trace_at(
     conn: &mut PgConnection,

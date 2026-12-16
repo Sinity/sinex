@@ -48,69 +48,90 @@ fn search(status: &Value) -> &Value {
         .unwrap()
 }
 
+/// Unrelated history must not add tuple visits to a status request.
 #[devkit::test]
 async fn status_runs_no_count_over_events(db: devkit::pg::TestDatabase) {
-    use sqlx::Connection as _;
-
-    async fn observed_statements(world: &World) -> Vec<String> {
-        world
-            .reads
-            .acquire()
-            .await
-            .unwrap()
-            .clear_cached_statements()
+    async fn add_events(world: &World, from: i64, count: i64) {
+        sqlx::query(
+            "WITH added AS (
+                 INSERT INTO core.events
+                 (id,event_type,source,run_id,material_id,record_offset,ts_quality,
+                  commit_seq,payload,reading_order,record_hash,class)
+                 SELECT uuidv7(),'fixture.unrelated','fixture.history',uuidv7(),uuidv7(),
+                        0,'unknown',n,'{}'::jsonb,1,decode(repeat('01',32),'hex'),'open'
+                 FROM generate_series($1::bigint, $1::bigint + $2::bigint - 1) AS n
+                 RETURNING commit_seq
+             )
+             UPDATE core.counters SET value=(SELECT max(commit_seq) FROM added)
+             WHERE name='commit_seq'",
+        )
+        .bind(from)
+        .bind(count)
+        .execute(&world.reads)
+        .await
+        .unwrap();
+        sqlx::query("ANALYZE core.events")
+            .execute(&world.reads)
             .await
             .unwrap();
-        status(world).await;
-        sqlx::query_scalar("SELECT lower(statement) FROM pg_prepared_statements ORDER BY statement")
-            .persistent(false)
-            .fetch_all(&mut *world.reads.acquire().await.unwrap())
+    }
+    // Status runs several transactions. Only this pool backend reads the
+    // private chunks, and it publishes its own counters before each sample.
+    // Count index entries as well, so an index-only count is visible.
+    async fn visits(world: &World) -> i64 {
+        let mut conn = world.reads.acquire().await.unwrap();
+        sqlx::query("SELECT pg_stat_force_next_flush()")
+            .execute(&mut *conn)
             .await
-            .unwrap()
+            .unwrap();
+        sqlx::query_scalar(
+            "WITH chunks AS (SELECT show_chunks('core.events') AS relid)
+             SELECT (SELECT sum(seq_tup_read) FROM pg_stat_user_tables JOIN chunks USING (relid))::bigint
+                  + (SELECT sum(idx_tup_read) FROM pg_stat_user_indexes JOIN chunks USING (relid))::bigint",
+        )
+        .fetch_one(&mut *conn)
+        .await
+        .unwrap()
     }
 
-    // Observe the prepared statements on the same connection the API uses.
-    let world = world_with_reads(
+    async fn status_cost(world: &World, events: i64) -> i64 {
+        let before = visits(world).await;
+        assert_eq!(status(world).await["commit_seq"], events);
+        let after = visits(world).await;
+        // The same backend must observe a full scan of the same population.
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM core.events")
+            .fetch_one(&world.reads)
+            .await
+            .unwrap();
+        assert_eq!(count, events);
+        assert!(visits(world).await - after >= events);
+        after - before
+    }
+
+    let mut world = world_with_reads(
         db,
         Default::default(),
         PgPoolOptions::new().max_connections(1),
     )
     .await;
-    let empty = observed_statements(&world).await;
-    sqlx::query(
-        "WITH added AS (
-             INSERT INTO core.events
-             (id,event_type,source,run_id,material_id,record_offset,ts_quality,
-              commit_seq,payload,reading_order,record_hash,class)
-             SELECT uuidv7(),'fixture.unrelated','fixture.history',uuidv7(),uuidv7(),
-                    0,'unknown',n,'{}'::jsonb,1,decode(repeat('01',32),'hex'),'open'
-             FROM generate_series(1,4096) AS n
-             RETURNING commit_seq
-         )
-         UPDATE core.counters SET value=(SELECT max(commit_seq) FROM added)
-         WHERE name='commit_seq'",
-    )
-    .execute(&world.reads)
-    .await
-    .unwrap();
-    let populated = observed_statements(&world).await;
-    assert_eq!(populated, empty);
-    for relation in [
-        "core.visible_coverage_readings",
-        "core.visible_fusion_counts",
-    ] {
-        assert!(
-            populated.iter().any(|sql| sql.contains(relation)),
-            "{relation}"
-        );
-    }
-    for sql in populated {
-        let counts = ["count(", "count ("].iter().any(|term| sql.contains(term));
-        let reads_events = ["core.events", "core.visible_events"]
-            .iter()
-            .any(|relation| sql.contains(relation));
-        assert!(!(counts && reads_events), "{sql}");
-    }
+    // Join the commit-log reader before adding history so it cannot contribute
+    // a background scan or a delayed flush to either measurement.
+    world._stop.send_replace(true);
+    world
+        .read_model_task
+        .take()
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    add_events(&world, 1, 4096).await;
+    let small = status_cost(&world, 4096).await;
+    add_events(&world, 4097, 4096).await;
+    assert_eq!(
+        status_cost(&world, 8192).await,
+        small,
+        "event tuples read by status with 4096 and 8192 events"
+    );
 }
 
 #[devkit::test]

@@ -96,19 +96,6 @@ pub struct Page {
 /// events within its byte budget ends at the head it read in the same snapshot,
 /// covering the positions that hold no event; a full page ends at its last
 /// event's position.
-/// Test-only: outside one repeatable-read snapshot, a statement planned before
-/// a commit can miss that commit's new chunk while its head covers it, so
-/// production readers use [`after_in_one_snapshot`].
-#[cfg(test)]
-pub(crate) async fn after(
-    conn: &mut PgConnection,
-    after: i64,
-    limit: i64,
-    bytes: i64,
-) -> Result<Page> {
-    after_wanted(conn, after, limit, bytes, |_, _| true).await
-}
-
 async fn after_wanted(
     conn: &mut PgConnection,
     after: i64,
@@ -561,7 +548,7 @@ pub async fn record_replay_frame(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 /// Reserve a frame number inside the admission transaction that records the frame.
 pub async fn reserve_frame_number(conn: &mut PgConnection) -> Result<i64> {

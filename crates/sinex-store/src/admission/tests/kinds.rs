@@ -380,7 +380,7 @@ async fn search_modes_apply_to_live_indexing_and_its_rebuild(db: devkit::pg::Tes
         })
         .collect();
     admit_one(&mut conn, &batch(events)).await;
-    let page = crate::commit_log::after(&mut *conn, 0, 10, crate::PAGE_BYTES)
+    let page = crate::commit_log::tests::after(&mut *conn, 0, 10, crate::PAGE_BYTES)
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();

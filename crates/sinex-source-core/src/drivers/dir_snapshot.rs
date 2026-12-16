@@ -190,18 +190,6 @@ impl DirSnapshot {
         self.poll_entries_excluding(cursor, state, previous, facts, found, &excluded)
     }
 
-    #[cfg(test)]
-    fn poll_entries(
-        &self,
-        cursor: &Value,
-        state: &mut DirState,
-        previous: Cursor,
-        facts: ObservationFacts,
-        found: BTreeMap<PathBuf, EntryFacts>,
-    ) -> Result<Acquired, DriverError> {
-        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
-    }
-
     fn poll_entries_excluding(
         &self,
         cursor: &Value,

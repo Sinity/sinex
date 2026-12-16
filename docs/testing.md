@@ -40,6 +40,16 @@ for elapsed time. A time budget only detects a hang: keep it far from the
 behaviour under test (a fake child that must be stopped outlives the budget),
 and when a run is slow, find the slow step instead of widening the budget.
 
+For a lookup that must stay bounded as history grows, vary the unrelated
+population while keeping the expected answer fixed. The compressed copy case
+uses `pg_stat_xact_user_tables` to count candidate tuples before decompression,
+including a false hash match. Status spans transactions. Its test isolates
+one reader on private chunks, flushes that backend's heap and index counters
+and checks a known full scan against each population. State transitions
+check the event tuples read by a day query separately from the dependency
+spans it reports. When resolving a predecessor, PostgreSQL reads the first
+row of the previous timestamp to establish where a tie ends.
+
 ## The test database
 
 The store's SQL is checked at compile time against a live database built from
