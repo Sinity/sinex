@@ -342,3 +342,16 @@ fn closed_value_refused_by_parser() {
     let help = crate::cli().render_long_help().to_string();
     assert!(help.contains("read --view full|trace"), "{help}");
 }
+
+#[devkit::test]
+fn read_formats_cannot_hide_writes_or_streams() {
+    for args in [
+        vec!["events", "archive", "--format", "citation"],
+        vec!["events", "read", "--format", "schema", "--follow"],
+        vec!["events", "--json", "--format=citation"],
+        vec!["events", "--format=citation", "--json"],
+        vec!["events", "--format=other"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
+}

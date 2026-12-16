@@ -494,3 +494,49 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         assert_ne!(pick(&second), pick(&first), "{second}");
     }
 }
+
+#[devkit::test]
+async fn citation_output_uses_selected_identities_even_after_projection() {
+    let world = World::start().await;
+    let query = "events where event_type = command.imported | sort by when";
+    let expected = world.line(READ, &[query]);
+    let output = world
+        .cli(READ)
+        .args([
+            &format!("{query} | fields text as id"),
+            "read",
+            "--format",
+            "citation",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let citations: Vec<_> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(citations.len(), 3);
+    assert_eq!(json!(citations), expected["value"]["references"]);
+}
+
+#[devkit::test]
+fn schema_output_needs_no_daemon() {
+    let cli = PathBuf::from(env!("CARGO_BIN_EXE_sinexd")).with_file_name("sinexctl");
+    let output = Command::new(cli)
+        .args([
+            "--endpoint",
+            "unix:/missing/socket",
+            "events",
+            "read",
+            "--format=schema",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let schema: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        schema["$defs"]["RowsReply"]["properties"]["references"]["items"]["type"],
+        "string"
+    );
+}
