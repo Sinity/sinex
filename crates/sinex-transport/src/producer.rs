@@ -135,7 +135,7 @@ fn body(frame: &Ingress) -> Result<sinex_model::FrameBody, SubmitError> {
     Ok(Ingress::body_identity(Some(frame), &bytes))
 }
 
-/// The hash of the frame's JSON bytes; a LargeFrame carries it as its blob.
+/// A chunk binds its metadata and raw bytes. A LargeFrame names its JSON digest.
 pub fn content_hash(frame: &Ingress) -> Result<String, SubmitError> {
     Ok(body(frame)?.hash.expect("a prepared frame has a digest"))
 }
@@ -187,6 +187,15 @@ fn check_ack_for(
 #[cfg(test)]
 mod tests;
 
+pub fn encode(producer: &str, frame: &Ingress) -> Result<(HeaderMap, Vec<u8>), serde_json::Error> {
+    let (mut headers, body) = match frame {
+        Ingress::Chunk { data, .. } => (crate::chunks::headers(frame)?, data.clone()),
+        _ => (HeaderMap::new(), serde_json::to_vec(frame)?),
+    };
+    headers.insert("Nats-Msg-Id", dedup_id(producer, frame.frame()).as_str());
+    Ok((headers, body))
+}
+
 /// The broker's deduplication key for a frame. Frame names are unique per
 /// producer only, while one ingress stream and duplicate window serve every
 /// producer, so the key carries the producer.
@@ -206,10 +215,13 @@ pub async fn submit_frame(
     idle: Duration,
 ) -> Result<Acknowledgment, SubmitError> {
     let id = frame.frame();
-    let mut headers = HeaderMap::new();
-    headers.insert("Nats-Msg-Id", dedup_id(producer, id).as_str());
-    let bytes =
-        serde_json::to_vec(frame).map_err(|error| SubmitError::Transport(error.to_string()))?;
+    let (headers, bytes) =
+        encode(producer, frame).map_err(|e| SubmitError::Transport(e.to_string()))?;
+    if crate::chunks::size(&headers) + bytes.len() > client.server_info().max_payload {
+        return Err(SubmitError::Transport(
+            "ingress frame exceeds server budget".into(),
+        ));
+    }
     let malformed = format!("malformed/{}", blake3::hash(&bytes).to_hex());
     let expected_body = Ingress::body_identity(Some(frame), &bytes);
     let published = jetstream::new(client.clone())
@@ -293,7 +305,6 @@ pub async fn transfer_frame(
     frame: &Ingress,
     idle: Duration,
 ) -> Result<(), SubmitError> {
-    use base64::Engine;
     use std::io::Read;
     let directory = crate::frame_bytes::directory(root, producer, frame.frame());
     let entries = match std::fs::read_dir(directory) {
@@ -318,24 +329,21 @@ pub async fn transfer_frame(
         let mut offset = 0u64;
         let widest = format!("bytes/{attempt}/{name}/{}", u64::MAX);
         let envelope = Ingress::Chunk {
-            frame: widest.clone(),
+            frame: widest,
             for_frame: frame.frame().into(),
             blob: blob.clone(),
             descriptor: descriptor.encode(),
             offset: u64::MAX,
             total: descriptor.stored_len,
-            data: String::new(),
+            data: vec![],
         };
-        let framing = serde_json::to_vec(&envelope)
-            .expect("chunk envelope serializes")
-            .len()
-            + format!(
-                "NATS/1.0\r\nNats-Msg-Id: {}\r\n\r\n",
-                dedup_id(producer, &widest)
-            )
-            .len();
-        let unit =
-            (client.server_info().max_payload.saturating_sub(framing) / 4 * 3).min(64 * 1024);
+        let (headers, _) =
+            encode(producer, &envelope).map_err(|e| SubmitError::Transport(e.to_string()))?;
+        let unit = client
+            .server_info()
+            .max_payload
+            .saturating_sub(crate::chunks::size(&headers))
+            .min(64 * 1024);
         if unit == 0 {
             return Err(SubmitError::Transport(
                 "server budget cannot hold encoded frame bytes framing".into(),
@@ -354,7 +362,7 @@ pub async fn transfer_frame(
                 descriptor: descriptor.encode(),
                 offset,
                 total: descriptor.stored_len,
-                data: base64::engine::general_purpose::STANDARD.encode(&buffer[..n]),
+                data: buffer[..n].to_vec(),
             };
             let ack = submit_frame(client, subjects, producer, acks, &chunk, idle).await?;
             if let sinex_protocol::FrameResult::Refused { kind, reason } = ack.result {
