@@ -111,10 +111,15 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.view == ReadView::Full && (read.page_size.is_some() || read.cursor.is_some()) {
+            if read.view == ReadView::Full
+                && (read.page_size.is_some()
+                    || read.cursor.is_some()
+                    || read.direction.is_some()
+                    || read.depth.is_some())
+            {
                 return Err(Failure::new(
                     FailureKind::BadRequest,
-                    "read page_size and cursor belong to the trace view; a full read continues its population page",
+                    "read page_size, cursor, direction and depth require the trace view",
                 ));
             }
         }
@@ -282,5 +287,98 @@ impl RowsReply {
             StepOutcome::Failed { error } | StepOutcome::StoppedEarly { error, .. } => Some(error),
             StepOutcome::Done { .. } | StepOutcome::NotRun => None,
         })
+    }
+}
+
+/// Show each reading once under its first nearer neighbour on this page.
+/// All parent references remain visible, including edges across pages.
+fn trace_tree(rows: &[serde_json::Value]) -> String {
+    use std::collections::HashMap;
+    use std::fmt::Write;
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut linked = vec![false; rows.len()];
+    let index: HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| Some((r["id"].as_str()?, i)))
+        .collect();
+    for (child, row) in rows.iter().enumerate() {
+        for parent in row["parents"].as_array().into_iter().flatten() {
+            let Some(&parent) = parent.as_str().and_then(|id| index.get(id)) else {
+                continue;
+            };
+            let (near, far) = if child < parent {
+                (child, parent)
+            } else {
+                (parent, child)
+            };
+            if !linked[far]
+                && rows[near]["depth"].as_u64().and_then(|d| d.checked_add(1))
+                    == rows[far]["depth"].as_u64()
+            {
+                children[near].push(far);
+                linked[far] = true;
+            }
+        }
+    }
+    let mut pending: Vec<_> = (0..rows.len())
+        .rev()
+        .filter(|i| !linked[*i])
+        .map(|i| (i, 0_usize))
+        .collect();
+    let mut text = String::new();
+    while let Some((i, level)) = pending.pop() {
+        let row = &rows[i];
+        let arrow = match row["direction"].as_str() {
+            Some("up") => "↑",
+            Some("down") => "↓",
+            Some("both") => "↕",
+            _ => "root",
+        };
+        let id = row["id"].as_str().unwrap_or("?");
+        writeln!(
+            text,
+            "{}{arrow} {id} {} {} depth {} parents {}",
+            "  ".repeat(level),
+            row["event_type"],
+            row["state"],
+            row["depth"],
+            row["parents"]
+        )
+        .expect("writing to a string");
+        pending.extend(children[i].iter().rev().map(|&child| (child, level + 1)));
+    }
+    text
+}
+
+impl RowsReply {
+    pub fn trace_text(&self) -> Option<String> {
+        let [
+            StepReport {
+                outcome:
+                    StepOutcome::Done {
+                        reply: StepReply::Trace(pages),
+                    },
+                ..
+            },
+        ] = self.steps.as_slice()
+        else {
+            return None;
+        };
+        if pages.is_empty() {
+            return None;
+        }
+        let mut text = String::new();
+        for page in pages {
+            text.push_str(&format!(
+                "{} at position {} ({} of {})\n",
+                page.query,
+                page.resolved.commit_seq,
+                page.rows.len(),
+                page.total
+            ));
+            text.push_str(&trace_tree(&page.rows));
+        }
+        Some(text)
     }
 }

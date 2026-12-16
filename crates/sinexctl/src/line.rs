@@ -471,7 +471,7 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
             Err(error) => command_surface::Answer::error(error.failure(&operation)),
         };
         let exit = answer.exit_code();
-        return print_answer(&line, &answer, exit);
+        return print_answer(&line, &answer, exit, None);
     }
     let answer = match client
         .surface::<sinex_protocol::rows::RowsReply>(&line.request)
@@ -484,18 +484,31 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         .value()
         .and_then(|rows| rows.failure())
         .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code());
-    print_answer(&line, &answer, exit)
+    let tree = if line.options.json || exit != 0 {
+        None
+    } else {
+        answer.value().and_then(|rows| rows.trace_text())
+    };
+    print_answer(&line, &answer, exit, tree)
 }
 
 fn print_answer<T: serde::Serialize>(
     line: &Line,
     answer: &command_surface::Answer<T>,
     exit: u8,
+    text: Option<String>,
 ) -> std::process::ExitCode {
     // The complete typed envelope keeps receipts, partial results and ready
     // requests available to scripts as well as a person reading the JSON.
-    let value = serde_json::to_value(&answer).expect("answer serializes");
-    super::print_json(&value);
+    if let Some(text) = text {
+        super::output::emit(&text);
+        for note in &answer.envelope.notes {
+            super::output::emit(&format!("{note}\n"));
+        }
+    } else {
+        let value = serde_json::to_value(&answer).expect("answer serializes");
+        super::print_json(&value);
+    }
     if !line.options.json {
         let mut program = "sinexctl".to_string();
         for (flag, value) in [

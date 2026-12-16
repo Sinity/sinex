@@ -547,11 +547,6 @@ impl Api {
                         .unwrap_or(position);
                     match read.view {
                         ReadView::Full => {
-                            if read.direction.is_some() || read.depth.is_some() {
-                                return Err(Error::bad_request(
-                                    "direction and depth require read --view trace",
-                                ));
-                            }
                             if event_selection {
                                 let rows = if in_snapshot {
                                     let historical = read.at.is_some().then_some(at);
