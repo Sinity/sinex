@@ -494,3 +494,22 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         assert_ne!(pick(&second), pick(&first), "{second}");
     }
 }
+
+#[devkit::test]
+async fn windows_continue_over_the_public_reader() {
+    let world = World::start().await;
+    let interval = json!({"from":"2026-09-14T08:00:00Z","until":"2026-09-14T08:01:00Z"});
+    let windows = json!([interval, interval]);
+    let request = json!({"arguments":{
+        "selection":"events where event_type = command.imported | fields id",
+        "windows":windows,"page_size":1
+    },"deadline":null});
+    let first = &world.mcp(READ, &[("sinex_read", request)])[0];
+    assert_eq!(rows(first)[0]["window_index"], 0, "{first}");
+    let next = &first["next"][0]["request"];
+    assert_eq!(next["arguments"]["windows"], windows);
+    let last = &world.mcp(READ, &[("sinex_read", next.clone())])[0];
+    assert_eq!(rows(last)[0]["window_index"], 1, "{last}");
+    assert_eq!(rows(first)[0]["id"], rows(last)[0]["id"]);
+    assert_eq!(last["next"], json!([]));
+}
