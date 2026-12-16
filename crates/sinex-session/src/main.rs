@@ -23,6 +23,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Duration;
 
+mod record;
+
 #[derive(Parser)]
 #[command(name = "sinex-session", about = "Session-bound Sinex sources")]
 struct Cli {
@@ -37,6 +39,8 @@ enum Command {
     /// Capture the session's sources and produce them to `sinexd` over the
     /// NATS ingress, until stopped.
     Run(Run),
+    /// Record one interactive shell as an output-only asciicast.
+    Record(record::Record),
     /// Queue one finished execution in the session integration capture.
     /// Called by the shell hooks.
     #[command(hide = true)]
@@ -156,6 +160,7 @@ struct Live {
 fn main() -> ExitCode {
     let environment = std::env::vars().collect();
     match Cli::parse().command {
+        Command::Record(args) => record::run(args, environment),
         Command::Run(run) => {
             let runtime = runtime();
             match runtime.block_on(produce(run, environment)) {
@@ -226,6 +231,11 @@ fn report_command(
         .map_err(|e| e.to_string())?
         .trim()
         .to_owned();
+    let session = environment
+        .get("SINEX_TERMINAL_SESSION")
+        .filter(|value| !value.is_empty())
+        .cloned()
+        .or(report.session);
     let socket = integration_socket(environment)?;
     let execution: uuid::Uuid = report
         .execution
@@ -267,7 +277,7 @@ fn report_command(
         started_at,
         duration_ns,
         exit_code: report.exit,
-        session: report.session,
+        session,
         atuin_id: report.atuin_id.filter(|id| !id.is_empty()),
         atuin_session: report.atuin_session.filter(|id| !id.is_empty()),
         terminal_identity,

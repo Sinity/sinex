@@ -35,6 +35,31 @@ let
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
   shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
+  terminalRoot = "${cfg.session.stateDir}/spool/asciinema";
+  terminalRecording = cfg.session.user != "" && cfg.exclude."terminal.asciinema" == null
+    && cfg.exclude."session.integrations" == null;
+  # A terminal emulator launches this instead of its shell. Running an
+  # arbitrary interactive shell in an existing window must not nest PTYs.
+  terminal = pkgs.writeShellScriptBin "sinex-terminal" ''
+    set -eu
+    shell=''${SHELL:?Set SHELL to the interactive shell}
+    if [[ $(${pkgs.coreutils}/bin/id -un) != ${escapeShellArg cfg.session.user} ]]; then
+      echo 'sinex-terminal runs only for the configured session user' >&2
+      exit 1
+    fi
+    if [[ ! -t 0 || ! -t 1 || -n "''${SINEX_TERMINAL_SESSION-}''${ASCIINEMA_SESSION-}''${SINNIX_CAPTURE_SESSION_ID-}" ]]; then
+      exec "$shell" "$@"
+    fi
+    login=()
+    case "$#:''${1-}" in
+      0:) ;;
+      1:--login|1:-l) login=(--login) ;;
+      *) exec "$shell" "$@" ;;
+    esac
+    exec ${cfg.package}/bin/sinex-session record \
+      --recorder ${pkgs.asciinema}/bin/asciinema \
+      --root ${escapeShellArg terminalRoot} --shell "$shell" "''${login[@]}"
+  '';
   sessionStateInHome = sessionHome != null && (toString cfg.session.stateDir == sessionHome
     || lib.hasPrefix "${sessionHome}/" (toString cfg.session.stateDir));
 
@@ -47,14 +72,14 @@ let
     };
 
   # Capture producers receive discovery inputs, not access to the daemon's staging.
-  sourceConfiguration = { spool, watch }: {
+  sourceConfiguration = { spool, watch, inputs ? cfg.discovery.inputs }: {
     inherit (cfg) exclude;
     sources = cfg.sources // lib.optionalAttrs cfg.enable {
       "machine.journald" = cfg.sources."machine.journald" // {
         options = journalCaptureDefaults // { since = "-1d"; } // cfg.sources."machine.journald".options;
       };
     };
-    discovery = cfg.discovery // { inherit spool watch; };
+    discovery = cfg.discovery // { inherit spool watch inputs; };
   };
 
   # The NATS server and user, and the file the password is read from: a
@@ -493,6 +518,7 @@ in
       } // lib.optionalAttrs (cfg.session.user != "") {
         # Producers on this host write material bytes into the store.
         ${cfg.session.user}.extraGroups = [ cfg.group ];
+        ${cfg.session.user}.packages = optional terminalRecording terminal;
       };
       users.groups.${cfg.group} = { };
       environment.systemPackages = [ cfg.package ];
@@ -528,6 +554,11 @@ in
       environment.etc."sinex/sources.json".text = builtins.toJSON ((sourceConfiguration {
         spool = "${cfg.stateDir}/spool";
         watch = cfg.session.watch;
+        # Local capture keeps original bytes on the host. The daemon owns
+        # the same append cursor and parser as for an imported recording.
+        inputs = cfg.discovery.inputs // lib.optionalAttrs terminalRecording {
+          asciinema = lib.unique ((cfg.discovery.inputs.asciinema or [ ]) ++ [ terminalRoot ]);
+        };
       }) // {
         signals = cfg.signals;
         derivations = mapAttrs (_: d: d.enable) cfg.derivations;

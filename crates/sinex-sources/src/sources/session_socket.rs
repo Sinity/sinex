@@ -39,7 +39,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "recall: files edited, commands run in the terminal and what they printed",
     parser: "session-socket",
-    parser_version: 7,
+    parser_version: 8,
     event_types: &[
         "editor.reported",
         "terminal.reported",
@@ -415,6 +415,18 @@ impl StatelessParser for SessionSocketParser {
                 },
                 extra: m,
             }),
+            "asciinema" if event == "recording_gap" => {
+                let session = take_str(&mut m, "session").record("no recording session")?;
+                Produced::Gap(sinex_model::event_types::capture::Gap {
+                    stream: format!("terminal.asciinema:{session}"),
+                    // A report may wait offline. Its arrival is neither the
+                    // instant recording stopped nor evidence that it resumed.
+                    start: None,
+                    end: None,
+                    reason: take_str(&mut m, "reason").record("no recording gap reason")?,
+                    sequence: None,
+                })
+            }
             "shell" if event == "command" => Produced::Command(command(m)?),
             other => return Err(RecordError::new(format!("unknown producer `{other}`"))),
         };

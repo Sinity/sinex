@@ -22,6 +22,7 @@ let
     services.sinex = {
       session.stateDir = "/realm/state/sinex-session/alice";
       session.watch = [ "/watch/session" ];
+      discovery.inputs.asciinema = [ "/exports/casts" ];
       stagingRoots = [ "/staging/allowed" ];
       exclude."desktop.clipboard".reason = "Synthetic operator exclusion";
       discovery = {
@@ -31,6 +32,10 @@ let
       };
     };
   };
+  withoutCasts = evaluate {
+    services.sinex.exclude."terminal.asciinema".reason = "No terminal recordings";
+  };
+  hasTerminal = c: builtins.any (package: package.name == "sinex-terminal") c.users.users.alice.packages;
   plan = builtins.fromJSON config.environment.etc."sinex/sources.json".text;
   sessionPlan = builtins.fromJSON config.environment.etc."sinex/session-sources.json".text;
   systemPlan = builtins.fromJSON config.environment.etc."sinex/system-sources.json".text;
@@ -147,6 +152,10 @@ let
     (plan.exclude."desktop.clipboard".reason == "Synthetic operator exclusion")
     (plan.exclude."terminal.atuin-history" == null)
     (plan.discovery.inputs.spotify == [ "/exports/current" ])
+    (hasTerminal config)
+    (!(hasTerminal withoutCasts))
+    (plan.discovery.inputs.asciinema == [ "/exports/casts" "/realm/state/sinex-session/alice/spool/asciinema" ])
+    (sessionPlan.discovery.inputs.asciinema == [ "/exports/casts" ])
     (plan.discovery.home == "/home/alice")
     ((evaluate { }).services.sinex.session.stateDir == "/home/alice/.local/state/sinex-session")
     (!(builtins.hasAttr "/home/alice/.local/state/sinex-session" ((evaluate { }).systemd.tmpfiles.settings.sinex-session or { })))

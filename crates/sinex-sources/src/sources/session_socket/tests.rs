@@ -699,3 +699,14 @@ fn scrollback_rows_lost_before_a_read_are_a_gap() {
             .is_err()
     );
 }
+
+#[devkit::test]
+fn missing_recorder_exit_is_a_gap_in_one_recording() {
+    let Produced::Gap(gap) = parse(r#"{"source":"asciinema","event":"recording_gap","session":"cast-a","reason":"stream interrupted"}"#).unwrap() else {
+        panic!("a stopped recorder did not observe the shell exiting")
+    };
+    assert_eq!(gap.stream, "terminal.asciinema:cast-a");
+    assert_eq!(gap.reason, "stream interrupted");
+    assert_eq!((gap.start, gap.end, gap.sequence), (None, None, None));
+    assert!(parse(r#"{"source":"asciinema","event":"recording_gap","reason":"lost"}"#).is_err());
+}

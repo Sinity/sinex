@@ -5,6 +5,31 @@ Sinex's session producer admits editor and terminal observations from the
 `$SINEX_SESSION_SOCKET` or `$XDG_RUNTIME_DIR/sinex/session.sock`. Editor events
 and general Kitty observations are best effort. The source is guarded.
 
+## Record a terminal
+
+With a Sinex session user and both `terminal.asciinema` and
+`session.integrations` included, the NixOS module installs `sinex-terminal`
+for that user. Select it as the terminal emulator's shell command, keeping
+`SHELL` set to the user's actual shell. For example, open `kitty sinex-terminal`,
+run `stty size`, resize the window, run `stty size` again and exit with
+`exit 7`. The shell runs under asciinema's PTY and the launcher returns
+the shell status. A nested shell inherits the recording session. Commands
+passed with `-c` and noninteractive invocations go directly to the shell.
+
+Recording captures visible output and resize events. Keyboard capture is
+off. Text printed by a program or echoed by the terminal can still contain
+private information. Each terminal writes an original v3 cast in a private
+directory under `session.stateDir/spool/asciinema`. The local daemon reads
+it with the saved-cast reader. An offline daemon leaves the original growing
+on local storage. Keep space available for the full recordings. A slow
+filesystem can delay the recorder independently of daemon availability.
+
+A recorder that stops without a complete exit record leaves the cast in
+place and the launcher queues a capture gap for the session producer.
+The gap supplies no inferred shell status. When shell execution reporting
+is in use, the command keeps its execution token and carries the same session
+identifier as the cast.
+
 ## Shell executions
 
 Set `SINEX_EXECUTION_CAPTURE=1` in the session producer and interactive
