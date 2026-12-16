@@ -5,8 +5,9 @@
 //! the readings Sinex admitted, including readings since archived and the
 //! skeletons of tombstoned ones: a reading that existed was captured, so
 //! resetting the consumer's position rebuilds the same rows. Recorded gaps
-//! and declared complete intervals are few and are read at answer time from
-//! their live events, so a later catch-up read never removes a gap.
+//! and the evidence that a source was live (its deliveries and read
+//! outcomes) are read when an answer is built, so a later catch-up read never
+//! removes a gap, and a quiet hour of a live source reads as empty.
 use crate::Result;
 use sinex_model::query_reply::{CoverageFacet, RecordedGap, SourceCoverageFacet};
 use sinex_query::CoverageScope;
@@ -88,8 +89,9 @@ fn merged(mut spans: Spans) -> Spans {
 }
 
 /// The coverage facet of an answer read at commit position `seq` over
-/// `scope`, under the caller's grants: hours whose readings the caller may
-/// not see, and gaps whose bounds it may not read, stay unknown to it.
+/// `scope`, under the caller's grants. Every caller sees every hour's
+/// readings, as it sees every reading's time; a gap whose payload it may not
+/// read keeps that source's uncaptured hours unknown to it.
 pub async fn facet(
     conn: &mut PgConnection,
     scope: &CoverageScope,
@@ -153,20 +155,21 @@ pub async fn facet(
     )
     .fetch_all(&mut *conn)
     .await?;
-    let complete = sqlx::query!(
-        r#"SELECT c.source AS "source!",
-             core.payload_time(e.payload->>'started_at') AS started,
-             core.payload_time(e.payload->>'ended_at') AS ended
-           FROM core.visible_coverage_readings c
-           JOIN core.visible_events e ON e.id = c.event_id
-           WHERE c.live AND NOT c.missing AND c.source = ANY($1)
-             AND c.kind_version = (SELECT max(version) FROM registry.event_types WHERE name = 'source.coverage')
-             AND e.payload->>'completeness' = 'complete'
-             AND e.payload->>'state' <> 'recorded_unknown_coverage'"#,
+    // A gap whose payload the caller may not read has bounds unknown to it,
+    // so no hour of that source is known empty to that caller.
+    let withheld: BTreeSet<String> = sqlx::query_scalar!(
+        r#"SELECT DISTINCT e.source AS "source!" FROM core.visible_events e
+           WHERE e.event_type = 'capture.gap' AND e.source = ANY($1)
+             AND NOT core.class_visible(e.class) AND e.commit_seq <= $2
+             AND NOT audit.is_archived_at(e.id, $2)"#,
         &names,
+        seq,
     )
     .fetch_all(&mut *conn)
-    .await?;
+    .await?
+    .into_iter()
+    .collect();
+    let live = liveness(conn, &names, instant(from), instant(to)).await?;
     let clip = |start: Option<OffsetDateTime>, end: Option<OffsetDateTime>| {
         let start = start.map_or(from, micros).max(from);
         let end = end.map_or(to, micros).min(to);
@@ -185,19 +188,19 @@ pub async fn facet(
         });
         gap_spans.entry(&gap.source).or_default().push(span);
     }
-    let mut declared: BTreeMap<&str, Spans> = BTreeMap::new();
-    for row in &complete {
-        if let (Some(started), Some(ended)) = (row.started, row.ended)
-            && let Some(span) = clip(Some(started), Some(ended))
+    let mut covered: BTreeMap<&str, Spans> = BTreeMap::new();
+    for (source, start, end) in &live {
+        if !withheld.contains(source)
+            && let Some(span) = clip(Some(*start), Some(*end))
         {
-            declared.entry(&row.source).or_default().push(span);
+            covered.entry(source).or_default().push(span);
         }
     }
-    // Only hours a gap or a complete interval touches need their captured
-    // state one by one; every other uncaptured hour is unknown.
+    // Only hours a gap or a live stretch touches need their captured state
+    // one by one; every other uncaptured hour is unknown.
     let (mut window_sources, mut window_starts, mut window_ends) =
         (Vec::new(), Vec::new(), Vec::new());
-    for (source, spans) in gap_spans.iter().chain(&declared) {
+    for (source, spans) in gap_spans.iter().chain(&covered) {
         for (start, end) in spans {
             window_sources.push((*source).to_owned());
             window_starts.push(instant(*start));
@@ -229,25 +232,24 @@ pub async fn facet(
         let captured_hours = captured.get(name).copied().unwrap_or(0) as u64;
         let gaps = listed.remove(name.as_str()).unwrap_or_default();
         let gap_spans = merged(gap_spans.remove(name.as_str()).unwrap_or_default());
-        let complete_spans = merged(declared.remove(name.as_str()).unwrap_or_default());
-        let complete_fraction = if span > 0.0 {
-            complete_spans
-                .iter()
-                .map(|(s, e)| (e - s) as f64)
-                .sum::<f64>()
-                / span
+        let live_spans = subtract(
+            &merged(covered.remove(name.as_str()).unwrap_or_default()),
+            &gap_spans,
+        );
+        let covered_fraction = if span > 0.0 {
+            live_spans.iter().map(|(s, e)| (e - s) as f64).sum::<f64>() / span
         } else {
             0.0
         };
         let mut touched = BTreeSet::new();
-        for (start, end) in gap_spans.iter().chain(&complete_spans) {
+        for (start, end) in gap_spans.iter().chain(&live_spans) {
             let mut hour = start.div_euclid(HOUR) * HOUR;
             while hour < *end {
                 touched.insert(hour);
                 hour += HOUR;
             }
         }
-        let (mut gap_hours, mut complete_hours) = (0u64, 0u64);
+        let (mut gap_hours, mut empty_hours) = (0u64, 0u64);
         for hour in touched {
             if captured_in_windows.contains(&(name.clone(), hour)) {
                 continue;
@@ -255,21 +257,18 @@ pub async fn facet(
             let part = (hour.max(from), (hour + HOUR).min(to));
             if gap_spans.iter().any(|(s, e)| *s < part.1 && *e > part.0) {
                 gap_hours += 1;
-            } else if complete_spans
-                .iter()
-                .any(|(s, e)| *s <= part.0 && *e >= part.1)
-            {
-                complete_hours += 1;
+            } else if live_spans.iter().any(|(s, e)| *s <= part.0 && *e >= part.1) {
+                empty_hours += 1;
             }
         }
         sources.push(SourceCoverageFacet {
             source: name.clone(),
             hours,
             captured_hours,
+            empty_hours,
             gap_hours,
-            complete_hours,
-            unknown_hours: hours.saturating_sub(captured_hours + gap_hours + complete_hours),
-            complete_fraction,
+            unknown_hours: hours.saturating_sub(captured_hours + gap_hours + empty_hours),
+            covered_fraction,
             gaps,
         });
     }
@@ -277,9 +276,106 @@ pub async fn facet(
         from: text(from),
         to: text(to),
         through,
-        lower_bound: sources.is_empty() || sources.iter().any(|s| s.complete_fraction < 1.0),
+        lower_bound: sources.is_empty() || sources.iter().any(|s| s.covered_fraction < 1.0),
         sources,
     })
+}
+
+/// `spans` without `holes`; both sorted and disjoint.
+fn subtract(spans: &[(i64, i64)], holes: &[(i64, i64)]) -> Spans {
+    let mut out = Vec::new();
+    for &(start, end) in spans {
+        let mut at = start;
+        for &(hole_start, hole_end) in holes {
+            if hole_end <= at || hole_start >= end {
+                continue;
+            }
+            if hole_start > at {
+                out.push((at, hole_start));
+            }
+            at = at.max(hole_end);
+        }
+        if at < end {
+            out.push((at, end));
+        }
+    }
+    out
+}
+
+/// The stretches each of `sources` is known to have been live around
+/// `[from, to)`. Its evidence is every delivery a producer made for it and
+/// every outcome its readers recorded; two consecutive pieces no further
+/// apart than its declared bound (`silent_after` for a continuous source,
+/// `every` for a scheduled one), with no failed read between, show it live
+/// between them: a reader's cursor took in everything written meanwhile, and a
+/// stream records every interval it may have missed as a gap. Bounded
+/// observations a reader declared complete are live stretches too. A source
+/// with no declared bound has only those.
+async fn liveness(
+    conn: &mut PgConnection,
+    sources: &[String],
+    from: OffsetDateTime,
+    to: OffsetDateTime,
+) -> Result<Vec<(String, OffsetDateTime, OffsetDateTime)>> {
+    let chained = sqlx::query!(
+        r#"WITH bound AS (
+             SELECT name AS source,
+               CASE expectation WHEN 'continuous' THEN silent_after ELSE every END AS bound
+             FROM registry.sources
+             WHERE name = ANY($1) AND expectation IN ('continuous', 'cadence')
+           ), points AS (
+             SELECT f.source_name AS source, f.received_at AS at, false AS failed
+             FROM core.ingress_frames f JOIN bound b ON b.source = f.source_name
+             WHERE f.refusal IS NULL
+               AND f.received_at >= $2::timestamptz - b.bound AND f.received_at <= $3::timestamptz + b.bound
+             UNION ALL
+             SELECT c.source, c.ended_at, c.missing
+             FROM core.visible_coverage_readings c JOIN bound b ON b.source = c.source
+             WHERE c.ended_at >= $2::timestamptz - b.bound AND c.ended_at <= $3::timestamptz + b.bound
+           ), links AS (
+             SELECT p.source, p.at,
+               lag(p.at) OVER w AS prev,
+               coalesce(p.failed OR lag(p.failed) OVER w OR p.at - lag(p.at) OVER w > b.bound, true)
+                 AS breaks
+             FROM points p JOIN bound b ON b.source = p.source
+             WINDOW w AS (PARTITION BY p.source ORDER BY p.at)
+           ), islands AS (
+             SELECT source, prev, at, breaks,
+               sum(breaks::int) OVER (PARTITION BY source ORDER BY at ROWS UNBOUNDED PRECEDING)
+                 AS island
+             FROM links
+           )
+           SELECT source AS "source!", min(prev) AS "start!", max(at) AS "end!"
+           FROM islands WHERE NOT breaks GROUP BY source, island"#,
+        sources,
+        from,
+        to,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let declared = sqlx::query!(
+        r#"SELECT c.source AS "source!",
+             core.payload_time(e.payload->>'started_at') AS started,
+             core.payload_time(e.payload->>'ended_at') AS ended
+           FROM core.visible_coverage_readings c
+           JOIN core.visible_events e ON e.id = c.event_id
+           WHERE NOT c.missing AND c.source = ANY($1)
+             AND e.payload->>'completeness' = 'complete'
+             AND e.payload->>'state' <> 'recorded_unknown_coverage'"#,
+        sources,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    let mut out: Vec<_> = chained
+        .into_iter()
+        .map(|row| (row.source, row.start, row.end))
+        .collect();
+    out.extend(
+        declared
+            .into_iter()
+            .filter_map(|row| Some((row.source, row.started?, row.ended?))),
+    );
+    Ok(out)
 }
 
 #[cfg(test)]

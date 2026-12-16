@@ -146,8 +146,9 @@ pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> 
     out
 }
 
-/// The coverage facet as lines: each source with something captured or a
-/// recorded gap on its own line, every source with nothing known in one.
+/// The coverage facet as lines: each source with something captured, known
+/// empty or a recorded gap on its own line, every source with nothing known
+/// in one.
 fn coverage(out: &mut String, facet: &Value) {
     let Some(sources) = facet["sources"].as_array() else {
         return;
@@ -157,17 +158,17 @@ fn coverage(out: &mut String, facet: &Value) {
         let name = source["source"].as_str().unwrap_or_default();
         let hours = |field: &str| source[field].as_u64().unwrap_or(0);
         let gaps = source["gaps"].as_array().cloned().unwrap_or_default();
-        if hours("captured_hours") == 0 && hours("complete_hours") == 0 && gaps.is_empty() {
+        if hours("captured_hours") == 0 && hours("empty_hours") == 0 && gaps.is_empty() {
             unknown.push(name);
             continue;
         }
         let _ = write!(
             out,
-            "coverage {name}: {} of {} UTC hours captured, {} gap, {} complete, {} unknown",
+            "coverage {name}: {} of {} UTC hours captured, {} empty, {} gap, {} unknown",
             hours("captured_hours"),
             hours("hours"),
+            hours("empty_hours"),
             hours("gap_hours"),
-            hours("complete_hours"),
             hours("unknown_hours"),
         );
         for gap in &gaps {
@@ -187,7 +188,7 @@ fn coverage(out: &mut String, facet: &Value) {
     }
     if facet["lower_bound"] == true {
         out.push_str(
-            "counts over this span are lower bounds: not every source is known complete\n",
+            "counts over this span are lower bounds: not every source is known live throughout\n",
         );
     }
 }

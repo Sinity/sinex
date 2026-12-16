@@ -335,6 +335,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
 )".into(),
         FRAMES_BY_MATERIAL.into(),
         FRAMES_REFUSED_AT.into(),
+        crate::coverage_hours::FRAMES_BY_SOURCE.into(),
         FRAMES_MALFORMED_BY_PRODUCER.into(),
         // The unique pair also serves as-of reads: with event_id fixed,
         // a backward scan finds the last change at or before the cut.
