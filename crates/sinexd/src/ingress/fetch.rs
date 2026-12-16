@@ -3,11 +3,7 @@ use super::*;
 use crate::{Error, Result};
 use serde::Deserialize;
 use sinex_model::{Class, DbCheck};
-use sinex_protocol::nats::{ExecutionLookup, ExecutionLookupReply};
-use sinex_protocol::{
-    FetchEvents, FetchEventsReply, FetchMaterial, FetchMaterialReply, FetchRefusalKind,
-    FetchedEvent,
-};
+use sinex_protocol::{FetchMaterial, FetchMaterialReply, FetchRefusalKind};
 use sqlx::Connection;
 use std::collections::BTreeMap;
 
@@ -82,7 +78,7 @@ impl Grants {
                     .is_some_and(|tail| tail.starts_with('.'))
         })
     }
-    fn class(&self, class: Class) -> bool {
+    pub(crate) fn class(&self, class: Class) -> bool {
         self.classes.contains(&class)
     }
     fn intersects(&self, other: &Self) -> bool {
@@ -127,189 +123,32 @@ pub(crate) fn load(path: Option<&std::path::Path>) -> Result<ProducerGrants> {
 }
 use sinex_protocol::FetchRefusal as Refusal;
 type ReadResult<T> = Result<T, Refusal>;
-fn denied() -> Refusal {
+pub(crate) fn denied() -> Refusal {
     Refusal {
         kind: FetchRefusalKind::Denied,
-        reason: "producer grants do not allow this read".into(),
+        reason: "caller grants do not allow this read".into(),
     }
 }
-fn missing() -> Refusal {
+pub(crate) fn missing() -> Refusal {
     Refusal {
         kind: FetchRefusalKind::Missing,
         reason: "requested stored data is unavailable".into(),
     }
 }
-fn unavailable(error: impl std::fmt::Display) -> Refusal {
+pub(crate) fn unavailable(error: impl std::fmt::Display) -> Refusal {
     Refusal {
         kind: FetchRefusalKind::Unavailable,
         reason: error.to_string(),
     }
 }
 impl Requests {
-    pub(super) fn grants(&self, producer: &str) -> ReadResult<&Grants> {
+    pub(crate) fn grants(&self, producer: &str) -> ReadResult<&Grants> {
         self.read_grants
             .get(producer)
             .filter(|grant| !grant.kind_prefixes.is_empty() && !grant.classes.is_empty())
             .ok_or_else(denied)
     }
 
-    pub(super) async fn fetch_execution(
-        &self,
-        producer: &str,
-        request: ExecutionLookup,
-    ) -> ExecutionLookupReply {
-        use sinex_commands::execution::{KINDS, MAX_OBSERVATIONS, SOURCE, project};
-        use sinex_store::query;
-        let read: ReadResult<_> = async {
-            let grant = self.grants(producer)?;
-            if !KINDS.iter().all(|kind| grant.allows(kind, Class::Guarded)) {
-                return Err(denied());
-            }
-            if request.execution.get_version_num() != 7 || request.as_of.is_some_and(|cut| cut < 0)
-            {
-                return Err(Refusal {
-                    kind: FetchRefusalKind::Invalid,
-                    reason: "expected an execution UUIDv7 and a nonnegative read position".into(),
-                });
-            }
-            let mut connection = self.reads.acquire().await.map_err(unavailable)?;
-            let mut tx = connection.begin().await.map_err(unavailable)?;
-            query::read_one_snapshot(&mut tx)
-                .await
-                .map_err(unavailable)?;
-            let head = query::current_seq(&mut tx).await.map_err(unavailable)?;
-            let position = request.as_of.unwrap_or(head);
-            if position > head {
-                return Err(Refusal {
-                    kind: FetchRefusalKind::Invalid,
-                    reason: "read position is outside the known archive".into(),
-                });
-            }
-            let rows = query::guarded_payload_matches(
-                &mut tx,
-                SOURCE,
-                &KINDS.map(str::to_owned),
-                &serde_json::json!({"execution": request.execution}),
-                position,
-                i64::from(MAX_OBSERVATIONS) + 1,
-            )
-            .await
-            .map_err(unavailable)?;
-            let excluded = request.as_of.is_none()
-                && rows.is_empty()
-                && query::source_excluded(&mut tx, SOURCE)
-                    .await
-                    .map_err(unavailable)?;
-            Ok(project(
-                request.execution,
-                position,
-                &rows,
-                rows.len() > MAX_OBSERVATIONS as usize,
-                excluded.then_some("excluded"),
-                request.include_contents,
-            ))
-        }
-        .await;
-        match read {
-            Ok(context) => ExecutionLookupReply::Execution { context },
-            Err(refusal) => ExecutionLookupReply::Refused(refusal),
-        }
-    }
-    /// Read a page of events at one snapshot. A refusal of the whole page
-    /// means the caller has no read grant or the store is unavailable; each
-    /// event the grant does not allow is refused on its own.
-    async fn events_for(&self, producer: &str, ids: &[EventId]) -> ReadResult<Vec<FetchedEvent>> {
-        let grant = self.grants(producer)?;
-        let mut connection = self.reads.acquire().await.map_err(unavailable)?;
-        let mut conn = connection.begin().await.map_err(unavailable)?;
-        sinex_store::query::read_one_snapshot(&mut conn)
-            .await
-            .map_err(unavailable)?;
-        let requested = ids.iter().map(|id| id.0).collect::<Vec<_>>();
-        let erased = sinex_store::commit_log::erased_readings(&mut conn, &requested)
-            .await
-            .map_err(unavailable)?;
-        let outputs = sinex_store::producer_reads::event_outputs(&mut conn, &requested)
-            .await
-            .map_err(unavailable)?;
-        let classes = grant
-            .classes
-            .iter()
-            .map(|class| {
-                serde_json::to_value(class)
-                    .expect("classes serialize")
-                    .as_str()
-                    .expect("class string")
-                    .to_owned()
-            })
-            .collect::<Vec<_>>()
-            .join(",");
-        sinex_store::query::set_grants(&mut conn, &classes)
-            .await
-            .map_err(unavailable)?;
-        let mut answers = BTreeMap::new();
-        let mut readable = Vec::new();
-        for &id in ids {
-            let answer = if let Some(erased) = erased.get(&id.0) {
-                Some(erasure(grant, id, erased))
-            } else if let Some(output) = outputs.get(&id.0) {
-                match Class::from_db(&output.class) {
-                    None => Some(Err(unavailable(format!(
-                        "unknown event class {:?}",
-                        output.class
-                    )))),
-                    Some(class) if !grant.kind(&output.kind) || !grant.class(class) => {
-                        Some(Err(denied()))
-                    }
-                    Some(Class::Sealed) => Some(Err(Refusal {
-                        kind: FetchRefusalKind::Locked,
-                        reason: "sealed producer reads require an operator unlock".into(),
-                    })),
-                    Some(_) => {
-                        readable.push(id.0);
-                        None
-                    }
-                }
-            } else {
-                Some(Err(missing()))
-            };
-            if let Some(answer) = answer {
-                answers.insert(id, answer);
-            }
-        }
-        let rows = sinex_store::confirmed::rows(&mut conn, &readable)
-            .await
-            .map_err(unavailable)?;
-        let built: BTreeMap<_, _> = crate::confirmed_event::build(&mut conn, rows)
-            .await
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|event| (event.id, event))
-            .collect();
-        Ok(ids
-            .iter()
-            .map(|&id| {
-                let answer = match answers.get(&id) {
-                    Some(answer) => answer.clone(),
-                    None => built
-                        .get(&id)
-                        .map(|event| FetchedEvent::Event(Box::new(event.clone())))
-                        .ok_or_else(missing),
-                };
-                answer.unwrap_or_else(|refusal| FetchedEvent::Refused { event: id, refusal })
-            })
-            .collect())
-    }
-    pub(super) async fn fetch_events(
-        &self,
-        producer: &str,
-        request: &FetchEvents,
-    ) -> FetchEventsReply {
-        match self.events_for(producer, &request.events).await {
-            Ok(events) => FetchEventsReply::Events { events },
-            Err(refusal) => FetchEventsReply::Refused(refusal),
-        }
-    }
     pub(super) async fn fetch_material(
         &self,
         producer: &str,
@@ -368,7 +207,7 @@ impl Requests {
             for event in events {
                 let class: Class = Class::from_db(&event.class)
                     .ok_or_else(|| unavailable(format!("unknown event class {:?}", event.class)))?;
-                if !grant.kind(&event.kind) || !grant.class(class) {
+                if !grant.allows(&event.kind, class) {
                     return Err(denied());
                 }
                 if class == Class::Sealed {
@@ -460,34 +299,5 @@ impl Requests {
 
 /// A tombstoned event's skeleton, under the same kind and class grants as its
 /// live reading had.
-fn erasure(
-    grant: &Grants,
-    id: EventId,
-    erased: &sinex_store::commit_log::ErasedReading,
-) -> ReadResult<FetchedEvent> {
-    if !grant.kind(&erased.event_type) {
-        return Err(denied());
-    }
-    let class = erased.class.as_deref().ok_or_else(|| {
-        unavailable("erased event has unknown historical class; confirmed history has a gap")
-    })?;
-    let class = Class::from_db(class).ok_or_else(|| unavailable("unknown erased event class"))?;
-    if !grant.class(class) {
-        return Err(denied());
-    }
-    let (Some(commit_seq), Some(original_commit_seq)) =
-        (erased.commit_seq, erased.original_commit_seq)
-    else {
-        return Err(unavailable(
-            "erased event has unknown historical positions; confirmed history has a gap",
-        ));
-    };
-    Ok(FetchedEvent::Erased(sinex_protocol::ErasedEvent {
-        event: id,
-        commit_seq,
-        original_commit_seq,
-    }))
-}
-
 #[cfg(test)]
 mod tests;

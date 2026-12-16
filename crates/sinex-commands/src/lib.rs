@@ -102,9 +102,27 @@ struct Operations {
 fn operations() -> &'static Operations {
     static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
         let mut producer = std::collections::BTreeSet::new();
-        let mut shared = |spec: OperationSpec| {
-            producer.insert(spec.name.clone());
-            spec
+        let mut shared_read = |name: &str, summary: &str, reason: &str| {
+            producer.insert(name.to_owned());
+            OperationSpec {
+                name: name.into(),
+                command: Vec::new(),
+                summary: summary.into(),
+                reason: reason.into(),
+                kind: command_surface::OperationKind::Request { tool: None },
+                http_route: Some(format!("/v1/{}", name.replace('_', "-"))),
+                latency: LatencyClass::Read,
+                failures: vec![
+                    FailureKind::BadValue,
+                    FailureKind::Refused,
+                    FailureKind::NotFound,
+                    FailureKind::Internal,
+                    FailureKind::NotRunning,
+                ],
+                access: command_surface::Access::Read,
+                arguments: vec![],
+                listed: false,
+            }
         };
         let mut deadlines = Deadlines::default();
         for class in LatencyClass::ALL {
@@ -166,28 +184,28 @@ fn operations() -> &'static Operations {
         }
         table
             .declare::<sinex_protocol::PublicContextRequest, sinex_protocol::PublicContext>(
-                shared(OperationSpec {
-                    name: "public_context".into(),
-                    command: Vec::new(),
-                    summary: "Read the public day and attention settings at one revision".into(),
-                    reason: "Clients need the same day, quiet hours and remaining interrupt budget"
-                        .into(),
-                    kind: command_surface::OperationKind::Request { tool: None },
-                    http_route: Some("/v1/public-context".into()),
-                    latency: LatencyClass::Read,
-                    failures: vec![
-                        FailureKind::BadValue,
-                        FailureKind::Refused,
-                        FailureKind::Internal,
-                        FailureKind::NotRunning,
-                    ],
-                    access: command_surface::Access::Read,
-                    arguments: vec![],
-                    listed: false,
-                }),
+                shared_read(
+                    "public_context",
+                    "Read the public day and attention settings at one revision",
+                    "Clients need the same day, quiet hours and remaining interrupt budget",
+                ),
                 |context, _| serde_json::to_string(context).expect("public context serializes"),
             )
             .expect("public context binds the public policy fields");
+        table.declare::<sinex_protocol::FetchEvents, Vec<sinex_protocol::FetchedEvent>>(
+            shared_read("event_page", "Read events by ID in request order", "Each ID resolves to a visible event, an erasure or a refusal at the same snapshot"),
+            |events, _| format!("{} requested events", events.len()),
+        ).expect("event page binds the typed event list");
+        table
+            .declare::<sinex_protocol::nats::ExecutionLookup, serde_json::Value>(
+                shared_read(
+                    "execution",
+                    "Read observations for one shell execution",
+                    "Join command and terminal observations at a single read position",
+                ),
+                render_value,
+            )
+            .expect("execution binds the exact execution lookup");
         let mut rows = OperationSpec::request(
             "rows",
             &[],

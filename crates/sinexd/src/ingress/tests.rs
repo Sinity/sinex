@@ -125,6 +125,65 @@ struct Harness {
 }
 
 impl Harness {
+    async fn socket<T: serde::de::DeserializeOwned>(
+        &self,
+        path: &str,
+        operation: &str,
+        arguments: impl serde::Serialize,
+    ) -> command_surface::Answer<T> {
+        use http_body_util::BodyExt;
+        use tower::ServiceExt;
+        let socket = crate::api::router(
+            self.api.clone(),
+            self.requests.operations.clone(),
+            crate::api::Tokens::new(Some("reader".into()), None, None),
+            watch::channel(0).1,
+            watch::channel(()).1,
+        );
+        let request = command_surface::RunnableRequest::new(
+            operation,
+            serde_json::to_value(arguments).unwrap(),
+            sinex_model::OperationId::new().to_string(),
+        );
+        let reply = socket
+            .oneshot(
+                axum::http::Request::post(path)
+                    .header("authorization", "Bearer reader")
+                    .header("content-type", "application/json")
+                    .body(axum::body::Body::from(
+                        serde_json::to_vec(&request).unwrap(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+
+        let bytes = reply.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice(&bytes).unwrap()
+    }
+
+    async fn operation<T: serde::de::DeserializeOwned + Send + 'static>(
+        &self,
+        producer: &str,
+        operation: &str,
+        arguments: impl serde::Serialize,
+    ) -> command_surface::Answer<T> {
+        let request = command_surface::RunnableRequest::new(
+            operation,
+            serde_json::to_value(arguments).unwrap(),
+            sinex_model::OperationId::new().to_string(),
+        );
+        sinex_transport::replies::request_json(
+            &self.client,
+            self.subjects.request(producer),
+            producer,
+            &request,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap()
+    }
+
     async fn start(db: devkit::pg::TestDatabase) -> Self {
         Self::start_with_grants(db, Default::default()).await
     }
@@ -964,7 +1023,7 @@ async fn producers_are_limited_to_their_own_subjects() {
     for subject in [
         subjects.ingress("phone"),
         subjects.lifecycle("phone"),
-        subjects.fetch_events("phone"),
+        subjects.request("phone"),
     ] {
         reader.publish(subject, "{}".into()).await.unwrap();
     }
@@ -973,7 +1032,7 @@ async fn producers_are_limited_to_their_own_subjects() {
         .await
         .expect("the read subject remains available")
         .unwrap();
-    assert_eq!(allowed.subject.as_str(), subjects.fetch_events("phone"));
+    assert_eq!(allowed.subject.as_str(), subjects.request("phone"));
 
     let api_exchange = tokio::time::timeout(Duration::from_secs(5), async {
         let mut api = daemon

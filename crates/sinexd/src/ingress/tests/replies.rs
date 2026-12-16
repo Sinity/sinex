@@ -166,11 +166,13 @@ async fn replies_cannot_go_to_another_principal_inbox(db: devkit::pg::TestDataba
     h.client.flush().await.unwrap();
     h.client
         .publish_with_reply(
-            h.subjects.fetch_events("kitty"),
+            h.subjects.request("kitty"),
             inbox,
-            serde_json::to_vec(&sinex_protocol::FetchEvents {
-                events: vec![ack.admitted()[0]],
-            })
+            serde_json::to_vec(&command_surface::RunnableRequest::new(
+                "event_page",
+                json!({"events":[ack.admitted()[0]]}),
+                sinex_model::OperationId::new().to_string(),
+            ))
             .unwrap()
             .into(),
         )

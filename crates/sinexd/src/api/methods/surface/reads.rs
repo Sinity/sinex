@@ -4,7 +4,7 @@ use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, 
 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
-async fn answered<T: Send + 'static, F>(
+pub(super) async fn answered<T: Send + 'static, F>(
     context: &RequestContext,
     arguments: &Value,
     read: F,

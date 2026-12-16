@@ -22,7 +22,9 @@ impl KindRef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, crate::DbCheck,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Validation {
     Validated,

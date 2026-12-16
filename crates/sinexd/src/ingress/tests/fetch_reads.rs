@@ -1,7 +1,7 @@
 use super::*;
 use sinex_protocol::{
-    ConfirmedEvent, ErasedEvent, FetchEvents, FetchEventsReply, FetchMaterial, FetchMaterialReply,
-    FetchRefusal, FetchRefusalKind, FetchedEvent, MaterialFrame,
+    ConfirmedEvent, ErasedEvent, FetchEvents, FetchMaterial, FetchMaterialReply, FetchRefusal,
+    FetchRefusalKind, FetchedEvent, MaterialFrame,
 };
 
 /// A page of one ID.
@@ -12,35 +12,32 @@ fn one(event: EventId) -> FetchEvents {
 }
 
 /// The only item of a page of one.
-fn only(reply: FetchEventsReply) -> FetchedEvent {
-    match reply {
-        FetchEventsReply::Events { mut events } if events.len() == 1 => events.pop().unwrap(),
-        other => panic!("not a page of one: {other:?}"),
-    }
+fn only(reply: command_surface::Answer<Vec<FetchedEvent>>) -> FetchedEvent {
+    let events = reply
+        .value()
+        .unwrap_or_else(|| panic!("page refused: {reply:?}"));
+    assert_eq!(events.len(), 1);
+    events[0].clone()
 }
 
-fn fetched_event(reply: FetchEventsReply) -> ConfirmedEvent {
+fn fetched_event(reply: command_surface::Answer<Vec<FetchedEvent>>) -> ConfirmedEvent {
     match only(reply) {
         FetchedEvent::Event(event) => *event,
         other => panic!("not an event: {other:?}"),
     }
 }
 
-fn fetched_erasure(reply: FetchEventsReply) -> ErasedEvent {
+fn fetched_erasure(reply: command_surface::Answer<Vec<FetchedEvent>>) -> ErasedEvent {
     match only(reply) {
         FetchedEvent::Erased(erased) => erased,
         other => panic!("not an erasure: {other:?}"),
     }
 }
 
-/// A refusal of the whole request or of its one event.
-fn event_refusal(reply: FetchEventsReply) -> FetchRefusal {
-    match reply {
-        FetchEventsReply::Refused(refusal) => refusal,
-        reply => match only(reply) {
-            FetchedEvent::Refused { refusal, .. } => refusal,
-            other => panic!("not a refusal: {other:?}"),
-        },
+fn event_refusal(reply: command_surface::Answer<Vec<FetchedEvent>>) -> FetchRefusal {
+    match only(reply) {
+        FetchedEvent::Refused { refusal, .. } => refusal,
+        other => panic!("not a refusal: {other:?}"),
     }
 }
 
@@ -128,11 +125,16 @@ async fn authenticated_fetch_preserves_no_rules_payloads_under_kind_and_class_gr
     assert_eq!(ack.refusal(), None);
     let id = ack.admitted()[0];
     for producer in ["replica", "near-prefix", "open-only", "unconfigured"] {
-        let bytes = serde_json::to_vec(&one(id)).unwrap();
-        let message = rpc(&h.client, h.subjects.fetch_events(producer), bytes)
-            .await
-            .unwrap();
-        let reply: FetchEventsReply = serde_json::from_slice(&message.payload).unwrap();
+        let reply = h
+            .operation::<Vec<FetchedEvent>>(producer, "event_page", one(id))
+            .await;
+        if producer == "unconfigured" {
+            assert_eq!(
+                reply.failure().unwrap().kind,
+                command_surface::FailureKind::Refused
+            );
+            continue;
+        }
         if producer == "replica" {
             let event = fetched_event(reply);
             assert_eq!(event.payload, expected);
@@ -154,15 +156,14 @@ async fn authenticated_fetch_preserves_no_rules_payloads_under_kind_and_class_gr
             assert_eq!(event_refusal(reply).kind, FetchRefusalKind::Denied);
         }
     }
-    let forged = rpc(
-        &h.client,
-        h.subjects.fetch_events("unconfigured"),
-        serde_json::to_vec(&json!({"events":[id],"producer":"replica"})).unwrap(),
-    )
-    .await
-    .unwrap();
-    let forged: FetchEventsReply = serde_json::from_slice(&forged.payload).unwrap();
-    assert_eq!(event_refusal(forged).kind, FetchRefusalKind::Invalid);
+    let forged = h
+        .operation::<Vec<FetchedEvent>>(
+            "unconfigured",
+            "event_page",
+            json!({"events":[id],"producer":"replica"}),
+        )
+        .await;
+    assert!(forged.failure().is_some());
     let message = rpc(
         &h.client,
         h.subjects.fetch_material("replica"),
@@ -232,15 +233,9 @@ async fn oversized_event_and_material_metadata_use_the_shared_framed_reply(
         )
         .await;
     assert_eq!(ack.refusal(), None);
-    let event: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &one(ack.admitted()[0]),
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let event = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", one(ack.admitted()[0]))
+        .await;
     assert_eq!(fetched_event(event).payload["command"], command);
     let result: FetchMaterialReply = sinex_transport::replies::request_json(
         &h.client,
@@ -331,42 +326,24 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
         .await;
     assert_eq!(ack.refusal(), None);
     let request = one(ack.admitted()[0]);
-    let before: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let before = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .await;
     let received = fetched_event(before);
     assert_eq!(received.payload, expected);
     assert!(received.payload_identity.verifies(&received.payload));
     assert_eq!(Some(received.commit_seq), ack.commit_seq());
     h.tombstone_materials(&[material]).await;
-    let after: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let after = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .await;
     let erased = fetched_erasure(after);
     assert_eq!(erased.event, received.id);
     assert_eq!(erased.original_commit_seq, received.commit_seq);
     assert!(erased.commit_seq > erased.original_commit_seq);
-    let denied: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("narrow"),
-        "narrow",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let denied = h
+        .operation::<Vec<FetchedEvent>>("narrow", "event_page", request)
+        .await;
     assert_eq!(event_refusal(denied).kind, FetchRefusalKind::Denied);
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
     // Recreate older-format tombstone rows without positions, to read stored
@@ -382,15 +359,9 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .execute(&mut conn)
     .await
     .unwrap();
-    let unknown: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let unknown = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
     assert!(unknown.reason.contains("unknown historical positions"));
@@ -402,15 +373,9 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .execute(&mut conn)
     .await
     .unwrap();
-    let unknown: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &request,
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let unknown = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
     assert!(unknown.reason.contains("unknown historical class"));
@@ -524,15 +489,9 @@ async fn raw_material_fetch_follows_the_class_admission_stored(db: devkit::pg::T
             .unwrap();
     assert_eq!(class, "guarded", "admission applied the rule once");
     assert!(payload.get("command").is_none());
-    let fetched: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &one(hidden_event),
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
+    let fetched = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", one(hidden_event))
+        .await;
     let fetched = fetched_event(fetched);
     assert!(fetched.payload.get("command").is_none());
     assert!(fetched.payload_identity.verifies(&fetched.payload));
@@ -763,20 +722,17 @@ async fn a_page_fetch_answers_each_event_under_the_callers_grant(db: devkit::pg:
         .unwrap();
 
     let unknown = EventId::new();
-    let reply: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events("replica"),
-        "replica",
-        &FetchEvents {
-            events: vec![open, guarded, tombstoned, unknown],
-        },
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
-    let FetchEventsReply::Events { events } = reply else {
-        panic!("a page: {reply:?}")
+    let page = FetchEvents {
+        events: vec![open, guarded, tombstoned, unknown],
     };
+    let reply = h
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &page)
+        .await;
+    let socket = h
+        .socket::<Vec<FetchedEvent>>("/v1/event-page", "event_page", &page)
+        .await;
+    assert_eq!(reply.value(), socket.value());
+    let events = reply.value().unwrap();
     assert_eq!(events.len(), 4);
     assert!(
         matches!(&events[0], FetchedEvent::Event(event) if event.id == open && event.payload["command"] == "page-open"),

@@ -6,12 +6,19 @@ use sinex_commands::Status;
 use sqlx::Connection;
 use std::sync::Arc;
 
+mod events;
 mod lifecycle;
 mod reads;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
         command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
+    table
+        .bind("event_page", events::EventPage(api.clone()))
+        .expect("event page binds a list of IDs");
+    table
+        .bind("execution", events::Execution(api.clone()))
+        .expect("execution binds an exact UUID");
     table
         .bind("public_context", reads::PublicContext(api.clone()))
         .expect("public context binds the policy read");

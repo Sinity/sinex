@@ -1258,8 +1258,6 @@ enum ResponseBody {
     Operation(command_surface::Answer<Value>),
     Welcome(ProducerWelcome),
     Consumer(sinex_protocol::ConfirmedConsumerReply),
-    Events(sinex_protocol::FetchEventsReply),
-    Execution(sinex_protocol::nats::ExecutionLookupReply),
     Material(sinex_protocol::FetchMaterialReply),
     Recorded(sinex_protocol::RecordedPage),
     Materials(sinex_protocol::MaterialsPage),
@@ -1547,22 +1545,6 @@ impl Requests {
                     }),
                 ),
             }
-        } else if subject == self.subjects.fetch_events(&producer) {
-            use sinex_protocol::nats::EventRead;
-            match serde_json::from_slice::<EventRead>(payload) {
-                Ok(EventRead::ById(request)) => {
-                    ResponseBody::Events(self.fetch_events(&producer, &request).await)
-                }
-                Ok(EventRead::Execution(request)) => {
-                    ResponseBody::Execution(self.fetch_execution(&producer, request).await)
-                }
-                Err(error) => ResponseBody::Events(sinex_protocol::FetchEventsReply::Refused(
-                    sinex_protocol::FetchRefusal {
-                        kind: sinex_protocol::FetchRefusalKind::Invalid,
-                        reason: error.to_string(),
-                    },
-                )),
-            }
         } else if subject == self.subjects.fetch_material(&producer) {
             match serde_json::from_slice::<sinex_protocol::FetchMaterial>(payload) {
                 Ok(request) => {
@@ -1777,7 +1759,6 @@ async fn serve(
         subscribe(requests.subjects.materials_all()).await?,
         subscribe(requests.subjects.lifecycle_all()).await?,
         subscribe(requests.subjects.replay_scope_all()).await?,
-        subscribe(requests.subjects.fetch_events_all()).await?,
         subscribe(requests.subjects.fetch_material_all()).await?,
     ]);
     broker_processed(&client).await?;

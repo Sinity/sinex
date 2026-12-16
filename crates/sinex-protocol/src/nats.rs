@@ -164,7 +164,6 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("lifecycle."))
             .or_else(|| rest.strip_prefix("replay_scope."))
             .or_else(|| rest.strip_prefix("request."))
-            .or_else(|| rest.strip_prefix("fetch_events."))
             .or_else(|| rest.strip_prefix("fetch_material."))
             .or_else(|| rest.strip_prefix("confirmed_consumer."))?;
         valid_producer(producer).then_some(producer)
@@ -175,13 +174,6 @@ impl Subjects {
     }
     pub fn request_all(&self) -> String {
         format!("{}.request.*", self.root)
-    }
-
-    pub fn fetch_events(&self, producer: &str) -> String {
-        format!("{}.fetch_events.{producer}", self.root)
-    }
-    pub fn fetch_events_all(&self) -> String {
-        format!("{}.fetch_events.*", self.root)
     }
 
     pub fn fetch_material(&self, producer: &str) -> String {
@@ -213,7 +205,6 @@ impl Subjects {
             self.materials(producer),
             self.replay_scope(producer),
             self.request(producer),
-            self.fetch_events(producer),
             self.fetch_material(producer),
             self.confirmed_consumer(producer),
             format!("{}.>", self.inbox_prefix(producer)),
@@ -637,22 +628,13 @@ impl Acknowledgment {
 /// A page of events to read by ID, such as the references of one batch of
 /// confirmed-stream messages. Payload reads use the authenticated subject
 /// identity, never an identity from the body.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FetchEvents {
     pub events: Vec<EventId>,
 }
 
-/// The authenticated event-read subject accepts an admitted-ID page or one
-/// exact execution UUID. The existing admitted-ID wire shape is unchanged.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum EventRead {
-    ById(FetchEvents),
-    Execution(ExecutionLookup),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionLookup {
     pub execution: uuid::Uuid,
@@ -661,13 +643,7 @@ pub struct ExecutionLookup {
     pub include_contents: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum ExecutionLookupReply {
-    Execution { context: Value },
-    Refused(FetchRefusal),
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FetchRefusalKind {
     Denied,
@@ -677,7 +653,7 @@ pub enum FetchRefusalKind {
     Unavailable,
 }
 /// A payload erased by Sinex. Only the confirmed stream completes its original slot.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ErasedEvent {
     pub event: EventId,
     pub commit_seq: i64,
@@ -685,25 +661,14 @@ pub struct ErasedEvent {
 }
 
 /// Why a payload read was refused.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FetchRefusal {
     pub kind: FetchRefusalKind,
     pub reason: String,
 }
 
-/// The answer to [`FetchEvents`]: one item per requested ID, in request
-/// order, read at one database snapshot under the caller's grants, or a
-/// refusal of the whole request (no read grant, a malformed request, an
-/// outage).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum FetchEventsReply {
-    Events { events: Vec<FetchedEvent> },
-    Refused(FetchRefusal),
-}
-
 /// One requested event as the caller's grants allow it to be read.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "form", rename_all = "snake_case")]
 pub enum FetchedEvent {
     Event(Box<ConfirmedEvent>),
@@ -899,7 +864,7 @@ pub struct EventReference {
 }
 
 /// A committed event, as a snapshot or a fetch carries it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ConfirmedEvent {
     /// Absent for older readings whose registered source is unknown.
     pub source_ref: Option<SourceRef>,
