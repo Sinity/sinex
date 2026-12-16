@@ -4,8 +4,22 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>, super::Error> {
-    let group = match std::fs::metadata(root) {
-        Ok(meta) if meta.is_dir() && meta.mode() & 0o7777 == 0o2770 => meta.gid(),
+    let (mut at, group) = match std::fs::metadata(root) {
+        Ok(meta) if meta.is_dir() && meta.mode() & 0o7777 == 0o2770 => {
+            (root.to_owned(), meta.gid())
+        }
+        // A daemon-owned store keeps its segments private. Its read-only
+        // incoming parent names the group that owns the writable frame tree.
+        Ok(meta) if meta.is_dir() && meta.mode() & 0o7777 == 0o2750 => {
+            let path = root.join("incoming");
+            let incoming = std::fs::symlink_metadata(&path).map_err(super::Error::Storage)?;
+            if !incoming.is_dir() || incoming.mode() & 0o7777 != 0o2750 {
+                return Err(super::Error::Permissions(
+                    "producer incoming directory requires configured group mode 2750".into(),
+                ));
+            }
+            (path, incoming.gid())
+        }
         Ok(_) => {
             std::fs::create_dir_all(leaf).map_err(super::Error::Storage)?;
             return Ok(None);
@@ -16,9 +30,8 @@ pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>,
         }
         Err(e) => return Err(super::Error::Storage(e)),
     };
-    let mut at = root.to_owned();
     for component in leaf
-        .strip_prefix(root)
+        .strip_prefix(&at)
         .map_err(|_| {
             super::Error::Invalid("producer frame directory leaves the store root".into())
         })?

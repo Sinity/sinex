@@ -30,7 +30,7 @@ self: {
       };
       # The satellite writes into the store through this group over NFS, so
       # both hosts give it the same ID.
-      users.groups.sinex.gid = 2900;
+      users.groups.sinex-producers.gid = 2900;
       services.nfs.server = {
         enable = true;
         exports = "/var/lib/sinex/store *(rw,no_subtree_check,sync)";
@@ -49,7 +49,7 @@ self: {
         options = [ "x-systemd.automount" "noauto" ];
       };
       systemd.tmpfiles.rules = [ "d /srv/watched 0755 root root -" ];
-      users.groups.sinex.gid = 2900;
+      users.groups.sinex-producers.gid = 2900;
       services.sinex.exclude."machine.journald".reason = "The satellite fixture tests only file changes.";
       services.sinex.exclude."machine.udev".reason = "The satellite fixture tests only file changes.";
       services.sinex.captureNode = {

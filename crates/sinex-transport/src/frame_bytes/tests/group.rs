@@ -23,7 +23,16 @@ fn mode(path: &Path) -> u32 {
 #[devkit::test]
 fn configured_group_files_are_readable_without_writable_sender_inodes() {
     let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    let incoming = root.path().join("incoming");
+    let parents = incoming.join("producers");
+    std::fs::create_dir_all(&parents).unwrap();
+    for (path, mode) in [
+        (root.path(), 0o2750),
+        (&incoming, 0o2750),
+        (&parents, 0o2770),
+    ] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
     write_all_frames(root.path(), "node");
     let path = file(root.path(), "node");
     assert_eq!(mode(&path), 0o640);

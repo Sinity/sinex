@@ -14,6 +14,7 @@ self: {
     environment.etc."sinex-test/nats-daemon".text = "daemon-secret";
     environment.etc."sinex-test/restic-pass".text = "restic-pass";
     environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.restic pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
+    users.users.client = { isNormalUser = true; extraGroups = [ "sinex-agents" ]; };
     systemd.services.sinexd.path = lib.mkBefore [
       (probe "pdftotext" pkgs.poppler-utils)
       (probe "tesseract" pkgs.tesseract)
@@ -81,6 +82,11 @@ self: {
         return machine.succeed(f"cd {root} && find . -type f | sort | xargs -r sha256sum").strip()
 
     wait_for_daemon()
+    with subtest("agent-only login with no operator session configured"):
+        machine.succeed("su - client -c 'sinexctl status'")
+        for level in ["read", "operator"]:
+            machine.fail(f"runuser -u client -- test -r /var/lib/sinex/tokens/{level}.token")
+
     with subtest("status uses the initialized derivation readers"):
         before_probes = machine.succeed("cat /var/lib/sinex/backend-probes.log")
         assert "pdftotext" in before_probes and "tesseract" in before_probes
