@@ -512,7 +512,9 @@ fn read_description() -> String {
 }
 
 fn render_page(page: &RowsReply, _: TextStyle) -> String {
-    serde_json::to_string_pretty(page).expect("query page serializes")
+    page.recall_text()
+        .map(str::to_owned)
+        .unwrap_or_else(|| serde_json::to_string_pretty(page).expect("query page serializes"))
 }
 
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {

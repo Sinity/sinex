@@ -719,7 +719,11 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         print_next(&line, &answer);
         return std::process::ExitCode::from(exit);
     }
-    let tree = if line.options.json || exit != 0 {
+    let text = if line.options.json || answer.outcome.failure().is_some() {
+        None
+    } else if let Some(pack) = answer.value().and_then(|rows| rows.recall_text()) {
+        Some(pack.to_owned())
+    } else if exit != 0 {
         None
     } else {
         match answer.value().map(|rows| rows.trace_text()).transpose() {
@@ -735,7 +739,7 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
             }
         }
     };
-    print_answer(&line, &answer, exit, tree)
+    print_answer(&line, &answer, exit, text)
 }
 
 fn print_answer<T: serde::Serialize>(

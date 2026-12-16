@@ -158,6 +158,9 @@ impl World {
 fn answer(tool: &str, reply: &Value) -> Value {
     let result = &reply["result"];
     assert_eq!(result["isError"], false, "{tool}: {reply}");
+    if let Some(answer) = result.get("structuredContent") {
+        return answer.clone();
+    }
     let text = result["content"][0]["text"].as_str().unwrap();
     let value = serde_json::Deserializer::from_str(text)
         .into_iter::<Value>()
@@ -185,7 +188,7 @@ async fn every_moved_read_command_has_a_line() {
     let saved = world.line(OPERATOR, &["events", "save", "synthetic-events"]);
     assert_eq!(saved["outcome"], "ok", "{saved}");
 
-    let recall = |selection: &str| json!({"arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
+    let recall = |selection: &str| json!({"format":"json","arguments":{"selection":selection,"page_size":2,"steps":[{"verb":"recall"}]},"deadline":null});
     let read = |reference: &str| json!({"arguments":{"selection":reference,"steps":[{"verb":"read"}]},"deadline":null});
     let operation = |name: &str, arguments: Value| json!({"operation":name,"arguments":arguments,"deadline":null});
     // `recall` around a window and `context` as a relative window.
@@ -461,11 +464,9 @@ async fn displayed_next_page_command_reaches_the_next_page() {
             .lines()
             .find(|line| line.starts_with("next: "))
             .unwrap_or_else(|| panic!("{args:?}: {text}"));
-        let (first, _) = serde_json::Deserializer::from_str(&text)
-            .into_iter::<Value>()
-            .next()
-            .map(|first| (first.unwrap(), ()))
-            .unwrap();
+        let first_json = world.cli(READ).arg("--json").args(&args).output().unwrap();
+        assert!(first_json.status.success(), "{first_json:?}");
+        let first: Value = serde_json::from_slice(&first_json.stdout).unwrap();
         // The printed line names this connection, and its request the
         // original arguments, deadline and the returned cursor.
         assert!(
@@ -476,7 +477,13 @@ async fn displayed_next_page_command_reaches_the_next_page() {
             printed.contains(&world.token(READ).display().to_string()),
             "{printed}"
         );
-        let request: Value = serde_json::from_value(first["next"][0]["request"].clone()).unwrap();
+        let quoted = printed.rsplit_once(" --request ").unwrap().1;
+        let decoded = Command::new("sh")
+            .args(["-c", &format!("printf '%s' {quoted}")])
+            .output()
+            .unwrap();
+        assert!(decoded.status.success());
+        let mut request: Value = serde_json::from_slice(&decoded.stdout).unwrap();
         assert_eq!(request["deadline"], 60000, "{request}");
         assert!(request["cursor"].is_string(), "{request}");
         if args.contains(&"recall") {
@@ -490,11 +497,22 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         }
         let next = run_printed(&world.cli, printed);
         assert!(next.status.success(), "{printed}: {next:?}");
-        let second: Value = serde_json::Deserializer::from_slice(&next.stdout)
-            .into_iter::<Value>()
-            .next()
-            .unwrap()
+        if args.contains(&"recall") {
+            assert!(text.starts_with("# Recorded context"), "{text}");
+            assert!(
+                String::from_utf8_lossy(&next.stdout).starts_with("# Recorded context"),
+                "{next:?}"
+            );
+        }
+        request["format"] = json!("json");
+        let second_json = world
+            .cli(READ)
+            .arg("--request")
+            .arg(request.to_string())
+            .output()
             .unwrap();
+        assert!(second_json.status.success(), "{second_json:?}");
+        let second: Value = serde_json::from_slice(&second_json.stdout).unwrap();
         let pick = |answer: &Value| {
             rows_of
                 .iter()
@@ -636,4 +654,48 @@ async fn raw_material_output_preserves_the_selected_file() {
         output.stdout,
         std::fs::read(world.daemon.root().join("history")).unwrap()
     );
+}
+
+#[devkit::test]
+async fn recall_budget_changes_only_the_presentation() {
+    let world = World::start().await;
+    let limited = world.line(OPERATOR, &[WINDOW, "recall", "--budget", "0"]);
+    let full = world.line(OPERATOR, &[WINDOW, "recall", "--budget", "none"]);
+    assert_eq!(rows(&limited), rows(&full));
+    let pack = |answer: &Value| {
+        answer["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(pack(&limited), "");
+    assert!(pack(&full).contains("[e:"), "{full}");
+}
+
+#[devkit::test]
+async fn topic_recall_keeps_search_order_and_grants() {
+    let world = World::start().await;
+    for token in [READ, OPERATOR] {
+        let search = world.line(token, &["synthetic", "read"]);
+        let topic = world.line(token, &["synthetic", "recall"]);
+        let ids = |answer: &Value| {
+            rows(answer)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&search), ids(&topic), "{topic}");
+        let text = topic["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"]
+            .as_str()
+            .unwrap();
+        if token == OPERATOR {
+            assert!(!ids(&topic).is_empty(), "{topic}");
+            assert!(text.contains("## Did"), "{text}");
+            assert!(text.contains("synthetic one"), "{text}");
+        } else {
+            assert!(!text.contains("synthetic one"), "{text}");
+        }
+    }
 }

@@ -547,7 +547,7 @@ fn publisher_caught_up(positions: &Value) -> bool {
         .is_some_and(|(position, head)| position == head)
 }
 
-pub(super) fn consumer_sources(
+pub(crate) fn consumer_sources(
     catalog: &Value,
     discovered: &BTreeMap<&str, Vec<PathBuf>>,
 ) -> Result<Value, String> {

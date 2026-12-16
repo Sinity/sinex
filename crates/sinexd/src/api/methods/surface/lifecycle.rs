@@ -311,7 +311,7 @@ impl Api {
         let writer = self.writer()?;
         // Keep retries serialized through the last saved step. Refusals of
         // scope or grants must leave no request or lifecycle operation behind.
-        let _turn = writer
+        let _turn: tokio::sync::OwnedMutexGuard<()> = writer
             .lock_request(context.caller().scope(), &context.request_id)
             .await;
         let mut conn = self.reads.acquire().await?;
