@@ -123,13 +123,12 @@ change.
 
 Change all connected callers, tests and docs together. Branch from
 `origin/master`; preserve other changes and stage explicit paths. Commits
-explain why. Master requires hosted `quick` and `check`. A pull request's
-`quick` runs formatting, Clippy and query checks but no tests; test evidence
-for a head comes from `gh workflow run check.yml --ref <branch> -f rev=<sha>`
-or the `test` operation. `check` comes from the landing queue, which tests
-the combined staged tree and merges ready PRs. It runs as the `land_queue`
-operation; never start `cargo xtask land --queue` by hand. Leave unfinished
-work as a draft PR, which the queue skips. Rebase for actual conflicts.
+explain why. Master requires `local-check` on the exact pull request head. Only a
+host-verified signed receipt for a clean committed snapshot in the
+locked Nix environment authorizes that status. The queue also checks
+the combined tree before merging. Nightly confirmation is advisory.
+Run the queue only through the declared `land_queue` operation.
+Leave unfinished work as a draft PR, which the queue skips. Rebase for actual conflicts.
 Retain hooks and protection. A PR description states the changed behavior,
 rationale, verification and remaining limits. Repair an actually broken
 default branch.
