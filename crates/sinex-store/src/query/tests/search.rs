@@ -179,7 +179,7 @@ async fn approximate_term_finds_a_misspelled_word(db: devkit::pg::TestDatabase) 
     );
     assert_eq!(ask(&mut conn, "events where workspase").await.total, 0);
     assert_eq!(
-        ask(&mut conn, "events where workspase~ or cargo")
+        ask(&mut conn, "events where workspase~ OR cargo")
             .await
             .total,
         3
