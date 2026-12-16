@@ -334,6 +334,12 @@ A small privileged producer reads netlink messages into a pcapng spool with `LIN
 
 Socket overflow is an `overflow` gap. The full requirements are in [source families](source-families.md).
 
+## linux-resources
+
+The `machine.resources` stream reads host and process statistics, control group CPU counters, block device statistics and thermal sensors. It starts excluded because the number of samples grows with the number of processes, groups and devices. An explicit inclusion selects the stream. Each pass targets one second. Record the actual wall and boot clocks for each file, never an assumed sampling time.
+
+Each line of the `resources` spool holds the receive time and a sample containing the boot ID, boot nanoseconds, clock ticks per second, path, available inode and original file bytes in base64 or a read error. Percent-escape non-printable and non-ASCII path bytes and literal percent signs. One `resource.counter` reading cites that line. Keep raw counters and their units. A decrease within one lifetime is visible, and neither a reset nor a missing reading supplies a rate. A restart drains retained segments and the first new sample ends any reported interruption.
+
 ## journald
 
 Journald entries in the selected acquisition scope are kept with all their fields and cursor, in the full-fidelity export format ([source families](source-families.md)); reading resumes by the cursor. Capture settings select the journal directory, a start and end time and whether to follow; a saved cursor takes precedence over the start time when resuming, an end time means a finite capture that does not follow, and unknown or ill-typed settings fail before capture starts. The module's defaults are the continuous capture, so configured values and the running capture agree.

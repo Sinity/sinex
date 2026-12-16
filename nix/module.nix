@@ -370,7 +370,9 @@ in
             description = "The operator's reason for excluding ${source.name}.";
           };
         });
-        default = null;
+        default = let
+          reasons = lib.unique (lib.concatMap (d: lib.optional (d.description ? default_exclusion) d.description.default_exclusion) source.discovery);
+        in if reasons == [ ] then null else { reason = lib.concatStringsSep " " reasons; };
         description = "Exclude every binding of ${source.name}; null includes it.";
       };
     }) catalog.sources);
@@ -805,6 +807,18 @@ in
           exec ${cfg.package}/bin/sinex-session capture journald \
             --spool ${cfg.stateDir}/spool/journald --sources /etc/sinex/system-sources.json
         '';
+      };
+
+      systemd.services.sinex-capture-resources = mkIf (cfg.exclude."machine.resources" == null) {
+        description = "Sinex Linux resource capture";
+        restartTriggers = [ config.environment.etc."sinex/system-sources.json".source ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig = startLimit;
+        serviceConfig = restartPolicy // {
+          User = cfg.user;
+          Group = cfg.group;
+          ExecStart = "${cfg.package}/bin/sinex-session capture linux-resources --spool ${cfg.stateDir}/spool/resources --sources /etc/sinex/system-sources.json";
+        };
       };
 
       systemd.services.sinex-capture-udev = mkIf (cfg.exclude."machine.udev" == null) {

@@ -27,7 +27,7 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **revision**: an input's content as of an observation that found a change.
 - **spool**: a live capture's local directory of segment files, written before anything is sent; binary spools are pcapng ([streams](streams.md#spools)).
 - **gap**: an interval in which a capture may have missed data, recorded as a `capture.gap` event with its reason ([gaps](sources.md#gaps)).
-- **exclusion**: the one per-source setting: a source or input left out, with a recorded reason.
+- **exclusion**: the one per-source setting: a source or input left out, with a recorded reason. A declared default exclusion applies until an explicit inclusion or a different exclusion replaces it.
 - **expectation** (`expect`): a source's declared answer to "when should this source have something": continuous with a `silent_after` deadline after which silence is suspicious, a cadence (read at least every period), export (arrives in exports the operator takes) or on demand (exists only when someone makes it) ([sources](sources.md#one-declaration-per-source)).
 - **availability**: what discovery knows about an input before any record is read: capturing, unavailable (not present, permission denied, awaiting credentials, not applicable, failed), excluded, on demand, or reported by a session producer.
 - **unimplemented census**: the catalog sources with no parser yet whose provider's data exists on this host, listed by the discovery dry run.

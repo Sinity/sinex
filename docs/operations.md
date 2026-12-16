@@ -22,6 +22,8 @@ The flake provides the packages (`sinexd`, `sinexctl`, `sinex-schema`, `sinex-se
 - **Capture units** for streams the daemon does not read itself (journald through `sinex-capture`).
 - **A capture-only node** for another host: `sinex-capture` with its own spool, sending to the main host's ingress with its own producer identity ([hosts and placement](#hosts-and-placement)).
 
+Linux resource sampling is opt-in. Set `services.sinex.exclude."machine.resources" = null;` to start the system collector. It reads process statistics (including names), host CPU counters, control group CPU time, block counters and thermal sensors at a target interval of one second. Plan spool and database space for one reading per sampled file per pass. Excluding this source leaves already admitted readings available. For a bounded capture with an explicit inclusion in the configuration use `sinex-session capture linux-resources --sources CONFIG --spool PATH --seconds N`. A missing counter is reported as unavailable. Compare cumulative values only within the same boot and resource lifetime, using the recorded clock ticks per second and process start ticks.
+
 Kinds, CHECK lists, streams, consumers, derivations and sources are declared once in Rust and exported for the module, so the module never restates them.
 
 ### The Home Manager module

@@ -1563,3 +1563,44 @@ fn streams_a_plan_cannot_run_are_marked_until_they_run_or_leave_the_plan() {
     note_unavailable(&CapturePlan::default(), &mut previous);
     assert_eq!(live_stream::unable(), []);
 }
+
+#[devkit::test]
+fn consecutive_finite_captures_do_not_report_an_outage() {
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, segments};
+    let spool = tempfile::tempdir().unwrap();
+    let (_, input) = binding(
+        "journald",
+        spool.path(),
+        "host",
+        serde_json::json!({"follow":false}),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let count = capture_once(
+            CaptureMode::Standalone,
+            |input, _, _| {
+                let mut writer = SpoolWriter::open(&input.input, Rotation::default())
+                    .map_err(|e| e.to_string())?;
+                writer
+                    .append(sinex_model::Timestamp::now(), b"finite")
+                    .and_then(|()| writer.sync())
+                    .map_err(|e| e.to_string())?;
+                Ok(1)
+            },
+            &input,
+            &DiscoveryContext::default(),
+            &CaptureStop::new(None),
+        )
+        .unwrap();
+        assert_eq!(count, 1);
+    }
+    let indices = segments(spool.path()).unwrap();
+    assert_eq!(indices.len(), 2);
+    for index in indices {
+        let content =
+            std::fs::read_to_string(spool.path().join(format!("{index:012}.ndjson"))).unwrap();
+        assert_eq!(content.lines().count(), 1);
+        let record: serde_json::Value = serde_json::from_str(&content).unwrap();
+        assert_eq!(record["line"], "finite");
+    }
+}
