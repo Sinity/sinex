@@ -108,7 +108,7 @@ async fn transformed_interval_end_placeholders_remain_unknown_without_cast_failu
 }
 
 #[devkit::test]
-async fn recall_every_bundled_kind_has_its_listed_class(db: devkit::pg::TestDatabase) {
+async fn recall_sql_applies_every_catalog_class_and_promotion(db: devkit::pg::TestDatabase) {
     use sinex_model::event_types::ALL;
     use sqlx::Connection;
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();

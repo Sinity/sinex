@@ -71,7 +71,7 @@ state, delivery, outcome, decision function, attention, inhibition, lane and ser
 - **kind**: the registered name and declaration of a payload type (`command.executed`), with its fields, field hints, keying and search participation.
 - **reading**: the event one read of a record produced; at most one reading of a record is **live**.
 - **clocks**: `ts_orig` (when it happened, or unknown), `ts_coided` (when Sinex read it, from the UUIDv7 ID), `ts_persisted` (when it was committed).
-- **recall class**: the role assigned by the reader to each bundled kind. It is act, state, incident, ambient, measure or presentation. Outside kinds are `unclassified` ([recall classes](recall.md#recall-classes)).
+- **recall class**: the role assigned by the reader to each bundled kind. It is act, state, incident, ambient, measure or presentation. The current reader reports outside kinds as `unclassified` ([recall classes](recall.md#recall-classes)).
 - **reading order**: which of two readings of a record is newer; assigned or checked by Sinex, never taken from a producer's clock.
 - **derived event**: an event computed by a derivation, naming its parents.
 - **producer version**: the exact version of the parser or derivation that made an event.

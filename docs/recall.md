@@ -112,7 +112,7 @@ The day pack's sections, each with its drill-down: data quality (coverage from t
 
 ## Recall classes
 
-Each bundled kind has a **recall class** in the reader's catalog. This metadata does not change the registered payload or its hash. Outside kinds remain visible as `unclassified`.
+Each bundled kind has a **recall class** in the reader's catalog. This metadata does not change the registered payload or its hash. The current reader reports outside kinds as `unclassified`.
 
 | Recall class | Meaning | Examples | Where it shows |
 |---|---|---|---|
@@ -121,7 +121,7 @@ Each bundled kind has a **recall class** in the reader's catalog. This metadata 
 | `incident` | a machine or service event worth a person's attention by a declared rule | journal at warning or above, unit failure, check failure, capture stall, crash | the incidents lane |
 | `ambient` | continuous observation that is context, not an act | journal below warning, bus traffic, input events, audio and screen segments, environment readings | behind expansion; counted, not listed |
 | `measure` | a derived figure | `metric.figure`, `health.figure`, `rhythm.deviation` | figure sections and charts; never rows of a time span |
-| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `study.result`, deliveries, saved queries | its own object views; counted separately, never sampled or used as activity parents |
+| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `recipe.answer`, deliveries, saved queries | its own object views; counted separately, never sampled or used as activity parents |
 
 A kind may declare a promotion rule: journal entries become `incident` at warning priority or above; a bus message becomes an `act` only through a typed derivation such as `notification.shown`. This one declaration replaces namespace heuristics and recall membership exceptions. A promotion only uses fields visible to this reader. A withheld journal priority cannot disclose a warning.
 
