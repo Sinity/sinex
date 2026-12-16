@@ -228,6 +228,22 @@ pub struct FrameCaptured {
     pub extra: Map<String, Value>,
 }
 
+/// Text explicitly supplied by nodes of one observed accessibility tree.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 1, type = "accessibility.text", index_text = words_and_trigram, key = ["observation"], replace = newer, time = observed_at, quality = captured)]
+pub struct AccessibilityText {
+    pub observation: String,
+    pub observed_at: Timestamp,
+    pub host: String,
+    pub app: Option<String>,
+    pub window: Option<String>,
+    /// Zero means no text field was observed, even if the window has a name.
+    pub text_nodes: u64,
+    pub text: String,
+    /// The source marked at least one traversal limit.
+    pub truncated: bool,
+}
+
 /// Text read from a screen segment by a local OCR engine. Derived from the
 /// segment's event; recomputed when the engine version changes.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
