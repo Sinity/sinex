@@ -291,7 +291,11 @@ credentials to a subject inside its grant and to another producer's ingress,
 and expect the broker to accept the first and answer the second with its
 permissions violation; the stack test sends the same status request with and
 without the read token. The topology test checks the satellite's file change
-by its exact source, path, producer identity and attested host.
+by its exact source, path, producer identity and attested host. The stack VM
+checks incoming writes as the session and standalone accounts, denies token
+and segment access to the standalone producer, and runs `backup list` as
+both the agent and the operator. The restore VM checks agent access with
+no operator login configured.
 
 Run `cargo xtask vm --output DIR`, optionally repeating `--scenario NAME`, on committed source so Nix and the run record use the same input. The runner attempts every selected scenario and preserves original build logs plus `results.json`.
 
