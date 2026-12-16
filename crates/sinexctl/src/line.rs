@@ -241,6 +241,43 @@ fn declared_command(args: &[String], start: usize) -> bool {
             })
 }
 
+fn time_options(args: &[String], mut index: usize) -> Result<Option<(String, usize)>, Failure> {
+    let mut from = None;
+    let mut until = None;
+    let mut around = None;
+    while index < args.len() {
+        let (name, inline) = args[index]
+            .split_once('=')
+            .map_or((args[index].as_str(), None), |(name, text)| {
+                (name, Some(text))
+            });
+        let target = match name {
+            "--from" => &mut from,
+            "--until" => &mut until,
+            "--around" => &mut around,
+            _ => break,
+        };
+        if target.is_some() {
+            return Err(bad(format!("use {name} once")));
+        }
+        *target = Some(match inline {
+            Some(text) => text.to_owned(),
+            None => value(args, &mut index)?,
+        });
+        index += 1;
+    }
+    let selection = match (from, until, around) {
+        (None, None, None) => return Ok(None),
+        (Some(start), Some(end), None) => format!("{start}..{end}"),
+        (None, None, Some(moment)) => moment,
+        _ => return Err(bad("use --from TIME --until TIME or --around TIME")),
+    };
+    if !sinex_model::query_definition::time_selection(&selection) {
+        return Err(bad("expected a complete time selection"));
+    }
+    Ok(Some((selection, index)))
+}
+
 fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, Failure> {
     // The original command parser still owns these commands and their flags.
     // In particular its --all means pagination, unlike selection-line --all.
@@ -327,6 +364,16 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             },
         }));
     }
+    let normalized;
+    let args = if let Some((selection, end)) = time_options(args, index)? {
+        normalized = std::iter::once(selection)
+            .chain(args[end..].iter().cloned())
+            .collect::<Vec<_>>();
+        index = 0;
+        normalized.as_slice()
+    } else {
+        args
+    };
     let literal = args[index] == "--";
     if literal {
         index += 1;

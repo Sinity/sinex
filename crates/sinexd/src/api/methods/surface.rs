@@ -193,7 +193,7 @@ impl Operation for RowsOperation {
 impl Api {
     async fn rows(
         &self,
-        request: sinex_protocol::rows::Rows,
+        mut request: sinex_protocol::rows::Rows,
         caller: &Caller,
         metadata: &RequestContext,
     ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
@@ -201,6 +201,33 @@ impl Api {
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
         request.validate()?;
+        let selected_reference = match request
+            .selection
+            .as_deref()
+            .filter(|_| !matches!(request.steps.as_slice(), [Step::Recall(_)]))
+        {
+            Some(text) if text.starts_with("sinex:") || uuid::Uuid::try_parse(text).is_ok() => {
+                Some(query::parse_reference(text).map_err(|error| error.failure(text))?)
+            }
+            _ => None,
+        };
+        let time = matches!(selected_reference, Some(query::Reference::Window { .. }))
+            || request
+                .selection
+                .as_deref()
+                .is_some_and(sinex_model::query_definition::time_selection);
+        if time && request.steps.is_empty() {
+            request.steps.push(Step::Read(sinex_protocol::rows::Read {
+                view: ReadView::Timeline,
+                ..Default::default()
+            }));
+        }
+        let time_query = time.then(|| {
+            format!(
+                "recall {} | sort by when | fields id,source,event_type,when",
+                request.selection.as_deref().expect("time selection")
+            )
+        });
         let writes = request.steps.iter().any(|step| match step {
             Step::Read(_) | Step::Recall(_) => false,
             Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
@@ -218,7 +245,7 @@ impl Api {
                 [Step::Recall(options)] => {
                     self.recall_question(request.selection.as_deref(), options.cwd.as_deref())?
                 }
-                _ => request.selection.expect("validated query"),
+                _ => time_query.or(request.selection).expect("validated query"),
             };
             let mut conn = self.acquire(caller).await?;
             let plan = sinex_store::query::explain(
@@ -295,10 +322,6 @@ impl Api {
         } else {
             None
         };
-        let selected_reference = request
-            .selection
-            .as_deref()
-            .and_then(|text| query::parse_reference(text).ok());
         let mut preview_population = None;
         let question = if let Some(operation) = request.accepted {
             let question =
@@ -421,14 +444,10 @@ impl Api {
                     None,
                 ));
             }
-            let text = request.selection.as_deref().expect("validated selection");
-            let window_query;
-            let text = if matches!(selected_reference, Some(query::Reference::Window { .. })) {
-                window_query = format!("recall {text}");
-                window_query.as_str()
-            } else {
-                text
-            };
+            let text = time_query
+                .as_deref()
+                .or(request.selection.as_deref())
+                .expect("validated selection");
             let page = Page {
                 size: request.page_size,
                 cursor: metadata.cursor().map(str::to_owned),
@@ -593,7 +612,17 @@ impl Api {
                         })?
                         .unwrap_or(position);
                     match read.view {
-                        ReadView::Full => {
+                        ReadView::Timeline if time && at == position && question.is_none() => {
+                            timeline(
+                                &population
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        Error::internal("time listing needs a population")
+                                    })?
+                                    .rows,
+                            )
+                        }
+                        ReadView::Full | ReadView::Timeline => {
                             if event_selection {
                                 let rows = if in_snapshot {
                                     let historical = read.at.is_some().then_some(at);
@@ -614,7 +643,13 @@ impl Api {
                                     sinex_store::query::read_events(conn, &event_ids, Some(at))
                                         .await?
                                 };
-                                Ok(StepReply::Records(rows))
+                                if read.view == ReadView::Timeline {
+                                    timeline(&rows)
+                                } else {
+                                    Ok(StepReply::Records(rows))
+                                }
+                            } else if read.view == ReadView::Timeline {
+                                Err(Error::bad_request("timeline needs event references"))
                             } else if at == position {
                                 Ok(StepReply::Records(
                                     population.as_ref().expect("grouped rows").rows.clone(),
@@ -743,6 +778,7 @@ impl Api {
                     match reply {
                         StepReply::Records(records) => values.extend(records.iter_mut()),
                         StepReply::Written(_)
+                        | StepReply::Timeline(_)
                         | StepReply::Recall(_)
                         | StepReply::Explain { .. } => {}
                         StepReply::Trace(pages) => {
@@ -875,4 +911,33 @@ pub(super) fn read_continuation(
     .map_err(|error| Error::internal(error.to_string()))?;
     request.request_id = format!("read:{}", identity.to_hex());
     Ok(request)
+}
+
+fn timeline(rows: &[serde_json::Value]) -> Result<sinex_protocol::rows::StepReply> {
+    use sinex_protocol::rows::{StepReply, TimelineLane, TimelinePoint};
+    let mut lanes = std::collections::BTreeMap::<String, Vec<TimelinePoint>>::new();
+    for row in rows {
+        let field = |name: &str| {
+            row[name]
+                .as_str()
+                .ok_or_else(|| Error::internal(format!("timeline needs {name}")))
+        };
+        lanes
+            .entry(field("source")?.to_owned())
+            .or_default()
+            .push(TimelinePoint {
+                when: serde_json::from_value(row["when"].clone()).map_err(Error::internal)?,
+                event_type: field("event_type")?.to_owned(),
+                citation: format!("sinex:ev/{}", field("id")?),
+            });
+    }
+    Ok(StepReply::Timeline(
+        lanes
+            .into_iter()
+            .map(|(source, mut points)| {
+                points.sort_by_key(|point| (point.when.is_none(), point.when));
+                TimelineLane { source, points }
+            })
+            .collect(),
+    ))
 }

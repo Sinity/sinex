@@ -135,7 +135,7 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.view == ReadView::Full
+            if read.view != ReadView::Trace
                 && (read.page_size.is_some()
                     || read.cursor.is_some()
                     || read.direction.is_some()
@@ -239,6 +239,7 @@ pub enum ReadView {
     #[default]
     Full,
     Trace,
+    Timeline,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -302,11 +303,26 @@ pub enum StepReply {
         steps: Vec<Step>,
     },
     Records(Vec<serde_json::Value>),
+    Timeline(Vec<TimelineLane>),
     Trace(Vec<sinex_model::query_reply::QueryPage>),
     /// The rendered pack of the population page: its text, presentation,
     /// producer versions and, for a past read context, the preview account.
     Recall(serde_json::Value),
     Written(serde_json::Value),
+}
+
+/// Source lanes share the position and continuation of the selected page.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelineLane {
+    pub source: String,
+    pub points: Vec<TimelinePoint>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelinePoint {
+    pub when: Option<sinex_model::Timestamp>,
+    pub event_type: String,
+    pub citation: String,
 }
 
 impl RowsReply {
