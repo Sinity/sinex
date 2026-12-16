@@ -719,7 +719,9 @@ impl Api {
                 if let StepOutcome::Done { reply } = &mut report.outcome {
                     match reply {
                         StepReply::Records(records) => values.extend(records.iter_mut()),
-                        StepReply::Written(_) | StepReply::Recall(_) => {}
+                        StepReply::Written(_)
+                        | StepReply::Recall(_)
+                        | StepReply::Explain { .. } => {}
                         StepReply::Trace(pages) => {
                             for page in pages {
                                 values.extend(page.rows.iter_mut());

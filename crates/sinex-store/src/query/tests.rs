@@ -1431,13 +1431,13 @@ async fn explain_binds_a_short_logical_day_without_opening_events(db: devkit::pg
         .await
         .unwrap();
     let ctx = Context::new(
-        "2026-03-28T12:00:00Z".parse().unwrap(),
+        "2026-03-29T12:00:00Z".parse().unwrap(),
         jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
     let plan = explain(
         &mut conn,
-        "events where when in today | fields id",
+        "events where when in yesterday | fields id",
         &ctx,
         false,
     )
