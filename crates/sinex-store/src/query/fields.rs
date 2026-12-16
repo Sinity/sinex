@@ -50,6 +50,48 @@ fn gap_bound(key: &str) -> String {
     )
 }
 
+// Use the visible payload for promotions so withheld priorities stay private.
+static RECALL_CLASS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    use sinex_model::{
+        EventPayload,
+        event_types::{
+            ALL,
+            code::{GithubCheck, GithubWorkflowRun},
+            machine::JournalEntry,
+            records::BackupChecked,
+            system::UnitStopped,
+        },
+    };
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for kind in ALL {
+        groups
+            .entry(kind.recall_class.name())
+            .or_default()
+            .push(format!("'{}'", kind.event_type.replace('\'', "''")));
+    }
+    let mut sql = format!(
+        "(CASE WHEN {{t}}.event_type = '{}' AND {{t}}.payload->>'priority' IN ('0','1','2','3','4') THEN 'incident'
+         WHEN {{t}}.event_type = '{}' AND {{t}}.payload->>'outcome' IN ('failed','start_failed') THEN 'incident'
+         WHEN {{t}}.event_type IN ('{}','{}') AND ({{t}}.payload->>'status' IN ('failure','error') OR {{t}}.payload->>'conclusion' IN ('failure','timed_out')) THEN 'incident'
+         WHEN {{t}}.event_type = '{}' AND ({{t}}.payload->>'ok' = 'false' OR {{t}}.payload->>'state' = 'red') THEN 'incident' ",
+        JournalEntry::EVENT_TYPE, UnitStopped::EVENT_TYPE, GithubCheck::EVENT_TYPE, GithubWorkflowRun::EVENT_TYPE, BackupChecked::EVENT_TYPE
+    );
+    for (class, kinds) in groups {
+        sql.push_str(&format!(
+            "WHEN {{t}}.event_type IN ({}) THEN '{class}' ",
+            kinds.join(",")
+        ));
+    }
+    sql.push_str("ELSE 'unclassified' END)");
+    sql
+});
+
+pub(super) fn recall_class(kind: &str, payload: &str) -> String {
+    RECALL_CLASS
+        .replace("{t}.event_type", kind)
+        .replace("{t}.payload", payload)
+}
+
 /// The SQL of a declared field. The match is exhaustive, so a field the model
 /// declares without SQL here fails the build; a payload field an alias
 /// promotes has its SQL in [`alias_field`].
@@ -57,6 +99,7 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
     let event = |field: EventField| -> &'static str {
         match field {
             EventField::Id => "{t}.id",
+            EventField::RecallClass => &RECALL_CLASS,
             EventField::EventType => "{t}.event_type",
             EventField::KindVersion => "{t}.kind_version",
             EventField::Validation => "{t}.validation",

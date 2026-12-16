@@ -272,6 +272,34 @@ async fn a_quiet_hour_of_a_live_source_is_empty(db: devkit::pg::TestDatabase) {
     assert!(facet.lower_bound);
 }
 
+#[devkit::test]
+async fn recall_distinguishes_live_silence_from_unknown_coverage(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_commands(&mut admit, &[("ls", "/")]).await;
+    live_atuin(&mut conn).await;
+    catch_up(&mut conn).await;
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    for (start, end, state) in [(9, 10, "quiet"), (12, 13, "unknown")] {
+        let text =
+            format!("recall sinex:window/2026-09-14T{start:02}:00:00Z/2026-09-14T{end:02}:00:00Z");
+        let page = crate::query::run(&mut conn, &text, None, &ctx, &crate::query::Page::default())
+            .await
+            .unwrap();
+        let account = page.recall.unwrap();
+        let rows: Vec<_> = account["absences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["source"] == "terminal.atuin")
+            .collect();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["state"], state);
+    }
+}
+
 /// A failed read between two deliveries is evidence the source was not
 /// capturing, so neither stretch around it is known live.
 #[devkit::test]

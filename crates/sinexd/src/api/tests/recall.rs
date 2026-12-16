@@ -622,7 +622,16 @@ async fn recall_context_excludes_saved_definitions_but_inherits_selected_activit
     );
     let line =
         json!({"selection":"sinex:window/2026-09-14T00:00:00Z/2026-09-14T09:00:00Z","page_size":1});
-    assert_activity_context(&w, READ, &line, &activity_ids).await;
+    let response = assert_activity_context(&w, READ, &line, &activity_ids).await;
+    let definitions = response["value"]["population"]["recall"]["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["source"] == "synthetic.query-definitions")
+        .unwrap();
+    assert_eq!(definitions["recall_class"], "presentation");
+    assert_eq!(definitions["events"], 2);
+    assert_eq!(definitions["sample"], json!([]));
     let private = facts(
         "private",
         &[(2, "/src/private-activity", None)],
@@ -665,6 +674,81 @@ async fn a_stored_recall_cursor_keeps_the_callers_grants(db: devkit::pg::TestDat
     .await;
     assert_eq!(other["outcome"], "error", "{other}");
     assert!(!other.to_string().contains("synthetic-private"));
+}
+
+#[devkit::test]
+async fn recall_promotes_only_visible_journal_warnings(db: devkit::pg::TestDatabase) {
+    use sinex_model::event_types::machine::JournalEntry;
+    let w = world(db).await;
+    let events = [(4, Class::Open), (5, Class::Open), (3, Class::Guarded)]
+        .into_iter()
+        .map(|(priority, class)| {
+            let template = command("synthetic", priority);
+            let entry: JournalEntry = serde_json::from_value(json!({
+                "cursor":format!("item-{priority}"), "priority":priority,
+                "logged_at": Timestamp::from_unix_secs(1_789_372_800 + priority).unwrap(),
+                "message":format!("priority {priority}")
+            }))
+            .unwrap();
+            Event::build(
+                &entry,
+                "synthetic.journal",
+                template.origin,
+                template.reading_order,
+                [priority as u8; 32],
+                class,
+            )
+            .unwrap()
+        })
+        .collect();
+    admit_events(&w, events).await;
+    let (_, answer) = recall(&w, READ, json!({"selection":"2026-09-14"})).await;
+    let entries = answer["value"]["population"]["recall"]["classes"]
+        .as_array()
+        .unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["recall_class"], "ambient");
+    assert_eq!(entries[0]["events"], 2);
+    assert_eq!(entries[0]["sample"], json!([]));
+    assert_eq!(entries[1]["recall_class"], "incident");
+    assert_eq!(entries[1]["events"], 1);
+    assert_eq!(entries[1]["sample"][0]["payload"]["priority"], 4);
+}
+
+#[devkit::test]
+async fn recall_samples_each_source_independently_of_page_size(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let mut events: Vec<_> = (0..17).map(|i| command("busy", i)).collect();
+    let mut rare = command("only once", 18);
+    rare.source = "synthetic.rare".into();
+    let rare_id = rare.id.to_string();
+    events.push(rare);
+    admit_events(&w, events).await;
+    let (_, answer) = recall(&w, READ, json!({"selection":"2026-09-14","page_size":1})).await;
+    let population = &answer["value"]["population"];
+    assert_eq!(population["total"], 18, "{answer}");
+    let entries = population["recall"]["classes"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    let rare = &entries[0];
+    assert_eq!(rare["source"], "synthetic.rare");
+    assert_eq!(rare["recall_class"], "act");
+    assert_eq!(rare["events"], 1);
+    assert_eq!(rare["sample"][0]["id"], rare_id);
+    let (_, expanded) = query(&w, READ, rare["query"].as_str().unwrap(), None, None).await;
+    assert_eq!(expanded["value"]["population"]["total"], 1, "{expanded}");
+    assert_eq!(expanded["value"]["population"]["rows"][0]["id"], rare_id);
+    let busy = &entries[1];
+    assert_eq!(busy["events"], 17);
+    let sample = busy["sample"].as_array().unwrap();
+    assert_eq!(sample.len(), 9);
+    assert_eq!(sample[0]["when"], busy["first"]);
+    assert_eq!(sample[8]["when"], busy["last"]);
+    assert!(
+        pack(&answer)["text"]
+            .as_str()
+            .unwrap()
+            .contains("only once")
+    );
 }
 
 #[devkit::test]

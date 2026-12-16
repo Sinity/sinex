@@ -2,12 +2,17 @@
 
 Answers to "what was happening": selections, the one `recall` verb, recipes and the packs compiled from them, recall classes, lanes, notes, and how an agent's session receives Sinex's context when it starts. What the products contain and how they are computed (presence, agency, episodes, the resume card) is in [higher layer](higher-layer.md); the query rules every answer follows (read context, budgets, citations) are in [query](query.md); coverage is in [sources](sources.md#completeness); the views that render recall are in [web](web.md).
 
-Recall's per-source counts and latest readings use the same selected events,
-including the request's filters and limits. The latest reading uses event time and
-then event ID to break ties. The account lists sources with live activity readings
-anywhere at the selected commit position that have no readings in the request's
-selection: coverage is unknown for those sources. Sources first recorded after that
-position and sources with only bookkeeping readings are outside this account.
+A window opens with coverage and one entry per `recall_class` and source.
+Each entry reports its complete count and time bounds. States, acts and
+incidents include up to nine observations spread across the interval.
+A bare window supplies a query for each entry at the original commit position.
+Filters and limits apply before the summary. Grouping summarizes the selected
+inputs. The chronological pages remain available independently of the samples.
+
+The latest observation per source uses event time, then event ID to break
+ties. Coverage distinguishes known gaps from live but quiet intervals.
+Historical reads report missing evidence as unknown when current liveness
+cannot establish it at the selected position.
 
 ```sh
 sinex recall                         # top resume candidates
@@ -107,7 +112,7 @@ The day pack's sections, each with its drill-down: data quality (coverage from t
 
 ## Recall classes
 
-Each registered kind declares one **recall class**, checked at registration (a kind without one is refused):
+Each bundled kind has a **recall class** in the reader's catalog. This metadata does not change the registered payload or its hash. Outside kinds without a classification remain visible as `unclassified`.
 
 | Recall class | Meaning | Examples | Where it shows |
 |---|---|---|---|
@@ -116,9 +121,9 @@ Each registered kind declares one **recall class**, checked at registration (a k
 | `incident` | a machine or service event worth a person's attention by a declared rule | journal at warning or above, unit failure, check failure, capture stall, crash | the incidents lane |
 | `ambient` | continuous observation that is context, not an act | journal below warning, bus traffic, input events, audio and screen segments, environment readings | behind expansion; counted, not listed |
 | `measure` | a derived figure | `metric.figure`, `health.figure`, `rhythm.deviation` | figure sections and charts; never rows of a time span |
-| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `study.result`, deliveries, saved queries | its own object views; never activity, counts or parents of a recall |
+| `presentation` | an answer, pack, delivery or saved query | `context.pack`, `study.result`, deliveries, saved queries | its own object views; counted separately, never sampled or used as activity parents |
 
-A kind may declare a promotion rule: journal entries become `incident` at warning priority or above; a bus message becomes an `act` only through a typed derivation such as `notification.shown`. This one declaration replaces namespace heuristics and recall membership exceptions. Outside producers declare their kinds' recall classes in their kind registration.
+A kind may declare a promotion rule: journal entries become `incident` at warning priority or above; a bus message becomes an `act` only through a typed derivation such as `notification.shown`. This one declaration replaces namespace heuristics and recall membership exceptions. A promotion only uses fields visible to this reader. A withheld journal priority cannot disclose a warning.
 
 Recall reads a span by recall class: states holding at its start and inside it (from the span index), acts grouped by lane and agency, incidents, ambient counts per source, then the measure and presentation objects that cite the span, as links. No source can crowd out another, because no recall class is one time-ordered list, and nothing is cut: each lane carries its complete count and continues by its expand handle.
 

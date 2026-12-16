@@ -177,23 +177,25 @@ pub async fn read_one_snapshot(conn: &mut PgConnection) -> Result<()> {
 /// Every current source row through the query compiler's source relation.
 /// Status needs these rows, without calendar scratch or authenticated pages.
 pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<Json>> {
-    let query = Plan::sources();
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
     sqlx::query!("SET LOCAL TimeZone = 'UTC'")
         .execute(&mut *tx)
         .await?;
     let seq = current_seq(&mut tx).await?;
-    let compiled = compile::Compiler::for_head(ctx, seq).compile(&query)?;
-    let select = format!("SELECT {}", compiled.json_object());
-    let rows = compiled.project(select);
-    let (sql, values) = rows.render();
-    let rows = sql::bind_scalar(sqlx::query_scalar(&sql), values)
-        .fetch_all(&mut *tx)
-        .await
-        .map_err(expression_error)?;
+    let rows = source_rows_at(&mut tx, ctx, seq).await?;
     tx.commit().await?;
     Ok(rows)
+}
+
+async fn source_rows_at(conn: &mut PgConnection, ctx: &Context, seq: i64) -> Result<Vec<Json>> {
+    let compiled = compile::Compiler::for_head(ctx, seq).compile(&Plan::sources())?;
+    let select = format!("SELECT {}", compiled.json_object());
+    let (sql, values) = compiled.project(select).render();
+    sql::bind_scalar(sqlx::query_scalar(&sql), values)
+        .fetch_all(conn)
+        .await
+        .map_err(expression_error)
 }
 
 async fn catalog(
@@ -786,9 +788,20 @@ async fn run_in_snapshot(
                 ranked: query.ranked,
             };
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
-            let account = selection
-                .account(tx, read.seq, &as_events, &read.ctx)
-                .await?;
+            // A bare window also counts presentation products, without
+            // admitting them as activity or provenance of the preview.
+            let bare =
+                query.filter.is_none() && query.stages.iter().all(|s| matches!(s, Stage::AsOf(_)));
+            let mut census = as_events.clone();
+            if bare {
+                census.filter = Some(selection.filter());
+            }
+            let mut account = selection.account(tx, read.seq, &census, &read.ctx).await?;
+            if !bare && let Some(entries) = account["classes"].as_array_mut() {
+                for entry in entries {
+                    entry.as_object_mut().expect("class entry").remove("query");
+                }
+            }
             if capture_selection {
                 let (context, parents, class) = selected::capture(
                     tx,
@@ -811,7 +824,41 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, compiled, table, text, query, read, Some(account)).await?
+            let seq = read.seq;
+            let ctx = read.ctx.clone();
+            let (mut answer, ids) =
+                page_of(tx, compiled, table, text, query, read, Some(account)).await?;
+            // Coverage hours and liveness describe the current snapshot.
+            // Never substitute today's evidence for a historical cut.
+            if let recall::Selection::Window {
+                from,
+                to,
+                inclusive,
+                ..
+            } = selection
+                && !query.has_as_of()
+                && seq == current_seq(tx).await?
+            {
+                let to = if inclusive {
+                    to.checked_add(jiff::SignedDuration::from_micros(1))
+                        .unwrap_or(to)
+                } else {
+                    to
+                };
+                let scope = sinex_query::CoverageScope {
+                    from,
+                    to,
+                    sources: None,
+                    kinds: None,
+                };
+                let coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                if let Some(account) = answer.recall.as_mut() {
+                    let sources = source_rows_at(tx, &ctx, seq).await?;
+                    account["absences"] = recall::absences(account, &coverage, sources, seq);
+                }
+                answer.coverage = Some(coverage);
+            }
+            (answer, ids)
         }
     };
     Ok(selected::SelectedPage {

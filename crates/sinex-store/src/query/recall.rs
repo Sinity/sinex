@@ -175,6 +175,71 @@ impl Selection {
     }
 }
 
+/// Current source policy and liveness over a time span are different facts.
+/// Only continuous observation of the entire span can establish quiet.
+pub(super) fn absences(
+    account: &Json,
+    coverage: &sinex_model::query_reply::CoverageFacet,
+    sources: Vec<Json>,
+    seq: i64,
+) -> Json {
+    use std::collections::{BTreeMap, BTreeSet};
+    let present: BTreeSet<_> = account["classes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry["source"].as_str())
+        .collect();
+    let current: BTreeMap<_, _> = sources
+        .iter()
+        .filter_map(|row| Some((row["binding"].as_str()?, row)))
+        .collect();
+    Json::Array(
+        coverage
+            .sources
+            .iter()
+            .filter(|row| !present.contains(row.source.as_str()))
+            .map(|row| {
+                let now = current
+                    .get(row.source.as_str())
+                    .copied()
+                    .unwrap_or(&Json::Null);
+                let (state, reason) = if let Some(gap) = row.gaps.first() {
+                    (
+                        "gap",
+                        format!(
+                            "recording gap since {} ({})",
+                            gap.from.as_deref().unwrap_or("unknown time"),
+                            gap.reason
+                        ),
+                    )
+                } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
+                    ("quiet", "recording was live and quiet".into())
+                } else if row.captured_hours > 0 {
+                    (
+                        "outside_selection",
+                        "the source recorded data in overlapping hours, outside this selection"
+                            .into(),
+                    )
+                } else if let Some(state @ ("excluded" | "unavailable" | "waiting" | "stalled")) =
+                    now["state"].as_str()
+                {
+                    (
+                        state,
+                        format!(
+                            "currently {state} ({}), coverage is unknown for this window",
+                            now["reason"].as_str().unwrap_or("reason unavailable")
+                        ),
+                    )
+                } else {
+                    ("unknown", "coverage is unknown".into())
+                };
+                serde_json::json!({"source":row.source, "state":state, "reason":reason})
+            })
+            .collect(),
+    )
+}
+
 fn mark_offset(number: u64) -> Result<i64> {
     i64::try_from(number.saturating_sub(1))
         .map_err(|_| Error::Invalid("mark number is outside the archive's row range".into()))
@@ -349,15 +414,12 @@ async fn mark_links(
 }
 
 /// Questions, definitions and presentation products are not activity.
-pub(super) fn bookkeeping_types() -> &'static [&'static str] {
-    &[
-        <sinex_model::event_types::query::Saved as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::AnalysisRequest as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::AnalysisPanel as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::RecipeAnswer as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::analysis::Finding as sinex_model::EventPayload>::EVENT_TYPE,
-        <sinex_model::event_types::work::ContextPack as sinex_model::EventPayload>::EVENT_TYPE,
-    ]
+pub(super) fn bookkeeping_types() -> Vec<&'static str> {
+    use sinex_model::event_types::{ALL, RecallClass};
+    ALL.iter()
+        .filter(|kind| kind.recall_class == RecallClass::Presentation)
+        .map(|kind| kind.event_type)
+        .collect()
 }
 
 pub(super) fn input_filter() -> Expr {
