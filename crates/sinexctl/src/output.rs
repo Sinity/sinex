@@ -142,7 +142,54 @@ pub(crate) fn answer(result: &Value, local: &Local, next_hint: Option<&str>) -> 
         }
         _ => out.push('\n'),
     }
+    coverage(&mut out, &result["coverage"]);
     out
+}
+
+/// The coverage facet as lines: each source with something captured or a
+/// recorded gap on its own line, every source with nothing known in one.
+fn coverage(out: &mut String, facet: &Value) {
+    let Some(sources) = facet["sources"].as_array() else {
+        return;
+    };
+    let mut unknown = Vec::new();
+    for source in sources {
+        let name = source["source"].as_str().unwrap_or_default();
+        let hours = |field: &str| source[field].as_u64().unwrap_or(0);
+        let gaps = source["gaps"].as_array().cloned().unwrap_or_default();
+        if hours("captured_hours") == 0 && hours("complete_hours") == 0 && gaps.is_empty() {
+            unknown.push(name);
+            continue;
+        }
+        let _ = write!(
+            out,
+            "coverage {name}: {} of {} UTC hours captured, {} gap, {} complete, {} unknown",
+            hours("captured_hours"),
+            hours("hours"),
+            hours("gap_hours"),
+            hours("complete_hours"),
+            hours("unknown_hours"),
+        );
+        for gap in &gaps {
+            let bound = |field: &str| gap[field].as_str().unwrap_or("unknown").to_owned();
+            let _ = write!(
+                out,
+                "; gap {}..{} {}",
+                bound("from"),
+                bound("to"),
+                gap["reason"].as_str().unwrap_or_default()
+            );
+        }
+        out.push('\n');
+    }
+    if !unknown.is_empty() {
+        let _ = writeln!(out, "coverage unknown: {}", unknown.join(", "));
+    }
+    if facet["lower_bound"] == true {
+        out.push_str(
+            "counts over this span are lower bounds: not every source is known complete\n",
+        );
+    }
 }
 
 #[cfg(test)]

@@ -107,14 +107,14 @@ async fn maintenance_budget_is_capped_only_for_search_and_restored_on_commit(
             .execute(&mut conn)
             .await
             .unwrap();
-        apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
+        apply_page(&mut conn, &SearchText, &page.events, 0, page.up_to.unwrap())
             .await
             .unwrap();
         assert_eq!(work_bytes(&mut conn).await, 4 * 1024 * 1024);
         assert_search(&mut conn, page.up_to.unwrap()).await;
         // The following non-search consumer starts with the original budget.
         let mut tx = conn.begin().await.unwrap();
-        EmbeddingVectors.apply(&[], &mut tx).await.unwrap();
+        EmbeddingVectors.apply(&[], 0, 0, &mut tx).await.unwrap();
         assert_eq!(work_bytes(&mut tx).await, 4 * 1024 * 1024);
         tx.rollback().await.unwrap();
     }
@@ -146,7 +146,7 @@ async fn transient_failure_restores_memory(db: devkit::pg::TestDatabase, code: &
     .execute(&mut conn)
     .await
     .unwrap();
-    let error = apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
+    let error = apply_page(&mut conn, &SearchText, &page.events, 0, page.up_to.unwrap())
         .await
         .unwrap_err();
     let Error::Store(sinex_store::Error::Database(sqlx::Error::Database(error))) = error else {
@@ -164,7 +164,7 @@ async fn transient_failure_restores_memory(db: devkit::pg::TestDatabase, code: &
         .execute(&mut conn)
         .await
         .unwrap();
-    apply_page(&mut conn, &SearchText, &page.events, page.up_to.unwrap())
+    apply_page(&mut conn, &SearchText, &page.events, 0, page.up_to.unwrap())
         .await
         .unwrap();
     assert_eq!(work_bytes(&mut conn).await, 4 * 1024 * 1024);

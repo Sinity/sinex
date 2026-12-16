@@ -5,8 +5,9 @@
 //! resumes exactly where it stopped: nothing is skipped, and nothing is applied
 //! twice.
 //!
-//! Eligible read models share a page from their lowest position. A model
-//! waiting to retry keeps its position without choosing the other readers' page.
+//! Eligible read models share a page from their lowest position; models past
+//! that page read their own in the same round. A model waiting to retry keeps
+//! its position without choosing the other readers' page.
 //! Per-event derivations are run by the derivation runner (`derive.rs`).
 use crate::{Error, Result};
 use futures::future::BoxFuture;
@@ -107,31 +108,93 @@ impl Reader {
             }
             commits.borrow_and_update();
             // Use the same eligibility for choosing the cursor, fetching payloads,
-            // and applying the page. Reconsider due retries on the next page.
+            // and applying the page. Reconsider due retries on the next round.
             let now = Instant::now();
-            let from = models
-                .iter()
-                .filter(|model| model.eligible(now))
-                .map(|model| model.position)
-                .min();
-            let read_started = std::time::Instant::now();
-            let page = if let Some(from) = from {
-                commit_log::after_in_one_snapshot(
+            // A round serves every eligible model once: a page from the lowest
+            // position, then, for models already past that page, a page from
+            // theirs, so a model rebuilding from the beginning never holds
+            // back the ones at the head.
+            let mut pending: Vec<usize> = (0..models.len())
+                .filter(|i| models[*i].eligible(now))
+                .collect();
+            let mut read_any = false;
+            let mut progressed = false;
+            while let Some(from) = pending.iter().map(|i| models[*i].position).min() {
+                let read_started = std::time::Instant::now();
+                let page = commit_log::after_in_one_snapshot(
                     &mut conn,
                     from,
                     page_size,
                     sinex_store::PAGE_BYTES,
                     |seq, kind| {
-                        models.iter().any(|state| {
-                            state.eligible(now) && seq > state.position && state.model.wants(kind)
+                        pending.iter().any(|i| {
+                            let state = &models[*i];
+                            seq > state.position && state.model.wants(kind)
                         })
                     },
                 )
-                .await?
-            } else {
-                commit_log::Page::default()
-            };
-            let Some(up_to) = page.up_to else {
+                .await?;
+                let Some(up_to) = page.up_to else {
+                    break;
+                };
+                read_any = true;
+                let read_time = read_started.elapsed();
+                let mut served = Vec::new();
+                for &i in &pending {
+                    let Model {
+                        model,
+                        position,
+                        retry_at,
+                    } = &mut models[i];
+                    if *position >= up_to {
+                        continue;
+                    }
+                    served.push(i);
+                    let start = page
+                        .events
+                        .partition_point(|e| e.row.commit_seq <= *position);
+                    let events = &page.events[start..];
+                    let started = std::time::Instant::now();
+                    match apply_page(&mut conn, model.as_ref(), events, *position, up_to).await {
+                        Ok(()) => {
+                            if measure {
+                                let apply_time = started.elapsed();
+                                let count = events
+                                    .iter()
+                                    .filter(|e| model.wants(&e.row.event_type))
+                                    .count();
+                                eprintln!(
+                                    "{}",
+                                    serde_json::json!({"search_batch": {
+                                        "consumer": model.name(), "events": count,
+                                        "from": *position, "up_to": up_to,
+                                        "timings_ms": {
+                                            "read": read_time.as_secs_f64() * 1000.0,
+                                            "apply": apply_time.as_secs_f64() * 1000.0,
+                                        }
+                                    }})
+                                );
+                            }
+                            *position = up_to;
+                            *retry_at = None;
+                            progressed = true;
+                        }
+                        Err(error) => {
+                            eprintln!(
+                                "sinexd: {} failed after commit position {}: {error}",
+                                model.name(),
+                                *position
+                            );
+                            *retry_at = Some(Instant::now() + RETRY);
+                        }
+                    }
+                }
+                pending.retain(|i| !served.contains(i));
+            }
+            if progressed {
+                completed.send_replace(());
+            }
+            if !read_any {
                 let retry = models
                     .iter()
                     .filter_map(|model| model.retry_at)
@@ -148,60 +211,6 @@ impl Reader {
                         }
                     } => {}
                 }
-                continue;
-            };
-            let read_time = read_started.elapsed();
-            let mut progressed = false;
-            for state in &mut models {
-                if !state.eligible(now) || state.position >= up_to {
-                    continue;
-                }
-                let Model {
-                    model,
-                    position,
-                    retry_at,
-                } = state;
-                let start = page
-                    .events
-                    .partition_point(|e| e.row.commit_seq <= *position);
-                let events = &page.events[start..];
-                let started = std::time::Instant::now();
-                match apply_page(&mut conn, model.as_ref(), events, up_to).await {
-                    Ok(()) => {
-                        if measure {
-                            let apply_time = started.elapsed();
-                            let count = events
-                                .iter()
-                                .filter(|e| model.wants(&e.row.event_type))
-                                .count();
-                            eprintln!(
-                                "{}",
-                                serde_json::json!({"search_batch": {
-                                    "consumer": model.name(), "events": count,
-                                    "from": *position, "up_to": up_to,
-                                    "timings_ms": {
-                                        "read": read_time.as_secs_f64() * 1000.0,
-                                        "apply": apply_time.as_secs_f64() * 1000.0,
-                                    }
-                                }})
-                            );
-                        }
-                        *position = up_to;
-                        *retry_at = None;
-                        progressed = true;
-                    }
-                    Err(error) => {
-                        eprintln!(
-                            "sinexd: {} failed after commit position {}: {error}",
-                            model.name(),
-                            *position
-                        );
-                        *retry_at = Some(Instant::now() + RETRY);
-                    }
-                }
-            }
-            if progressed {
-                completed.send_replace(());
             }
         }
     }
@@ -211,10 +220,11 @@ async fn apply_page(
     conn: &mut PgConnection,
     model: &dyn ReadModel,
     events: &[Committed],
+    after: i64,
     up_to: i64,
 ) -> Result<()> {
     let mut tx = sinex_store::read_models::begin_page(conn).await?;
-    model.apply(events, &mut tx).await?;
+    model.apply(events, after, up_to, &mut tx).await?;
     commit_log::set_consumer_position(&mut tx, model.name(), up_to).await?;
     tx.commit().await.map_err(Error::from)
 }
@@ -230,18 +240,53 @@ pub(crate) trait ReadModel: Send + Sync {
     fn initialize<'a>(&'a self, _: &'a mut PgConnection) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
-    /// Apply the events this model understands inside `tx`. The shared
-    /// page may contain other models' event kinds.
+    /// Apply the positions `(after, up_to]` inside `tx`: `events` are those
+    /// of them whose kinds some model wants. The shared page may contain
+    /// other models' event kinds.
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        after: i64,
+        up_to: i64,
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>>;
 }
 
 /// Every read model, in one list.
 pub(crate) fn read_models() -> Vec<Box<dyn ReadModel>> {
-    vec![Box::new(SearchText), Box::new(EmbeddingVectors)]
+    vec![
+        Box::new(SearchText),
+        Box::new(EmbeddingVectors),
+        Box::new(CoverageHours),
+    ]
+}
+
+/// The readings of each source per hour of event time, counted in SQL from
+/// the positions themselves: no payload is read for it.
+struct CoverageHours;
+
+impl ReadModel for CoverageHours {
+    fn name(&self) -> &'static str {
+        sinex_store::coverage::CONSUMER
+    }
+
+    fn wants(&self, _: &str) -> bool {
+        false
+    }
+
+    fn apply<'a>(
+        &'a self,
+        _: &'a [Committed],
+        after: i64,
+        up_to: i64,
+        tx: &'a mut PgConnection,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move {
+            sinex_store::coverage::apply(tx, after, up_to)
+                .await
+                .map_err(Error::from)
+        })
+    }
 }
 
 /// The text index of events whose kind is searchable.
@@ -271,6 +316,8 @@ impl ReadModel for SearchText {
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        _: i64,
+        _: i64,
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -301,6 +348,8 @@ impl ReadModel for EmbeddingVectors {
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        _: i64,
+        _: i64,
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {

@@ -36,7 +36,7 @@ async fn admit_commands_with_duration(
     .await
 }
 
-async fn admit_commands_at(
+pub(crate) async fn admit_commands_at(
     conn: &mut crate::AdmissionContext,
     commands: &[(&str, &str)],
     duration_ns: i64,

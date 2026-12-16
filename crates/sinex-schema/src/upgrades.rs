@@ -229,6 +229,10 @@ pub(crate) const STEPS: &[Step] = &[
         },
     },
     Step::CursorChanges,
+    Step::Sql {
+        name: "coverage_hours",
+        statements: crate::coverage_hours::upgrade,
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

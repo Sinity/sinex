@@ -17,6 +17,7 @@ use sqlx::{Connection, Executor, PgConnection};
 
 mod backups;
 mod blob_chunks;
+mod coverage_hours;
 mod cursor_changes;
 mod library_copy_fields;
 mod lifecycle;
@@ -242,6 +243,7 @@ $$"
         lifecycle::ARCHIVED.into(),
         lifecycle::MATERIAL_STATE.into(),
         status_readings::COVERAGE_VIEW.into(),
+        coverage_hours::VIEW.into(),
         status_readings::FUSION_VIEW.into(),
         status_readings::COVERAGE_FIELDS.into(),
         status_readings::FUSION_FIGURE.into(),
@@ -368,6 +370,7 @@ fn grants() -> Vec<String> {
             "core.visible_events",
             "core.visible_search_text",
             "core.visible_embedding_vectors",
+            "core.visible_coverage_hours",
             "core.counters",
             "core.source_counts",
         ][..],

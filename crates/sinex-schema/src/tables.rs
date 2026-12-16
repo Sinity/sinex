@@ -618,6 +618,7 @@ pub(crate) fn tables(c: &Checks) -> Vec<String> {
         crate::status_readings::COVERAGE_TABLE.into(),
         crate::status_readings::FUSION_READINGS.into(),
         crate::status_readings::FUSION_COUNTS.into(),
+        crate::coverage_hours::TABLE.into(),
     ]);
     tables.extend(crate::backups::tables());
     tables.extend(crate::blob_chunks::tables());
@@ -637,6 +638,7 @@ pub(crate) fn after_tables() -> Vec<String> {
             .chain(crate::live_intervals::INDEXES)
             .chain([&crate::live_intervals::STARTED_INDEX])
             .chain(crate::status_readings::COVERAGE_INDEXES)
+            .chain([&crate::coverage_hours::BY_KIND])
             .map(|sql| (*sql).into()),
     );
     out.extend(crate::query_cursors::triggers());

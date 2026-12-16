@@ -750,6 +750,7 @@ async fn run_in_snapshot(
                     )?,
                     rows: chosen,
                     recall: None,
+                    coverage: None,
                 },
                 event_ids,
             )
@@ -760,7 +761,13 @@ async fn run_in_snapshot(
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
             }
-            page_of(tx, compiled, table, text, query, read, None).await?
+            let seq = read.seq;
+            let (mut answer, event_ids) =
+                page_of(tx, compiled, table, text, query, read, None).await?;
+            if let Some(scope) = query.coverage_scope() {
+                answer.coverage = Some(crate::coverage::facet(tx, &scope, seq).await?);
+            }
+            (answer, event_ids)
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq, None).await?;
@@ -1256,6 +1263,7 @@ async fn page_of(
             total_exact: total.exact,
             page,
             recall,
+            coverage: None,
         },
         event_ids,
     ))

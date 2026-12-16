@@ -63,6 +63,8 @@ impl ReadModel for Counter {
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        _: i64,
+        _: i64,
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
@@ -252,10 +254,12 @@ impl ReadModel for FailingSearch {
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        _: i64,
+        _: i64,
         tx: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move {
-            SearchText.apply(events, tx).await?;
+            SearchText.apply(events, 0, 0, tx).await?;
             if self.fail.load(std::sync::atomic::Ordering::Relaxed) {
                 self.rejected.send(()).unwrap();
                 return Err(crate::Error::internal("stopped before saving position"));
@@ -524,6 +528,8 @@ impl ReadModel for BatchSizes {
     fn apply<'a>(
         &'a self,
         events: &'a [Committed],
+        _: i64,
+        _: i64,
         _: &'a mut PgConnection,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async move { self.0.send(events.len()).map_err(Error::from) })
@@ -625,7 +631,7 @@ async fn maintenance_byte_budget_accepts_oversized_first_event_and_commit_gaps(
             .unwrap();
     assert!(gap.events.is_empty());
     assert_eq!(gap.up_to, Some(3));
-    apply_page(&mut conn, &SearchText, &gap.events, 3)
+    apply_page(&mut conn, &SearchText, &gap.events, 0, 3)
         .await
         .unwrap();
     assert_eq!(
@@ -644,4 +650,72 @@ fn text_reads() -> sinex_query::ReadDependencies {
         search_text: true,
         ..Default::default()
     }
+}
+
+/// Records the positions each model was applied through, in order.
+struct Applies(
+    &'static str,
+    Arc<std::sync::Mutex<Vec<(&'static str, i64)>>>,
+);
+impl ReadModel for Applies {
+    fn name(&self) -> &'static str {
+        self.0
+    }
+    fn wants(&self, _: &str) -> bool {
+        false
+    }
+    fn apply<'a>(
+        &'a self,
+        _: &'a [Committed],
+        _: i64,
+        up_to: i64,
+        _: &'a mut PgConnection,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.1.lock().unwrap().push((self.0, up_to));
+        Box::pin(async { Ok(()) })
+    }
+}
+
+/// A model rebuilding from the first position, one page at a time, does not
+/// hold back a model already at the head: the first round serves both.
+#[devkit::test]
+async fn a_rebuilding_model_does_not_hold_back_one_at_the_head(db: devkit::pg::TestDatabase) {
+    let url = db.url(None);
+    let mut connection = sinex_store::AdmissionContext::connect(&url).await.unwrap();
+    for n in 0..4 {
+        let mut tx = connection.begin().await.unwrap();
+        let batch = api_batch(&mut tx, vec![imported(&format!("c{n}"), n)]).await;
+        tx.admit(&batch, &sinex_store::NoDerivations).await.unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut conn = PgConnection::connect(&url).await.unwrap();
+    let head = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    commit_log::set_consumer_position(&mut conn, "test.head", head - 1)
+        .await
+        .unwrap();
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reader = Reader::open(
+        conn,
+        vec![
+            Box::new(Applies("test.rebuild", log.clone())),
+            Box::new(Applies("test.head", log.clone())),
+        ],
+    )
+    .await
+    .unwrap();
+    let (_commits, commits) = watch::channel(0);
+    let (stop_tx, stop) = watch::channel(false);
+    let reader = tokio::spawn(reader.run_pages(commits, watch::channel(()).0, stop, 1));
+    for _ in 0..500 {
+        if log.lock().unwrap().contains(&("test.rebuild", head)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    stop_tx.send(true).unwrap();
+    reader.await.unwrap().unwrap();
+    let log = log.lock().unwrap().clone();
+    assert!(log[0].0 == "test.rebuild" && log[0].1 < head, "{log:?}");
+    assert_eq!(log[1], ("test.head", head), "{log:?}");
+    assert!(log.contains(&("test.rebuild", head)), "{log:?}");
 }

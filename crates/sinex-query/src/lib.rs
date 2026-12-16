@@ -3,6 +3,8 @@
 //! the logical-day start once, then compiled to SQL by `sinex-store::query`.
 //! Every query reads back as a sentence ([`read_as`]).
 pub mod catalog;
+mod coverage;
+pub use coverage::CoverageScope;
 pub mod cursor;
 mod execution;
 mod fill;

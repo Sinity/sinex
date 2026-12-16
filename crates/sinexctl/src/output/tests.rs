@@ -52,3 +52,32 @@ fn zone_keeps_repeated_hour_offsets() {
         "2026-10-25 02:30:00+01:00"
     );
 }
+
+/// An answer over an hour nobody observed says so beside its rows, and a
+/// recorded gap is shown with its reason.
+#[devkit::test]
+fn coverage_follows_the_footer() {
+    let result = json!({
+        "rows": [], "columns": [], "total": 0, "page": {"cursor": null},
+        "coverage": {
+            "from": "2026-09-14T08:00:00Z", "to": "2026-09-14T12:00:00Z",
+            "through": 9, "lower_bound": true,
+            "sources": [
+                {"source": "terminal.atuin", "hours": 4, "captured_hours": 1, "gap_hours": 2,
+                 "complete_hours": 0, "unknown_hours": 1, "complete_fraction": 0.0,
+                 "gaps": [{"from": "2026-09-14T09:30:00Z", "to": null, "reason": "restarted"}]},
+                {"source": "shell.history", "hours": 4, "captured_hours": 0, "gap_hours": 0,
+                 "complete_hours": 0, "unknown_hours": 4, "complete_fraction": 0.0, "gaps": []}
+            ]
+        }
+    });
+    let rendered = answer(&result, &Local::new(Some("UTC")), None);
+    assert_eq!(
+        rendered.lines().skip(1).collect::<Vec<_>>(),
+        [
+            "coverage terminal.atuin: 1 of 4 UTC hours captured, 2 gap, 0 complete, 1 unknown; gap 2026-09-14T09:30:00Z..unknown restarted",
+            "coverage unknown: shell.history",
+            "counts over this span are lower bounds: not every source is known complete",
+        ]
+    );
+}
