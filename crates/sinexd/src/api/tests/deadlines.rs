@@ -37,11 +37,27 @@ fn events_read(deadline: Option<Value>) -> Value {
 }
 
 async fn wait_for_reader(conn: &mut sqlx::PgConnection) {
+    wait_for_readers(
+        conn,
+        |n| n > 0,
+        "unbounded read did not reach the locked query",
+    )
+    .await;
+}
+
+/// Wait until the locked readers satisfy `done`. A cancelled backend reports
+/// itself idle only when it is ready for its next query, which can be after
+/// its client has already received the error.
+async fn wait_for_readers(conn: &mut sqlx::PgConnection, done: impl Fn(i64) -> bool, what: &str) {
     let limit = std::time::Instant::now() + Duration::from_secs(3);
-    while active_readers(conn).await == 0 {
+    loop {
+        let readers = active_readers(conn).await;
+        if done(readers) {
+            return;
+        }
         assert!(
             std::time::Instant::now() < limit,
-            "unbounded read did not reach the locked query"
+            "{what}: {readers} readers"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -57,11 +73,12 @@ async fn api_read_past_its_deadline_answers_timeout_and_cancels_the_query(
     assert_eq!(reply["error"]["kind"], "timeout", "{reply}");
     assert_eq!(reply["error"]["retryable"], true, "{reply}");
     assert_eq!(command_surface::FailureKind::Timeout.exit_code(), 7);
-    assert_eq!(
-        active_readers(&mut lock).await,
-        0,
-        "the timed-out backend released its read"
-    );
+    wait_for_readers(
+        &mut lock,
+        |n| n == 0,
+        "the timed-out backend released its read",
+    )
+    .await;
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     let (_, reply) = surface::request_as(
         &w,
@@ -122,7 +139,8 @@ async fn deadline_none_waits_and_does_not_inherit_an_earlier_budget(db: devkit::
         !request.is_finished(),
         "an explicitly unbounded read must still be waiting"
     );
-    assert_eq!(active_readers(&mut lock).await, 1);
+    // The bounded read's query ends; only the unbounded one keeps waiting.
+    wait_for_readers(&mut lock, |n| n == 1, "the timed-out read kept its query").await;
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
     let reply = request.await.unwrap();
     // The read completed: no events is an empty answer, not a failure.
@@ -232,7 +250,7 @@ async fn an_absent_deadline_uses_the_declared_query_class(db: devkit::pg::TestDa
     .expect("the class default must bound the locked read");
     assert_eq!(reply["error"]["kind"], "timeout", "{reply}");
     assert_eq!(reply["error"]["retryable"], true, "{reply}");
-    assert_eq!(active_readers(&mut lock).await, 0);
+    wait_for_readers(&mut lock, |n| n == 0, "the timed-out read kept its query").await;
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
 }
 
@@ -395,6 +413,6 @@ async fn a_first_sql_page_timeout_does_not_publish_an_unread_cursor(db: devkit::
     let held: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND application_name='sinex.api' AND state IN ('idle in transaction','idle in transaction (aborted)')")
         .fetch_one(&mut lock).await.unwrap();
     assert_eq!(held, 0, "a failed first page kept an unreachable cursor");
-    assert_eq!(active_readers(&mut lock).await, 0);
+    wait_for_readers(&mut lock, |n| n == 0, "the timed-out read kept its query").await;
     sqlx::query("ROLLBACK").execute(&mut lock).await.unwrap();
 }
