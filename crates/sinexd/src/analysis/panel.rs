@@ -267,18 +267,20 @@ pub(crate) async fn gaps(
                 reason: Some(reason),
             });
         }
-        let covered = coverage(conn, &[name.as_str()], as_of).await?;
-        let (uncovered, state) = if covered.is_empty() {
+        // Only an observation with known bounds shows where the source could
+        // record; a read that succeeded without them leaves the span unknown.
+        let bounded: Vec<Span> = coverage(conn, &[name.as_str()], as_of)
+            .await?
+            .into_iter()
+            .filter(|c| c.completeness != coverage::Completeness::Unknown)
+            .map(|c| c.span)
+            .collect();
+        let (uncovered, state) = if bounded.is_empty() {
             (sinex_analysis::SpanSet::from_spans([range]), "unknown")
         } else {
-            let covered = sinex_analysis::SpanSet::from_spans(
-                covered
-                    .iter()
-                    .filter(|c| c.completeness != coverage::Completeness::Unknown)
-                    .map(|c| c.span),
-            );
             (
-                sinex_analysis::SpanSet::from_spans([range]).subtract(&covered),
+                sinex_analysis::SpanSet::from_spans([range])
+                    .subtract(&sinex_analysis::SpanSet::from_spans(bounded)),
                 "gap",
             )
         };

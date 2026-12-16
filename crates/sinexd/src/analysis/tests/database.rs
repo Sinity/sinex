@@ -358,6 +358,63 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     .unwrap();
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].state, "unknown");
+    // A read that succeeded without known bounds is no evidence of a gap.
+    w.admit(vec![unbounded("shell.history")]).await;
+    let unbounded = gaps(
+        &mut conn,
+        &settings,
+        Some(&["shell.history".to_owned()]),
+        day("2026-09-14"),
+        day("2026-09-14"),
+    )
+    .await
+    .unwrap();
+    let rows: Vec<_> = unbounded
+        .iter()
+        .map(|g| (g.from.as_deref(), g.to.as_deref(), g.state))
+        .collect();
+    assert_eq!(
+        rows,
+        [(
+            Some("2026-09-14T02:00:00Z"),
+            Some("2026-09-15T02:00:00Z"),
+            "unknown"
+        )]
+    );
+}
+
+/// A successful read of `source` whose coverage has no known bounds.
+fn unbounded(source: &str) -> Event {
+    use sinex_model::event_types::coverage::*;
+    Event::build(
+        &SourceCoverage {
+            observed_run: None,
+            observed_class: None,
+            observed_source: source.into(),
+            binding: source.into(),
+            host: "test".into(),
+            started_at: at(0),
+            ended_at: at(1),
+            state: CoverageState::RecordedUnknownCoverage,
+            reason: Some("input checked successfully; no new events".into()),
+            completeness: CoverageCompleteness::Unknown,
+            bounded_by: "none".into(),
+            events: 0,
+            failures: 0,
+        },
+        "source.observation",
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(0),
+        *blake3::hash(format!("unbounded:{source}").as_bytes()).as_bytes(),
+        Class::Open,
+    )
+    .unwrap()
 }
 
 /// A stream's recorded capture gap is reported with its own bounds and
