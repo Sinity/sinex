@@ -372,6 +372,7 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
     let w = Bounds::window(at(995), at(1200)).unwrap();
     let n = Neighbour {
         kinds: vec![
+            Kind::only("work.act", &[("act", "act inside the window")]),
             Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
             Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
             Kind::only("state.interval", &[("state_kind", "systemd.unit")]),
@@ -422,22 +423,29 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
         // its own limit even when another value has a closer neighbour.
         let mut grouped = n.clone();
         grouped.per = Some("state_kind");
-        grouped.count = 1;
+        grouped.count = 2;
         let mut reads = Vec::new();
         let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut reads)
             .await
             .unwrap();
-        let mut expected = vec![named(if after {
-            "focus inside the window"
+        let expected = if after {
+            vec![
+                named("focus inside the window"),
+                named("focus opening inside the window"),
+                named("unit inside the window"),
+            ]
         } else {
-            "focus spanning the window"
-        })];
-        if after {
-            expected.push(named("unit inside the window"));
-        }
+            vec![
+                named("focus spanning the window"),
+                named("focus ends a microsecond before the window"),
+            ]
+        };
         assert_eq!(by_state.len(), expected.len());
-        assert!(by_state.iter().all(|row| expected.contains(&row.event.id)));
-        assert_eq!(reads.len(), expected.len() * n.kinds.len());
+        for id in expected {
+            assert!(by_state.iter().any(|row| row.event.id == id));
+        }
+        let groups = if after { 2 } else { 1 };
+        assert_eq!(reads.len(), groups * n.kinds.len());
     }
     tx.commit().await.unwrap();
 }

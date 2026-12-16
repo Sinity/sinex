@@ -926,7 +926,19 @@ async fn nearest(
     window_events: &[Committed],
     reads: &mut Vec<Read>,
 ) -> Result<Vec<Committed>> {
-    let (types, contains) = kind_arrays(&n.kinds);
+    let mut filters = BTreeMap::<String, Vec<Value>>::new();
+    for kind in &n.kinds {
+        if let Some(equal) = equal_fields(kind) {
+            filters
+                .entry(kind.event_type.clone())
+                .or_default()
+                .push(equal);
+        }
+    }
+    let (types, contains): (Vec<_>, Vec<_>) = filters
+        .into_iter()
+        .map(|(kind, predicates)| (kind, Value::Array(predicates)))
+        .unzip();
     let Some(edge) = (if after { bounds.end } else { bounds.start }) else {
         return Ok(vec![]);
     };
@@ -985,20 +997,15 @@ async fn nearest(
     // seek. The final sort sees at most count candidates per distinct kind.
     let rows = sqlx::query_as!(EventRow, r#"SELECT x.id AS "id!", x.event_type AS "event_type!", x.kind_version AS "kind_version!", x.validation AS "validation!", x.source AS "source!", x.run_id AS "run_id!", x.material_id, x.record_offset, x.output_index AS "output_index!", CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS "parents?", x.ts_orig, x.ts_quality AS "ts_quality!", x.ts_coided, x.ts_persisted AS "ts_persisted!", x.payload AS "payload!", x.equivalence_key, x.reading_order AS "reading_order!", x.record_hash AS "record_hash!", x.record_state AS "record_state!", x.class AS "class!", x.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
            FROM unnest($4::jsonb[], $7::timestamptz[], $8::timestamptz[]) AS v(val, from_at, until_at)
+           CROSS JOIN unnest($1::text[], $3::jsonb[]) AS wanted(event_type, filters)
            CROSS JOIN LATERAL (
-             SELECT candidate.* FROM (
-               SELECT k.event_type, array_agg(k.contains) AS filters
-               FROM unnest($1::text[], $3::jsonb[]) AS k(event_type, contains)
-               GROUP BY k.event_type
-             ) wanted
-             CROSS JOIN LATERAL (
                WITH matching AS NOT MATERIALIZED (
                  SELECT e.* FROM core.events e
                  WHERE e.event_type = wanted.event_type
                    AND e.ts_orig >= coalesce(v.from_at, '-infinity')
                    AND e.ts_orig < coalesce(v.until_at, 'infinity')
                    AND ($5::text IS NULL OR (e.payload->$5::text)::text = v.val::text)
-                   AND EXISTS (SELECT FROM unnest(wanted.filters) k(contains)
+                   AND EXISTS (SELECT FROM jsonb_array_elements(wanted.filters) k(contains)
                                WHERE e.payload @> k.contains
                                  AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
                                                  WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
@@ -1007,10 +1014,6 @@ async fn nearest(
                (SELECT * FROM matching WHERE $2 ORDER BY ts_orig ASC LIMIT $6)
                UNION ALL
                (SELECT * FROM matching WHERE NOT $2 ORDER BY ts_orig DESC LIMIT $6)
-             ) candidate
-             ORDER BY CASE WHEN $2 THEN candidate.ts_orig END ASC,
-                      CASE WHEN NOT $2 THEN candidate.ts_orig END DESC
-             LIMIT $6
            ) x"#,
         &types,
         after,
@@ -1023,27 +1026,33 @@ async fn nearest(
     )
     .fetch_all(&mut *conn)
     .await?;
-    for r in rows {
-        out.push(Committed::try_from(r)?);
-    }
-    // The outer join need not preserve the order within a seek. Track the
-    // farthest match for each value in a single pass over the limited rows.
-    let mut found = HashMap::new();
-    for row in &out {
-        let value = n.per.and_then(|per| row.event.payload.get(per));
-        let Some(at) = row.event.ts_orig.at.map(|t| t.0) else {
-            continue;
-        };
-        let (count, far) = found.entry(value).or_insert((0_u32, at));
-        *count += 1;
-        *far = if after { at.max(*far) } else { at.min(*far) };
+    // The database only orders each single-kind seek. Merge the limited
+    // candidates here without asking a generic plan to sort event history.
+    let mut groups = HashMap::<Value, Vec<Committed>>::new();
+    for row in rows {
+        let row = Committed::try_from(row)?;
+        let value = n
+            .per
+            .map_or(Value::Null, |per| row.event.payload[per].clone());
+        groups.entry(value).or_default().push(row);
     }
     for (index, value) in values.iter().enumerate() {
-        let far = match found.get(&n.per.map(|_| value)) {
-            Some((count, far)) if *count >= n.count => Some(*far),
-            _ if after => until[index],
-            _ => from[index],
+        let mut group = groups.remove(value).unwrap_or_default();
+        group.sort_unstable_by_key(|row| (row.event.ts_orig.at, row.commit_seq));
+        if !after {
+            group.reverse();
+        }
+        group.truncate(n.count as usize);
+        let far = if group.len() >= n.count as usize {
+            group
+                .last()
+                .and_then(|row| row.event.ts_orig.at.map(|t| t.0))
+        } else if after {
+            until[index]
+        } else {
+            from[index]
         };
+        out.extend(group);
         for kind in &n.kinds {
             let mut kind = kind.clone();
             if let Some(per) = n.per {
