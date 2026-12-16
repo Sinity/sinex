@@ -285,7 +285,7 @@ pub(crate) async fn check(conn: &mut PgConnection, request: &CheckedReplay) -> R
                     .ok_or_else(|| Error::bad_request("validator_unavailable"))?;
                 // A validator can quote private fields from the replacement payload.
                 let Ok(normalized) = (validator.normalize)(&event.payload) else {
-                    return Err(Error::bad_request("invalid bundled replacement"));
+                    return Err(Error::bad_request("invalid bundled replacement").into());
                 };
                 normalized
             } else {

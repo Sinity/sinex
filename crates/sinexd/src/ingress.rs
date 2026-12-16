@@ -1804,9 +1804,9 @@ async fn serve(
     broker_processed(&client).await?;
     // The API socket becomes available only after the broker has processed
     // every producer request subscription on this connection.
-    ready.send(()).map_err(|error| {
-        Error::internal(format!("producer request startup receiver closed: {error}"))
-    })?;
+    ready
+        .send(())
+        .map_err(|()| Error::internal("producer request startup receiver closed"))?;
     let slots = std::sync::Arc::new(tokio::sync::Semaphore::new(REQUESTS_AT_ONCE));
     let mut running = tokio::task::JoinSet::new();
     loop {
