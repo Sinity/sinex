@@ -140,7 +140,7 @@ impl BackupResponder {
                                             self.0.store(true, Ordering::Release);
                                         }
                                     }
-                                    let _cancel = Cancel(cancelled.clone());
+                                    let _cancel: Cancel = Cancel(cancelled.clone());
                                     let captured = tokio::task::spawn_blocking(move || {
                                         let captured = callback(cancelled.clone())?;
                                         validate(&captured, &cancelled)?;

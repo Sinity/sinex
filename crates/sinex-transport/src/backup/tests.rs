@@ -43,7 +43,7 @@ async fn paused_producer_backup_keeps_checkpoint_before_later_acknowledgment() {
     let (attempting, attempted) = tokio::sync::oneshot::channel();
     let advance = tokio::spawn(async move {
         attempting.send(()).unwrap();
-        let _publication = publication.enter().await;
+        let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
         std::fs::write(later_source.path().join("checkpoint"), b"after-hold").unwrap();
         std::fs::remove_file(later_source.path().join("outbox")).unwrap();
     });
