@@ -122,7 +122,16 @@ pub(super) fn pieces(inputs: &[Event], horizon: i128) -> Vec<Piece<'_>> {
             reason,
         });
     }
-    pieces.sort_by_cached_key(|piece| (piece.scope.clone(), piece.start, stable(piece.event)));
+    // Readings of one record share its stable identity; their reading ID
+    // orders them so bouts pair the same readings in every arrival order.
+    pieces.sort_by_cached_key(|piece| {
+        (
+            piece.scope.clone(),
+            piece.start,
+            stable(piece.event),
+            piece.event.id,
+        )
+    });
     // Only observed physical events bound a bout. Virtual input and focus
     // never bridge its gaps or extend it beyond the last observed input.
     let physical: Vec<_> = pieces
