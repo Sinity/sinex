@@ -107,6 +107,7 @@ fn main() -> ExitCode {
             }
         }
         Cli::RehearseUpgrade(options) => rehearsal::execute(options),
+        Cli::RehearseCasts(options) => exit_code(rehearsal::casts::execute(options)),
         Cli::Bench(command) => bench::execute(command),
         Cli::CommonLink(command) => devkit::cli::common_link(command, &[]),
         Cli::Shared(command) => devkit::cli::execute("sinex", command),

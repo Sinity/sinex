@@ -292,6 +292,8 @@ pub(crate) enum Cli {
     Boundaries { dir: Option<std::path::PathBuf> },
     /// Measure an installed-to-candidate upgrade on an isolated lab snapshot.
     RehearseUpgrade(crate::rehearsal::Options),
+    /// Compare prebuilt daemons on the same retained recordings in a disposable lab.
+    RehearseCasts(crate::rehearsal::casts::Options),
     /// Backfill and derivation on a fixed sample of the real inputs.
     #[command(subcommand)]
     Bench(crate::bench::Bench),
