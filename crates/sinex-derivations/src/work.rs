@@ -644,4 +644,4 @@ impl Keyed for ActivityDays {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

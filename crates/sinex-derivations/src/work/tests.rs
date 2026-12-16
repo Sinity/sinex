@@ -1146,7 +1146,10 @@ fn unreadable_git_identity_and_terminal_make_coverage_partial() {
     assert_eq!(coverage.reasons["terminal_unreadable"], 1);
 }
 
-fn work_environment(now: Timestamp, settings: sinex_model::time_settings::TimeSettings) -> Env {
+pub(crate) fn work_environment(
+    now: Timestamp,
+    settings: sinex_model::time_settings::TimeSettings,
+) -> Env {
     let mut env = Env::at(now, settings);
     env.outside_classes.insert(
         sinex_model::KindRef {
