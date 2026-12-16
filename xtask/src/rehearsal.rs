@@ -121,7 +121,7 @@ fn sql(dir: &Path, query: &str, phase: &str) -> Result<Value> {
         ]),
         phase,
     )?;
-    serde_json::from_slice(&bytes).map_err(|_| format!("{phase} returned no usable result"))
+    serde_json::from_slice(&bytes).map_err(|e| format!("{phase} returned no usable result: {e}"))
 }
 
 fn measure(options: &Options, dir: &Path, store: &Path) -> Result<Value> {
@@ -251,8 +251,8 @@ fn clients(
     let installed = Path::new("/run/current-system/sw/bin/sinexctl");
     let candidate = options.candidate.with_file_name("sinexctl");
     let status = request(installed, "status")?;
-    let reply: Value =
-        serde_json::from_slice(&status.stdout).map_err(|_| "invalid deployed status")?;
+    let reply: Value = serde_json::from_slice(&status.stdout)
+        .map_err(|e| format!("invalid deployed status: {e}"))?;
     let deployed = if status.status.success() {
         validate_read("status", &reply, version)?;
         "compatible"
@@ -271,7 +271,7 @@ fn clients(
             return Err(format!("candidate {verb} ({})", output.status));
         }
         let value: Value = serde_json::from_slice(&output.stdout)
-            .map_err(|_| format!("invalid {verb} response"))?;
+            .map_err(|e| format!("invalid {verb} response: {e}"))?;
         validate_read(verb, &value, version)?;
     }
     if daemon.0.try_wait().map_err(|e| e.to_string())?.is_some() {
