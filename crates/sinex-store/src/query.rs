@@ -177,25 +177,23 @@ pub async fn read_one_snapshot(conn: &mut PgConnection) -> Result<()> {
 /// Every current source row through the query compiler's source relation.
 /// Status needs these rows, without calendar scratch or authenticated pages.
 pub async fn source_rows(conn: &mut PgConnection, ctx: &Context) -> Result<Vec<Json>> {
+    let query = Plan::sources();
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
     sqlx::query!("SET LOCAL TimeZone = 'UTC'")
         .execute(&mut *tx)
         .await?;
     let seq = current_seq(&mut tx).await?;
-    let rows = source_rows_at(&mut tx, ctx, seq).await?;
+    let compiled = compile::Compiler::for_head(ctx, seq).compile(&query)?;
+    let select = format!("SELECT {}", compiled.json_object());
+    let rows = compiled.project(select);
+    let (sql, values) = rows.render();
+    let rows = sql::bind_scalar(sqlx::query_scalar(&sql), values)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(expression_error)?;
     tx.commit().await?;
     Ok(rows)
-}
-
-async fn source_rows_at(conn: &mut PgConnection, ctx: &Context, seq: i64) -> Result<Vec<Json>> {
-    let compiled = compile::Compiler::for_head(ctx, seq).compile(&Plan::sources())?;
-    let select = format!("SELECT {}", compiled.json_object());
-    let (sql, values) = compiled.project(select).render();
-    sql::bind_scalar(sqlx::query_scalar(&sql), values)
-        .fetch_all(conn)
-        .await
-        .map_err(expression_error)
 }
 
 async fn catalog(
@@ -796,7 +794,8 @@ async fn run_in_snapshot(
             if bare {
                 census.filter = Some(selection.filter());
             }
-            let mut account = selection.account(tx, read.seq, &census, &read.ctx).await?;
+            let (mut account, present) =
+                selection.account(tx, read.seq, &census, &read.ctx).await?;
             if !bare && let Some(entries) = account["classes"].as_array_mut() {
                 for entry in entries {
                     entry.as_object_mut().expect("class entry").remove("query");
@@ -852,10 +851,7 @@ async fn run_in_snapshot(
                     kinds: None,
                 };
                 let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
-                if let Some(account) = answer.recall.as_ref() {
-                    let sources = source_rows_at(tx, &ctx, seq).await?;
-                    recall::explain_absences(account, &mut coverage, sources, seq);
-                }
+                recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
                 answer.coverage = Some(coverage);
             }
             (answer, ids)

@@ -859,3 +859,47 @@ fn bundled_kinds_keep_their_time_state_and_owned_blobs() {
     assert_eq!(facts(&owned), "none unknown present owns blake3:cd 7");
     assert_eq!(owned.class, Sealed);
 }
+
+#[devkit::test]
+fn recall_classes_cover_bundled_kinds_and_match_activity_roles() {
+    use RecallClass::{Act, Ambient, Incident, Measure, Presentation, State};
+    for (name, expected) in [
+        ("command.executed", Act),
+        ("clipboard.copied", Act),
+        ("operator.mark", Act),
+        ("window.focused", State),
+        ("shell.session", State),
+        ("work.episode", State),
+        ("capture.gap", Incident),
+        ("process.killed", Incident),
+        ("journal.entry", Ambient),
+        ("screen.text", Ambient),
+        ("key.pressed", Ambient),
+        ("health.figure", Measure),
+        ("metric.figure", Measure),
+        ("rhythm.deviation", Measure),
+        ("context.pack", Presentation),
+        ("query.saved", Presentation),
+        ("signal.delivery", Presentation),
+    ] {
+        assert_eq!(
+            find(name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .recall_class,
+            expected,
+            "{name}"
+        );
+    }
+    for kind in ALL {
+        for rule in kind.incidents {
+            let schema = (kind.json_schema)();
+            assert!(
+                schema["properties"].get(rule.field).is_some(),
+                "{}.{}",
+                kind.event_type,
+                rule.field
+            );
+            assert!(!rule.values.is_empty());
+        }
+    }
+}

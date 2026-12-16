@@ -415,7 +415,7 @@ pub(crate) async fn recall_summary(
     inclusive_end: bool,
     rows: &sinex_query::Plan,
     ctx: &sinex_query::Context,
-) -> Result<Json> {
+) -> Result<(Json, std::collections::BTreeSet<String>)> {
     let selector = recall_rows(rows);
     let compiled = super::compile::calendar::compile_native(conn, ctx, seq, &selector).await?;
     let source = compiled.output_column("source")?;
@@ -455,8 +455,13 @@ pub(crate) async fn recall_summary(
     let mut by_source = Vec::new();
     let mut latest_ids = Vec::new();
     let mut wanted = std::collections::BTreeSet::new();
+    let mut present_sources = std::collections::BTreeSet::new();
     for mut row in accounts {
         let mut summary = row["summary"].take();
+        present_sources.insert(
+            serde_json::from_value::<String>(summary["source"].clone())
+                .map_err(|e| Error::Invalid(e.to_string()))?,
+        );
         if row["recall_class"].is_null() {
             let id = row["latest"]
                 .as_str()
@@ -618,15 +623,18 @@ pub(crate) async fn recall_summary(
     )
     .fetch_all(&mut *conn)
     .await?;
-    Ok(json!({
-        "from": from.to_string(),
-        "to": to.to_string(),
-        "inclusive_end": inclusive_end,
-        "classes": classes,
-        "by_source": by_source,
-        "latest_by_source": latest_by_source,
-        "no_data": no_data,
-    }))
+    Ok((
+        json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "inclusive_end": inclusive_end,
+            "classes": classes,
+            "by_source": by_source,
+            "latest_by_source": latest_by_source,
+            "no_data": no_data,
+        }),
+        present_sources,
+    ))
 }
 
 /// A time citation names the current spanning output, independent of its ID.

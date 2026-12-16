@@ -52,30 +52,26 @@ fn gap_bound(key: &str) -> String {
 
 // Use the visible payload for promotions so withheld priorities stay private.
 static RECALL_CLASS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-    use sinex_model::{
-        EventPayload,
-        event_types::{
-            ALL,
-            code::{GithubCheck, GithubWorkflowRun},
-            machine::JournalEntry,
-            records::BackupChecked,
-            system::UnitStopped,
-        },
-    };
+    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let mut sql = String::from("(CASE ");
     let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for kind in ALL {
+    for kind in sinex_model::event_types::ALL {
+        let name = literal(kind.event_type);
+        for rule in kind.incidents {
+            let values = rule
+                .values
+                .iter()
+                .map(|value| literal(value))
+                .collect::<Vec<_>>()
+                .join(",");
+            let field = literal(rule.field);
+            sql.push_str(&format!("WHEN {{t}}.event_type = {name} AND {{t}}.payload->>{field} IN ({values}) THEN 'incident' "));
+        }
         groups
             .entry(kind.recall_class.name())
             .or_default()
-            .push(format!("'{}'", kind.event_type.replace('\'', "''")));
+            .push(name);
     }
-    let mut sql = format!(
-        "(CASE WHEN {{t}}.event_type = '{}' AND {{t}}.payload->>'priority' IN ('0','1','2','3','4') THEN 'incident'
-         WHEN {{t}}.event_type = '{}' AND {{t}}.payload->>'outcome' IN ('failed','start_failed') THEN 'incident'
-         WHEN {{t}}.event_type IN ('{}','{}') AND ({{t}}.payload->>'status' IN ('failure','error') OR {{t}}.payload->>'conclusion' IN ('failure','timed_out')) THEN 'incident'
-         WHEN {{t}}.event_type = '{}' AND ({{t}}.payload->>'ok' = 'false' OR {{t}}.payload->>'state' = 'red') THEN 'incident' ",
-        JournalEntry::EVENT_TYPE, UnitStopped::EVENT_TYPE, GithubCheck::EVENT_TYPE, GithubWorkflowRun::EVENT_TYPE, BackupChecked::EVENT_TYPE
-    );
     for (class, kinds) in groups {
         sql.push_str(&format!(
             "WHEN {{t}}.event_type IN ({}) THEN '{class}' ",

@@ -77,10 +77,36 @@ impl RecallClass {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct IncidentRule {
+    pub field: &'static str,
+    pub values: &'static [&'static str],
+}
+
+impl RegisteredEventType {
+    const fn incidents(mut self, rules: &'static [IncidentRule]) -> Self {
+        self.incidents = rules;
+        self
+    }
+}
+
+const FAILED_CHECK: &[IncidentRule] = &[
+    IncidentRule {
+        field: "status",
+        values: &["failure", "error"],
+    },
+    IncidentRule {
+        field: "conclusion",
+        values: &["failure", "timed_out"],
+    },
+];
+
 /// A registered event type, as the schema registry stores it.
 #[derive(Clone, Debug)]
 pub struct RegisteredEventType {
     pub recall_class: RecallClass,
+    /// A visible field matching one of these alternatives promotes this reading to an incident.
+    pub incidents: &'static [IncidentRule],
     /// Search read models maintained for this bundled kind.
     pub search_fields: Option<crate::kinds::SearchFields>,
     pub event_type: &'static str,
@@ -110,6 +136,7 @@ pub type Build = fn(
 const fn info<P: EventPayload>(recall_class: RecallClass) -> RegisteredEventType {
     RegisteredEventType {
         recall_class,
+        incidents: &[],
         search_fields: P::SEARCH_FIELDS,
         event_type: P::EVENT_TYPE,
         replace: P::REPLACE,
@@ -251,7 +278,10 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<desktop::ActivityWatchOther>(RecallClass::Ambient),
     info::<desktop::WindowSampled>(RecallClass::Ambient),
     // Machine
-    info::<machine::JournalEntry>(RecallClass::Ambient),
+    info::<machine::JournalEntry>(RecallClass::Ambient).incidents(&[IncidentRule {
+        field: "priority",
+        values: &["0", "1", "2", "3", "4"],
+    }]),
     info::<machine::LakeObservation>(RecallClass::Ambient),
     info::<machine::FileChanged>(RecallClass::Act),
     info::<machine::TerminalSession>(RecallClass::State),
@@ -272,7 +302,10 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<peripheral::BluetoothAudioSampled>(RecallClass::Ambient),
     info::<environment::AirSampled>(RecallClass::Ambient),
     info::<system::UnitStarted>(RecallClass::State),
-    info::<system::UnitStopped>(RecallClass::Ambient),
+    info::<system::UnitStopped>(RecallClass::Ambient).incidents(&[IncidentRule {
+        field: "outcome",
+        values: &["failed", "start_failed"],
+    }]),
     info::<system::UnitReloaded>(RecallClass::Ambient),
     info::<system::BootStarted>(RecallClass::State),
     info::<system::SleepStarted>(RecallClass::State),
@@ -281,7 +314,16 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<system::DeviceChanged>(RecallClass::Ambient),
     // Machine records and the router
     info::<records::GenerationActivated>(RecallClass::Act),
-    info::<records::BackupChecked>(RecallClass::Ambient),
+    info::<records::BackupChecked>(RecallClass::Ambient).incidents(&[
+        IncidentRule {
+            field: "ok",
+            values: &["false"],
+        },
+        IncidentRule {
+            field: "state",
+            values: &["red"],
+        },
+    ]),
     info::<records::BackupDrilled>(RecallClass::Ambient),
     info::<records::TaskStoreDrilled>(RecallClass::Ambient),
     info::<records::SandboxAuditFinding>(RecallClass::Incident),
@@ -305,8 +347,8 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<code::GitRefUpdated>(RecallClass::Act),
     info::<code::GithubPullRequest>(RecallClass::Act),
     info::<code::GithubReview>(RecallClass::Act),
-    info::<code::GithubCheck>(RecallClass::Ambient),
-    info::<code::GithubWorkflowRun>(RecallClass::Ambient),
+    info::<code::GithubCheck>(RecallClass::Ambient).incidents(FAILED_CHECK),
+    info::<code::GithubWorkflowRun>(RecallClass::Ambient).incidents(FAILED_CHECK),
     info::<code::GithubIssue>(RecallClass::Act),
     info::<work::AgentctlEvent>(RecallClass::Act),
     // Derived

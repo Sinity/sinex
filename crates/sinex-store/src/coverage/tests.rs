@@ -282,20 +282,27 @@ async fn recall_distinguishes_live_silence_from_unknown_coverage(db: devkit::pg:
     live_atuin(&mut conn).await;
     catch_up(&mut conn).await;
     let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
-    for (start, end, state) in [(9, 10, "quiet"), (12, 13, "unknown")] {
-        let text =
-            format!("recall sinex:window/2026-09-14T{start:02}:00:00Z/2026-09-14T{end:02}:00:00Z");
-        let page = crate::query::run(&mut conn, &text, None, &ctx, &crate::query::Page::default())
-            .await
-            .unwrap();
-        let coverage = page.coverage.unwrap();
+    use sinex_model::query_reply::WindowCoverage;
+    sqlx::query("INSERT INTO registry.sources(name,shapes,version,event_types,purpose,expectation)
+        VALUES ('synthetic.missing',ARRAY['export-archive'],1,ARRAY['synthetic.record'],'fixture','export')")
+        .execute(&mut conn).await.unwrap();
+    let text = "recall sinex:window/2026-09-14T09:00:00Z/2026-09-14T10:00:00Z";
+    let page = crate::query::run(&mut conn, text, None, &ctx, &crate::query::Page::default())
+        .await
+        .unwrap();
+    let coverage = page.coverage.unwrap();
+    for (source, state) in [
+        ("terminal.atuin", WindowCoverage::Quiet),
+        ("synthetic.missing", WindowCoverage::Unavailable),
+        ("derive.shell-fusion", WindowCoverage::OutsideSpan),
+    ] {
         let rows: Vec<_> = coverage
             .sources
             .iter()
-            .filter(|row| row.source == "terminal.atuin")
+            .filter(|row| row.source == source)
             .collect();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].absence.as_ref().unwrap().state, state);
+        assert_eq!(rows.len(), 1, "{source}");
+        assert_eq!(rows[0].absence.as_ref().unwrap().state, state, "{source}");
     }
 }
 

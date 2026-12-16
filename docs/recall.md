@@ -112,7 +112,7 @@ The day pack's sections, each with its drill-down: data quality (coverage from t
 
 ## Recall classes
 
-Each bundled kind has a **recall class** in the reader's catalog. This metadata does not change the registered payload or its hash. Outside kinds without a classification remain visible as `unclassified`.
+Each bundled kind has a **recall class** in the reader's catalog. This metadata does not change the registered payload or its hash. Outside kinds remain visible as `unclassified`.
 
 | Recall class | Meaning | Examples | Where it shows |
 |---|---|---|---|

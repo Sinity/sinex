@@ -71,8 +71,22 @@ pub struct SourceCoverageFacet {
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct Absence {
-    pub state: String,
+    pub state: WindowCoverage,
     pub reason: String,
+}
+
+/// The answer for one interval. The stored source.coverage state describes
+/// an individual read, which cannot by itself establish a quiet interval.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowCoverage {
+    Quiet,
+    Gap,
+    OutsideSpan,
+    Excluded,
+    Unavailable,
+    NotYet,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
