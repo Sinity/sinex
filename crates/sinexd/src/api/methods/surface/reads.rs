@@ -191,3 +191,61 @@ impl Operation for CoverageOperation {
         })
     }
 }
+
+pub(super) struct MaterialBytes(pub Api);
+impl Operation for MaterialBytes {
+    type Request = sinex_protocol::FetchMaterial;
+    type Response = sinex_protocol::reads::MaterialPage;
+    fn execute(
+        &self,
+        mut request: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+        Box::pin(async move {
+            let caller = match caller(&context, "material bytes") {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            if context.request().cursor.is_some() {
+                return SurfaceAnswer::error(
+                    Error::bad_value("use the returned byte offset to continue").failure(),
+                );
+            }
+            let api = self.0.clone();
+            let arguments = context.request().arguments.clone();
+            // Same page size as the producer client. The next offset reaches
+            // the rest even when the caller asks for a larger range.
+            request.byte_budget = request
+                .byte_budget
+                .min(sinex_protocol::FetchMaterial::new(request.material).byte_budget);
+            answered(&context, &arguments, async move {
+                use sinex_protocol::FetchRefusalKind as Kind;
+                let mut conn = api.acquire(&caller).await?;
+                let mut tx = conn.begin().await?;
+                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let (_, page) = crate::material_access::read::page(
+                    &mut tx,
+                    &api.blobs,
+                    &request,
+                    |_, class| {
+                        class == sinex_model::Class::Open
+                            || caller
+                                .grants
+                                .split(',')
+                                .any(|grant| grant == sinex_store::privacy::class_name(class))
+                    },
+                )
+                .await
+                .map_err(|failure| match failure.kind {
+                    Kind::Invalid => Error::bad_value(failure.reason),
+                    Kind::Missing => Error::not_found(failure.reason),
+                    Kind::Denied | Kind::Locked => Error::refused(failure.reason),
+                    Kind::Unavailable => Error::internal(failure.reason),
+                })?;
+                tx.commit().await?;
+                Ok((page, None))
+            })
+            .await
+        })
+    }
+}

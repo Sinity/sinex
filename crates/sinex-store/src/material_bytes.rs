@@ -143,11 +143,12 @@ pub async fn blob_stored(conn: &mut PgConnection, name: &str) -> Result<bool> {
 /// any transforming rule for a contributing source withholds the whole body.
 /// Capture and built-in parser replay read the bytes through their private path.
 pub async fn authorize_raw(conn: &mut PgConnection, material: MaterialId) -> Result<()> {
-    let row: Option<(Option<String>, serde_json::Value)> =
-        sqlx::query_as("SELECT parser,manifest FROM raw.materials WHERE id=$1")
-            .bind(material.0)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let row: Option<(Option<String>, serde_json::Value)> = sqlx::query_as(
+        "SELECT parser,manifest FROM raw.material_state WHERE id=$1 AND status <> 'tombstoned'",
+    )
+    .bind(material.0)
+    .fetch_optional(&mut *conn)
+    .await?;
     let Some((parser, manifest)) = row else {
         return Err(crate::Error::Invalid("material is missing".into()));
     };

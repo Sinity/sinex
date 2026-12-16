@@ -710,3 +710,31 @@ async fn explain_archive_does_not_accept_a_write_or_change_the_population(
     let (_, applied) = rows_as(&w, OPERATOR, line).await;
     assert_eq!(applied["outcome"], "ok", "{applied}");
 }
+
+#[devkit::test]
+async fn raw_range_requires_every_reading_to_be_visible(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let first = command("synthetic public", 0);
+    let material = first.location().unwrap().0.material;
+    let mut second = command("synthetic guarded", 1);
+    second.origin = Origin::Record {
+        location: RecordLocation {
+            material,
+            record_offset: 1,
+        },
+        output_index: 0,
+    };
+    second.class = Class::Guarded;
+    admit_events(&w, vec![first, second]).await;
+    let range = sinex_protocol::FetchMaterial {
+        material,
+        offset: 0,
+        end: Some(1),
+        byte_budget: 1,
+    };
+    let (_,denied)=request_as(&w,"/v1/material-bytes",READ,json!({
+        "operation":"material_bytes","arguments":range,"request_id":sinex_model::OperationId::new(),"deadline":null
+    })).await;
+    assert_eq!(denied["error"]["kind"], "refused", "{denied}");
+    assert!(denied.get("value").is_none());
+}

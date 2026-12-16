@@ -13,6 +13,9 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
         command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
     table
+        .bind("material_bytes", reads::MaterialBytes(api.clone()))
+        .expect("material bytes bind the range reader");
+    table
         .bind("rows", RowsOperation(api.clone()))
         .expect("rows binds its declared request and reply");
     table

@@ -449,7 +449,12 @@ condition. What each identity means is in [events](events.md#citations); the for
   Each event appears once at its shortest depth and keeps its direction.
   A continuation keeps the original depth and direction. Distinct branches are kept;
   unavailable, withheld, archived and tombstoned links are named; continuation reaches
-  any depth. Raw byte output is terminal-only and remains subject to output rules.
+  any depth.
+- **`sinex:material/ID read --view raw`** streams the original material to
+  standard output. Redirect it to preserve exact bytes. On a terminal, control
+  and non-ASCII bytes are escaped. MCP cannot request this view. Each page
+  checks every contributing reading and the current output rules. Without
+  verified field offsets a transforming rule withholds the whole material.
 - **`related REF` (a query relation)** lists events sharing a key such as a URL, path, commit or thread with
   the reference, naming the matching field and the key's domain.
 

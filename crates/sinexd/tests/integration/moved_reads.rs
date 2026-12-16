@@ -617,3 +617,24 @@ async fn time_listing_is_timeline_by_lane() {
         ["synthetic one", "synthetic two", "synthetic three"]
     );
 }
+
+#[devkit::test]
+async fn raw_material_output_preserves_the_selected_file() {
+    let world = World::start().await;
+    let page = world.line(
+        OPERATOR,
+        &["events where event_type = command.imported | fields material"],
+    );
+    let id = rows(&page)[0]["material"].as_str().unwrap();
+    let reference = format!("sinex:material/{id}");
+    let output = world
+        .cli(OPERATOR)
+        .args([&reference, "read", "--view", "raw"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        std::fs::read(world.daemon.root().join("history")).unwrap()
+    );
+}

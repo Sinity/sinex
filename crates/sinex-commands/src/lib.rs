@@ -146,6 +146,33 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 })
                 .expect("each tier is declared once");
         }
+        // Material bytes are a file stream. They never enter a tool family.
+        let material = OperationSpec {
+            name: "material_bytes".into(),
+            command: Vec::new(),
+            summary: "Read an authorized byte range of one stored material".into(),
+            reason: "The caller writes original bytes to a file or escapes them for a terminal"
+                .into(),
+            kind: command_surface::OperationKind::Request { tool: None },
+            http_route: Some("/v1/material-bytes".into()),
+            latency: LatencyClass::Read,
+            failures: vec![
+                FailureKind::BadValue,
+                FailureKind::Refused,
+                FailureKind::NotFound,
+                FailureKind::Internal,
+                FailureKind::NotRunning,
+            ],
+            access: command_surface::Access::Read,
+            arguments: vec![],
+            listed: false,
+        };
+        table
+            .declare::<sinex_protocol::FetchMaterial, sinex_protocol::reads::MaterialPage>(
+                material,
+                |page, _| format!("{} bytes from {}", page.bytes.len(), page.material),
+            )
+            .expect("material reads have no tool surface");
         let mut rows = OperationSpec::request(
             "rows",
             &[],
@@ -366,6 +393,7 @@ pub fn verbs_help() -> String {
         .collect();
     text.push(format!("read --view {}", views.join("|")));
     text.push("read --to DIR".into());
+    text.push("sinex:material/ID read --view raw (CLI only, redirect for exact bytes)".into());
     text.join(", ")
 }
 

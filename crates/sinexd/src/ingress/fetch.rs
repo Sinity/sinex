@@ -358,36 +358,13 @@ impl Requests {
             sinex_store::query::set_grants(&mut conn, &classes)
                 .await
                 .map_err(unavailable)?;
-            let events =
-                sinex_store::producer_reads::material_classes(&mut conn, request.material.0)
-                    .await
-                    .map_err(unavailable)?;
-            if events.is_empty() && !(grant.class(Class::Open) && grant.class(Class::Guarded)) {
-                return Err(denied());
-            }
-            for event in events {
-                let class: Class = Class::from_db(&event.class)
-                    .ok_or_else(|| unavailable(format!("unknown event class {:?}", event.class)))?;
-                if !grant.kind(&event.kind) || !grant.class(class) {
-                    return Err(denied());
-                }
-                if class == Class::Sealed {
-                    return Err(Refusal {
-                        kind: FetchRefusalKind::Locked,
-                        reason: "sealed material requires an operator unlock".into(),
-                    });
-                }
-            }
-            sinex_store::material_bytes::authorize_raw(&mut conn, request.material)
-                .await
-                .map_err(|error| Refusal {
-                    kind: FetchRefusalKind::Denied,
-                    reason: error.to_string(),
-                })?;
-            let material = sinex_store::material_bytes::reference(&mut conn, request.material)
-                .await
-                .map_err(unavailable)?
-                .ok_or_else(missing)?;
+            let (material, page) = crate::material_access::read::page(
+                &mut conn,
+                &self.blobs,
+                request,
+                |kind, class| grant.allows(kind, class),
+            )
+            .await?;
             let source = sinex_model::SourceRef {
                 name: origin
                     .source_name
@@ -403,37 +380,6 @@ impl Requests {
                 .await
                 .map_err(unavailable)?
                 .ok_or_else(missing)?;
-            let located = self
-                .blobs
-                .locate(&mut conn, &material.blob)
-                .await
-                .map_err(unavailable)?;
-            if located.is_sealed() {
-                return Err(Refusal {
-                    kind: FetchRefusalKind::Locked,
-                    reason: "sealed material requires an operator unlock".into(),
-                });
-            }
-            let end = request.end.unwrap_or(material.length);
-            if request.offset > end || end > material.length || request.byte_budget == 0 {
-                return Err(Refusal {
-                    kind: FetchRefusalKind::Invalid,
-                    reason: "material range must be within its bytes and the page budget positive"
-                        .into(),
-                });
-            }
-            let length = (end - request.offset).min(request.byte_budget);
-            let blobs = self.blobs.clone();
-            let offset = request.offset;
-            let bytes =
-                tokio::task::spawn_blocking(move || blobs.read_range(&located, offset, length))
-                    .await
-                    .map_err(unavailable)?
-                    .map_err(unavailable)?;
-            let through = offset + bytes.len() as u64;
-            if through != offset + length {
-                return Err(unavailable("material range is incomplete"));
-            }
             Ok(FetchMaterialReply::Material {
                 material: Box::new(MaterialFrame {
                     source,
@@ -448,9 +394,9 @@ impl Requests {
                     previous_part: material.previous_part,
                     manifest: material.manifest,
                 }),
-                offset,
-                bytes,
-                next_offset: (through < end).then_some(through),
+                offset: page.offset,
+                bytes: page.bytes,
+                next_offset: page.next_offset,
             })
         }
         .await;

@@ -408,3 +408,23 @@ fn read_formats_cannot_hide_writes_or_streams() {
         assert!(parse(&words(&args)).is_err(), "{args:?}");
     }
 }
+
+#[devkit::test]
+fn raw_read_accepts_only_one_material_without_effects() {
+    let material = sinex_model::MaterialId::new();
+    let reference = format!("sinex:material/{material}");
+    let line = rows(&[&reference, "read", "--view=raw"]);
+    assert_eq!(line.request.operation, "material_bytes");
+    assert_eq!(line.request.arguments["material"], material.to_string());
+    for args in [
+        vec!["events", "read", "--view", "raw"],
+        vec![&reference, "read", "--view", "raw", "archive"],
+        vec![&reference, "read", "--view", "raw", "--follow"],
+        vec![&reference, "read", "--view", "raw", "--to", "out"],
+        vec![&reference, "read", "--view", "raw", "--explain"],
+        vec![&reference, "read", "--view", "raw", "--format", "schema"],
+        vec![&reference, "read", "--view", "raw", "--json"],
+    ] {
+        assert!(parse(&words(&args)).is_err());
+    }
+}

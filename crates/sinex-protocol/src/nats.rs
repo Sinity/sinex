@@ -725,7 +725,7 @@ pub enum FetchedEvent {
         refusal: FetchRefusal,
     },
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, schemars::JsonSchema, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FetchMaterial {
     pub material: MaterialId,
