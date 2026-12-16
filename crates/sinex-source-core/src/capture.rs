@@ -157,10 +157,10 @@ impl CaptureStop {
 impl Drop for CaptureStop {
     fn drop(&mut self) {
         self.stop();
-        if let Some(deadline) = self.deadline.take() {
-            if deadline.join().is_err() {
-                eprintln!("capture deadline thread panicked");
-            }
+        if let Some(deadline) = self.deadline.take()
+            && deadline.join().is_err()
+        {
+            eprintln!("capture deadline thread panicked");
         }
     }
 }
