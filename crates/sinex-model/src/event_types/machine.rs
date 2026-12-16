@@ -85,11 +85,15 @@ pub struct TerminalSession {
 /// stream is replayable from the material; per-event detail is a read over
 /// it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "terminal.output", key = location, replace = repeat, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "terminal.output", key = location, replace = repeat, time = started_at, quality = intrinsic)]
 pub struct TerminalOutput {
     pub session: String,
-    pub started_at: Timestamp,
-    pub ended_at: Timestamp,
+    pub started_at: Option<Timestamp>,
+    pub ended_at: Option<Timestamp>,
+    /// Nanoseconds since recording start, even without a wall clock.
+    /// Unknown when following an existing recording without its header.
+    pub first_ns: Option<i64>,
+    pub last_ns: Option<i64>,
     /// Cast events in the span.
     pub events: u32,
     /// What was written to the terminal (`o` events), escape sequences

@@ -43,8 +43,8 @@ fn a_cast_is_one_session_and_spans_with_v3_intervals_accumulating() {
     let CastEvent::Output(o) = &out[1] else {
         panic!()
     };
-    assert_eq!(o.started_at.unix_ns(), 1_791_129_020_500_000_000);
-    assert_eq!(o.ended_at.unix_ns(), 1_791_129_021_000_000_000);
+    assert_eq!(o.started_at.unwrap().unix_ns(), 1_791_129_020_500_000_000);
+    assert_eq!(o.ended_at.unwrap().unix_ns(), 1_791_129_021_000_000_000);
     assert_eq!(
         (o.events, o.input.as_str(), o.output.as_str()),
         (3, "ls", "file\n")
@@ -53,7 +53,7 @@ fn a_cast_is_one_session_and_spans_with_v3_intervals_accumulating() {
     let CastEvent::Output(o) = &out[2] else {
         panic!()
     };
-    assert_eq!(o.started_at.unix_ns(), 1_791_129_022_000_000_000);
+    assert_eq!(o.started_at.unwrap().unix_ns(), 1_791_129_022_000_000_000);
     assert_eq!(o.output, "after");
 }
 
@@ -68,7 +68,10 @@ fn v2_offsets_do_not_accumulate() {
         panic!()
     };
     assert_eq!(
-        (o.started_at.unix_ns(), o.ended_at.unix_ns()),
+        (
+            o.started_at.unwrap().unix_ns(),
+            o.ended_at.unwrap().unix_ns()
+        ),
         (101_000_000_000, 101_500_000_000)
     );
     assert_eq!((o.session.as_str(), o.output.as_str()), ("x", "ab"));
@@ -139,4 +142,90 @@ fn only_input_with_enter_is_a_boundary() {
     assert!(!is_enter(br#"[0.1, "i", "\\r"]"#));
     assert!(!is_enter(br#"[0.1, "i", "x"]"#));
     assert!(!is_enter(b"[0.1, \"i\", \"cut"));
+}
+
+#[devkit::test]
+fn exact_offsets_survive_comments_and_missing_start() {
+    let out = run(&[
+        r#"{"version":3}"#,
+        r#"[0.000000001,"o","before"]"#,
+        "# a comment",
+        r#"[0.000000002,"o","after"]"#,
+    ]);
+    let CastEvent::Output(o) = &out[1] else {
+        panic!()
+    };
+    assert_eq!((o.started_at, o.ended_at), (None, None));
+    assert_eq!((o.events, o.output.as_str()), (2, "beforeafter"));
+    assert_eq!((o.first_ns, o.last_ns), (Some(1), Some(3)));
+    let out = run(&[
+        r#"{"version":2,"timestamp":1700000000.123456789}"#,
+        r#"[0.000000001,"o","a"]"#,
+        r#"[1.123456789,"o","b"]"#,
+    ]);
+    let CastEvent::Output(o) = &out[1] else {
+        panic!()
+    };
+    assert_eq!(o.started_at.unwrap().unix_ns(), 1_700_000_000_123_456_790);
+    assert_eq!(o.ended_at.unwrap().unix_ns(), 1_700_000_001_246_913_578);
+}
+
+#[devkit::test]
+fn complete_final_array_needs_no_newline_but_an_open_one_waits() {
+    let event = br#"[1,"o","tail"]"#;
+    for end in 0..event.len() {
+        assert_eq!(cast_spans(&event[..end]), (vec![], 0));
+    }
+    assert_eq!(cast_spans(event), (vec![(0, event.len())], event.len()));
+}
+
+#[devkit::test]
+fn graphics_strings_cross_resize_and_record_boundaries() {
+    let out = run(&[
+        r#"{"version":3}"#,
+        r#"[0,"o","start\u001b_Gpayload"]"#,
+        r#"[0,"r","80x24"]"#,
+        r#"[0,"o","more\u001b"]"#,
+        r#"[0,"o","\\end"]"#,
+    ]);
+    let CastEvent::Output(first) = &out[1] else {
+        panic!()
+    };
+    let CastEvent::Output(last) = &out[2] else {
+        panic!()
+    };
+    assert_eq!((&*first.output, &*last.output), ("start", "end"));
+}
+
+#[devkit::test]
+fn following_an_existing_cast_does_not_need_the_excluded_header() {
+    let manifest = sinex_model::Manifest::from_json(json!({
+        "path": "/synthetic/session-a/session.cast", "file_offset": 1024
+    }));
+    let context = RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let event = br#"[2,"o","new"]"#.as_slice();
+    let mut carry = Carry::default();
+    assert!(
+        CastParser
+            .parse(&event, &carry, &RecordContext::none())
+            .is_err()
+    );
+    for _ in 0..2 {
+        let (events, next) = CastParser.parse(&event, &carry, &context).unwrap();
+        let [CastEvent::Output(o)] = events.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            (o.session.as_str(), o.output.as_str()),
+            ("session-a", "new")
+        );
+        assert_eq!(
+            (o.started_at, o.ended_at, o.first_ns, o.last_ns),
+            (None, None, None, None)
+        );
+        carry = serde_json::from_value(serde_json::to_value(next).unwrap()).unwrap();
+    }
 }

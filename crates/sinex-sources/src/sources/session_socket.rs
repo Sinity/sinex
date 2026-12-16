@@ -39,7 +39,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "recall: files edited, commands run in the terminal and what they printed",
     parser: "session-socket",
-    parser_version: 6,
+    parser_version: 7,
     event_types: &[
         "editor.reported",
         "terminal.reported",

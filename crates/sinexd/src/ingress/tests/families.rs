@@ -956,6 +956,69 @@ async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
         .await;
     assert_eq!(fresh.refusal(), None, "{fresh:?}");
     assert_eq!(h.count(live).await, 1);
+    // Restore must follow the producer's current selection. Clearing the
+    // same key while its parent is archived withdraws even an invisible row.
+    for clear_while_archived in [false, true] {
+        use sinex_model::lifecycle::{Act, Scope};
+        let moved = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            Act::Archive,
+            "operator",
+            Scope::Materials {
+                materials: vec![input_material],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let crate::lifecycle::Answer::Done(report) = moved else {
+            panic!("{moved:?}")
+        };
+        assert_eq!(h.count(live).await, 0);
+        if clear_while_archived {
+            let at = sinex_store::query::current_seq(&mut conn).await.unwrap();
+            let clear = offer("clear-hidden", derivation, at, vec![]);
+            let receipt = h.send("host-a", &clear).await;
+            assert_eq!(receipt.refusal(), None);
+            assert_eq!(h.send("host-a", &clear).await, receipt);
+        }
+        let restored = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            Act::Undo,
+            "operator",
+            Scope::Operation {
+                operation: serde_json::from_value(report["operation"].clone()).unwrap(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(restored, crate::lifecycle::Answer::Done(_)),
+            "{restored:?}"
+        );
+        assert_eq!(
+            h.count(live).await,
+            if clear_while_archived { 0 } else { 1 }
+        );
+        assert_eq!(
+            h.count(
+                "SELECT count(*) FROM derivation.dirty WHERE derivation='example.summary.totals'"
+            )
+            .await,
+            0
+        );
+    }
+    let at = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    let next = h
+        .send(
+            "host-a",
+            &offer("after-restore", derivation, at, vec![output("sixth")]),
+        )
+        .await;
+    assert_eq!(next.refusal(), None);
     let before_erasure = sinex_store::query::current_seq(&mut conn).await.unwrap();
     let erased: uuid::Uuid = sqlx::query_scalar(
         "SELECT e.id FROM core.events e WHERE e.event_type='example.summary'
@@ -1275,4 +1338,109 @@ async fn keyed_writes_preserve_historical_live_memberships(db: devkit::pg::TestD
     assert_eq!(receipt.refusal().map(|r| r.0), Some(FrameRefusal::Conflict));
     tx.rollback().await.unwrap();
     assert_eq!(h.send("host-a", &timed).await, receipt);
+}
+
+#[devkit::test]
+async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg::TestDatabase) {
+    use sinex_library::{
+        curation::Snapshot,
+        plan::{self, Caller, Outcome},
+    };
+    use sinex_model::{
+        EventPayload, Timestamp,
+        event_types::library::{Act, Curation, CurationKind, LibraryRecord},
+    };
+    use sinex_sources::sources::library::{self, RequestWriter};
+    let mut writer = grant("curator", false);
+    writer.kind_prefixes = vec!["library".into()];
+    writer.write = Some(test_write("curator", vec![Curation::declaration().clone()]));
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([("curator".into(), writer)]),
+    )
+    .await;
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let caller = Caller {
+        author: "curator".into(),
+        via: "client".into(),
+    };
+    let mut writes = Vec::new();
+    for id in ["first", "competing"] {
+        let act = Act::DefineTag {
+            tag: "synthetic".into(),
+            namespace: None,
+            description: Some(id.into()),
+        };
+        let Outcome::Written(planned) = plan::plan(
+            &mut conn,
+            Some(id.into()),
+            &[act],
+            &caller,
+            Timestamp::from_unix_secs(1700000000).unwrap(),
+        )
+        .await
+        .unwrap() else {
+            panic!("new request")
+        };
+        let [record] = planned.records.as_slice() else {
+            panic!("one tag definition")
+        };
+        let acquired = library::request_material(
+            &[LibraryRecord::Curation(record.clone())],
+            RequestWriter {
+                author: &record.author,
+                via: &record.via,
+            },
+            "test-host",
+            "curate",
+            record.at,
+        );
+        let captured = acquired.material.unwrap();
+        let (material_id, mut frame) =
+            h.material_for("curator", &format!("material-{id}"), &captured.bytes);
+        let Ingress::Material { material, .. } = &mut frame else {
+            unreachable!()
+        };
+        material.input = acquired.input;
+        material.manifest = captured.manifest;
+        material.parser = library::REQUEST.parser.into();
+        material.parser_version = library::REQUEST.parser_version;
+        assert_eq!(h.send("curator", &frame).await.refusal(), None);
+        writes.push(Ingress::Write {
+            frame: id.into(),
+            source: Some(test_source("curator")),
+            planned_read: planned.planned_read.unwrap(),
+            events: vec![ProducerEvent {
+                kind: Curation::declaration().kind.clone(),
+                payload: json!(record),
+                location: Some(RecordLocation {
+                    material: material_id,
+                    record_offset: 0,
+                }),
+                output_index: 0,
+                parents: vec![],
+                reading_order: None,
+                class: Class::Open,
+            }],
+            failures: vec![],
+            replace: None,
+        });
+    }
+    let first = h.send("curator", &writes[0]).await;
+    assert_eq!(first.refusal(), None);
+    assert_eq!(h.send("curator", &writes[0]).await, first);
+    let stale = h.send("curator", &writes[1]).await;
+    assert_eq!(
+        stale.refusal().map(|r| r.0),
+        Some(FrameRefusal::Conflict),
+        "{stale:?}"
+    );
+    let mut snapshot = Snapshot::new();
+    snapshot
+        .load_kind(&mut conn, CurationKind::TagDefinition)
+        .await
+        .unwrap();
+    let current = snapshot.current().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].request, "first");
 }

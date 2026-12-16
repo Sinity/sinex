@@ -15,8 +15,8 @@
 //! Chains:
 //! - archive takes a root and every live descendant;
 //! - restore takes a root and the descendants that left in the same move;
-//!   keyed derivation outputs among them stay archived and their keys are
-//!   derived again from what is live;
+//!   outside producers retain selected outputs, while daemon aggregates
+//!   stay archived and are derived again from what is live;
 //! - tombstone takes a root and every descendant, all of which must already
 //!   be archived; the readings become skeletons;
 //! - undo of an operation archives what it made live (readings it restored or
@@ -1191,16 +1191,14 @@ async fn plan_restore(
              ARRAY(SELECT parent FROM core.event_parents_of(m.id)) AS "parents!",
              ARRAY(SELECT p.parent FROM core.event_parents_of(m.id) p
                    JOIN audit.archived a ON a.event_id = p.parent
-                   WHERE a.operation_id = m.operation) AS "same_move!",
-             EXISTS (SELECT 1 FROM derivation.outputs o WHERE o.event_id = m.id) AS "keyed!"
+                   WHERE a.operation_id = m.operation) AS "same_move!"
            FROM (SELECT DISTINCT ON (id) id, operation FROM chain ORDER BY id) m"#,
         roots
     )
     .fetch_all(&mut *conn)
     .await?;
-    // A keyed output is derived again from what is live, and so is anything
-    // derived from it.
-    let mut held: HashSet<Uuid> = rows.iter().filter(|r| r.keyed).map(|r| r.id).collect();
+    let ids = rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let mut held = crate::key_outputs::held(conn, &ids).await?;
     loop {
         let before = held.len();
         for r in &rows {
@@ -1212,7 +1210,7 @@ async fn plan_restore(
             break;
         }
     }
-    let chain: HashSet<Uuid> = rows.iter().map(|r| r.id).collect();
+    let chain: HashSet<Uuid> = ids.into_iter().collect();
     let mut waiting: HashSet<Uuid> = HashSet::new();
     if whole_operation {
         for r in &rows {
@@ -1385,23 +1383,9 @@ async fn apply(
             // Only keys that still select the restored output and that this
             // daemon computes: a withdrawn membership is history, and an
             // outside producer's key would stay dirty for good.
-            let output_keys = sqlx::query!(
-                "SELECT DISTINCT derivation, key FROM derivation.outputs
-                 WHERE event_id = ANY($1) AND selected IS NOT FALSE",
-                &planned.derived_again
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            mark_dirty(
-                conn,
-                output_keys
-                    .into_iter()
-                    .filter(|r| keys.computes(&r.derivation))
-                    .map(|r| (r.derivation, r.key))
-                    .collect(),
-                seq,
-            )
-            .await?;
+            let output_keys =
+                crate::key_outputs::recomputable(conn, &planned.derived_again, keys).await?;
+            mark_dirty(conn, output_keys, seq).await?;
             counts.derived_again += planned.derived_again.len() as u64;
         }
         Phase::Tombstone => {

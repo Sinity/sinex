@@ -30,6 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "terminal recall: what kitty windows showed",
     parser: "kitty-scrollback",
+    parser_version: 2,
     event_types: &["scrollback.captured", "scrollback.window"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_whole,

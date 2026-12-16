@@ -981,26 +981,11 @@ pub(crate) async fn mark_selected_dirty(
     // A key may come from a request or a semantic join rather than from the
     // output's fields. Being the key of an existing output also makes it dirty.
     let ids: Vec<Uuid> = selected.iter().map(|(id, _)| *id).collect();
-    let output_keys = sqlx::query!(
-        "SELECT DISTINCT derivation, key FROM derivation.outputs
-         WHERE event_id = ANY($1) AND selected IS NOT FALSE",
-        &ids,
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    marked += mark_dirty(
-        conn,
-        output_keys
-            .into_iter()
-            .filter(|row| {
-                !computed
-                    .is_some_and(|(name, keys)| name == row.derivation && keys.contains(&row.key))
-            })
-            .map(|row| (row.derivation, row.key))
-            .collect(),
-        seq,
-    )
-    .await?;
+    let mut output_keys = crate::key_outputs::recomputable(conn, &ids, keys).await?;
+    if let Some((name, computed_keys)) = computed {
+        output_keys.retain(|(derivation, key)| derivation != name || !computed_keys.contains(key));
+    }
+    marked += mark_dirty(conn, output_keys, seq).await?;
     Ok(marked)
 }
 
