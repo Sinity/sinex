@@ -75,3 +75,26 @@ pub(crate) async fn leave_outputs(
     .fetch_all(conn)
     .await?)
 }
+
+/// Only the daemon can consume its dirty keys. Producer-written outputs
+/// are restored by identity or replaced by their authenticated producer.
+pub(crate) async fn recomputable(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+    keys: &dyn crate::DirtyKeys,
+) -> Result<Vec<(String, Value)>> {
+    let rows = sqlx::query!(
+        "SELECT DISTINCT o.derivation, o.key FROM derivation.outputs o
+         WHERE o.event_id = ANY($1) AND o.selected IS NOT FALSE
+           AND NOT EXISTS (SELECT 1 FROM core.events e
+                           WHERE e.id = o.event_id AND e.producer_identity IS NOT NULL)",
+        ids
+    )
+    .fetch_all(conn)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter(|row| keys.computes(&row.derivation))
+        .map(|row| (row.derivation, row.key))
+        .collect())
+}

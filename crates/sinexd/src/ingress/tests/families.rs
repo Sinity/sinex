@@ -957,6 +957,69 @@ async fn keyed_writes_authorize_empty_keys_and_serialize_competing_plans(
         .await;
     assert_eq!(fresh.refusal(), None, "{fresh:?}");
     assert_eq!(h.count(live).await, 1);
+    // Restore must follow the producer's current selection. Clearing the
+    // same key while its parent is archived withdraws even an invisible row.
+    for clear_while_archived in [false, true] {
+        use sinex_model::lifecycle::{Act, Scope};
+        let moved = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            Act::Archive,
+            "operator",
+            Scope::Materials {
+                materials: vec![input_material],
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        let crate::lifecycle::Answer::Done(report) = moved else {
+            panic!("{moved:?}")
+        };
+        assert_eq!(h.count(live).await, 0);
+        if clear_while_archived {
+            let at = sinex_store::query::current_seq(&mut conn).await.unwrap();
+            let clear = offer("clear-hidden", derivation, at, vec![]);
+            let receipt = h.send("host-a", &clear).await;
+            assert_eq!(receipt.refusal(), None);
+            assert_eq!(h.send("host-a", &clear).await, receipt);
+        }
+        let restored = crate::lifecycle::run(
+            &mut conn,
+            &h.writer,
+            Act::Undo,
+            "operator",
+            Scope::Operation {
+                operation: serde_json::from_value(report["operation"].clone()).unwrap(),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+        assert!(
+            matches!(restored, crate::lifecycle::Answer::Done(_)),
+            "{restored:?}"
+        );
+        assert_eq!(
+            h.count(live).await,
+            if clear_while_archived { 0 } else { 1 }
+        );
+        assert_eq!(
+            h.count(
+                "SELECT count(*) FROM derivation.dirty WHERE derivation='example.summary.totals'"
+            )
+            .await,
+            0
+        );
+    }
+    let at = sinex_store::query::current_seq(&mut conn).await.unwrap();
+    let next = h
+        .send(
+            "host-a",
+            &offer("after-restore", derivation, at, vec![output("sixth")]),
+        )
+        .await;
+    assert_eq!(next.refusal(), None);
     let before_erasure = sinex_store::query::current_seq(&mut conn).await.unwrap();
     let erased: uuid::Uuid = sqlx::query_scalar(
         "SELECT e.id FROM core.events e WHERE e.event_type='example.summary'
