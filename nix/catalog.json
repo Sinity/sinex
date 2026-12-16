@@ -570,6 +570,7 @@
         "reading_stack.changed",
         "recipe.answer",
         "reference.about",
+        "resource.counter",
         "resource.sampled",
         "rhythm.deviation",
         "router_log.line",
@@ -976,6 +977,49 @@
       "expiresAfterSeconds": null,
       "name": "machine.udev",
       "purpose": "which devices were attached when, peripheral and storage history",
+      "shapes": [
+        "live-stream"
+      ]
+    },
+    {
+      "class": "guarded",
+      "discovery": [
+        {
+          "capture": true,
+          "description": {
+            "capabilities": [],
+            "captured_by": "system",
+            "credentials": [],
+            "default_exclusion": "Process and control group sampling requires an explicit selection",
+            "locations": [
+              {
+                "path": "resources",
+                "root": "spool"
+              }
+            ],
+            "streams": [
+              {
+                "capabilities": [],
+                "options": [],
+                "spool": "resources"
+              }
+            ]
+          },
+          "format": "linux-resources"
+        }
+      ],
+      "eventTypes": [
+        "resource.counter",
+        "capture.gap"
+      ],
+      "expect": {
+        "everySeconds": null,
+        "kind": "continuous",
+        "silentAfterSeconds": 86400
+      },
+      "expiresAfterSeconds": null,
+      "name": "machine.resources",
+      "purpose": "kernel resource counters by boot, process, control group and device",
       "shapes": [
         "live-stream"
       ]

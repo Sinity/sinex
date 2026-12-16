@@ -270,6 +270,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<router::DeviceTrafficSampled>(),
     info::<router::WifiClientSampled>(),
     // Machine telemetry
+    info::<telemetry::ResourceCounter>(),
     info::<telemetry::ResourceSampled>(),
     info::<telemetry::ProcessKilled>(),
     info::<telemetry::HardwareState>(),
