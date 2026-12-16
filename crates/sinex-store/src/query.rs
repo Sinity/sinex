@@ -40,8 +40,9 @@ use sinex_query::{
 use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
-use follow::FollowRange;
-pub use follow::{follow_position, followable, read_follow};
+pub use follow::{
+    FollowPage, FollowRange, follow_boundary, follow_position, followable, read_follow,
+};
 pub use walk::{read_events, read_live_event, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
@@ -513,7 +514,7 @@ async fn run_in_snapshot(
         }
     }
     if let Some(range) = follow {
-        programmatic = Some(serde_json::json!([range.after, range.through]).to_string());
+        programmatic = Some(serde_json::json!(range).to_string());
     }
     // A supplied template at a retained position already belongs to the
     // accepted question, including expansions made when it was accepted.
@@ -758,6 +759,9 @@ async fn run_in_snapshot(
         Source::Table { .. } => {
             let executed = subjects.as_ref().unwrap_or(query);
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
+            if let Some(range) = follow {
+                range.restrict(&mut compiled);
+            }
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
             }

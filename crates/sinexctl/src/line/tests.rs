@@ -282,7 +282,7 @@ fn replaced_command_words_are_not_aliases() {
 #[devkit::test]
 fn read_follow_streams_one_query_and_nothing_else() {
     let line = rows(&["events where source = synthetic", "read", "--follow"]);
-    assert!(line.follow);
+    assert!(line.follow.is_some());
     assert_eq!(
         line.request.arguments["selection"],
         "events where source = synthetic"
@@ -341,4 +341,26 @@ fn closed_value_refused_by_parser() {
     // Help lists the same choices the parser checks.
     let help = crate::cli().render_long_help().to_string();
     assert!(help.contains("read --view full|trace"), "{help}");
+}
+
+#[devkit::test]
+fn follow_resume_options_require_a_stream_and_a_nonnegative_position() {
+    let line = rows(&[
+        "events",
+        "read",
+        "--follow",
+        "--after",
+        "17",
+        "--until-idle",
+    ]);
+    let options = line.follow.unwrap();
+    assert_eq!(options.after, Some(17));
+    assert!(options.until_idle);
+    for args in [
+        vec!["events", "read", "--after", "1"],
+        vec!["events", "read", "--follow", "--after=-1"],
+        vec!["events", "read", "--until-idle"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
 }

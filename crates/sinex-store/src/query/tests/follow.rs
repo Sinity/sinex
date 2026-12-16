@@ -61,11 +61,18 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
     };
     let mut rows = Vec::new();
     loop {
-        let answer = read_follow(&mut conn, text, &context, &page, after, through)
-            .await
-            .unwrap();
-        rows.extend(column(&answer, "id"));
-        page.cursor = answer.page.cursor;
+        let answer = read_follow(
+            &mut conn,
+            text,
+            &context,
+            &page,
+            FollowRange::events(after, through),
+        )
+        .await
+        .unwrap();
+        rows.extend(column(&answer.answer, "id"));
+        assert!(answer.positions.iter().all(|&p| p > after && p <= through));
+        page.cursor = answer.answer.page.cursor;
         if page.cursor.is_none() {
             break;
         }
@@ -87,14 +94,20 @@ async fn follow_range_excludes_later_commits_from_every_page(db: devkit::pg::Tes
     );
 
     let next = follow_position(&mut conn, &text_reads()).await.unwrap();
-    let answer = read_follow(&mut conn, text, &context, &Page::default(), through, next)
-        .await
-        .unwrap();
+    let answer = read_follow(
+        &mut conn,
+        text,
+        &context,
+        &Page::default(),
+        FollowRange::events(through, next),
+    )
+    .await
+    .unwrap();
     let expected: std::collections::BTreeSet<_> = later
         .iter()
         .map(|(fused, _)| json!(fused).to_string())
         .collect();
-    let rows = column(&answer, "id");
+    let rows = column(&answer.answer, "id");
     assert_eq!(rows.len(), expected.len());
     assert_eq!(
         rows.into_iter()

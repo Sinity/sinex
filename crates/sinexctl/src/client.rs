@@ -106,6 +106,12 @@ impl std::fmt::Display for ClientError {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct FollowOptions {
+    pub after: Option<i64>,
+    pub until_idle: bool,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Client {
     pub endpoint: Endpoint,
@@ -287,12 +293,13 @@ impl Client {
         Ok((status, bytes))
     }
 
-    /// Stream `read --follow`: call `on_event(event, data)` for each server-sent
-    /// event until the daemon closes the stream or `on_event` returns false.
+    /// Deliver the visible row and its commit position. Only an explicit
+    /// idle event successfully ends a finite subscription.
     pub(crate) async fn follow(
         &self,
         query: &str,
-        mut on_event: impl FnMut(&str, &str) -> bool,
+        options: FollowOptions,
+        mut on_row: impl FnMut(&str, i64, serde_json::Value),
     ) -> Result<(), ClientError> {
         let default = sinex_protocol::default_deadline(command_surface::LatencyClass::Read);
         let mut sender = self
@@ -303,23 +310,28 @@ impl Client {
             command_surface::Deadline::None => "&deadline=none".into(),
             command_surface::Deadline::Milliseconds(ms) => format!("&deadline={ms}"),
         };
-        let req = HttpRequest::get(format!(
-            "/v1/follow?query={}{}",
+        let mut req = HttpRequest::get(format!(
+            "/v1/follow?query={}&until_idle={}{}",
             percent_encode(query),
+            options.until_idle,
             deadline
-        ))
-        .header("host", self.endpoint.host())
-        .header("authorization", format!("Bearer {}", self.token))
-        .header(
-            sinex_commands::PROTOCOL_HEADER,
-            sinex_commands::protocol_identity(),
-        )
-        .header(
-            sinex_commands::BUILD_HEADER,
-            sinex_commands::build().unwrap_or("not recorded"),
-        )
-        .body(Full::new(Bytes::new()))
-        .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        ));
+        if let Some(after) = options.after {
+            req = req.header("Last-Event-ID", after.to_string());
+        }
+        let req = req
+            .header("host", self.endpoint.host())
+            .header("authorization", format!("Bearer {}", self.token))
+            .header(
+                sinex_commands::PROTOCOL_HEADER,
+                sinex_commands::protocol_identity(),
+            )
+            .header(
+                sinex_commands::BUILD_HEADER,
+                sinex_commands::build().unwrap_or("not recorded"),
+            )
+            .body(Full::new(Bytes::new()))
+            .map_err(|e| ClientError::Protocol(e.to_string()))?;
         let resp = sender
             .send_request(req)
             .await
@@ -331,11 +343,48 @@ impl Client {
         }
         let mut events = Events::default();
         while let Some((event, data)) = events.next(&mut body).await? {
-            if !on_event(&event, &data) {
-                return Ok(());
+            match event.as_str() {
+                "notice" => eprintln!("# {data}"),
+                "error" => {
+                    return Err(ClientError::Failed(serde_json::from_str(&data).map_err(
+                        |error| ClientError::Protocol(format!("follow error: {error}")),
+                    )?));
+                }
+                "idle" if options.until_idle => return Ok(()),
+                "archive" | "restore" => {
+                    #[derive(serde::Deserialize)]
+                    struct Movement {
+                        position: i64,
+                        row: serde_json::Map<String, serde_json::Value>,
+                    }
+                    let change: Movement = serde_json::from_str(&data).map_err(|error| {
+                        ClientError::Protocol(format!("follow {event}: {error}"))
+                    })?;
+                    on_row(&event, change.position, change.row.into());
+                }
+                "checkpoint" => eprintln!("# resumable through {data}"),
+                "message" => {
+                    let position = events.position.ok_or_else(|| {
+                        ClientError::Protocol("follow row without position".into())
+                    })?;
+                    let row: serde_json::Value = serde_json::from_str(&data)
+                        .map_err(|error| ClientError::Protocol(format!("follow row: {error}")))?;
+                    if !row.is_object() {
+                        return Err(ClientError::Protocol("follow row is not an object".into()));
+                    }
+                    on_row("event", position, row);
+                }
+                _ => {
+                    return Err(ClientError::Protocol(format!(
+                        "unexpected follow event {event}"
+                    )));
+                }
             }
         }
-        Ok(())
+        Err(ClientError::Failed(Failure::new(
+            FailureKind::Cancelled,
+            "follow stream ended before completion",
+        )))
     }
 
     /// Open `backup prepare`'s stream and wait for the copy job the daemon
@@ -441,7 +490,8 @@ async fn refusal(status: StatusCode, body: hyper::body::Incoming) -> ClientError
 /// its data lines joined.
 #[derive(Default)]
 struct Events {
-    buffer: String,
+    buffer: Vec<u8>,
+    position: Option<i64>,
 }
 
 impl Events {
@@ -452,13 +502,21 @@ impl Events {
         loop {
             // Events end with a blank line; one without data (a keep-alive
             // comment) is skipped.
-            while let Some(end) = self.buffer.find("\n\n") {
-                let block: String = self.buffer.drain(..end + 2).collect();
+            while let Some(end) = self.buffer.windows(2).position(|pair| pair == b"\n\n") {
+                let block =
+                    String::from_utf8(self.buffer.drain(..end + 2).collect()).map_err(|error| {
+                        ClientError::Protocol(format!("invalid event text: {error}"))
+                    })?;
+                self.position = None;
                 let mut event = "message";
                 let mut payload = Vec::new();
                 for line in block.lines() {
                     if let Some(e) = line.strip_prefix("event:") {
                         event = e.trim();
+                    } else if let Some(id) = line.strip_prefix("id:") {
+                        self.position = Some(id.trim().parse().map_err(|error| {
+                            ClientError::Protocol(format!("invalid event position: {error}"))
+                        })?);
                     } else if let Some(d) = line.strip_prefix("data:") {
                         payload.push(d.strip_prefix(' ').unwrap_or(d));
                     }
@@ -472,7 +530,7 @@ impl Events {
             };
             let frame = frame.map_err(|e| ClientError::Protocol(e.to_string()))?;
             if let Some(data) = frame.data_ref() {
-                self.buffer.push_str(&String::from_utf8_lossy(data));
+                self.buffer.extend_from_slice(data);
             }
         }
     }
