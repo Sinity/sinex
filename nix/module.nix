@@ -531,8 +531,10 @@ in
         };
       } // lib.optionalAttrs (cfg.session.user != "") {
         # The operator also uses the ordinary agent route in a login shell.
-        ${cfg.session.user}.extraGroups = [ cfg.producerGroup cfg.agentGroup ];
-        ${cfg.session.user}.packages = optional terminalRecording terminal;
+        ${cfg.session.user} = {
+          extraGroups = [ cfg.producerGroup cfg.agentGroup ];
+          packages = optional terminalRecording terminal;
+        };
       };
       users.groups = lib.genAttrs [ cfg.group cfg.producerGroup cfg.agentGroup ] (_: { });
       environment.systemPackages = [ cfg.package ];
