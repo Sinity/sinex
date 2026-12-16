@@ -35,7 +35,7 @@ let
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
   shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
-  terminalRoot = "${cfg.session.stateDir}/spool/asciinema";
+  terminalRoot = "/var/lib/sinex-terminal-${cfg.session.user}";
   terminalRecording = cfg.session.user != "" && cfg.exclude."terminal.asciinema" == null
     && cfg.exclude."session.integrations" == null;
   # A terminal emulator launches this instead of its shell. Running an
@@ -56,9 +56,10 @@ let
       1:--login|1:-l) login=(--login) ;;
       *) exec "$shell" "$@" ;;
     esac
+    export SINEX_CAPTURE_STATE=${escapeShellArg cfg.session.stateDir}
     exec ${cfg.package}/bin/sinex-session record \
       --recorder ${pkgs.asciinema}/bin/asciinema \
-      --root ${escapeShellArg terminalRoot} --shell "$shell" "''${login[@]}"
+      --root ${escapeShellArg terminalRoot} --daemon-readable --shell "$shell" "''${login[@]}"
   '';
   sessionStateInHome = sessionHome != null && (toString cfg.session.stateDir == sessionHome
     || lib.hasPrefix "${sessionHome}/" (toString cfg.session.stateDir));
@@ -597,6 +598,11 @@ in
         "d ${cfg.backup.artifactDir} 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.stateDir}/backup-restore-check 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.database.dataDir} 0700 postgres postgres -"
+      ] ++ optionals terminalRecording [
+        # The store group includes other producers. Give only the daemon
+        # read access here, inherited by each session directory and cast.
+        "d ${terminalRoot} 0700 ${cfg.session.user} root -"
+        "a ${terminalRoot} - - - - u::rwx,u:${cfg.user}:r-x,g::---,m::r-x,o::---,d:u::rwx,d:u:${cfg.user}:r-x,d:g::---,d:m::r-x,d:o::---"
       ] ++ optionals cfg.noCow [
         "h ${cfg.database.dataDir} - - - - +C"
       ];
@@ -854,6 +860,7 @@ in
         # The session resolves its rendered source plan once at start.
         restartTriggers = [ config.environment.etc."sinex/session-sources.json".source ];
         description = "Sinex session sources";
+        environment.SINEX_CAPTURE_STATE = cfg.session.stateDir;
         wantedBy = cfg.session.wantedBy;
         partOf = cfg.session.wantedBy;
         unitConfig = { ConditionUser = cfg.session.user; StartLimitIntervalSec = 0; };
@@ -874,6 +881,7 @@ in
             --store ${escapeShellArg cfg.storeDir} \
             --state ${escapeShellArg cfg.session.stateDir} \
             --host ${escapeShellArg cfg.host} \
+            ${optionalString terminalRecording "--recording-root ${escapeShellArg terminalRoot}"} \
             --sources /etc/sinex/session-sources.json
         '';
       };

@@ -14,9 +14,8 @@
 //! transport keeps running while the main loop reads spools synchronously;
 //! captures run on their own threads and startup and health snapshots on the
 //! blocking pool. Shell integration reports the socket cannot receive are
-//! written whole to a queue beside the socket, appended to the spool and
-//! synced when capture starts, then removed; the queue lives as long as the
-//! socket directory.
+//! written whole to the session's pending directory, appended to the spool
+//! and synced when capture starts, then removed.
 use clap::{Parser, Subcommand};
 use sinex_sources::live;
 use std::path::PathBuf;
@@ -75,6 +74,9 @@ struct Run {
     /// The content store `sinexd` uses on this host.
     #[arg(long)]
     store: PathBuf,
+    /// Check unfinished terminal sessions in this launcher's recording root.
+    #[arg(long)]
+    recording_root: Option<PathBuf>,
     /// Where spools and positions live.
     #[arg(long)]
     state: PathBuf,
@@ -202,23 +204,31 @@ fn runtime() -> tokio::runtime::Runtime {
         .expect("tokio runtime")
 }
 
-fn integration_socket(
+fn integration_context(
     environment: std::collections::BTreeMap<String, String>,
-) -> Result<PathBuf, String> {
-    let context = sinex_source_core::discovery::DiscoveryContext::from_environment(
+) -> sinex_source_core::discovery::DiscoveryContext {
+    sinex_source_core::discovery::DiscoveryContext::from_environment(
         "localhost",
         PathBuf::new(),
         environment,
-    );
-    sinex_sources::sources::session_socket::default_path(&context)
-        .ok_or_else(|| "no integration socket".into())
+    )
+}
+
+fn integration_pending(
+    context: &sinex_source_core::discovery::DiscoveryContext,
+) -> Result<PathBuf, String> {
+    sinex_sources::sources::session_socket::pending_path(context)
+        .ok_or_else(|| "no integration queue".into())
 }
 
 fn report_output(environment: std::collections::BTreeMap<String, String>) -> Result<(), String> {
     use sinex_sources::sources::session_socket;
     let line = serde_json::from_reader(std::io::stdin().lock()).map_err(|e| e.to_string())?;
-    session_socket::queue_output(&integration_socket(environment)?, &line)
-        .map_err(|e| e.to_string())
+    session_socket::queue_output(
+        &integration_pending(&integration_context(environment))?,
+        &line,
+    )
+    .map_err(|e| e.to_string())
 }
 
 fn report_command(
@@ -236,7 +246,10 @@ fn report_command(
         .filter(|value| !value.is_empty())
         .cloned()
         .or(report.session);
-    let socket = integration_socket(environment)?;
+    let context = integration_context(environment);
+    let pending = integration_pending(&context)?;
+    let roots =
+        session_socket::default_path(&context).map(|socket| socket.with_extension("git-roots"));
     let execution: uuid::Uuid = report
         .execution
         .parse()
@@ -270,9 +283,10 @@ fn report_command(
         shell: report.shell,
         host,
         command: report.command.join(" "),
-        git_identity: report.cwd.as_deref().and_then(|cwd| {
-            session_socket::git_identity(cwd, probe, Some(&socket.with_extension("git-roots")))
-        }),
+        git_identity: report
+            .cwd
+            .as_deref()
+            .and_then(|cwd| session_socket::git_identity(cwd, probe, roots.as_deref())),
         cwd: report.cwd.map(|cwd| cwd.display().to_string()),
         started_at,
         duration_ns,
@@ -283,7 +297,7 @@ fn report_command(
         terminal_identity,
         origin: report.origin,
     });
-    session_socket::queue_report(&socket, &line).map_err(|e| e.to_string())
+    session_socket::queue_report(&pending, &line).map_err(|e| e.to_string())
 }
 
 fn fail(e: String) -> ExitCode {
@@ -415,6 +429,10 @@ async fn produce(
     )?;
     let desktop_notifications = context.environment.contains_key("DBUS_SESSION_BUS_ADDRESS");
     let plan = requested(&run, &context)?;
+    if let Some(root) = &run.recording_root {
+        let pending = integration_pending(&context)?;
+        record::recover(root, &pending).map_err(|e| format!("recover terminal recordings: {e}"))?;
+    }
     let store = Store::open(&run.store).map_err(|e| format!("content store: {e}"))?;
     let connection = live::Connection {
         url: run.nats.clone(),

@@ -19,14 +19,28 @@ passed with `-c` and noninteractive invocations go directly to the shell.
 Recording captures visible output and resize events. Keyboard capture is
 off. Text printed by a program or echoed by the terminal can still contain
 private information. Each terminal writes an original v3 cast in a private
-directory under `session.stateDir/spool/asciinema`. The local daemon reads
+directory under `/var/lib/sinex-terminal-<session user>`. The filesystem
+must support POSIX ACLs. The session user owns the spool and the daemon
+user inherits read access to recordings. Other members of the shared
+store group receive no access. The local daemon reads
 it with the saved-cast reader. An offline daemon leaves the original growing
 on local storage. Keep space available for the full recordings. A slow
 filesystem can delay the recorder independently of daemon availability.
 
-A recorder that stops without a complete exit record leaves the cast in
-place and the launcher queues a capture gap for the session producer.
-The gap supplies no inferred shell status. When shell execution reporting
+Before launching the recorder, Sinex places a hidden interruption report
+in the pending queue. A verified exit removes it. On a missing exit or
+status mismatch the launcher updates the reason and renames the file for
+delivery. A session service restart publishes reports left by dead launchers,
+skipping directories still locked by active launchers. Cast bytes remain in
+place. A complete cast exit supplies the shell status even if the recorder
+returns a different code.
+
+If the queue is unavailable at launch, the launcher warns and continues
+recording. It retries an observed failure at exit if it knows the queue
+path. A killed launcher cannot report an interruption without a saved
+report. If the recording directory or recorder cannot start, the launcher
+tries to queue a gap and runs the interactive shell without recording.
+When shell execution reporting
 is in use, the command keeps its execution token and carries the same session
 identifier as the cast.
 
@@ -35,8 +49,15 @@ identifier as the cast.
 Set `SINEX_EXECUTION_CAPTURE=1` in the session producer and interactive
 shells to select `$XDG_RUNTIME_DIR/sinex/executions.sock` for this source.
 `SINEX_EXECUTION_SOCKET` overrides that path in an isolated setup. The
-execution queue beside this socket is separate from the general integration
-queue. The installed reader must be configured for the same socket.
+execution and general integration queues are separate. Configure the reader
+and reporters with the same socket and state directory.
+
+The NixOS module sets `SINEX_CAPTURE_STATE` to `session.stateDir`. Pending
+reports survive logout and reboot in `$SINEX_CAPTURE_STATE/session.pending`
+or `$SINEX_CAPTURE_STATE/executions.pending`, depending on the profile.
+An explicit socket override or an unset state directory keeps the queue
+beside the socket. A queue under `$XDG_RUNTIME_DIR` lasts only as long as
+that runtime directory.
 
 Load `shell/sinex.{zsh,bash,fish}` in the interactive shell. Preexec mints a
 UUIDv7 and exposes it as `SINEX_EXECUTION`. When the prompt returns, the hook
