@@ -373,7 +373,10 @@ async fn every_moved_read_command_has_a_line() {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in stderr.lines() {
-            let _ = ready.send(line.unwrap());
+            if ready.send(line.unwrap()).is_err() {
+                // The test only needs the initial position notice.
+                break;
+            }
         }
     });
     // The notice says the stream holds its starting position.
@@ -384,7 +387,15 @@ async fn every_moved_read_command_has_a_line() {
         serde_json::from_str(&received.recv_timeout(Duration::from_secs(30)).unwrap()).unwrap();
     // Shell history is guarded, so a read credential sees the row without its
     // command; the later command is the one recorded at its own instant.
-    let when: jiff::Timestamp = row["when"].as_str().unwrap().parse().unwrap();
+    assert_eq!(row["change"], "event", "{row}");
+    assert!(
+        row["position"]
+            .as_i64()
+            .is_some_and(|position| position > 0),
+        "{row}"
+    );
+    assert!(row["row"]["payload"].get("command").is_none(), "{row}");
+    let when: jiff::Timestamp = row["row"]["when"].as_str().unwrap().parse().unwrap();
     assert_eq!(when.as_second(), FIRST + 180, "{row}");
     follow.kill().unwrap();
     follow.wait().unwrap();
