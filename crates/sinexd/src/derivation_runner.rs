@@ -382,11 +382,10 @@ impl DerivationRunner {
     }
 
     fn env(&self) -> Env {
-        Env {
-            now: self.clock.unwrap_or_else(Timestamp::now),
-            time_settings: self.time_settings.clone(),
-            settings: Value::Null,
-        }
+        Env::at(
+            self.clock.unwrap_or_else(Timestamp::now),
+            self.time_settings.clone(),
+        )
     }
 
     /// Every key the inputs of `name` touch, optionally only for inputs whose
@@ -637,6 +636,7 @@ impl DerivationRunner {
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
         let name = d.name();
         let t = Instant::now();
+        let env = &*input_environment(&mut snapshot, d, env).await?;
         let inputs = if let Some(ids) = d.exact_inputs(key, env) {
             Some(exact_inputs(&mut snapshot, ids).await?)
         } else if d.stores_inputs(key) {
@@ -2025,6 +2025,23 @@ impl From<derivations::Resolved> for KeyInputs {
     }
 }
 
+async fn input_environment<'a>(
+    conn: &mut PgConnection,
+    derivation: &dyn AnyKeyed,
+    env: &'a Env,
+) -> Result<std::borrow::Cow<'a, Env>> {
+    let names = derivation.inputs_types();
+    if names
+        .iter()
+        .all(|name| sinex_model::event_types::find(name).is_some())
+    {
+        return Ok(std::borrow::Cow::Borrowed(env));
+    }
+    let mut resolved = env.clone();
+    resolved.outside_classes = sinex_schema::kinds::outside_classes(conn, names).await?;
+    Ok(std::borrow::Cow::Owned(resolved))
+}
+
 async fn compute_segment(
     conn: &mut PgConnection,
     derivation: &dyn AnyKeyed,
@@ -2033,6 +2050,7 @@ async fn compute_segment(
     remaining: &[usize],
     env: &Env,
 ) -> Result<Segment> {
+    let env = &*input_environment(conn, derivation, env).await?;
     let mut segment = Segment {
         computed: Vec::new(),
         scopes: Vec::new(),

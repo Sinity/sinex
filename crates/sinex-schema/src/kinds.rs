@@ -16,6 +16,24 @@ fn invalid(reason: impl Into<String>) -> Error {
     Error::Declaration(reason.into())
 }
 
+/// Resolve the outside kinds consumed by a derivation in its input snapshot.
+pub async fn outside_classes(
+    conn: &mut PgConnection,
+    names: &[&str],
+) -> Result<BTreeMap<KindRef, sinex_model::event_types::RecallClass>, Error> {
+    let rows = sqlx::query_as::<_,(String,i64,String)>("SELECT name,version,recall_class FROM registry.event_types WHERE name=ANY($1) AND recall_class IS NOT NULL")
+        .bind(names).fetch_all(conn).await?;
+    rows.into_iter()
+        .map(|(name, version, class)| {
+            let version = u64::try_from(version)
+                .map_err(|error| invalid(format!("invalid version for {name}: {error}")))?;
+            let role = sinex_model::event_types::RecallClass::from_db(&class)
+                .ok_or_else(|| invalid(format!("invalid recall class {class} for {name}")))?;
+            Ok((KindRef { name, version }, role))
+        })
+        .collect()
+}
+
 pub async fn load(
     conn: &mut PgConnection,
     refs: &[KindRef],

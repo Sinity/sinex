@@ -73,6 +73,9 @@ pub enum KeyState {
 /// Configuration and clocks a derivation may read, so `compute` stays pure.
 #[derive(Clone, Debug)]
 pub struct Env {
+    /// The outside input versions visible in the same snapshot as the readings.
+    pub outside_classes:
+        std::collections::BTreeMap<sinex_model::KindRef, sinex_model::event_types::RecallClass>,
     pub now: Timestamp,
     /// The operator's zone and logical-day start, one setting.
     pub time_settings: TimeSettings,
@@ -82,6 +85,7 @@ pub struct Env {
 impl Env {
     pub fn at(now: Timestamp, time_settings: TimeSettings) -> Self {
         Self {
+            outside_classes: Default::default(),
             now,
             time_settings,
             settings: Value::Null,

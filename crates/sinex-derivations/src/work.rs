@@ -67,7 +67,7 @@ pub struct WorkActs;
 impl Keyed for WorkActs {
     type Key = SessionKey;
     const NAME: &'static str = "work.acts";
-    const VERSION: u32 = 7;
+    const VERSION: u32 = 8;
     const INPUTS: &'static [&'static str] = &["polylogue.work_snapshot"];
     const OUTPUTS: &'static [&'static str] = &["work.act", "work.coverage"];
     fn keys_for(&self, input: &KeyView<'_>, _: &Env) -> Vec<Self::Key> {
@@ -94,8 +94,8 @@ impl Keyed for WorkActs {
             .only("session", json!(key.session)),
         )
     }
-    fn compute(&self, key: &Self::Key, inputs: &[Event], _: &Env) -> Computed {
-        snapshot::compute(&key.session, inputs)
+    fn compute(&self, key: &Self::Key, inputs: &[Event], env: &Env) -> Computed {
+        snapshot::compute(&key.session, inputs, env)
     }
 }
 
