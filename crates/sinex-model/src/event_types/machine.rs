@@ -91,8 +91,9 @@ pub struct TerminalOutput {
     pub started_at: Option<Timestamp>,
     pub ended_at: Option<Timestamp>,
     /// Nanoseconds since recording start, even without a wall clock.
-    pub first_ns: i64,
-    pub last_ns: i64,
+    /// Unknown when following an existing recording without its header.
+    pub first_ns: Option<i64>,
+    pub last_ns: Option<i64>,
     /// Cast events in the span.
     pub events: u32,
     /// What was written to the terminal (`o` events), escape sequences

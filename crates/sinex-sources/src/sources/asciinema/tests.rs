@@ -157,7 +157,7 @@ fn exact_offsets_survive_comments_and_missing_start() {
     };
     assert_eq!((o.started_at, o.ended_at), (None, None));
     assert_eq!((o.events, o.output.as_str()), (2, "beforeafter"));
-    assert_eq!((o.first_ns, o.last_ns), (1, 3));
+    assert_eq!((o.first_ns, o.last_ns), (Some(1), Some(3)));
     let out = run(&[
         r#"{"version":2,"timestamp":1700000000.123456789}"#,
         r#"[0.000000001,"o","a"]"#,
@@ -195,4 +195,37 @@ fn graphics_strings_cross_resize_and_record_boundaries() {
         panic!()
     };
     assert_eq!((&*first.output, &*last.output), ("start", "end"));
+}
+
+#[devkit::test]
+fn following_an_existing_cast_does_not_need_the_excluded_header() {
+    let manifest = sinex_model::Manifest::from_json(json!({
+        "path": "/synthetic/session-a/session.cast", "file_offset": 1024
+    }));
+    let context = RecordContext {
+        manifest: &manifest,
+        member: None,
+    };
+    let event = br#"[2,"o","new"]"#.as_slice();
+    let mut carry = Carry::default();
+    assert!(
+        CastParser
+            .parse(&event, &carry, &RecordContext::none())
+            .is_err()
+    );
+    for _ in 0..2 {
+        let (events, next) = CastParser.parse(&event, &carry, &context).unwrap();
+        let [CastEvent::Output(o)] = events.as_slice() else {
+            panic!()
+        };
+        assert_eq!(
+            (o.session.as_str(), o.output.as_str()),
+            ("session-a", "new")
+        );
+        assert_eq!(
+            (o.started_at, o.ended_at, o.first_ns, o.last_ns),
+            (None, None, None, None)
+        );
+        carry = serde_json::from_value(serde_json::to_value(next).unwrap()).unwrap();
+    }
 }

@@ -110,7 +110,7 @@ impl Parser for CastParser {
         if first.starts_with('{') {
             return header(first.trim_end(), context);
         }
-        span(text, carry)
+        span(text, carry, context)
     }
 }
 
@@ -168,11 +168,21 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
 }
 
 /// A span of cast event lines: one `terminal.output`.
-fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordError> {
-    if !matches!(carry.version, 2 | 3) {
-        return Err(RecordError::new("a cast event before its header"));
-    }
+fn span(
+    text: &str,
+    carry: &Carry,
+    context: &RecordContext<'_>,
+) -> Result<(Vec<CastEvent>, Carry), RecordError> {
     let mut next = carry.clone();
+    // Live follow can start after an unaccepted history. Without its
+    // header a number could be a v2 offset or a v3 interval.
+    let known_clock = matches!(carry.version, 2 | 3);
+    if !known_clock {
+        if context.manifest.file_offset.unwrap_or_default() == 0 {
+            return Err(RecordError::new("a cast event before its header"));
+        }
+        next.session = directory(context);
+    }
     let mut elapsed_ns = carry.elapsed_ns;
     let mut first_ns = None;
     let mut events = 0u32;
@@ -182,7 +192,7 @@ fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordErro
     let mut exit = None;
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() || (carry.version == 3 && line.starts_with('#')) {
+        if line.is_empty() || (carry.version != 2 && line.starts_with('#')) {
             continue;
         }
         let (time, code, data): (&RawValue, String, Value) =
@@ -224,14 +234,21 @@ fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordErro
             })
             .transpose()
     };
-    next.elapsed_ns = elapsed_ns;
+    let relative = |ns| {
+        known_clock
+            .then(|| i64::try_from(ns).record("cast offset out of range"))
+            .transpose()
+    };
+    if known_clock {
+        next.elapsed_ns = elapsed_ns;
+    }
     Ok((
         vec![CastEvent::Output(TerminalOutput {
-            session: carry.session.clone(),
+            session: next.session.clone(),
             started_at: at(first_ns)?,
             ended_at: at(elapsed_ns)?,
-            first_ns: i64::try_from(first_ns).record("cast offset out of range")?,
-            last_ns: i64::try_from(elapsed_ns).record("cast offset out of range")?,
+            first_ns: relative(first_ns)?,
+            last_ns: relative(elapsed_ns)?,
             events,
             output,
             input,
