@@ -177,12 +177,12 @@ impl Selection {
 
 /// Current source policy and liveness over a time span are different facts.
 /// Only continuous observation of the entire span can establish quiet.
-pub(super) fn absences(
+pub(super) fn explain_absences(
     account: &Json,
-    coverage: &sinex_model::query_reply::CoverageFacet,
+    coverage: &mut sinex_model::query_reply::CoverageFacet,
     sources: Vec<Json>,
     seq: i64,
-) -> Json {
+) {
     use std::collections::{BTreeMap, BTreeSet};
     let present: BTreeSet<_> = account["classes"]
         .as_array()
@@ -194,50 +194,47 @@ pub(super) fn absences(
         .iter()
         .filter_map(|row| Some((row["binding"].as_str()?, row)))
         .collect();
-    Json::Array(
-        coverage
-            .sources
-            .iter()
-            .filter(|row| !present.contains(row.source.as_str()))
-            .map(|row| {
-                let now = current
-                    .get(row.source.as_str())
-                    .copied()
-                    .unwrap_or(&Json::Null);
-                let (state, reason) = if let Some(gap) = row.gaps.first() {
-                    (
-                        "gap",
-                        format!(
-                            "recording gap since {} ({})",
-                            gap.from.as_deref().unwrap_or("unknown time"),
-                            gap.reason
-                        ),
-                    )
-                } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
-                    ("quiet", "recording was live and quiet".into())
-                } else if row.captured_hours > 0 {
-                    (
-                        "outside_selection",
-                        "the source recorded data in overlapping hours, outside this selection"
-                            .into(),
-                    )
-                } else if let Some(state @ ("excluded" | "unavailable" | "waiting" | "stalled")) =
-                    now["state"].as_str()
-                {
-                    (
-                        state,
-                        format!(
-                            "currently {state} ({}), coverage is unknown for this window",
-                            now["reason"].as_str().unwrap_or("reason unavailable")
-                        ),
-                    )
-                } else {
-                    ("unknown", "coverage is unknown".into())
-                };
-                serde_json::json!({"source":row.source, "state":state, "reason":reason})
-            })
-            .collect(),
-    )
+    for row in &mut coverage.sources {
+        if present.contains(row.source.as_str()) {
+            continue;
+        }
+        let now = current
+            .get(row.source.as_str())
+            .copied()
+            .unwrap_or(&Json::Null);
+        let (state, reason) = if let Some(gap) = row.gaps.first() {
+            (
+                "gap",
+                format!(
+                    "recording gap since {} ({})",
+                    gap.from.as_deref().unwrap_or("unknown time"),
+                    gap.reason
+                ),
+            )
+        } else if row.empty_hours == row.hours && row.hours > 0 && coverage.through == seq {
+            ("quiet", "recording was live and quiet".into())
+        } else if row.captured_hours > 0 {
+            (
+                "outside_selection",
+                "the source recorded data in overlapping hours, outside this selection".into(),
+            )
+        } else if let Some(state @ ("excluded" | "unavailable" | "waiting")) = now["state"].as_str()
+        {
+            (
+                state,
+                format!(
+                    "currently {state} ({}), coverage is unknown for this window",
+                    now["reason"].as_str().unwrap_or("reason unavailable")
+                ),
+            )
+        } else {
+            ("unknown", "coverage is unknown".into())
+        };
+        row.absence = Some(sinex_model::query_reply::Absence {
+            state: state.into(),
+            reason,
+        });
+    }
 }
 
 fn mark_offset(number: u64) -> Result<i64> {

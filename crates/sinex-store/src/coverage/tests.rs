@@ -288,15 +288,14 @@ async fn recall_distinguishes_live_silence_from_unknown_coverage(db: devkit::pg:
         let page = crate::query::run(&mut conn, &text, None, &ctx, &crate::query::Page::default())
             .await
             .unwrap();
-        let account = page.recall.unwrap();
-        let rows: Vec<_> = account["absences"]
-            .as_array()
-            .unwrap()
+        let coverage = page.coverage.unwrap();
+        let rows: Vec<_> = coverage
+            .sources
             .iter()
-            .filter(|row| row["source"] == "terminal.atuin")
+            .filter(|row| row.source == "terminal.atuin")
             .collect();
         assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0]["state"], state);
+        assert_eq!(rows[0].absence.as_ref().unwrap().state, state);
     }
 }
 

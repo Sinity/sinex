@@ -851,10 +851,10 @@ async fn run_in_snapshot(
                     sources: None,
                     kinds: None,
                 };
-                let coverage = crate::coverage::facet(tx, &scope, seq).await?;
-                if let Some(account) = answer.recall.as_mut() {
+                let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                if let Some(account) = answer.recall.as_ref() {
                     let sources = source_rows_at(tx, &ctx, seq).await?;
-                    account["absences"] = recall::absences(account, &coverage, sources, seq);
+                    recall::explain_absences(account, &mut coverage, sources, seq);
                 }
                 answer.coverage = Some(coverage);
             }

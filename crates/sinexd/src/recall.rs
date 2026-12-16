@@ -140,10 +140,12 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     };
     let mut sections = Vec::new();
     let mut quality = Vec::new();
-    if let Some(absences) = answer["recall"]["absences"].as_array() {
+    if let Some(absences) = answer["coverage"]["sources"].as_array() {
         for row in absences {
             let source = row["source"].as_str().unwrap_or_default();
-            let reason = row["reason"].as_str().unwrap_or("coverage is unknown");
+            let Some(reason) = row["absence"]["reason"].as_str() else {
+                continue;
+            };
             quality.push(Recorded::NotFound {
                 what: format!("records from {source}"),
                 scope: format!("the selected context; {reason}"),

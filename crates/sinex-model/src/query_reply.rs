@@ -52,6 +52,9 @@ pub struct CoverageFacet {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct SourceCoverageFacet {
     pub source: String,
+    /// A recall with no selected rows for this source can explain why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absence: Option<Absence>,
     /// The UTC hours the span touches.
     pub hours: u64,
     pub captured_hours: u64,
@@ -64,6 +67,12 @@ pub struct SourceCoverageFacet {
     /// The recorded capture gaps that overlap the span, with the bounds their
     /// streams knew (`None`: unknown) and their reasons.
     pub gaps: Vec<RecordedGap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Absence {
+    pub state: String,
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
