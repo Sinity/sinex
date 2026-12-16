@@ -225,3 +225,24 @@ fn synthetic_consumers_only_follow_the_generated_inputs() {
         catalog["sources"].as_array().unwrap().len()
     );
 }
+
+#[devkit::test]
+fn coverage_consumes_a_commit_but_cannot_replace_an_input() {
+    let counts = json!({"events": 2, "coverage": 1, "event_positions": 3,
+        "last_commit": 3, "source_counts": 3, "run_events": 3, "failures": 0});
+    assert!(measurements::complete_population(&counts, 2).unwrap());
+    assert!(!measurements::complete_population(&counts, 3).unwrap());
+    for counter in [
+        "event_positions",
+        "last_commit",
+        "source_counts",
+        "run_events",
+    ] {
+        let mut missing = counts.clone();
+        missing[counter] = json!(2);
+        assert!(
+            !measurements::complete_population(&missing, 2).unwrap(),
+            "{counter}"
+        );
+    }
+}

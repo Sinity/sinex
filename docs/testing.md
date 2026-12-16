@@ -293,6 +293,8 @@ performance is measured, never asserted: no test checks elapsed time.
   workload. It binds the empty shell history before appending commands so
   they arrive as live input. The run includes that wait and the append. It
   checks admission, search and confirmed publication against the same input.
+  Source coverage observations count toward commit positions and publication,
+  separately from input events and their keys.
   With no new inputs, `bench cases` runs the readers on the staged store.
 - A change is measured with paired runs, before and after, on the same
   sample and machine.

@@ -324,7 +324,8 @@ pub(super) fn source_totals(result: &Value) -> Value {
 pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, String> {
     let mut counts = query(
         cluster,
-        "SELECT json_build_object('events', (SELECT count(*) FROM core.events),
+        "SELECT json_build_object('events', (SELECT count(*) FROM core.events WHERE event_type <> 'source.coverage'),
+        'coverage', (SELECT count(*) FROM core.events WHERE event_type = 'source.coverage'),
         'event_positions', (SELECT count(DISTINCT commit_seq) FROM core.events),
         'last_commit', (SELECT value FROM core.counters WHERE name='commit_seq'),
         'source_counts', (SELECT coalesce(sum(events),0) FROM core.source_counts),
@@ -333,19 +334,30 @@ pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, Strin
         'positions', (SELECT json_agg(p) FROM raw.positions p),
         'consumers', (SELECT json_agg(p) FROM core.consumer_positions p),
         'search_rows', (SELECT count(*) FROM core.search_text),
-        'live_equivalence_rows', (SELECT count(*) FROM core.live_equivalence),
-        'live_location_rows', (SELECT count(*) FROM core.live_locations),
+        'live_equivalence_rows', (SELECT count(*) FROM core.live_equivalence WHERE event_type <> 'source.coverage'),
+        'live_location_rows', (SELECT count(*) FROM core.live_locations WHERE event_type <> 'source.coverage'),
         'event_types', (SELECT json_object_agg(event_type,n) FROM (SELECT event_type,count(*) n FROM core.events GROUP BY event_type) t))",
     )?;
-    counts["complete"] = json!(
-        counts["events"].as_u64() == Some(events)
-            && counts["event_positions"].as_u64() == Some(events)
-            && counts["last_commit"].as_u64() == Some(events)
-            && counts["source_counts"].as_u64() == Some(events)
-            && counts["run_events"].as_u64() == Some(events)
-            && counts["failures"].as_u64() == Some(0)
-    );
+    counts["complete"] = json!(complete_population(&counts, events)?);
     Ok(counts)
+}
+
+/// Source observations consume real commit positions but cannot stand in
+/// for any of the input records offered to the benchmark.
+pub(super) fn complete_population(counts: &Value, events: u64) -> Result<bool, String> {
+    let total = events
+        .checked_add(
+            counts["coverage"]
+                .as_u64()
+                .ok_or("missing coverage count")?,
+        )
+        .ok_or("event count overflow")?;
+    Ok(counts["events"].as_u64() == Some(events)
+        && counts["event_positions"].as_u64() == Some(total)
+        && counts["last_commit"].as_u64() == Some(total)
+        && counts["source_counts"].as_u64() == Some(total)
+        && counts["run_events"].as_u64() == Some(total)
+        && counts["failures"].as_u64() == Some(0))
 }
 
 pub(crate) struct Process(pub(crate) Child, pub(crate) Option<String>);
@@ -512,7 +524,8 @@ impl ConsumerCounts {
 }
 
 fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
-    query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts),
+    query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source <> 'source.observation'),
+        'coverage', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source = 'source.observation'),
         'final_commit', (SELECT value FROM core.counters WHERE name='commit_seq'),
         'search', coalesce((SELECT commit_seq FROM core.consumer_positions WHERE consumer='read.search_text'),0),
         'publisher', (SELECT max(commit_seq) FROM core.consumer_positions WHERE consumer LIKE 'publisher/%'))")
@@ -781,7 +794,15 @@ pub(super) fn with_consumers(
                     .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
                     .find(|s| s["name"] == "BENCH_CONFIRMED")
                     .and_then(|s| s["state"]["messages"].as_u64());
-                if messages.is_none_or(|messages| messages < expected.messages) {
+                let expected_messages = expected
+                    .messages
+                    .checked_add(
+                        positions["coverage"]
+                            .as_u64()
+                            .ok_or("missing coverage count")?,
+                    )
+                    .ok_or("message count overflow")?;
+                if messages.is_none_or(|messages| messages < expected_messages) {
                     publication_s = None;
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
@@ -798,8 +819,8 @@ pub(super) fn with_consumers(
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),
                     "acknowledged_events": expected.events, "confirmed_messages": messages,
-                    "expected_messages": expected.messages,
-                    "additional_messages": messages.map(|messages| messages - expected.messages),
+                    "expected_messages": expected_messages,
+                    "additional_messages": messages.map(|messages| messages - expected_messages),
                     "position_resolution_s": 0.2}}),
                 );
             }
