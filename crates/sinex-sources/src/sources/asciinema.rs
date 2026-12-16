@@ -40,7 +40,7 @@ pub const CAST: SourceSpec = SourceSpec {
     parser: "asciinema-cast",
     parser_version: 5,
     event_types: &["terminal.session", "terminal.output"],
-    framer: sinex_source_core::Framer::incremental(cast_records),
+    framer: sinex_source_core::Framer::incremental(cast_records).within_records(),
     ..SourceSpec::of_class(Class::Guarded)
 };
 

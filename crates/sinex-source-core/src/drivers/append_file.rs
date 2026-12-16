@@ -288,17 +288,26 @@ impl AppendFile {
             ));
         }
         let mut locations = Locations::new(reference)?;
+        // A trimmed record's delimiter can follow the committed offset.
+        let framed = if self.framer.within_records {
+            reference.length
+        } else {
+            admitted
+        };
         let mut through = 0;
         let (records, complete) = super::tail_ranges(
             material.bytes.as_ref(),
             self.framer,
-            admitted,
+            framed,
             |(start, end)| {
+                if start >= prefix {
+                    return Ok(None);
+                }
                 if start < through || end <= start || end > prefix {
                     return Err(append_error(id, "invalid or unordered framed records"));
                 }
                 through = end;
-                let location = locations.record(start, end)?;
+                let location = locations.record(start, end, self.framer.within_records)?;
                 if let Some(cutoff) = cutoff.filter(|&cutoff| (end as u64) > cutoff) {
                     // The next part may read this part's open last record
                     // again, starting at the same file offset.
@@ -897,6 +906,7 @@ struct Locations<'a> {
     kept: Vec<Kept>,
     run: usize,
     kept_through: Option<usize>,
+    active: Option<Kept>,
 }
 
 impl<'a> Locations<'a> {
@@ -964,10 +974,16 @@ impl<'a> Locations<'a> {
             kept,
             run: 0,
             kept_through: None,
+            active: None,
         })
     }
 
-    fn record(&mut self, start: usize, end: usize) -> Result<RecordLocation, DriverError> {
+    fn record(
+        &mut self,
+        start: usize,
+        end: usize,
+        within_records: bool,
+    ) -> Result<RecordLocation, DriverError> {
         let own = RecordLocation {
             material: self.id,
             record_offset: start as u64,
@@ -978,6 +994,30 @@ impl<'a> Locations<'a> {
         let next_fresh = fresh.first().map(|&(start, _)| start);
         let run = self.kept.get(self.run);
         let next_kept = run.map(|Kept(first, ..)| self.kept_through.unwrap_or(*first));
+        if within_records {
+            // Every listed span must own at least one frame. Consume the span
+            // on its first frame, retaining the byte mapping for later ones.
+            if self.active.as_ref().is_none_or(|span| start >= span.1) {
+                self.active = if next_fresh.is_some_and(|f| next_kept.is_none_or(|k| f < k)) {
+                    fresh.split_first().map(|(&(s, e), rest)| {
+                        *fresh = rest;
+                        Kept(s, e, self.id, s as u64)
+                    })
+                } else {
+                    run.cloned().inspect(|_| self.run += 1)
+                };
+            }
+            if let Some(&Kept(first, through, material, offset)) = self.active.as_ref()
+                && start >= first
+                && end <= through
+            {
+                return Ok(RecordLocation {
+                    material,
+                    record_offset: offset + (start - first) as u64,
+                });
+            }
+            return Err(append_error(self.id, "record outside listed spans"));
+        }
         if next_fresh.is_some_and(|fresh| next_kept.is_none_or(|kept| fresh < kept)) {
             if let Some(((first, through), rest)) = fresh.split_first()
                 && (*first, *through) == (start, end)

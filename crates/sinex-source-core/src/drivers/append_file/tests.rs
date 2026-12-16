@@ -225,6 +225,60 @@ fn saved(
 }
 
 #[devkit::test]
+fn listed_spans_reframe_only_fresh_records_and_restore_kept_offsets() {
+    fn trimmed(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+        let (mut ranges, through) = lines(bytes);
+        for (_, end) in &mut ranges {
+            *end -= 1;
+        }
+        (ranges, through)
+    }
+
+    let old = MaterialId::new();
+    let bytes = b"a\nb\nc\nd\ne\n";
+    let material = saved(
+        bytes,
+        Some(vec![(0, 4), (8, 9)]),
+        Some(json!([[4, 8, old, 30]])),
+    );
+    let driver = AppendFile {
+        path: PathBuf::from("unused"),
+        host: "test".into(),
+        framer: Framer::incremental(trimmed).within_records(),
+    };
+    let replay = |manifest: &sinex_model::Manifest| {
+        crate::drivers::stored_records_from(manifest, &mut &bytes[..], driver.framer)
+    };
+    assert_eq!(
+        replay(&material.reference.manifest).unwrap(),
+        [(0, 1), (2, 3), (8, 9)]
+    );
+    let mut tail = AppendTail::default();
+    driver.restore_part(&material, None, &mut tail).unwrap();
+    let mut state = tail.into_state().unwrap();
+    let here = material.reference.id;
+    for (byte, expected) in [
+        (b'a', (here, 0)),
+        (b'b', (here, 2)),
+        (b'c', (old, 30)),
+        (b'd', (old, 32)),
+        (b'e', (here, 8)),
+    ] {
+        let at = state.take(&[byte]).unwrap();
+        assert_eq!((at.material, at.record_offset), expected);
+    }
+
+    let mut partial = material;
+    partial.admitted = Some(1);
+    let mut tail = AppendTail::default();
+    driver.restore_part(&partial, None, &mut tail).unwrap();
+    assert_eq!(tail.into_state().unwrap().order.len(), 1);
+
+    partial.reference.manifest.records = Some(vec![(1, 2)]);
+    assert!(replay(&partial.reference.manifest).is_err());
+}
+
+#[devkit::test]
 fn append_restore_refuses_inconsistent_locations() {
     let old = MaterialId::new();
     let driver = AppendFile {

@@ -37,7 +37,7 @@ fn reader_framing_keeps_exact_ranges_across_boundaries() {
             b"front matter\n- **a**\nfirst\n- **b**\nlast\npartial",
         ),
         (
-            Framer::incremental(asciinema::cast_records),
+            asciinema::CAST.framer,
             b"{\"version\":2}\n[0,\"o\",\"a\"]\n[1,\"r\",\"80x24\"]\n[2,\"o\",\"b\"]\n",
         ),
         (
