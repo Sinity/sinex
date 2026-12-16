@@ -167,6 +167,7 @@ fn search_policy_indexes_only_declared_text() {
     assert_eq!(
         indexed,
         [
+            "accessibility.text",
             "chat.message",
             "command.executed",
             "command.fused",

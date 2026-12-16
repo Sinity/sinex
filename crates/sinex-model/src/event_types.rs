@@ -215,6 +215,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<session::TerminalReport>(),
     info::<session::MediaSegment>(),
     info::<session::FrameCaptured>(),
+    info::<session::AccessibilityText>(),
     info::<session::ScreenText>(),
     info::<session::PageFetched>(),
     info::<desktop::WindowRow>(),
@@ -349,6 +350,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<operator::SteeringRow>(),
     // Library
     info::<library::FileCopy>(),
+    info::<library::DocumentNoText>(),
     info::<library::DocumentText>(),
     info::<library::Item>(),
     info::<library::Rendition>(),
