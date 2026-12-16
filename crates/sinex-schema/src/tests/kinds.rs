@@ -26,6 +26,7 @@ fn source_and_inherited_time_rules_check_both_declared_fields() {
             version: 2,
         },
         "fixture".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.payload_schema = Some(
         serde_json::json!({"type":"object","properties":{"at":{"type":"string"},"stamp":{"type":"object"}}}),
@@ -68,6 +69,7 @@ fn a_kind_cannot_declare_the_withheld_marker_field() {
             version: 1,
         },
         "fixture".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.payload_schema =
         Some(serde_json::json!({"type":"object","properties":{"value":{"type":"string"}}}));

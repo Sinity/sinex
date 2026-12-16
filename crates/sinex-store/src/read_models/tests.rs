@@ -363,6 +363,7 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.search = sinex_model::kinds::Search::Words;
     sinex_schema::kinds::register(&mut conn, "synthetic", std::slice::from_ref(&declaration))
@@ -479,6 +480,7 @@ async fn long_text_is_indexed_in_pieces(db: devkit::pg::TestDatabase) {
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.search = sinex_model::kinds::Search::Words;
     sinex_schema::kinds::register(&mut conn, "synthetic", std::slice::from_ref(&declaration))

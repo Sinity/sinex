@@ -482,20 +482,22 @@ fn extend(
 fn declaration<'a>(
     sources: impl IntoIterator<Item = &'a dyn Source>,
     context: &DiscoveryContext,
-) -> ProducerHello {
+) -> Result<ProducerHello, String> {
     let mut declaration = ProducerHello::default();
+    let mut kinds = std::collections::BTreeMap::new();
     for source in sources {
         declaration.class = declaration.class.max(source.spec().class);
-        declaration.event_types.extend(
-            source
-                .publication_kinds(context)
-                .iter()
-                .map(|name| (*name).to_owned()),
-        );
+        for name in source.publication_kinds(context).iter() {
+            let entry = sinex_model::event_types::find(name)
+                .ok_or_else(|| format!("no bundled declaration for {name}"))?;
+            kinds.insert((entry.declaration)().kind.clone(), entry.recall_class);
+        }
     }
-    declaration.event_types.sort();
-    declaration.event_types.dedup();
-    declaration
+    declaration.event_types = kinds
+        .into_iter()
+        .map(|(kind, recall_class)| sinex_protocol::HelloKind { kind, recall_class })
+        .collect();
+    Ok(declaration)
 }
 
 async fn produce_spools<F>(
@@ -559,7 +561,7 @@ where
             continue;
         }
         if producer.is_none() {
-            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context);
+            let hello = declaration(lives.iter().map(|live| live.source.as_ref()), context)?;
             match connection.connect(&hello, store).await {
                 Ok(connected) => {
                     let state = positions.to_owned();
@@ -742,7 +744,7 @@ pub async fn drain(
         .iter()
         .map(|(format, binding)| sources::source_in_format(format, binding))
         .collect::<Result<Vec<_>, _>>()?;
-    let hello = declaration(sources.iter().map(Box::as_ref), context);
+    let hello = declaration(sources.iter().map(Box::as_ref), context)?;
     let mut producer = connection
         .connect(&hello, store)
         .await

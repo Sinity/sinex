@@ -237,6 +237,16 @@ pub(crate) const STEPS: &[Step] = &[
         name: "coverage_liveness",
         statements: crate::coverage_hours::liveness,
     },
+    Step::Sql {
+        name: "outside_recall_class",
+        statements: || {
+            use sinex_model::DbCheck;
+            vec![format!(
+                "ALTER TABLE registry.event_types ADD COLUMN IF NOT EXISTS recall_class text {}",
+                sinex_model::event_types::RecallClass::check("recall_class")
+            )]
+        },
+    },
 ];
 
 /// Keys record the spans they read, which replace output coverage and

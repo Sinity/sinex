@@ -68,6 +68,7 @@ impl crate::EventPayload for StateInterval {
                     version: Self::VERSION,
                 },
                 "sinex".into(),
+                None,
             );
             declaration.normalization = crate::kinds::Normalization::Rust;
             declaration.payload_schema = Some(Self::payload_schema());

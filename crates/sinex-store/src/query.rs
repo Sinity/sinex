@@ -775,9 +775,22 @@ async fn run_in_snapshot(
                 ranked: query.ranked,
             };
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
-            let account = selection
-                .account(tx, read.seq, &as_events, &read.ctx)
+            // A bare window also counts presentation products, without
+            // admitting them as activity or provenance of the preview.
+            let bare =
+                query.filter.is_none() && query.stages.iter().all(|s| matches!(s, Stage::AsOf(_)));
+            let mut population_summary = as_events.clone();
+            if bare {
+                population_summary.filter = Some(selection.filter());
+            }
+            let (mut account, present) = selection
+                .account(tx, read.seq, &population_summary, &read.ctx)
                 .await?;
+            if !bare && let Some(entries) = account["classes"].as_array_mut() {
+                for entry in entries {
+                    entry.as_object_mut().expect("class entry").remove("query");
+                }
+            }
             if capture_selection {
                 let (context, parents, class) = selected::capture(
                     tx,
@@ -800,7 +813,38 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, compiled, table, text, query, read, Some(account)).await?
+            let seq = read.seq;
+            let ctx = read.ctx.clone();
+            let (mut answer, ids) =
+                page_of(tx, compiled, table, text, query, read, Some(account)).await?;
+            // Coverage hours and liveness describe the current snapshot.
+            // Never substitute today's evidence for a historical cut.
+            if let recall::Selection::Window {
+                from,
+                to,
+                inclusive,
+                ..
+            } = selection
+                && !query.has_as_of()
+                && seq == current_seq(tx).await?
+            {
+                let to = if inclusive {
+                    to.checked_add(jiff::SignedDuration::from_micros(1))
+                        .unwrap_or(to)
+                } else {
+                    to
+                };
+                let scope = sinex_query::CoverageScope {
+                    from,
+                    to,
+                    sources: None,
+                    kinds: None,
+                };
+                let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
+                answer.coverage = Some(coverage);
+            }
+            (answer, ids)
         }
     };
     Ok(selected::SelectedPage {
