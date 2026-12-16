@@ -83,6 +83,9 @@ pub struct Carry {
     pub start_ns: Option<i128>,
     pub version: u8,
     pub elapsed_ns: i128,
+    // Append cursors survive parser upgrades. Before control state was
+    // recorded each boundary started in plain text. Only replay from the
+    // beginning can recover a control string already open at upgrade.
     #[serde(default)]
     output_escape: Escape,
     #[serde(default)]
