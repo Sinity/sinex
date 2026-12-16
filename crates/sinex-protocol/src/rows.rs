@@ -278,6 +278,7 @@ pub enum StepOutcome {
 pub enum StepReply {
     Explain {
         plan: Box<sinex_model::query_reply::Explanation>,
+        would_write: bool,
         steps: Vec<Step>,
     },
     Records(Vec<serde_json::Value>),

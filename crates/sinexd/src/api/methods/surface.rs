@@ -201,6 +201,13 @@ impl Api {
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
         request.validate()?;
+        let writes = request.steps.iter().any(|step| match step {
+            Step::Read(_) | Step::Recall(_) => false,
+            Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
+                !options.dry_run
+            }
+            Step::Save(_) | Step::Note(_) => true,
+        });
         // Stay ahead of request acceptance, population selection and recall rendering.
         if request.explain {
             if metadata.cursor().is_some() {
@@ -225,6 +232,7 @@ impl Api {
                     outcome: StepOutcome::Done {
                         reply: StepReply::Explain {
                             plan: Box::new(plan),
+                            would_write: writes,
                             steps: request.steps,
                         },
                     },
@@ -236,13 +244,6 @@ impl Api {
         }
         let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
-        let writes = request.steps.iter().any(|step| match step {
-            Step::Read(_) | Step::Recall(_) => false,
-            Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
-                !options.dry_run
-            }
-            Step::Save(_) | Step::Note(_) => true,
-        });
         let lifecycle = request
             .steps
             .iter()

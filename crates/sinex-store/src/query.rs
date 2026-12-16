@@ -246,6 +246,25 @@ fn recall_events(query: &Plan, selection: &recall::Selection) -> Plan {
     }
 }
 
+/// Continuations retain their resolved position. Only execution may
+/// translate a timestamp by consulting persisted events.
+fn read_position(query: &Plan, initial: i64, head: i64, continuing: bool) -> Result<AsOf> {
+    let requested = if continuing {
+        None
+    } else {
+        query.stages.iter().rev().find_map(|stage| match stage {
+            Stage::AsOf(position) => Some(*position),
+            _ => None,
+        })
+    };
+    match requested.unwrap_or(AsOf::Seq(initial)) {
+        AsOf::Seq(seq) if !(0..=head).contains(&seq) => Err(Error::Invalid(
+            "as-of position is outside the known archive".into(),
+        )),
+        position => Ok(position),
+    }
+}
+
 /// The SQL is the parameterized relation, before ordering and paging. Do
 /// not evaluate event-dependent selectors or initialize calendar inputs.
 pub async fn explain(
@@ -259,24 +278,24 @@ pub async fn explain(
     let mut ctx = context.clone();
     ctx.catalog = Some(current_catalog(&mut tx, &ctx).await?);
     let (input, _) = continuation::query_input(text, &ctx)?;
+    let saved = matches!(
+        input.relation.source,
+        query_language::ast::Source::Saved { .. }
+    );
     let query = saved::resolve(&mut tx, input).await?.bind(&ctx)?;
     check_recall(&query, text, recall_only)?;
     let head = current_seq(&mut tx).await?;
     tx.commit().await?;
-    let mut seq = head;
-    let mut deferred = None;
-    for stage in &query.stages {
-        match stage {
-            Stage::AsOf(AsOf::Seq(position)) => seq = *position,
-            Stage::AsOf(AsOf::Time(_)) => deferred = Some("resolve the historical position"),
-            _ => {}
-        }
-    }
-    if seq < 0 || seq > head {
-        return Err(Error::Invalid(
-            "as-of position is outside the known archive".into(),
-        ));
-    }
+    use sinex_model::query_reply::SelectionKind;
+    let classification = match &query.source {
+        _ if saved => SelectionKind::Saved,
+        Source::Walk { .. } => SelectionKind::Walk,
+        Source::Table { .. } if query.ranked => SelectionKind::Search,
+        Source::Table { .. } => SelectionKind::Query,
+        _ => SelectionKind::Recall,
+    };
+    let position = read_position(&query, head, head, false)?;
+    let mut lookup = None;
     let mut bounds = query.coverage_scope().map(|scope| (scope.from, scope.to));
     let events;
     let mut executable = &query;
@@ -297,19 +316,22 @@ pub async fn explain(
             "events"
         }
         Source::RecallLast { .. } => {
-            deferred = Some("select the latest visible session");
+            lookup = Some("select the latest visible session");
             "events"
         }
         Source::RecallMark { .. } => {
-            deferred = Some("locate the visible mark");
+            lookup = Some("locate the visible mark");
             "events"
         }
         Source::Walk { .. } => {
-            deferred = Some("resolve the starting reference and traverse provenance");
+            lookup = Some("resolve the starting reference and traverse provenance");
             "events"
         }
     };
-    let (fields, statement) = if deferred.is_none() {
+    if matches!(position, AsOf::Time(_)) {
+        lookup = Some("resolve the historical position");
+    }
+    let (fields, statement) = if let (None, AsOf::Seq(seq)) = (lookup, position) {
         let compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
         (compiled.columns, Some(compiled.answer.render().0))
     } else {
@@ -326,7 +348,8 @@ pub async fn explain(
         fields,
         read_as: read_as(&query, &ctx.zone),
         statement,
-        deferred: deferred.map(str::to_owned),
+        lookup: lookup.map(str::to_owned),
+        classification,
     })
 }
 
@@ -708,23 +731,13 @@ async fn run_in_snapshot(
             "read cursor belongs to another position".into(),
         ));
     }
-    if page.cursor.is_none() {
-        for stage in &query.stages {
-            match stage {
-                Stage::AsOf(AsOf::Seq(s)) => seq = *s,
-                Stage::AsOf(AsOf::Time(t)) => seq = seq_at(tx, *t).await?,
-                _ => {}
-            }
-        }
-    }
+    seq = match read_position(query, seq, current, page.cursor.is_some())? {
+        AsOf::Seq(seq) => seq,
+        AsOf::Time(t) => seq_at(tx, t).await?,
+    };
     if position.is_some_and(|position| position != seq) {
         return Err(Error::Invalid(
             "query context differs from the accepted read position".into(),
-        ));
-    }
-    if seq < 0 || seq > current {
-        return Err(Error::Invalid(
-            "as-of position is outside the known archive".into(),
         ));
     }
     if matches!(query.source, Source::Walk { .. })
@@ -843,6 +856,8 @@ async fn run_in_snapshot(
                     read_as: reading,
                     resolved: read.resolved(),
                     columns,
+                    // Walks project identities, links, depth and reading data.
+                    // They expose no duration expressions.
                     units: Default::default(),
                     total,
                     total_exact: true,

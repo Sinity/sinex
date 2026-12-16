@@ -32,6 +32,23 @@ sinex 'rate limit'
 
 **Types are fixed by the first page.** A page reads the kind declarations in force in its own snapshot, and a continuation reopens exactly the kind versions its first page used, so a later registration cannot change the types of an earlier page. A continuation that a different executable cannot reconstruct is refused, and the query restarts. An accepted question keeps its full declaration list and expanded template, so it reopens independently of the current executable.
 
+## Explaining a selection
+
+Use `sinex 'events where when in yesterday | fields id' --explain` or set
+`explain` on a new rows request. The answer describes the proposed steps
+and says whether they would write (`would_write`). It returns no population,
+reserves no request ID and runs no step. Binding uses the same clock, kind
+declarations and saved definitions as a read. It never reads events.
+
+The plan classifies the selection as a query, search, saved question, recall
+or provenance walk. It gives the relation, projected fields, units, `read_as`,
+`now`, zone and logical-day start. For a bounded event window, `from` and
+`until` give the inclusive start and exclusive end in UTC. The compiled
+`statement` shows the parameterized relation without the parameter values.
+If planning needs a historical position for a timestamp, the latest session,
+a mark or the start of a walk, `lookup` names the outstanding read. The
+statement is then absent and fields remain unresolved.
+
 ## Selections
 
 A selection is one argument: a query, time, path, URL, reference, terminal row

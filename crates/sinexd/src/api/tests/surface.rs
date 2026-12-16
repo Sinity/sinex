@@ -698,6 +698,8 @@ async fn explain_archive_does_not_accept_a_write_or_change_the_population(
     let result = &answer["value"]["steps"][0]["outcome"]["reply"];
     assert_eq!(result["kind"], "explain", "{answer}");
     assert_eq!(result["reply"]["steps"][0]["verb"], "archive");
+    assert_eq!(result["reply"]["would_write"], true);
+    assert_eq!(result["reply"]["plan"]["classification"], "query");
     let (_, read) = rows_call(&w, rows_request("events", None, None)).await;
     assert_eq!(
         read["value"]["population"]["rows"][0]["id"],

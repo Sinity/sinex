@@ -18,7 +18,18 @@ pub struct Explanation {
     pub units: std::collections::BTreeMap<String, String>,
     pub read_as: String,
     pub statement: Option<String>,
-    pub deferred: Option<String>,
+    pub lookup: Option<String>,
+    pub classification: SelectionKind,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionKind {
+    Query,
+    Search,
+    Saved,
+    Recall,
+    Walk,
 }
 
 /// One page of an answer.

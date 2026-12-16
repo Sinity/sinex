@@ -212,8 +212,9 @@ REPL.
 ### Help
 
 `help` is a one-screen cheatsheet with runnable examples from available data, with help
-per verb, query, units and fields; `--explain` reports classification, scope and
-effects without running them. Every shipped example runs on the synthetic world, and
+per verb, query, units and fields; [`--explain`](query.md#explaining-a-selection) reports a
+selection’s classification, scope, compiled plan and proposed effects without
+running the line. Every shipped example runs on the synthetic world, and
 help and tool schemas list only what the build implements.
 
 ### Family with Polylogue

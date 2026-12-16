@@ -2,6 +2,10 @@
 
 Answers to "what was happening": selections, the one `recall` verb, recipes and the packs compiled from them, recall classes, lanes, notes, and how an agent's session receives Sinex's context when it starts. What the products contain and how they are computed (presence, agency, episodes, the resume card) is in [higher layer](higher-layer.md); the query rules every answer follows (read context, budgets, citations) are in [query](query.md); coverage is in [sources](sources.md#completeness); the views that render recall are in [web](web.md).
 
+Use `sinex yesterday recall --explain` to inspect the resolved window and
+[query plan](query.md#explaining-a-selection) without reading events or
+building a pack. Session and mark selections name the lookup they need.
+
 Recall's per-source counts and latest readings use the same selected events,
 including the request's filters and limits. The latest reading uses event time and
 then event ID to break ties. The account lists sources with live activity readings
