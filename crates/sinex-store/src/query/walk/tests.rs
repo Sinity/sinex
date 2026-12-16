@@ -338,7 +338,8 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         .execute(&mut conn)
         .await
         .unwrap();
-    crate::lifecycle::move_events(&mut conn, Act::Archive, vec![child_id], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, vec![child_id], &NoDerivations)
+        .await;
     let archived = current_walk(&mut conn, Walk::Trace, &reference)
         .await
         .unwrap();
@@ -347,9 +348,13 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
     assert_eq!(archived[1]["parents"], json!(parents));
     assert!(archived[2..].iter().all(|row| row["state"] == "live"));
     // The kept skeleton and edges outlive tombstoned readings.
-    let tombstoned =
-        crate::lifecycle::move_events(&mut conn, Act::Tombstone, vec![child_id], &NoDerivations)
-            .await;
+    let tombstoned = crate::lifecycle::tests::move_events(
+        &mut conn,
+        Act::Tombstone,
+        vec![child_id],
+        &NoDerivations,
+    )
+    .await;
     assert!(
         matches!(tombstoned, crate::lifecycle::Ended::Ok { .. }),
         "{tombstoned:?}"
@@ -614,16 +619,20 @@ async fn historical_walk_excludes_a_later_child_and_keeps_prior_archive_state(
     let late = derived(&[root_id], "after-selection");
     let late_id = late.id;
     insert(&mut conn, late).await;
-    let moved =
-        crate::lifecycle::move_events(&mut conn, Act::Archive, vec![early_id], &NoDerivations)
-            .await;
+    let moved = crate::lifecycle::tests::move_events(
+        &mut conn,
+        Act::Archive,
+        vec![early_id],
+        &NoDerivations,
+    )
+    .await;
     assert!(
         matches!(moved, crate::lifecycle::Ended::Ok { .. }),
         "{moved:?}"
     );
     let context = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
     let text = format!("descendants sinex:ev/{}", root_id.0);
-    let past = crate::query::read_at(&mut conn, &text, &context, &Page::default(), cut)
+    let past = crate::query::tests::read_at(&mut conn, &text, &context, &Page::default(), cut)
         .await
         .unwrap();
     assert_eq!(past.resolved.commit_seq, cut);

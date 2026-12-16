@@ -460,7 +460,8 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
         named("focus reaching but archived"),
         named("focus open but archived"),
     ];
-    crate::lifecycle::move_events(&mut conn, Act::Archive, archived.clone(), &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, archived.clone(), &NoDerivations)
+        .await;
 
     // The independently known answer for the first window, by name.
     let (_, first) = &windows()[0];
@@ -501,8 +502,8 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
 
     // Liveness moves both ways: a restored interval is read again, a newly
     // archived one is not.
-    crate::lifecycle::move_events(&mut conn, Act::Restore, archived, &NoDerivations).await;
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(&mut conn, Act::Restore, archived, &NoDerivations).await;
+    crate::lifecycle::tests::move_events(
         &mut conn,
         Act::Archive,
         vec![
@@ -572,10 +573,16 @@ async fn a_fenced_interval_reaches_no_window_after_its_fence(db: devkit::pg::Tes
     for restored in [false, true] {
         if restored {
             let ids = vec![fenced_id];
-            crate::lifecycle::move_events(&mut conn, Act::Archive, ids.clone(), &NoDerivations)
-                .await;
+            crate::lifecycle::tests::move_events(
+                &mut conn,
+                Act::Archive,
+                ids.clone(),
+                &NoDerivations,
+            )
+            .await;
             assert_eq!(runs_read(&mut conn, whole(), 300).await, [open_id]);
-            crate::lifecycle::move_events(&mut conn, Act::Restore, ids, &NoDerivations).await;
+            crate::lifecycle::tests::move_events(&mut conn, Act::Restore, ids, &NoDerivations)
+                .await;
         }
         for asked in [narrowed, whole] {
             let both = runs_read(&mut conn, asked(), 300).await;

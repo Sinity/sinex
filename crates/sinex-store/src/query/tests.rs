@@ -467,7 +467,7 @@ async fn delayed_search_page_keeps_only_surviving_commands(db: devkit::pg::TestD
         .await
         .unwrap();
     let ids = admit_commands(&mut conn, &[("orchid", "/"), ("marigold", "/")]).await;
-    let page = crate::commit_log::after(&mut conn, 0, 10, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, i64::MAX)
         .await
         .unwrap();
     catch_up_search_text(&mut conn).await.unwrap();
@@ -660,7 +660,7 @@ async fn as_of_reads_what_was_live_at_a_commit_position(db: devkit::pg::TestData
     // would leave its member to be read as the command (docs/derivations.md:
     // "A consumer of a fused family reads the fused records plus the family's
     // unmatched source records").
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![EventId(ids[0].1)],
@@ -728,7 +728,8 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
     assert_eq!(transition_lookups(&mut conn).await, before);
 
     let target = EventId(ids[1].1);
-    crate::lifecycle::move_events(&mut conn, Act::Archive, vec![target], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, vec![target], &NoDerivations)
+        .await;
     let after_archive = current_seq(&mut conn).await.unwrap();
     let before = transition_lookups(&mut conn).await;
     let current = ask(&mut conn, question).await;
@@ -750,7 +751,8 @@ async fn current_recall_skips_transition_lookups_and_a_continuation_keeps_its_po
     assert_eq!(continued.recall, initial.recall);
     assert!(transition_lookups(&mut conn).await > before);
 
-    crate::lifecycle::move_events(&mut conn, Act::Restore, vec![target], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Restore, vec![target], &NoDerivations)
+        .await;
     assert_eq!(ask(&mut conn, question).await.rows, initial.rows);
     let archived = ask(
         &mut conn,
@@ -936,19 +938,19 @@ async fn read_only_sql_reads_and_cannot_write(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     world(&mut conn).await;
-    let rows = read_sql::run(
+    let rows = read_all_sql(
         &mut conn,
         "SELECT event_type, count(*) AS n FROM core.visible_events GROUP BY 1 ORDER BY 1;",
     )
     .await
     .unwrap();
     assert_eq!(rows[0], json!({"event_type": "command.executed", "n": 5}));
-    let e = read_sql::run(&mut conn, "DELETE FROM core.events RETURNING id")
+    let e = read_all_sql(&mut conn, "DELETE FROM core.events RETURNING id")
         .await
         .unwrap_err();
     assert!(!e.to_string().is_empty());
     assert_eq!(
-        read_sql::run(&mut conn, "SELECT count(*) AS n FROM core.visible_events")
+        read_all_sql(&mut conn, "SELECT count(*) AS n FROM core.visible_events")
             .await
             .unwrap()[0],
         json!({"n": 10})
@@ -1409,4 +1411,49 @@ async fn a_zero_writer_lock_wait_does_not_block(db: devkit::pg::TestDatabase) {
     .expect("a zero wait returned")
     .unwrap();
     assert!(!claimed);
+}
+
+/// Read at an already accepted position without rewriting a query's text or
+/// adding a relation stage to provenance walks. Continuations keep that position.
+pub(super) async fn read_at(
+    conn: &mut PgConnection,
+    text: &str,
+    ctx: &Context,
+    page: &Page,
+    position: i64,
+) -> Result<QueryPage> {
+    run_inner(
+        conn,
+        ReadInput::Text(text),
+        None,
+        ctx,
+        page,
+        false,
+        Some(position),
+        None,
+        None,
+    )
+    .await
+    .map(|selected| selected.answer)
+}
+
+/// Every row of a read-only statement, through the paged reader.
+async fn read_all_sql(conn: &mut PgConnection, statement: &str) -> Result<Vec<Json>> {
+    read_sql::begin(conn, statement).await?;
+    let mut all = Vec::new();
+    loop {
+        match read_sql::fetch(conn, read_sql::DEFAULT_ROWS).await {
+            Ok(page) => {
+                all.extend(page.rows);
+                if page.done {
+                    read_sql::end(conn).await?;
+                    return Ok(all);
+                }
+            }
+            Err(e) => {
+                let _ = read_sql::end(conn).await;
+                return Err(e);
+            }
+        }
+    }
 }

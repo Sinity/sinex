@@ -90,6 +90,18 @@ fn rule(kinds: Vec<Kind>) -> Transitions {
     }
 }
 
+// A read past the boundary makes unrelated changes dirty this day.
+fn depends_on(selection: &Selection, seconds: i64, scope: &str) -> bool {
+    let event = focus(seconds, Some(scope), Some("changed"), None);
+    selection.reads.iter().any(|read| {
+        read.touches(
+            WindowFocused::EVENT_TYPE,
+            Some(Timestamp(at(seconds))),
+            &event.payload,
+        )
+    })
+}
+
 async fn times(conn: &mut PgConnection, rule: Transitions, day: i64) -> Vec<i64> {
     let window = InputQuery::new(
         rule.inputs(),
@@ -138,7 +150,7 @@ async fn only_day_openings_need_refreshes_and_live_closers(db: devkit::pg::TestD
     ];
     events.extend((1..=130).map(|n| focus(DAY + n, Some("alpha"), Some("a"), None)));
     admit(&mut conn, events).await;
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         archived_ids,
@@ -270,11 +282,11 @@ async fn many_refresh_only_scopes_need_no_future_read(db: devkit::pg::TestDataba
     let rule = rule(kinds(None));
     let only_refreshes = resolve(&mut conn, &rule, at(0), at(DAY)).await.unwrap();
     assert!(only_refreshes.ids.is_empty());
-    assert_eq!(
-        only_refreshes.visited,
-        128 * 3,
-        "only day and predecessor rows"
-    );
+    for n in 0..128 {
+        let scope = format!("scope-{n}");
+        assert!(depends_on(&only_refreshes, -1, &scope));
+        assert!(!depends_on(&only_refreshes, DAY + 1, &scope));
+    }
     assert_eq!(times(&mut conn, rule.clone(), 1).await, vec![DAY + 1; 128]);
     assert!(times(&mut conn, rule, 2).await.is_empty());
 }
@@ -354,8 +366,10 @@ async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::Tes
         .unwrap();
     assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
-    // Actual SQL results, including any read-ahead.
-    assert_eq!(actual.visited, 3, "day, predecessor, closer");
+    assert!(depends_on(&actual, -1, "hot"));
+    assert!(!depends_on(&actual, -2, "hot"));
+    assert!(depends_on(&actual, DAY + 1, "hot"));
+    assert!(!depends_on(&actual, 2 * DAY + 1, "hot"));
 }
 
 #[devkit::test]
@@ -380,12 +394,15 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
         .unwrap();
     assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
-    assert_eq!(actual.visited, 303, "one day pass, predecessor, closer");
+    assert!(depends_on(&actual, DAY + 1, "hot"));
+    assert!(!depends_on(&actual, 2 * DAY + 1, "hot"));
     // A day holding only such records selects no scope and reads no further.
     let unnamed_day = resolve(&mut conn, &rule(kinds(None)), at(-3 * DAY), at(-2 * DAY))
         .await
         .unwrap();
-    assert_eq!(unnamed_day.visited, 10, "the day's own records, once");
+    assert!(depends_on(&unnamed_day, -3 * DAY + 1, "hot"));
+    assert!(!depends_on(&unnamed_day, -3 * DAY - 1, "hot"));
+    assert!(!depends_on(&unnamed_day, -2 * DAY + 1, "hot"));
     assert!(unnamed_day.ids.is_empty());
 }
 
@@ -513,7 +530,7 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
     }
     // Focus is repeat-only. Withdraw the original before reading the corrected
     // time at the same location, changing an earlier closer and a later prior.
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![changed_id],
@@ -534,7 +551,8 @@ async fn transitions_match_whole_history_across_ties_gaps_and_corrections(
         sinex_model::lifecycle::Act::Restore,
     ] {
         let result =
-            crate::lifecycle::move_events(&mut conn, act, vec![later_id], &NoDerivations).await;
+            crate::lifecycle::tests::move_events(&mut conn, act, vec![later_id], &NoDerivations)
+                .await;
         assert!(
             matches!(result, crate::lifecycle::Ended::Ok { .. }),
             "{result:?}"
