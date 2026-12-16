@@ -199,3 +199,50 @@ fn stored_bytes_count_chunks_as_events_and_skip_indexes_already_in_tables() {
     assert_eq!(stored["tables"]["core.events"]["bytes"], 4000);
     assert_eq!(stored["tables"]["core.live_locations"]["per_event"], 100.0);
 }
+
+#[devkit::test]
+fn synthetic_consumers_only_follow_the_generated_inputs() {
+    let catalog: Value = serde_json::from_str(include_str!("../../../nix/catalog.json")).unwrap();
+    let mut inputs = std::collections::BTreeMap::new();
+    for (format, name) in [
+        ("zsh", "terminal.zsh-history"),
+        ("journald", "machine.journald"),
+    ] {
+        let path = PathBuf::from(format!("/fixture/{format}"));
+        inputs.insert(format, vec![path.clone()]);
+        let settings = measurements::consumer_sources(&catalog, &inputs).unwrap();
+        assert_eq!(settings["discovery"]["inputs"][format], json!([path]));
+        assert_eq!(settings["sources"][name]["class"], "open");
+        assert_eq!(settings["sources"].as_object().unwrap().len(), inputs.len());
+        assert!(settings["exclude"].get(name).is_none());
+        assert!(settings["exclude"].get("machine.udev").is_some());
+    }
+    // Cases re-open an already populated store to measure only its readers.
+    let replay = measurements::consumer_sources(&catalog, &Default::default()).unwrap();
+    assert_eq!(replay["sources"], json!({}));
+    assert_eq!(
+        replay["exclude"].as_object().unwrap().len(),
+        catalog["sources"].as_array().unwrap().len()
+    );
+}
+
+#[devkit::test]
+fn coverage_consumes_a_commit_but_cannot_replace_an_input() {
+    let counts = json!({"events": 2, "coverage": 1, "event_positions": 3,
+        "last_commit": 3, "source_counts": 3, "run_events": 3, "failures": 0});
+    assert!(measurements::complete_population(&counts, 2).unwrap());
+    assert!(!measurements::complete_population(&counts, 3).unwrap());
+    for counter in [
+        "event_positions",
+        "last_commit",
+        "source_counts",
+        "run_events",
+    ] {
+        let mut missing = counts.clone();
+        missing[counter] = json!(2);
+        assert!(
+            !measurements::complete_population(&missing, 2).unwrap(),
+            "{counter}"
+        );
+    }
+}

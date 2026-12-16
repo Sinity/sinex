@@ -33,7 +33,7 @@ use compile::calendar::compile as compile_query;
 pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
+use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead, Trace};
 use sinex_query::{
     AsOf, Context, Expr, FieldRef, Operand, Plan, ReadDependencies, Source, Stage, Table, read_as,
 };
@@ -238,31 +238,6 @@ pub async fn run(
     .map(|selected| selected.answer)
 }
 
-/// Read at an already accepted position without rewriting a query's text or
-/// adding a relation stage to provenance walks. Continuations keep that position.
-#[cfg(test)]
-async fn read_at(
-    conn: &mut PgConnection,
-    text: &str,
-    ctx: &Context,
-    page: &Page,
-    position: i64,
-) -> Result<QueryPage> {
-    run_inner(
-        conn,
-        ReadInput::Text(text),
-        None,
-        ctx,
-        page,
-        false,
-        Some(position),
-        None,
-        None,
-    )
-    .await
-    .map(|selected| selected.answer)
-}
-
 /// Trace an accepted reading at its cut without reinterpreting a displayed citation.
 pub async fn trace_at(
     conn: &mut PgConnection,
@@ -270,11 +245,13 @@ pub async fn trace_at(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     run_inner(
         conn,
         ReadInput::Trace {
             event,
+            options,
             resolved: false,
         },
         None,
@@ -297,12 +274,14 @@ pub async fn trace_resolved(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     let mut tx = snapshot.begin().await?;
     let result = run_in_snapshot(
         &mut tx,
         ReadInput::Trace {
             event,
+            options,
             resolved: true,
         },
         None,
@@ -398,7 +377,11 @@ pub async fn run_operation(
 #[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
-    Trace { event: uuid::Uuid, resolved: bool },
+    Trace {
+        event: uuid::Uuid,
+        resolved: bool,
+        options: Trace,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -474,7 +457,7 @@ async fn run_in_snapshot(
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
         }
-        ReadInput::Trace { event, .. } => {
+        ReadInput::Trace { event, options, .. } => {
             use sinex_model::query_definition::{Direction, Operation, Template};
             let reference = format!("sinex:ev/{event}");
             let text = format!("trace {reference}");
@@ -486,6 +469,11 @@ async fn run_in_snapshot(
                     reference,
                 }),
             })?;
+            let identity = if options == Trace::default() {
+                identity
+            } else {
+                serde_json::json!([identity, options])
+            };
             (None, identity, std::borrow::Cow::Owned(text))
         }
     };
@@ -661,21 +649,16 @@ async fn run_in_snapshot(
     let mut selected_class = sinex_model::Class::Open;
     let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
-            let rows = match read_input {
+            let options = match read_input {
                 ReadInput::Trace {
-                    event,
-                    resolved: true,
-                } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
-                _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
+                    options, resolved, ..
+                } => Some((options, resolved)),
+                ReadInput::Text(_) => None,
             };
+            let rows = walk::nodes(tx, *walk, reference, read.seq, current, options).await?;
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
             read.validate(tx).await?;
             let total = rows.len() as i64;
-            let columns = rows
-                .first()
-                .and_then(Json::as_object)
-                .map(|o| o.keys().cloned().collect())
-                .unwrap_or_default();
             let reading = read_as(query, &read.ctx.zone);
             use continuation::{Direction, Position, compare_positions};
             let position = |row: &Json| Position {
@@ -718,6 +701,12 @@ async fn run_in_snapshot(
                     vec!["numeric".into(), "timestamp with time zone".into()],
                 )
             });
+            let chosen = walk::details(tx, *walk, chosen, read.seq).await?;
+            let columns = chosen
+                .first()
+                .and_then(Json::as_object)
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
             let event_ids = chosen
                 .iter()
                 .map(|row| {
@@ -786,9 +775,22 @@ async fn run_in_snapshot(
                 ranked: query.ranked,
             };
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
-            let account = selection
-                .account(tx, read.seq, &as_events, &read.ctx)
+            // A bare window also counts presentation products, without
+            // admitting them as activity or provenance of the preview.
+            let bare =
+                query.filter.is_none() && query.stages.iter().all(|s| matches!(s, Stage::AsOf(_)));
+            let mut population_summary = as_events.clone();
+            if bare {
+                population_summary.filter = Some(selection.filter());
+            }
+            let (mut account, present) = selection
+                .account(tx, read.seq, &population_summary, &read.ctx)
                 .await?;
+            if !bare && let Some(entries) = account["classes"].as_array_mut() {
+                for entry in entries {
+                    entry.as_object_mut().expect("class entry").remove("query");
+                }
+            }
             if capture_selection {
                 let (context, parents, class) = selected::capture(
                     tx,
@@ -811,7 +813,38 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, compiled, table, text, query, read, Some(account)).await?
+            let seq = read.seq;
+            let ctx = read.ctx.clone();
+            let (mut answer, ids) =
+                page_of(tx, compiled, table, text, query, read, Some(account)).await?;
+            // Coverage hours and liveness describe the current snapshot.
+            // Never substitute today's evidence for a historical cut.
+            if let recall::Selection::Window {
+                from,
+                to,
+                inclusive,
+                ..
+            } = selection
+                && !query.has_as_of()
+                && seq == current_seq(tx).await?
+            {
+                let to = if inclusive {
+                    to.checked_add(jiff::SignedDuration::from_micros(1))
+                        .unwrap_or(to)
+                } else {
+                    to
+                };
+                let scope = sinex_query::CoverageScope {
+                    from,
+                    to,
+                    sources: None,
+                    kinds: None,
+                };
+                let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
+                answer.coverage = Some(coverage);
+            }
+            (answer, ids)
         }
     };
     Ok(selected::SelectedPage {

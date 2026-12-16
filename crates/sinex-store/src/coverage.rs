@@ -262,6 +262,7 @@ pub async fn facet(
             }
         }
         sources.push(SourceCoverageFacet {
+            absence: None,
             source: name.clone(),
             hours,
             captured_hours,

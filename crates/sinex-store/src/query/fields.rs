@@ -50,6 +50,45 @@ fn gap_bound(key: &str) -> String {
     )
 }
 
+// Use the visible payload for promotions so withheld priorities stay private.
+static RECALL_CLASS: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let literal = |text: &str| format!("'{}'", text.replace('\'', "''"));
+    let mut sql = String::from("(CASE ");
+    let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for kind in sinex_model::event_types::ALL {
+        let name = literal(kind.event_type);
+        for rule in kind.incidents {
+            let values = rule
+                .values
+                .iter()
+                .map(|value| literal(value))
+                .collect::<Vec<_>>()
+                .join(",");
+            let field = literal(rule.field);
+            sql.push_str(&format!("WHEN {{t}}.event_type = {name} AND {{t}}.payload->>{field} IN ({values}) THEN 'incident' "));
+        }
+        groups
+            .entry(sinex_model::DbCheck::as_db(&kind.recall_class))
+            .or_default()
+            .push(name);
+    }
+    for (class, kinds) in groups {
+        sql.push_str(&format!(
+            "WHEN {{t}}.event_type IN ({}) THEN '{class}' ",
+            kinds.join(",")
+        ));
+    }
+    sql.push_str("ELSE (SELECT k.recall_class FROM registry.event_types k WHERE k.name={t}.event_type AND k.version={t}.kind_version) END)");
+    sql
+});
+
+pub(super) fn recall_class(kind: &str, version: &str, payload: &str) -> String {
+    RECALL_CLASS
+        .replace("{t}.event_type", kind)
+        .replace("{t}.kind_version", version)
+        .replace("{t}.payload", payload)
+}
+
 /// The SQL of a declared field. The match is exhaustive, so a field the model
 /// declares without SQL here fails the build; a payload field an alias
 /// promotes has its SQL in [`alias_field`].
@@ -57,6 +96,7 @@ pub(crate) fn field(id: FieldId) -> Option<String> {
     let event = |field: EventField| -> &'static str {
         match field {
             EventField::Id => "{t}.id",
+            EventField::RecallClass => &RECALL_CLASS,
             EventField::EventType => "{t}.event_type",
             EventField::KindVersion => "{t}.kind_version",
             EventField::Validation => "{t}.validation",

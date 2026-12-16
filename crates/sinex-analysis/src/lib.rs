@@ -8,6 +8,7 @@
 //! the daemon's job; nothing here does
 //! IO.
 pub mod cell;
+pub mod draft;
 pub mod finding;
 pub mod forecast;
 pub mod methods;

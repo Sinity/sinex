@@ -722,7 +722,13 @@ impl Api {
         let mut result =
             status_fields(&telemetry, &sources, &context, &self.turned_off(), problems)?;
         let watches = json!({"configured":self.source_config.signals.is_some(),"rules":rule_rows.into_iter().map(|(id,payload)|json!({"citation":format!("sinex:ev/{id}"),"rule":payload})).collect::<Vec<_>>()});
+        let storage: Vec<_> = sampler
+            .storage
+            .iter()
+            .map(|volume| volume.report(context.now.as_nanosecond()))
+            .collect();
         let details = json!({
+           "storage": {"filesystems":storage,"reason":storage.is_empty().then_some("no filesystem observation")},
            "commit_seq": row.commit_seq,
            "unfinished_switches": unfinished_switches,
            "schema_version": row.schema_version,

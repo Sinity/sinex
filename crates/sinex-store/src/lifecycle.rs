@@ -1395,30 +1395,5 @@ async fn apply(
     Ok(Applied { counts, remove })
 }
 
-/// Run an archive or restore of named readings to its end, for tests
-/// elsewhere in the crate.
 #[cfg(test)]
-pub(crate) async fn move_events(
-    conn: &mut PgConnection,
-    act: Act,
-    events: Vec<sinex_model::EventId>,
-    keys: &dyn DirtyKeys,
-) -> Ended {
-    let op = begin(
-        conn,
-        act,
-        "test",
-        Scope::Events {
-            events,
-            query: None,
-        },
-    )
-    .await
-    .unwrap();
-    drive_on(conn, &op, Progress::default(), 64, keys)
-        .await
-        .unwrap()
-}
-
-#[cfg(test)]
-mod tests;
+pub(crate) mod tests;

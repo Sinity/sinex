@@ -35,10 +35,26 @@ pub(super) async fn evaluate(
             active.insert(written.name.clone(), (id, written));
         }
     }
-    let wanted: BTreeSet<_> = active
+    let mut wanted: BTreeSet<_> = active
         .values()
         .map(|(_, written)| written.active.version.id.clone())
         .collect();
+    if subset.is_none() {
+        let volumes =
+            sinex_store::telemetry::filesystems(conn, &api.host, crate::telemetry::EVERY * 3, seq)
+                .await?;
+        for (event, sample) in volumes {
+            observe_storage(
+                state,
+                calendar,
+                (event, &sample),
+                now,
+                read,
+                &mut wanted,
+                &active,
+            )?;
+        }
+    }
     let removed: Vec<_> = state
         .rules
         .iter()
@@ -267,4 +283,109 @@ pub(super) fn rule_reference(name: &str) -> String {
             key.0
         ),
     )
+}
+
+/// Shipped forecasts are measurements. Their source event is also the
+/// authority for the delivery, with no synthetic authored record.
+pub(super) fn observe_storage(
+    state: &mut Checkpoint,
+    calendar: &::signals::DayCalendar,
+    (event, sample): (sinex_model::EventId, &sinex_store::telemetry::Sample),
+    now: i64,
+    read: sinex_store::ReadMark,
+    wanted: &mut BTreeSet<String>,
+    authored: &BTreeMap<String, (sinex_model::EventId, RuleWritten)>,
+) -> Result<()> {
+    use ::signals::{
+        ActiveRule, Author, Compare, Deliver, Evaluation, Fires, Occurrence, Origin, Row, Rule,
+        RuleVersion,
+    };
+    for (limit, interrupt) in crate::telemetry::storage::WARNINGS {
+        let name = format!("filesystem-{}-{}d", sample.name, limit / 86400);
+        if authored.contains_key(&name) {
+            continue;
+        }
+        let key = format!("storage/{}", name);
+        wanted.insert(key.clone());
+        let version = RuleVersion {
+            product: PRODUCT.into(),
+            id: key.clone(),
+            revision: 1,
+        };
+        let rule = Rule {
+            name,
+            query: format!(
+                "Filesystem {} has less than {} days of space left",
+                sample.name,
+                limit / 86400
+            ),
+            fires: Fires::OnThreshold {
+                value: limit as f64,
+                compare: Compare::Less,
+            },
+            duration: Default::default(),
+            min_change: 1,
+            deliver: Deliver::Notice,
+            target: None,
+            command: None,
+            interrupt,
+            quiet_hours: None,
+            rate_limit: None,
+            scope: None,
+            to: Vec::new(),
+            enabled: true,
+        };
+        if let Some(existing) = state.rules.get_mut(&key) {
+            existing.event = event;
+        } else {
+            let active = ActiveRule {
+                version: version.clone(),
+                rule,
+                author: Author::Shipped,
+                via: "telemetry".into(),
+                live: true,
+                shipped: Default::default(),
+            };
+            state
+                .evaluator
+                .replace_rule(active.clone(), now, calendar)?;
+            state.rules.insert(
+                key,
+                sinex_store::signals::Rule {
+                    active,
+                    event,
+                    class: Class::Open,
+                },
+            );
+        }
+        // A flat series clears a warning. A gap or missing sample cannot.
+        let value = sample.measures.get("seconds_left").copied().or_else(|| {
+            (sample.measures.get("consumed_bytes") == Some(&0.0)).then_some(limit as f64)
+        });
+        state.evaluator.observe(Evaluation {
+            rule: version,
+            at: now,
+            complete: value.is_some(),
+            value,
+            rows: vec![Row {
+                occurrence: Occurrence {
+                    id: sample.name.clone(),
+                    period: "native".into(),
+                },
+                reference: format!("sinex:ev/{event}"),
+                observed: millis(sample.sampled_at)?.min(now),
+                start: None,
+                end: None,
+                origin: Origin::Source,
+                evidence: serde_json::to_value(Evidence {
+                    result: serde_json::to_value(sample)?,
+                    inputs: Some(Inputs {
+                        parents: Vec::new(),
+                        read,
+                    }),
+                })?,
+            }],
+        })?;
+    }
+    Ok(())
 }

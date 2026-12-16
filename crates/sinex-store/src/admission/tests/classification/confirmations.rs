@@ -288,7 +288,8 @@ async fn source_withdrawal_follows_confirmation_but_restore_starts_at_the_readin
         (Act::Archive, gone.admitted_ids),
         (Act::Restore, first.iter().map(|e| e.id).collect()),
     ] {
-        let ended = crate::lifecycle::move_events(&mut writer, act, events, &NoDerivations).await;
+        let ended =
+            crate::lifecycle::tests::move_events(&mut writer, act, events, &NoDerivations).await;
         assert!(
             matches!(ended, crate::lifecycle::Ended::Ok { .. }),
             "{ended:?}"

@@ -167,6 +167,7 @@ fn search_policy_indexes_only_declared_text() {
     assert_eq!(
         indexed,
         [
+            "accessibility.text",
             "chat.message",
             "command.executed",
             "command.fused",
@@ -858,4 +859,58 @@ fn bundled_kinds_keep_their_time_state_and_owned_blobs() {
     .unwrap();
     assert_eq!(facts(&owned), "none unknown present owns blake3:cd 7");
     assert_eq!(owned.class, Sealed);
+}
+
+#[devkit::test]
+fn recall_classes_cover_bundled_kinds_and_match_activity_roles() {
+    use RecallClass::{Act, Ambient, Incident, Measure, Presentation, State};
+    for (name, expected) in [
+        ("command.executed", Act),
+        ("git.commit", Act),
+        ("git.ref_updated", Act),
+        ("browser.visit", Act),
+        ("chat.message", Act),
+        ("mail.message", Act),
+        ("notification.shown", Act),
+        ("clipboard.copied", Act),
+        ("operator.mark", Act),
+        ("window.focused", State),
+        ("presence.span", State),
+        ("window.span", State),
+        ("shell.session", State),
+        ("work.episode", State),
+        ("capture.gap", Incident),
+        ("process.killed", Incident),
+        ("journal.entry", Ambient),
+        ("screen.text", Ambient),
+        ("media.segment", Ambient),
+        ("key.pressed", Ambient),
+        ("health.figure", Measure),
+        ("metric.figure", Measure),
+        ("rhythm.deviation", Measure),
+        ("context.pack", Presentation),
+        ("recipe.answer", Presentation),
+        ("query.saved", Presentation),
+        ("signal.delivery", Presentation),
+    ] {
+        assert_eq!(
+            find(name)
+                .unwrap_or_else(|| panic!("missing {name}"))
+                .recall_class,
+            expected,
+            "{name}"
+        );
+    }
+    for kind in ALL {
+        for rule in kind.incidents {
+            let schema = (kind.json_schema)();
+            assert!(
+                schema["properties"].get(rule.field).is_some(),
+                "{}.{}",
+                kind.event_type,
+                rule.field
+            );
+            assert!(!rule.values.is_empty());
+        }
+    }
 }
