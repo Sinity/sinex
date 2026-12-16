@@ -10,6 +10,9 @@ pub struct Rows {
     /// One query or source reference, as one argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
+    /// Return one match per enclosing window, in input order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<sinex_model::query_reply::QueryWindow>>,
     /// An ordered explicit population, instead of selection text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<String>>,
@@ -29,6 +32,14 @@ pub struct Rows {
 impl Rows {
     /// Population constraints are independent of transport and verb spelling.
     pub fn validate(&self) -> Result<(), Failure> {
+        if self.windows.is_some()
+            && (self.selection.is_none() || self.accepted.is_some() || !self.steps.is_empty())
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "windows needs a query listing without steps",
+            ));
+        }
         if self.selection.is_some() && self.references.is_some() {
             return Err(Failure::new(
                 FailureKind::BadRequest,

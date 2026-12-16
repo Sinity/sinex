@@ -50,6 +50,19 @@ visits. A selection never fetches a page: explicit `stage` owns acquisition.
 latest timed shell session, narrowed by `recall --cwd DIR`. Unknown time remains
 unknown. Relative times resolve once under the logical-day settings.
 
+### Joining outer rows by time
+
+A rows listing can include `windows`, an ordered array of objects with RFC 3339
+`from` and `until` instants. Each match carries the zero-based `window_index`
+of its input row. For example, two overlapping orders can both match the same
+command. An empty array returns no matches. Omit the field to list without a join.
+
+Each interval includes its start and excludes its end. The join compares the
+table’s main time, even when the projection omits it. Unknown times do not
+match. The query’s sort and limit apply before the join. Results follow input
+order, then query order. Repeat the same windows on continuation. A grouped
+answer or a line with steps has no such listing.
+
 ### Short references
 
 Full global citations are the durable form. Terminal output can print `e:` plus

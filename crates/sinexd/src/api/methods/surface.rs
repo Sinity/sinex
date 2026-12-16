@@ -326,6 +326,9 @@ impl Api {
                 .filter(|reference| !matches!(reference, query::Reference::Window { .. }))
                 .map(|reference| vec![reference.clone()]),
         };
+        if request.windows.is_some() && named.is_some() {
+            return Err(Error::bad_request("windows needs a table query"));
+        }
         let lifecycle_population = if lifecycle {
             let population = self
                 .lifecycle_population(
@@ -397,7 +400,14 @@ impl Api {
             let selected = if let Some(question) = &question {
                 question.read(conn, &page).await
             } else {
-                sinex_store::query::read_page(conn, text, &context, &page).await
+                sinex_store::query::read_page(
+                    conn,
+                    text,
+                    &context,
+                    &page,
+                    request.windows.as_deref(),
+                )
+                .await
             }
             .map_err(|error| match error {
                 sinex_store::Error::Query(error) => Error::from(error).in_query(text),

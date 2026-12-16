@@ -59,6 +59,52 @@ fn required_words(filter: &Expr) -> Option<&Words> {
 }
 
 impl Compiled {
+    /// Join after projection and limit, before paging. The input ordinal
+    /// distinguishes even identical windows and is the leading seek key.
+    pub(super) fn join_windows(
+        &mut self,
+        windows: &[sinex_model::query_reply::QueryWindow],
+    ) -> Result<()> {
+        if self.columns.iter().any(|name| name == "window_index") {
+            return Err(invalid("window_index is the outer row of a window join"));
+        }
+        if windows.iter().any(|w| w.from >= w.until) {
+            return Err(invalid("each window needs from before until"));
+        }
+        // Bind one array regardless of the number of outer rows. Numeric
+        // nanoseconds keep a fractional boundary on its original side.
+        let bounds: Vec<_> = windows
+            .iter()
+            .map(|w| [w.from.unix_ns().to_string(), w.until.unix_ns().to_string()])
+            .collect();
+        let mut fields: Vec<_> = (0..self.columns.len())
+            .map(|index| format!("q._value{index}"))
+            .collect();
+        fields.extend(self.keys.iter().map(|(key, _)| format!("q.{key}")));
+        fields.push(format!("w.n - 1 AS _value{}", self.columns.len()));
+        let mut joined = SqlFragment::text(format!(
+            "SELECT {}, q._event_id, q._parents, q._withheld, w.n AS _outer_row,
+            jsonb_build_array('bigint'::text) || q._key_types AS _key_types,
+            jsonb_build_array(w.n, q._row_identity)::text AS _row_identity FROM (",
+            fields.join(", ")
+        ));
+        joined
+            .append(std::mem::take(&mut self.answer))
+            .push(") q JOIN jsonb_array_elements(")
+            .param(serde_json::json!(bounds).to_string())
+            .push(
+                "::jsonb) WITH ORDINALITY w(bounds,n)
+                ON extract(epoch FROM q._t) >= (w.bounds->>0)::numeric * 0.000000001
+                AND extract(epoch FROM q._t) < (w.bounds->>1)::numeric * 0.000000001",
+            );
+        self.keys.insert(0, ("_outer_row".into(), false));
+        self.columns.push("window_index".into());
+        self.count = SqlFragment::text("SELECT count(*) FROM (");
+        self.count.append(joined.clone()).push(") matches");
+        self.answer = joined;
+        Ok(())
+    }
+
     pub(crate) fn order_by(&self) -> String {
         self.keys
             .iter()

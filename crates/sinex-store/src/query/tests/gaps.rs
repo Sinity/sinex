@@ -445,7 +445,7 @@ async fn gap_replay_keeps_the_occurrence_and_cites_the_current_reading(
         assert_eq!((outcome.replay_archived, outcome.admitted), (archived, 1));
         tx.commit().await.unwrap();
 
-        let page = read_page(&mut conn, query, &context, &Page::default())
+        let page = read_page(&mut conn, query, &context, &Page::default(), None)
             .await
             .unwrap();
         assert_eq!(page.answer.rows, [json!({"stream":"input"})]);

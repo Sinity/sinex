@@ -365,10 +365,14 @@ pub async fn read_page(
     text: &str,
     ctx: &Context,
     page: &Page,
+    windows: Option<&[sinex_model::query_reply::QueryWindow]>,
 ) -> Result<QueryRead> {
     let selected = run_inner(
         conn,
-        ReadInput::Text(text),
+        match windows {
+            Some(windows) => ReadInput::Windows(text, windows),
+            None => ReadInput::Text(text),
+        },
         None,
         ctx,
         page,
@@ -398,6 +402,7 @@ pub async fn run_operation(
 #[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
+    Windows(&'a str, &'a [sinex_model::query_reply::QueryWindow]),
     Trace { event: uuid::Uuid, resolved: bool },
 }
 
@@ -470,6 +475,14 @@ async fn run_in_snapshot(
     ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
     let (input, question_form, text) = match read_input {
+        ReadInput::Windows(text, windows) => {
+            let (input, identity) = continuation::query_input(text, &ctx)?;
+            (
+                Some(input),
+                serde_json::json!([identity, windows]),
+                std::borrow::Cow::Borrowed(text),
+            )
+        }
         ReadInput::Text(text) => {
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
@@ -541,7 +554,7 @@ async fn run_in_snapshot(
             stages: Vec::new(),
             ranked: false,
         },
-        ReadInput::Text(_) => match &resolved {
+        ReadInput::Text(_) | ReadInput::Windows(..) => match &resolved {
             Some(resolved) => resolved.bind(&ctx)?,
             None => {
                 sinex_query::template::bind(execution.expect("retained question template"), &ctx)?
@@ -552,6 +565,17 @@ async fn run_in_snapshot(
         range.apply(&mut bound)?;
     }
     let query = &bound;
+    if matches!(read_input, ReadInput::Windows(..))
+        && (!matches!(query.source, Source::Table { .. })
+            || query
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, Stage::Group(_))))
+    {
+        return Err(Error::Invalid(
+            "windows needs an ungrouped table query".into(),
+        ));
+    }
     if recall_only
         && !matches!(
             query.source,
@@ -758,6 +782,9 @@ async fn run_in_snapshot(
         Source::Table { .. } => {
             let executed = subjects.as_ref().unwrap_or(query);
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
+            if let ReadInput::Windows(_, windows) = read_input {
+                compiled.join_windows(windows)?;
+            }
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
             }
