@@ -48,6 +48,10 @@ let
       cargoExtraArgs = packageArgs;
       doInstallCargoArtifacts = false;
       SINEX_BUILD = revision;
+      postInstall = ''
+        mkdir -p "$out/share/sinex"
+        ${schema}/bin/sinex-schema formats > "$out/share/sinex/formats.json"
+      '';
       nativeBuildInputs = [ postgres ];
       preBuild = ''
         export PGDATA=$(mktemp -d)

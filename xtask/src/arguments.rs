@@ -286,6 +286,8 @@ pub(crate) enum Cli {
     Db(devkit::cli::db::Db),
     /// Check the workspace dependency graph.
     Boundaries { dir: Option<std::path::PathBuf> },
+    /// Measure an installed-to-candidate upgrade on an isolated lab snapshot.
+    RehearseUpgrade(crate::rehearsal::Options),
     /// Backfill and derivation on a fixed sample of the real inputs.
     #[command(subcommand)]
     Bench(crate::bench::Bench),

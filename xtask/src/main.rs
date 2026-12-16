@@ -5,6 +5,7 @@ mod boundaries;
 mod common_link;
 mod database;
 mod development;
+mod rehearsal;
 mod test_selection;
 
 use arguments::{Cli, Compilation, TestRun};
@@ -77,6 +78,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Cli::RehearseUpgrade(options) => rehearsal::execute(options),
         Cli::Bench(command) => bench::execute(command),
         Cli::LinkCommon { checkout } => exit_code(common_link::link(checkout)),
         Cli::UnlinkCommon => exit_code(common_link::unlink()),

@@ -39,6 +39,34 @@ The session service keeps its state in a private directory (mode `0700`, umask `
 - **Ready means serving.** The unit is `Type=notify`: `sinexd` reports ready only after it has claimed and recovered the writer, the broker has processed its producer request subscriptions and its API listeners are bound, so units ordered after it can use it at once.
 - **A schema change needs an explicit upgrade.** First boot creates the schema for an empty database; later starts check its installed version and declaration identity. When a build needs a schema upgrade, `sinexd` refuses to start, names the command ([admission.md](admission.md#schema-evolution)) and exits 78 (`EX_CONFIG`); a blob segment holding bytes the database cannot claim ([materials](materials.md#bytes-before-rows)) exits 65 (`EX_DATAERR`). The unit does not restart on either. With `sinexd` stopped, `systemctl start sinex-schema-upgrade` returns when the one upgrade transaction commits or rolls back, and then `sinexd` starts. Producers keep spooling while the daemon is stopped, so an upgrade pauses admission, not capture.
 
+#### Rehearsing a schema change
+
+Use the prebuilt `xtask rehearse-upgrade --candidate /absolute/path/to/sinexd`
+inside a disposable Sinex lab. The host supplies a writable snapshot of the
+installed PostgreSQL cluster and content store together, private loopback,
+a matching PostgreSQL installation and NATS. No backup restore or live
+daemon stop is involved. Run the installed binary on a separate cut as the
+baseline. For a release, use the host rehearsal command so that the receipt
+identifies both packages. The package exports its durable schema version in
+`share/sinex/formats.json` from `sinex-schema formats`.
+
+The workload checks the installed version, runs the upgrade and checks the
+result with the candidate's schema command. It starts the candidate without
+capture bindings and runs the deployed client's `status` and
+`analysis-catalog` against its private socket. A passing run requires the
+new schema version, an active writer, a populated catalog, no remaining
+client sessions and a stopped postmaster. The host owns the snapshot and
+removes it on unit exit, including cancellation. Verify the host job exit
+and cleanup as well as the workload verdict.
+
+The JSON ledger records upgrade command time, statement IDs, calls, planning
+and execution time, block and WAL counters, PostgreSQL I/O by backend,
+plan node counts and lock waits above 50 ms. Its observation window starts
+after crash recovery. Query text, raw plans, client responses and tokens
+stay in the lab. Keep measurements private. A successful rehearsal covers
+the daemon and client protocol only. Producer state changes still require
+the drain and transition described above.
+
 ### PostgreSQL tuning
 
 The module sets PostgreSQL's memory, WAL and checkpoint settings from overridable defaults ([`nix/postgres.json`](../nix/postgres.json), exposed as `services.sinex.database.*` options), keeps synchronous commit on (the segment log's agreement with the database depends on it, [materials](materials.md#bytes-before-rows)) and logs temporary files over 16 MB. The defaults suit a workstation; buffer sizes, WAL size, checkpoint interval and work memory are host tuning, and Sinex's targets are stated independently of them ([architecture.md](architecture.md#throughput-targets)).

@@ -3,7 +3,13 @@ use std::path::Path;
 #[devkit::test]
 fn checked_queries_rebuild_for_schema_changes_and_manual_database_changes() {
     let dir = tempfile::tempdir().unwrap();
-    let root = dir.path();
+    let root = &dir.path().join("fixture");
+    std::fs::create_dir(root).unwrap();
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/checked_queries.rs"),
+        dir.path().join("checked_queries.rs"),
+    )
+    .unwrap();
     std::fs::create_dir(root.join("src")).unwrap();
     std::fs::write(
         root.join("Cargo.toml"),
@@ -11,26 +17,17 @@ fn checked_queries_rebuild_for_schema_changes_and_manual_database_changes() {
     )
     .unwrap();
     std::fs::write(root.join("src/lib.rs"), "pub fn checked() {}\n").unwrap();
-    let build = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .join("crates/sinex-store/build.rs");
     std::fs::write(
         root.join("build.rs"),
-        format!(
-            r#"mod store_build {{
-    include!({build:?});
-    pub fn run() {{ main(); }}
-}}
-fn main() {{
-    store_build::run();
+        r#"include!("../checked_queries.rs");
+fn main() {
+    track_schema();
     use std::io::Write;
     let mut log = std::fs::OpenOptions::new().create(true).append(true)
         .open(std::env::var_os("BUILD_RUN_LOG").unwrap()).unwrap();
     writeln!(log, "checked").unwrap();
-}}
+}
 "#,
-        ),
     )
     .unwrap();
     let log = root.join("runs");
