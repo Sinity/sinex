@@ -1,37 +1,51 @@
-//! Terminal output as plain text.
+//! Terminal text extraction. Control strings can span multiple writes.
+use serde::{Deserialize, Serialize};
 
-/// Append `data` to `out` without terminal escape sequences (CSI `ESC [ …
-/// final`, OSC `ESC ] … BEL|ST`, two-byte `ESC x`) or other control
-/// characters except newline and tab. A carriage return becomes nothing, so
-/// redrawn lines read as their final text joined.
-pub(crate) fn strip_escapes(data: &str, out: &mut String) {
-    let mut chars = data.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\u{1b}' => match chars.next() {
-                Some('[') => {
-                    for c in chars.by_ref() {
-                        if ('@'..='~').contains(&c) {
-                            break;
-                        }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) enum Escape {
+    #[default]
+    Text,
+    Introducer,
+    Csi,
+    String {
+        osc: bool,
+        esc: bool,
+    },
+}
+
+impl Escape {
+    pub(crate) fn push(&mut self, data: &str, out: &mut String) {
+        for c in data.chars() {
+            *self = match (*self, c) {
+                (_, '\u{18}' | '\u{1a}') => Self::Text,
+                (Self::String { esc: true, .. }, '\\')
+                | (Self::String { osc: true, .. }, '\u{7}')
+                | (Self::String { .. }, '\u{9c}') => Self::Text,
+                (Self::String { osc, .. }, _) => Self::String {
+                    osc,
+                    esc: c == '\u{1b}',
+                },
+                (_, '\u{1b}') => Self::Introducer,
+                (Self::Introducer, '[') | (_, '\u{9b}') => Self::Csi,
+                (Self::Introducer, ']' | 'P' | '_' | '^' | 'X')
+                | (_, '\u{9d}' | '\u{90}' | '\u{9f}' | '\u{9e}' | '\u{98}') => Self::String {
+                    osc: matches!(c, ']' | '\u{9d}'),
+                    esc: false,
+                },
+                (Self::Introducer, ' '..='/') => Self::Introducer,
+                (Self::Introducer, _) | (Self::Csi, '@'..='~') => Self::Text,
+                (Self::Csi, _) => Self::Csi,
+                (Self::Text, _) => {
+                    if matches!(c, '\n' | '\t') || !c.is_control() {
+                        out.push(c);
                     }
+                    Self::Text
                 }
-                Some(']') => {
-                    while let Some(c) = chars.next() {
-                        if c == '\u{7}' {
-                            break;
-                        }
-                        if c == '\u{1b}' && chars.peek() == Some(&'\\') {
-                            chars.next();
-                            break;
-                        }
-                    }
-                }
-                _ => {}
-            },
-            '\n' | '\t' => out.push(c),
-            c if c.is_control() => {}
-            c => out.push(c),
+            };
         }
     }
+}
+
+pub(crate) fn strip_escapes(data: &str, out: &mut String) {
+    Escape::default().push(data, out);
 }

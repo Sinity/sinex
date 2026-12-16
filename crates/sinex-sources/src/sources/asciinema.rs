@@ -28,8 +28,9 @@
 //! is kept. `session.json` restates the header and the capture's own fields;
 //! it is not read.
 use crate::sources::fields;
-use crate::sources::terminal_text::strip_escapes;
+use crate::sources::terminal_text::Escape;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use sinex_model::Class;
 use sinex_model::Timestamp;
@@ -50,7 +51,7 @@ pub const CAST: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "what terminals showed and what was typed, replayable",
     parser: "asciinema-cast",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["terminal.session", "terminal.output"],
     framer: sinex_source_core::Framer::incremental(cast_spans),
     ..SourceSpec::of_class(Class::Guarded)
@@ -82,6 +83,10 @@ pub struct Carry {
     pub start_ns: Option<i128>,
     pub version: u8,
     pub elapsed_ns: i128,
+    #[serde(default)]
+    output_escape: Escape,
+    #[serde(default)]
+    input_escape: Escape,
 }
 
 pub struct CastParser;
@@ -125,17 +130,25 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| directory(context));
-    let start_ns = header.f64("timestamp").map(|s| (s * 1e9) as i128);
+    // Keep the source spelling until decimal conversion. An epoch expressed
+    // as f64 already loses nanoseconds before multiplication.
+    #[derive(Deserialize)]
+    struct Clock<'a> {
+        #[serde(borrow)]
+        timestamp: Option<&'a RawValue>,
+    }
+    let clock: Clock<'_> = serde_json::from_str(line).record("invalid cast timestamp")?;
+    let started_at = clock
+        .timestamp
+        .map(|t| fields::unix_seconds(t.get(), "timestamp"))
+        .transpose()?;
+    let start_ns = started_at.map(|t| t.unix_ns());
     let size = |v2: &str, v3: &str| {
         header
             .get(v2)
             .or_else(|| header.get("term").and_then(|t| t.get(v3)))
             .and_then(Value::as_i64)
     };
-    let started_at = start_ns
-        .map(Timestamp::from_unix_ns)
-        .transpose()
-        .record("cast start out of range")?;
     Ok((
         vec![CastEvent::Session(TerminalSession {
             session: session.clone(),
@@ -149,14 +162,17 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
             session,
             start_ns,
             version: version as u8,
-            elapsed_ns: 0,
+            ..Carry::default()
         },
     ))
 }
 
 /// A span of cast event lines: one `terminal.output`.
 fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordError> {
-    let start = carry.start_ns.record("a cast event before its header")?;
+    if !matches!(carry.version, 2 | 3) {
+        return Err(RecordError::new("a cast event before its header"));
+    }
+    let mut next = carry.clone();
     let mut elapsed_ns = carry.elapsed_ns;
     let mut first_ns = None;
     let mut events = 0u32;
@@ -166,31 +182,27 @@ fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordErro
     let mut exit = None;
     for line in text.lines() {
         let line = line.trim();
-        if line.is_empty() {
+        if line.is_empty() || (carry.version == 3 && line.starts_with('#')) {
             continue;
         }
-        let value: Value = serde_json::from_str(line).record("cast line is not JSON")?;
-        let Value::Array(parts) = value else {
-            return Err(RecordError::new("a cast event is not an array"));
-        };
-        let [time, code, data] = parts.as_slice() else {
-            return Err(RecordError::new("a cast event is not [time, code, data]"));
-        };
-        let t = time
-            .as_f64()
-            .record("a cast event's time is not a number")?;
-        let t_ns = (t * 1e9).round() as i128;
+        let (time, code, data): (&RawValue, String, Value) =
+            serde_json::from_str(line).record("a cast event is not [time, code, data]")?;
+        let t_ns = query_language::number::Decimal::parse(time.get())
+            .and_then(|t| t.scaled_i128(9))
+            .record("invalid cast event time")?;
         elapsed_ns = if carry.version == 3 {
-            elapsed_ns + t_ns
+            elapsed_ns
+                .checked_add(t_ns)
+                .record("cast elapsed time out of range")?
         } else {
             t_ns
         };
         first_ns.get_or_insert(elapsed_ns);
         events += 1;
         let data = data.as_str().unwrap_or_default();
-        match code.as_str().unwrap_or_default() {
-            "o" => strip_escapes(data, &mut output),
-            "i" => strip_escapes(data, &mut input),
+        match code.as_str() {
+            "o" => next.output_escape.push(data, &mut output),
+            "i" => next.input_escape.push(data, &mut input),
             "r" => resize = Some(data.to_owned()),
             "x" => exit = Some(data.to_owned()),
             _ => {}
@@ -199,22 +211,34 @@ fn span(text: &str, carry: &Carry) -> Result<(Vec<CastEvent>, Carry), RecordErro
     let Some(first_ns) = first_ns else {
         return Ok((vec![], carry.clone()));
     };
-    let at = |ns: i128| Timestamp::from_unix_ns(start + ns).record("cast event time out of range");
+    let at = |ns: i128| {
+        carry
+            .start_ns
+            .map(|start| {
+                Timestamp::from_unix_ns(
+                    start
+                        .checked_add(ns)
+                        .record("cast event time out of range")?,
+                )
+                .record("cast event time out of range")
+            })
+            .transpose()
+    };
+    next.elapsed_ns = elapsed_ns;
     Ok((
         vec![CastEvent::Output(TerminalOutput {
             session: carry.session.clone(),
             started_at: at(first_ns)?,
             ended_at: at(elapsed_ns)?,
+            first_ns: i64::try_from(first_ns).record("cast offset out of range")?,
+            last_ns: i64::try_from(elapsed_ns).record("cast offset out of range")?,
             events,
             output,
             input,
             resize,
             exit,
         })],
-        Carry {
-            elapsed_ns,
-            ..carry.clone()
-        },
+        next,
     ))
 }
 
@@ -224,10 +248,18 @@ const SPAN_BYTES: usize = 64 << 10;
 /// Frame a cast into records: the header line alone, then spans of complete
 /// event lines of at most `SPAN_BYTES` (a longer single line is a span
 /// alone). A typed Enter starts a new span; a resize (`"r"`) or the exit
-/// (`"x"`) ends one. Only complete lines are framed: a recording still being
-/// written ends mid-line.
+/// (`"x"`) ends one. An unfinished final array waits for more bytes.
 pub fn cast_spans(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
-    let (lines, consumed) = complete_lines(bytes);
+    let (mut lines, mut consumed) = complete_lines(bytes);
+    // The closing array delimiter proves completion even at a live read
+    // boundary. A later newline is whitespace and emits no second event.
+    let tail = &bytes[consumed..];
+    if tail.trim_ascii_end().last() == Some(&b']')
+        && serde_json::from_slice::<(&RawValue, String, &RawValue)>(tail).is_ok()
+    {
+        lines.push((consumed, bytes.len()));
+        consumed = bytes.len();
+    }
     let mut out = Vec::new();
     let mut open: Option<(usize, usize)> = None;
     for (s, e) in lines {
