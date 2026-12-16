@@ -32,7 +32,7 @@ pub fn steps() -> &'static StepDeclarations {
                     ArgumentSpec::new(
                         "view",
                         ArgumentForm::Named,
-                        "full content or provenance trace",
+                        "full content, provenance trace or timeline by source",
                     ),
                     ArgumentSpec::new("page_size", ArgumentForm::Named, "rows in a trace page"),
                     ArgumentSpec::new("cursor", ArgumentForm::Named, "continue a trace page"),

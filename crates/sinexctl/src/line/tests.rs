@@ -335,10 +335,10 @@ fn closed_value_refused_by_parser() {
         .err()
         .unwrap();
     assert_eq!(error.kind, FailureKind::BadRequest);
-    for choice in ["full", "trace"] {
+    for choice in ["full", "trace", "timeline"] {
         assert!(error.message.contains(choice), "{error:?}");
     }
     // Help lists the same choices the parser checks.
     let help = crate::cli().render_long_help().to_string();
-    assert!(help.contains("read --view full|trace"), "{help}");
+    assert!(help.contains("read --view full|trace|timeline"), "{help}");
 }

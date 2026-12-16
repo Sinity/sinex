@@ -494,3 +494,38 @@ async fn displayed_next_page_command_reaches_the_next_page() {
         assert_ne!(pick(&second), pick(&first), "{second}");
     }
 }
+
+#[devkit::test]
+async fn time_listing_is_timeline_by_lane() {
+    let world = World::start().await;
+    let day = "2026-09-14";
+    let listing = world.line(READ, &[day]);
+    let reply = &listing["value"]["steps"][0]["outcome"]["reply"];
+    assert_eq!(reply["kind"], "timeline", "{listing}");
+    let mut citations = Vec::new();
+    for lane in reply["reply"].as_array().unwrap() {
+        assert!(lane["source"].is_string());
+        let points = lane["points"].as_array().unwrap();
+        assert!(points.iter().all(|point| point.get("payload").is_none()));
+        citations.extend(
+            points
+                .iter()
+                .filter(|point| point["event_type"] == "command.imported")
+                .map(|point| point["citation"].clone()),
+        );
+    }
+    assert_eq!(citations.len(), 3);
+    let full = world.line(READ, &[day, "read"]);
+    let records = full["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let commands: Vec<_> = records
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .map(|row| row["payload"]["command"].clone())
+        .collect();
+    assert_eq!(
+        commands,
+        ["synthetic one", "synthetic two", "synthetic three"]
+    );
+}

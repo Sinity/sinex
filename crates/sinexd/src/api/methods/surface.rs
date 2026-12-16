@@ -193,7 +193,7 @@ impl Operation for RowsOperation {
 impl Api {
     async fn rows(
         &self,
-        request: sinex_protocol::rows::Rows,
+        mut request: sinex_protocol::rows::Rows,
         caller: &Caller,
         metadata: &RequestContext,
     ) -> Result<SurfaceAnswer<sinex_protocol::rows::RowsReply>> {
@@ -203,6 +203,21 @@ impl Api {
         request.validate()?;
         if let [Step::Recall(recall)] = request.steps.as_slice() {
             return self.recall_line(&request, recall, caller, metadata).await;
+        }
+        let selected_reference = request
+            .selection
+            .as_deref()
+            .and_then(|text| query::parse_reference(text).ok());
+        let time = matches!(selected_reference, Some(query::Reference::Window { .. }))
+            || request
+                .selection
+                .as_deref()
+                .is_some_and(query_language::time::is_time_expression);
+        if time && request.steps.is_empty() {
+            request.steps.push(Step::Read(sinex_protocol::rows::Read {
+                view: ReadView::Timeline,
+                ..Default::default()
+            }));
         }
         let mut context = self.context();
         let mut conn = self.acquire(caller).await?;
@@ -258,10 +273,6 @@ impl Api {
         } else {
             None
         };
-        let selected_reference = request
-            .selection
-            .as_deref()
-            .and_then(|text| query::parse_reference(text).ok());
         let mut preview_population = None;
         let question = if let Some(operation) = request.accepted {
             let question =
@@ -383,8 +394,11 @@ impl Api {
             }
             let text = request.selection.as_deref().expect("validated selection");
             let window_query;
-            let text = if matches!(selected_reference, Some(query::Reference::Window { .. })) {
-                window_query = format!("recall {text}");
+            let text = if time {
+                // Keep the relative expression intact so continuations resolve
+                // against the original clock. A listing needs no payloads.
+                window_query =
+                    format!("recall {text} | sort by when | fields id,source,event_type,when");
                 window_query.as_str()
             } else {
                 text
@@ -546,7 +560,17 @@ impl Api {
                         })?
                         .unwrap_or(position);
                     match read.view {
-                        ReadView::Full => {
+                        ReadView::Timeline if time && at == position && question.is_none() => {
+                            timeline(
+                                &population
+                                    .as_ref()
+                                    .ok_or_else(|| {
+                                        Error::internal("time listing needs a population")
+                                    })?
+                                    .rows,
+                            )
+                        }
+                        ReadView::Full | ReadView::Timeline => {
                             if event_selection {
                                 let rows = if in_snapshot {
                                     let historical = read.at.is_some().then_some(at);
@@ -567,7 +591,13 @@ impl Api {
                                     sinex_store::query::read_events(conn, &event_ids, Some(at))
                                         .await?
                                 };
-                                Ok(StepReply::Records(rows))
+                                if read.view == ReadView::Timeline {
+                                    timeline(&rows)
+                                } else {
+                                    Ok(StepReply::Records(rows))
+                                }
+                            } else if read.view == ReadView::Timeline {
+                                Err(Error::bad_request("timeline needs event references"))
                             } else if at == position {
                                 Ok(StepReply::Records(
                                     population.as_ref().expect("grouped rows").rows.clone(),
@@ -689,7 +719,7 @@ impl Api {
                 if let StepOutcome::Done { reply } = &mut report.outcome {
                     match reply {
                         StepReply::Records(records) => values.extend(records.iter_mut()),
-                        StepReply::Written(_) | StepReply::Recall(_) => {}
+                        StepReply::Written(_) | StepReply::Recall(_) | StepReply::Timeline(_) => {}
                         StepReply::Trace(pages) => {
                             for page in pages {
                                 values.extend(page.rows.iter_mut());
@@ -820,4 +850,33 @@ pub(super) fn read_continuation(
     .map_err(|error| Error::internal(error.to_string()))?;
     request.request_id = format!("read:{}", identity.to_hex());
     Ok(request)
+}
+
+fn timeline(rows: &[serde_json::Value]) -> Result<sinex_protocol::rows::StepReply> {
+    use sinex_protocol::rows::{StepReply, TimelineLane, TimelinePoint};
+    let mut lanes = std::collections::BTreeMap::<String, Vec<TimelinePoint>>::new();
+    for row in rows {
+        let field = |name: &str| {
+            row[name]
+                .as_str()
+                .ok_or_else(|| Error::internal(format!("timeline needs {name}")))
+        };
+        lanes
+            .entry(field("source")?.to_owned())
+            .or_default()
+            .push(TimelinePoint {
+                when: serde_json::from_value(row["when"].clone()).map_err(Error::internal)?,
+                event_type: field("event_type")?.to_owned(),
+                citation: format!("sinex:ev/{}", field("id")?),
+            });
+    }
+    Ok(StepReply::Timeline(
+        lanes
+            .into_iter()
+            .map(|(source, mut points)| {
+                points.sort_by_key(|point| (point.when.is_none(), point.when));
+                TimelineLane { source, points }
+            })
+            .collect(),
+    ))
 }
