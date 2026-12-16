@@ -135,15 +135,19 @@ feature resolution. `sinex-sources` defaults to its full source set, and
 protocol support. Selecting different packages can produce a different
 feature build. The complete workspace run is what CI runs on master.
 
-CI restores master's build on pull requests, staging runs and master pushes.
-The check and test jobs keep separate caches keyed by the toolchain, flake
-lock and source commit. The workflow compares the restored key's commit to
-the checkout before backdating unchanged sources. Changed files receive
-the current time so Cargo rebuilds their packages and dependents. A failed
-comparison stops the job before compilation. Only master saves a cache,
-after its Cargo command succeeds. A failed combined build and test command
-leaves the last published cache available for the next run. Cache reuse
-preserves master's test selection.
+## Landing
+
+The queue takes ready same-repository pull requests in order, excluding
+drafts and conflicts. It checks each head in a fresh committed snapshot
+inside the locked Nix environment. The required `local-check` status
+identifies the host-signed receipt verified for that commit. The queue
+also checks the proposed merge tree and verifies each squash as it lands.
+The nightly hosted confirmation is advisory.
+
+Use `cargo xtask land --verify NUMBER` to qualify a draft without merging.
+A failed check names a local job. Use `cargo xtask reproduce JOB` to check
+that commit again. Test output and signing keys stay on the host. A new
+head requeues a change that failed alone. Never launch a second queue.
 
 ## PostgreSQL provider
 

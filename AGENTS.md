@@ -107,8 +107,12 @@ through the relevant clients and retire disposable run data.
 
 Change all connected callers, tests and docs together. Branch from
 `origin/master`; preserve other changes and stage explicit paths. Commits
-explain why. Master requires a signed local check of the exact commit. Use the landing
-queue for ready pull requests. Leave unfinished work as a draft PR, which the queue skips. Rebase for actual conflicts.
+explain why. Master requires `local-check` on the exact pull request head. Only a
+host-verified signed receipt for a clean committed snapshot in the
+locked Nix environment authorizes that status. The queue also checks
+the combined tree before merging. Nightly confirmation is advisory.
+Run the queue only through the declared `land_queue` operation.
+Leave unfinished work as a draft PR, which the queue skips. Rebase for actual conflicts.
 Retain hooks and protection. A PR description states the changed behavior,
 rationale, verification and remaining limits. Repair an actually broken
 default branch.
