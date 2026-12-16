@@ -68,9 +68,10 @@ in source declarations. Unknown, incomplete and refused are distinct.
 
 Before bumping a kind or source version, refresh
 `crates/sinexd/src/catalog/registered.txt` from the deployed registry
-(`sudo -u sinex psql sinex -Atc "SELECT 'kind '||name||' '||version||' '||definition_hash
-FROM registry.event_types UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
-FROM registry.source_declarations ORDER BY 1 COLLATE \"C\""`) and pick a
+(`sudo -u sinex psql sinex -Atc "SELECT l FROM (SELECT 'kind '||name||' '||version||' '||definition_hash
+AS l FROM registry.event_types UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
+FROM registry.source_declarations) s ORDER BY l COLLATE \"C\""`), adding its lines to the
+file's earlier ones (the registry holds only current versions) and pick a
 number above every registered one. Run a new upgrade step on a restored copy
 of the live database, not only the template: restore the newest backup pair
 ([operations](docs/operations.md#the-deployed-archive-pair)) into a scratch
