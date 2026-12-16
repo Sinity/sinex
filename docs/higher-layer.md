@@ -152,7 +152,9 @@ The resume card is the boxed rendering of an episode's resume pack, an activity 
 
 Asked with no argument, the answer is the top three candidate episodes, ranked by most recent operator act, then open failures and waits, then interruptions from an agent or an external source; one line each, with the full card for the first. Asked with a project, task, session, episode or time, it returns that episode's card.
 
-The work derivation reads historical `polylogue.work_snapshot` version 4 with reducer 2. It checks the nested messages in `record.snapshot.messages` before attributing prompts. A missing role makes coverage unavailable. A complete snapshot with no eligible prompts can report zero. Each derived act cites its parent snapshot.
+**Target.** Work attribution reads the declared session, prompt, tool call, live interval (waiting, working, stalled or idle) and commit link kinds through their [recall classes](recall.md#recall-classes). Sinex knows no Polylogue kind by name. Polylogue resumes from its confirmed-stream position. Typed records replace the atomic `polylogue.work_snapshot` and its reducer versions. Remove the snapshot reader and `work.coverage` when those records replace the snapshots.
+
+**Current build.** The work derivation reads historical `polylogue.work_snapshot` version 4 with reducer 2. It checks the nested messages in `record.snapshot.messages` before attributing prompts. A missing role makes coverage unavailable. A complete snapshot with no eligible prompts can report zero. Each derived act cites its parent snapshot.
 
 Polylogue's planned primary mode would publish typed session records through [kind registration](producers.md#kind-registration). The producer and consumers must agree on the declared fields before those records can replace snapshots. Unknown outcomes stay unknown with partial coverage.
 

@@ -140,20 +140,21 @@ Estimate separately for each selection. Record logical input bytes, previously h
 
 | Choice | Initial cost and recovery |
 |---|---|
-| Ordinary hold, including across filesystems | Budget 8 GiB of payload in the configured segment store in addition to the originals. Add framing, temporary space, database rows, indexes and WAL. Plan for another 8 GiB of payload in an independent backup before deduplication. |
+| Held file, including across filesystems | Budget 8 GiB of payload in the configured segment store in addition to the originals. Add framing, temporary space, database rows, indexes and WAL. Plan for another 8 GiB of payload in an independent backup before deduplication. |
 | Same-filesystem clone (planned) | A successful clone can initially share the 8 GiB, with new metadata and framing. Budget up to another 8 GiB as writes diverge. A clone still needs independent backup of all 8 GiB. Never assume shared blocks across filesystems. |
-| Location only | Budget for the listing, its readings and their backup. The original 8 GiB still needs separate protection. |
+| Located file | Budget for the listing, its readings and their backup. The original 8 GiB still needs separate protection. |
 
 Measure actual allocated bytes, row and index growth and backup increments on an approved representative selection before extrapolating. Compression, sharing, snapshots and parser output can change each separately. A change from cloning to copying needs a revised estimate before proceeding. No second store or default selection is implied.
 
 ### Verify a held revision
 
-1. Keep the selected observation, material ID, expected length, independent BLAKE3 digest and available metadata together for comparison. For a growing file record the committed byte boundary and ordered part chain at that observation. An append observed tomorrow does not change today’s boundary. Observation time, file modification time and timestamps inside the file answer different questions. Never use a timestamp to infer the committed offset.
-2. After [restoring the paired backup](#restore) in isolation, use an authorized [producer](producers.md#the-producer-client) for the material. Send `FetchMaterial` with the original ID, offset zero, no end and a positive byte budget. Check the returned ID, length, blob digest and requested offset on every page. Advance only by the bytes received, checking that any `next_offset` equals that position and makes progress. A refusal, changed identity, gap or premature end fails verification. A grant that cannot read the material leaves it unverified.
-3. Stream to a private temporary file on the authorized destination filesystem. Check each part against its declared length and BLAKE3 digest. For linked append parts reconstruct only the cited ranges in order, excluding overlap at the previous boundary. Compare the complete result with the independent original length and digest. Check the recorded path and metadata separately, reporting unavailable fields. Sync the verified file, publish without replacement at a fresh authorized path and sync its directory. Never use an input path from the manifest as a write instruction.
-4. For a file originally containing `one`, verify that the same material still yields `one` after a later capture of `two`, a rename and loss of the source path. Check the later revision separately. For a location-only observation, verify the earlier listing remains readable and a later absence is reported. No file bytes can be restored from that listing.
+The current CLI has no general file extraction command. A stage receipt or metadata query alone cannot verify recovery. The client for [material readback](materials.md#reading-bytes-back) must meet the following requirements before a selected file can pass custody verification.
 
-This is a verification procedure for a client with the required grants. The current CLI has no general file extraction command. Keep originals until recovery is proven and the operator separately authorizes removal.
+- **Identify the revision.** Compare the selected observation, material ID, expected length, independent BLAKE3 digest and available metadata. For a growing file use the committed byte boundary and ordered part chain at that observation. An append tomorrow leaves today's boundary unchanged. Observation time, file modification time and timestamps inside the file answer different questions. None determines the committed offset.
+- **Read independently.** After [restoring the paired backup](#restore) in isolation, an authorized [producer](producers.md#the-producer-client) can send `FetchMaterial` with the original ID, offset zero, no end and a positive byte budget. The client must check ID, length, blob digest and requested offset on every page. Each `next_offset` must advance by the bytes received. A refusal, changed identity, gap or premature end leaves the revision unverified.
+- **Check and publish.** The client must stream to a private temporary file on the authorized destination filesystem and check each part against its length and BLAKE3 digest. For linked append parts it reconstructs only the cited ranges in order, excluding overlap at the previous boundary. It compares the complete result with the independent original length and digest and reports missing metadata separately. It must sync the verified file, publish without replacement at a fresh authorized path and sync the directory. A recorded path never authorizes a write.
+
+Keep originals until recovery is proven and the operator separately authorizes removal.
 
 ## Logical day
 
