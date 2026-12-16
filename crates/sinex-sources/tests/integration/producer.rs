@@ -139,7 +139,6 @@ async fn a_spool_is_produced_once_material_first() {
 
 #[devkit::test(multi_thread)]
 async fn draining_after_moving_session_storage_keeps_names_and_positions() {
-    use base64::Engine;
     use sinex_model::Timestamp;
     use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
     use sinex_source_core::drivers::{append_file, live_stream};
@@ -288,16 +287,14 @@ async fn draining_after_moving_session_storage_keeps_names_and_positions() {
             assert_eq!(descriptor.hash.to_string(), material.blob);
             assert_eq!(descriptor.decoded_len, material.length);
             assert_eq!(*total, descriptor.stored_len);
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .unwrap();
+            let bytes = data;
             transferred = sinex_transport::frame_bytes::receive(
                 &receiver,
                 "session-test",
                 for_frame,
                 &descriptor,
                 *offset,
-                &bytes,
+                bytes,
             )
             .unwrap();
         }

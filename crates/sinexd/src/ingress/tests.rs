@@ -362,8 +362,10 @@ impl Harness {
                 };
             }
         }
-        self.send_raw(producer, serde_json::to_vec(frame).unwrap())
-            .await
+        let (mut headers, body) = sinex_transport::producer::encode(producer, frame).unwrap();
+        // Redelivery tests intentionally bypass broker deduplication.
+        headers.insert("Nats-Msg-Id", uuid::Uuid::now_v7().to_string().as_str());
+        self.send_message(producer, headers, body).await
     }
 
     /// Send `frame` as a large frame: its JSON written to the frame's
@@ -396,7 +398,17 @@ impl Harness {
     }
 
     async fn send_raw(&self, producer: &str, body: Vec<u8>) -> Acknowledgment {
-        let expected = serde_json::from_slice::<Ingress>(&body)
+        self.send_message(producer, async_nats::HeaderMap::new(), body)
+            .await
+    }
+
+    async fn send_message(
+        &self,
+        producer: &str,
+        headers: async_nats::HeaderMap,
+        body: Vec<u8>,
+    ) -> Acknowledgment {
+        let expected = sinex_transport::chunks::ingress(Some(&headers), &body)
             .ok()
             .map(|frame| frame.frame().to_owned())
             .filter(|name| !name.is_empty() && !name.contains('\0'))
@@ -409,7 +421,7 @@ impl Harness {
             .unwrap();
         self.client.flush().await.unwrap();
         jetstream::new(self.client.clone())
-            .publish(self.subjects.ingress(producer), body.into())
+            .publish_with_headers(self.subjects.ingress(producer), headers, body.into())
             .await
             .unwrap()
             .await
@@ -1229,7 +1241,6 @@ async fn ingress_events_reach_the_confirmed_stream(db: devkit::pg::TestDatabase)
 async fn bytes_sent_in_chunks_register_a_material_and_failures_are_recorded(
     db: devkit::pg::TestDatabase,
 ) {
-    use base64::Engine;
     let h = Harness::start(db).await;
     // A producer on another host: its bytes are not in this content store.
     let bytes: Vec<u8> = b": 1760788800:0;ls\n: 1760788801:0;pwd\n".repeat(50);
@@ -1251,7 +1262,7 @@ async fn bytes_sent_in_chunks_register_a_material_and_failures_are_recorded(
         blob: blob.clone(),
         offset: offset as u64,
         total: descriptor.stored_len,
-        data: base64::engine::general_purpose::STANDARD.encode(&encoded[offset..end]),
+        data: encoded[offset..end].to_vec(),
     };
     // Out of order is refused and recorded; in order is accepted.
     let ack = h.send("node", &chunk("a", middle, encoded.len())).await;
@@ -1766,14 +1777,14 @@ async fn storage_faults_stay_unavailable_and_invalid_bytes_are_refused(
         blob,
         offset: 0,
         total: descriptor.stored_len,
-        data: base64::engine::general_purpose::STANDARD.encode(&encoded),
+        data: encoded,
     };
     assert!(matches!(
         ingest.receive_chunk("node", &chunk).await,
         Err(Check::Unavailable(_))
     ));
     if let Ingress::Chunk { data, .. } = &mut chunk {
-        *data = "not base64!".into();
+        data.clear();
     }
     assert!(matches!(
         ingest.receive_chunk("node", &chunk).await,
@@ -2301,7 +2312,7 @@ async fn daemon_status_counts_refusals_by_producer_source_and_event_type(
         blob: "not-a-blob".into(),
         offset: 0,
         total: 1,
-        data: "!".into(),
+        data: vec![0xff],
     };
     assert_eq!(
         h.send("node", &bad_bytes)
@@ -2428,7 +2439,7 @@ async fn a_configuration_refusal_removes_the_partial_chunk_transfer(db: devkit::
         blob: blob.clone(),
         offset,
         total: descriptor.stored_len,
-        data: base64::engine::general_purpose::STANDARD.encode(data),
+        data: data.to_vec(),
     };
     assert!(
         h.send("node", &chunk("prefix", 0, &encoded[..3]))
@@ -2696,7 +2707,7 @@ async fn append_integrity_failure_keeps_ingress_unacknowledged_and_spooled(
     let staged = frame_bytes::directory(root.path(), "node", frame_name).join(&blob[7..]);
     let original_encoding = std::fs::read(&staged).unwrap();
     let result = ingest
-        .handle("node", &serde_json::to_vec(&frame).unwrap())
+        .handle("node", None, &serde_json::to_vec(&frame).unwrap())
         .await;
     assert!(
         matches!(result, Err(Error::Write(WriteError::StorageRefused(ref reason)))

@@ -1,6 +1,5 @@
 use super::*;
 use crate::Reader;
-use base64::Engine;
 use serde_json::json;
 const CHUNK_BYTES: usize = 64 * 1024;
 fn synthetic_bytes(length: usize) -> Vec<u8> {
@@ -248,11 +247,9 @@ fn assert_chunks(frames: &[Ingress], expected: &[u8]) {
             format!("blake3:{}", blake3::hash(expected).to_hex())
         );
         assert_eq!(found.decoded_len, expected.len() as u64);
-        let chunk = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
+        let chunk = data;
         assert!(chunk.len() <= CHUNK_BYTES);
-        bytes.extend(chunk);
+        bytes.extend_from_slice(chunk);
     }
     let descriptor = encoding.expect("even an empty blob has encoded framing");
     assert_eq!(bytes.len() as u64, descriptor.stored_len);
@@ -309,11 +306,7 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
                     assert_eq!(previous, &found);
                 }
                 descriptor = Some(found);
-                encoded.extend(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .unwrap(),
-                );
+                encoded.extend_from_slice(data);
             }
             let mut file = tempfile::tempfile().unwrap();
             std::io::Write::write_all(&mut file, &encoded).unwrap();

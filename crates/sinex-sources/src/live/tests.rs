@@ -263,7 +263,7 @@ async fn fake_ingress_controlled(
                 }
                 Some(message) = incoming.next() => {
                     if let Ok(message) = message {
-                        let frame = serde_json::from_slice::<Ingress>(&message.payload).unwrap();
+                        let frame = sinex_transport::chunks::ingress(message.headers.as_ref(), &message.payload).unwrap();
                         pending.push((frame, message));
                     }
                 }
@@ -463,7 +463,7 @@ async fn hold_final_ack(
             .unwrap()
             .unwrap();
         assert_eq!(message.reply.as_deref(), Some(flow.as_str()));
-        match serde_json::from_slice::<ReplyFrame>(&message.payload).unwrap() {
+        match sinex_transport::chunks::reply(message.headers.as_ref(), &message.payload).unwrap() {
             ReplyFrame::Data {
                 stream, sequence, ..
             } => {

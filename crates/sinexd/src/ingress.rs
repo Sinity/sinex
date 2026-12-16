@@ -36,7 +36,6 @@ pub(crate) mod write_access;
 
 use crate::writer::{Priority, WriteError, WriterHandle};
 use async_nats::jetstream::{self, AckKind, consumer, stream};
-use base64::Engine;
 use futures::StreamExt;
 use serde_json::Value;
 use sinex_model::{
@@ -147,8 +146,13 @@ impl Ingest {
     /// Handle one frame from `producer` and return its acknowledgment. `Err`
     /// means the frame could not be handled now (the database or writer is
     /// unavailable) and should be delivered again.
-    pub(crate) async fn handle(&mut self, producer: &str, body: &[u8]) -> Result<Acknowledgment> {
-        let decoded = serde_json::from_slice::<Ingress>(body);
+    pub(crate) async fn handle(
+        &mut self,
+        producer: &str,
+        headers: Option<&async_nats::HeaderMap>,
+        body: &[u8],
+    ) -> Result<Acknowledgment> {
+        let decoded = sinex_transport::chunks::ingress(headers, body);
         let name = decoded
             .as_ref()
             .ok()
@@ -1719,7 +1723,10 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
             let _ = message.ack_with(AckKind::Term).await;
             continue;
         };
-        match ingest.handle(&producer, &message.payload).await {
+        match ingest
+            .handle(&producer, message.headers.as_ref(), &message.payload)
+            .await
+        {
             Ok(ack) => {
                 let hint = sinex_protocol::AckHint {
                     number: ack.number,
