@@ -53,7 +53,7 @@ pub fn steps() -> &'static StepDeclarations {
                 vec![ArgumentSpec::new(
                     "cwd",
                     ArgumentForm::Named,
-                    "with last: the latest shell session with a member in this directory or below",
+                    "with latest: the latest shell session with a member in this directory or below",
                 )],
             )
             .expect("recall fields match their declaration");

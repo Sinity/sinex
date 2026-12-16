@@ -998,7 +998,7 @@ async fn watch_authoring_defers_row_expressions_and_calendar_inputs(db: devkit::
     let query = "commands | fields text(payload.members)";
     for text in [
         query,
-        "recall last",
+        "recall latest",
         "commands | group by day(when) | count",
     ] {
         assert!(

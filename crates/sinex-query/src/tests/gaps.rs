@@ -224,7 +224,7 @@ fn event_type_globs_select_the_schemas_used_for_payload_fields() {
 
 #[devkit::test]
 fn recall_last_payload_conditions_use_the_session_schema() {
-    let query = parse_query("recall last where payload.host = synthetic");
+    let query = parse_query("recall latest where payload.host = synthetic");
     assert!(matches!(
         query.source,
         Source::RecallLast {
@@ -238,7 +238,7 @@ fn recall_last_payload_conditions_use_the_session_schema() {
         }
     ));
     assert!(
-        template_err("recall last where payload.command = synthetic")
+        template_err("recall latest where payload.command = synthetic")
             .message
             .contains("not declared")
     );

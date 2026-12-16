@@ -46,7 +46,7 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Pla
                 || !selector.stages.is_empty()
             {
                 return Err(QueryError::new(
-                    "last selects a shell-sessions relation without transforms",
+                    "latest selects a shell-sessions relation without transforms",
                 ));
             }
             Source::RecallLast {
@@ -180,7 +180,7 @@ pub fn topic_selection(text: &str, ctx: &Context) -> bool {
     let first = subject.split_whitespace().next().unwrap_or_default();
     if subject.is_empty()
         || first.eq_ignore_ascii_case("mark")
-        || first.eq_ignore_ascii_case("last")
+        || first.eq_ignore_ascii_case("latest")
         || subject.starts_with("sinex:")
         || subject.contains('±')
         || subject.contains("..")
@@ -228,7 +228,7 @@ pub fn parse(text: &str, ctx: &Context) -> Result<Template, QueryError> {
         });
     }
     let (subject, tail) = split_subject(arguments.trim());
-    let source = if subject.trim().eq_ignore_ascii_case("last") {
+    let source = if subject.trim().eq_ignore_ascii_case("latest") {
         "shell-sessions"
     } else {
         "events"
@@ -239,7 +239,7 @@ pub fn parse(text: &str, ctx: &Context) -> Result<Template, QueryError> {
         .map_or((subject.trim(), None), |(subject, radius)| {
             (subject.trim(), Some(argument(radius.trim())))
         });
-    let subject = if subject.eq_ignore_ascii_case("last") {
+    let subject = if subject.eq_ignore_ascii_case("latest") {
         let mut selector = super::syntax::parse("shell-sessions", ctx)?;
         if let (
             syntax::Source::Unit { condition, .. },

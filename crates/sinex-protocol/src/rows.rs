@@ -216,7 +216,7 @@ pub struct Note {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Recall {
-    /// With `last`: the latest shell session with a member in this directory
+    /// With `latest`: the latest shell session with a member in this directory
     /// or below.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,

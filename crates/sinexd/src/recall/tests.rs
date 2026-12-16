@@ -91,6 +91,7 @@ fn topic_recall_groups_read_did_noted() {
         {"event_type":"operator.mark","recall_class":"act","payload":{"text":"noted this"}},
         {"event_type":"browser.visit","recall_class":"act","payload":{"text":"read this"}},
         {"event_type":"outside.observation","recall_class":"ambient","payload":{"text":"observed"}},
+        {"event_type":"page.fetched","recall_class":"act","payload":{"text":"crawl"}},
         {"event_type":"outside.action","recall_class":"act","payload":{"text":"did second"}}
     ]});
     let groups = sections(&answer);
@@ -111,6 +112,6 @@ fn topic_recall_groups_read_did_noted() {
     };
     assert_eq!(descriptions("Did"), ["did first", "did second"]);
     assert_eq!(descriptions("Read"), ["read this"]);
-    assert_eq!(descriptions("Other matches"), ["observed"]);
+    assert_eq!(descriptions("Other matches"), ["observed", "crawl"]);
     assert_eq!(descriptions("Noted"), ["noted this"]);
 }

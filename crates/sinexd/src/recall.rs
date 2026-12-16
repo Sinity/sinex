@@ -210,7 +210,9 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
                 Mark::EVENT_TYPE | NoteDocument::EVENT_TYPE | NoteObserved::EVENT_TYPE => {
                     noted.push(finding)
                 }
-                BrowserVisit::EVENT_TYPE | PageFetched::EVENT_TYPE => read.push(finding),
+                BrowserVisit::EVENT_TYPE => read.push(finding),
+                // A background crawl is neither an observed visit nor a user action.
+                PageFetched::EVENT_TYPE => records.push(finding),
                 _ if row["recall_class"] == "act" => did.push(finding),
                 _ => records.push(finding),
             }

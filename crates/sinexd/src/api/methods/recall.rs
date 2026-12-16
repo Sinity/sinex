@@ -19,7 +19,7 @@ impl Api {
         {
             if cwd.is_some() {
                 return Err(Error::bad_request(
-                    "cwd applies only to the selection last; a saved question holds its own filters",
+                    "cwd applies only to the selection latest; a saved question holds its own filters",
                 ));
             }
             return Ok(saved.to_owned());
@@ -37,9 +37,9 @@ impl Api {
             _ => "recall".to_owned(),
         };
         if let Some(cwd) = cwd {
-            if selection != Some("last") {
+            if selection != Some("latest") {
                 return Err(Error::bad_request(
-                    "cwd applies only to the selection last; use a session-field query for other filters",
+                    "cwd applies only to the selection latest; use a session-field query for other filters",
                 ));
             }
             text.push_str(" where cwds ^ ");

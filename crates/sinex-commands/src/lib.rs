@@ -502,7 +502,7 @@ fn read_description() -> String {
     text.push_str(concat!(
         "{\"arguments\":{\"selection\":\"events\",\"steps\":[{\"verb\":\"read\"}]}}\n",
         "{\"arguments\":{\"selection\":\"yesterday\",\"steps\":[{\"verb\":\"recall\"}]}}\n",
-        "{\"arguments\":{\"selection\":\"last\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
+        "{\"arguments\":{\"selection\":\"latest\",\"steps\":[{\"verb\":\"recall\",\"cwd\":\"/src/tide\"}]}}\n",
         "{\"operation\":\"status\",\"arguments\":{}}\n",
         "{\"operation\":\"fields\",\"arguments\":{\"kind\":\"command.executed\"}}\n",
         "{\"operation\":\"saved\",\"arguments\":{}}\n",

@@ -220,8 +220,8 @@ fn recall_is_a_verb_with_or_without_a_selection() {
         (vec!["yesterday", "recall"], Some("yesterday"), None),
         (vec!["last 2h", "recall"], Some("last 2h"), None),
         (
-            vec!["last", "recall", "--cwd", path],
-            Some("last"),
+            vec!["latest", "recall", "--cwd", path],
+            Some("latest"),
             Some(path),
         ),
         (

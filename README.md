@@ -41,7 +41,7 @@ NixOS, the flake's module sets all of this up
 
 ```sh
 sinexctl 'shell-sessions where cwds ^ /home/me/src/tide | sort by start desc'
-sinexctl last recall --cwd ~/src/tide
+sinexctl latest recall --cwd ~/src/tide
 sinexctl brief
 sinexctl sinex:ev/EVENT_ID read
 sinexctl sinex:ev/EVENT_ID read --view trace

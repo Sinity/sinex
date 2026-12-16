@@ -508,7 +508,7 @@ fn recall_windows() {
     };
     assert_eq!(to.duration_since(from).as_secs(), 1800);
     assert!(matches!(
-        parse_query("recall last").source,
+        parse_query("recall latest").source,
         Source::RecallLast { filter: None }
     ));
     assert!(matches!(
