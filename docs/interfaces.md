@@ -301,8 +301,10 @@ through the reader role while the daemon is down.
 
 - `sources` is the one source status relation and `sources NAME` its detail view.
   Gaps, inputs and payload shapes are the query tables `gaps`, `inputs` and `shapes`
-  ([tables](query.md#tables)), so there are no separate gap, continuity, drift or
-  readiness commands.
+  ([tables](query.md#tables)). The `status coverage FIRST LAST` view compares recorded
+  gaps with observed coverage over inclusive logical days. Repeat `--source` to select
+  sources. The same `coverage` read is available through `sinex_read` and `/v1/coverage`.
+  An unobserved source has unknown coverage, even if there are no gap records.
 - A historical `sources` query returns visible readings, gap records and coverage at
   its cut; current health is unknown there. A zero gap count only says no gap record is
   visible.

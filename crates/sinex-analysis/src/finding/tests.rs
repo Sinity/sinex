@@ -3,7 +3,7 @@ use super::*;
 mod presentation;
 use crate::cell::Missing;
 use crate::panel::Unit;
-use crate::span::Span;
+use sinex_model::span::Span;
 
 fn cell(c: Cell<f64>) -> PanelCell {
     PanelCell {

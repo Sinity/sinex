@@ -8,14 +8,10 @@
 //! the daemon's job; nothing here does
 //! IO.
 pub mod cell;
-pub mod coverage;
 pub mod finding;
 pub mod forecast;
 pub mod methods;
 pub mod panel;
-pub mod span;
 
 pub use cell::{Cell, Eligibility, Exclusion, Missing};
-pub use coverage::{Completeness, Coverage};
 pub use panel::{DayFigure, PanelCell, Unit};
-pub use span::{Span, SpanSet};

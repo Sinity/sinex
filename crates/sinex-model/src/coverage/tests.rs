@@ -1,5 +1,5 @@
 use super::*;
-use sinex_model::Timestamp;
+use crate::Timestamp;
 
 #[devkit::test]
 fn access_failure_and_unknown_temporal_bounds_never_supply_observed_coverage() {

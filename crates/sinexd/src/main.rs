@@ -24,6 +24,7 @@ mod fixture_materials;
 #[cfg(test)]
 #[path = "../../sinex-store/tests/support/source.rs"]
 mod fixture_source;
+mod gaps;
 mod ingress;
 mod library;
 mod lifecycle;

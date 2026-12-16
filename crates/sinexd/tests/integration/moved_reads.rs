@@ -244,6 +244,19 @@ async fn every_moved_read_command_has_a_line() {
             "events where event_type = command.executed AND payload.dur",
         ],
     );
+    let coverage = world.line(
+        READ,
+        &[
+            "status",
+            "coverage",
+            "2026-09-14",
+            "2026-09-14",
+            "--source",
+            "quiet.one",
+            "--source",
+            "quiet.two",
+        ],
+    );
     let discovered = world.line(READ, &["status", "discover", "--last-plan"]);
     let answers = world.mcp(
         READ,
@@ -268,6 +281,7 @@ async fn every_moved_read_command_has_a_line() {
                 "sinex_read",
                 operation("discover", json!({"last_plan":true})),
             ),
+            ("sinex_read", operation("coverage", json!({"first":"2026-09-14","last":"2026-09-14","source":["quiet.one","quiet.two"]}))),
         ],
     );
 
@@ -300,6 +314,7 @@ async fn every_moved_read_command_has_a_line() {
         (&listed, &answers[5]),
         (&completed, &answers[6]),
         (&discovered, &answers[7]),
+        (&coverage, &answers[8]),
     ] {
         assert_eq!(cli["outcome"], "ok", "{cli}");
         assert_eq!(cli["value"], mcp["value"], "{cli}\n{mcp}");
@@ -327,8 +342,15 @@ async fn every_moved_read_command_has_a_line() {
     );
     assert!(discovered["value"].get("inputs").is_some(), "{discovered}");
 
+    let gaps = coverage["value"]["gaps"].as_array().unwrap();
+    assert_eq!(gaps.len(), 2);
+    for (gap, name) in gaps.iter().zip(["quiet.one", "quiet.two"]) {
+        assert_eq!(gap["source"], name);
+        assert_eq!(gap["state"], "unknown");
+    }
+
     // The tool list offers none of the removed tools.
-    let tools: Vec<_> = answers[8]
+    let tools: Vec<_> = answers[9]
         .as_array()
         .unwrap()
         .iter()
@@ -344,6 +366,7 @@ async fn every_moved_read_command_has_a_line() {
         "query-list",
         "query-complete",
         "sources-discover",
+        "gaps",
     ] {
         assert!(!tools.contains(&format!("sinex_{moved}")), "{tools:?}");
     }

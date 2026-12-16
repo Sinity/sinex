@@ -285,6 +285,43 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
         table
             .declare::<sinex_protocol::reads::Complete, serde_json::Value>(complete, render_value)
             .expect("completion matches its declaration");
+        let mut coverage = OperationSpec::request(
+            "coverage",
+            &["status", "coverage"],
+            "read",
+            "Show recorded gaps and stretches with missing or unknown source coverage",
+            "A successful read without time bounds leaves coverage unknown",
+        );
+        coverage.http_route = Some("/v1/coverage".into());
+        coverage.latency = LatencyClass::Aggregate;
+        coverage.failures = vec![
+            FailureKind::BadValue,
+            FailureKind::NotRunning,
+            FailureKind::Internal,
+        ];
+        coverage.arguments = vec![
+            ArgumentSpec::new(
+                "first",
+                ArgumentForm::Positional,
+                "first logical day, YYYY-MM-DD",
+            ),
+            ArgumentSpec::new(
+                "last",
+                ArgumentForm::Positional,
+                "last logical day, inclusive",
+            ),
+            ArgumentSpec::new(
+                "source",
+                ArgumentForm::Repeated,
+                "only this source, repeat for more",
+            ),
+        ];
+        table
+            .declare::<sinex_protocol::reads::Coverage, sinex_protocol::reads::CoverageReply>(
+                coverage,
+                |reply, _| serde_json::to_string_pretty(reply).expect("coverage serializes"),
+            )
+            .expect("coverage matches its declaration");
         let mut discover = OperationSpec::request(
             "discover",
             &["status", "discover"],
@@ -333,7 +370,7 @@ pub fn verbs_help() -> String {
 /// selections show the query language.
 fn read_description() -> String {
     let mut text = String::from(
-        "Read stored evidence, its provenance, recall packs, capture status, kind declarations, saved questions and read-only SQL. Follow returned ready requests.\nExamples:\n",
+        "Read stored evidence, its provenance, recall packs, capture status and coverage, kind declarations, saved questions and read-only SQL. Follow returned ready requests.\nExamples:\n",
     );
     for (selection, _) in QUERY_EXAMPLES {
         text.push_str(&serde_json::json!({"arguments": {"selection": selection}}).to_string());

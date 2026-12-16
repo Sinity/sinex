@@ -84,7 +84,7 @@ impl Command {
         use command_surface::LatencyClass::*;
         match self.name {
             "brief" | "forecast-report" | "analysis-run" | "analysis-panel" | "analysis-why"
-            | "gaps" | "library-rank" => Aggregate,
+            | "library-rank" => Aggregate,
             _ => Read,
         }
     }
@@ -713,22 +713,6 @@ pub const COMMANDS: &[Command] = &[
                 "by",
                 ArgKind::Text,
                 "break down by this dimension (host, app, repository, unit)",
-            ),
-        ],
-        access: Access::Read,
-        mcp: true,
-    },
-    Command {
-        examples: &["sinexctl gaps 2026-09-01 2026-09-14"],
-        name: "gaps",
-        summary: "Where each source could not have recorded between two logical days: its recorded capture gaps with their reasons and the bounds their streams knew, and the stretches its coverage (its runs, reads and records) does not reach, or that are unknown when nothing bounds its coverage.",
-        args: &[
-            pos("first", ArgKind::Text, "first logical day, YYYY-MM-DD"),
-            pos("last", ArgKind::Text, "last logical day, included"),
-            opt(
-                "source",
-                ArgKind::List,
-                "only this source; repeat for more (default: every source with events)",
             ),
         ],
         access: Access::Read,

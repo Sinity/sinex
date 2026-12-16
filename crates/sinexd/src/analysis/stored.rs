@@ -8,11 +8,11 @@ use super::{
 use crate::{Error, Result};
 use serde_json::json;
 use sinex_analysis::Eligibility;
-use sinex_analysis::coverage::Coverage;
 use sinex_analysis::panel::{self, DayFigure};
 use sinex_derivations::derived_event::derived;
 use sinex_derivations::figures::{METRICS, Metric};
 use sinex_derivations::{Computed, Env, KeyView, Keyed};
+use sinex_model::coverage::Coverage;
 use sinex_model::derivation::{InputQuery, Kind};
 use sinex_model::event_types::analysis::*;
 use sinex_model::event_types::coverage::SourceCoverage;
@@ -159,7 +159,7 @@ fn settings(request: &AnalysisRequest) -> Result<Settings> {
 fn coverage(observations: &[(&Event, SourceCoverage)]) -> Vec<Coverage> {
     let mut rows: Vec<_> = observations
         .iter()
-        .filter_map(|(_, row)| sinex_analysis::coverage::from_observation(row))
+        .filter_map(|(_, row)| sinex_model::coverage::from_observation(row))
         .collect();
     rows.sort_by(|a, b| {
         (

@@ -292,7 +292,6 @@ impl Api {
             request @ (Request::AnalysisCatalog
             | Request::AnalysisRun { .. }
             | Request::AnalysisPanel { .. }
-            | Request::Gaps { .. }
             | Request::AnalysisWhy { .. }
             | Request::Brief { .. }) => self.analysis(caller, request).await,
             request @ Request::Stage { .. } => self.stage_request(caller, request).await,

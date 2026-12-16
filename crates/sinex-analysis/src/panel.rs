@@ -5,11 +5,11 @@
 //! measured zero. A figure exists only for a day something was counted on,
 //! so an observed day without one is a zero.
 use crate::cell::{Cell, Missing};
-use crate::coverage::{Completeness, Coverage};
-use crate::span::{MICROS_PER_SECOND, Span, SpanSet};
 use serde::{Deserialize, Serialize};
 use sinex_derivations::figures::{Calculation, Metric};
 use sinex_model::Timestamp;
+use sinex_model::coverage::{Completeness, Coverage};
+use sinex_model::span::{MICROS_PER_SECOND, Span, SpanSet};
 use sinex_model::time_settings::{TimeSettings, TimeSettingsError};
 
 /// One logical day.

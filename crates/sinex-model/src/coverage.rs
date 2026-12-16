@@ -1,8 +1,8 @@
 //! Coverage selected from admitted source observations. A successful read
 //! without declared temporal bounds leaves measurement coverage unknown.
+use crate::event_types::coverage::{CoverageCompleteness, CoverageState, SourceCoverage};
 use crate::span::Span;
 use serde::{Deserialize, Serialize};
-use sinex_model::event_types::coverage::{CoverageCompleteness, CoverageState, SourceCoverage};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -35,7 +35,7 @@ pub fn from_observation(row: &SourceCoverage) -> Option<Coverage> {
             CoverageCompleteness::Unknown => Completeness::Unknown,
         }
     };
-    let micros = |t: sinex_model::Timestamp| {
+    let micros = |t: crate::Timestamp| {
         i64::try_from(t.unix_ns() / 1000).expect("timestamps fit microseconds")
     };
     Some(Coverage {

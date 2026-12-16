@@ -4,9 +4,11 @@
 use super::super::*;
 use crate::derivation_runner::DerivationRunner;
 use crate::dirty_keys::Registered as Keys;
+use crate::gaps::gaps;
 use crate::writer::{self, Priority};
 use serde_json::Value;
 use sinex_analysis::Cell;
+use sinex_model::Timestamp;
 use sinex_model::event_types::code::GitCommit;
 use sinex_model::{
     Batch, BatchKind, Class, Event, MaterialId, Origin, ReadingOrder, RecordLocation,
@@ -320,7 +322,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     let day = |d: &str| parse_day(d).unwrap();
     let all = gaps(
         &mut conn,
-        &settings,
+        &settings.time_settings,
         None,
         day("2026-09-14"),
         day("2026-09-16"),
@@ -329,7 +331,13 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     .unwrap();
     let spans: Vec<(&str, &str, &str)> = all
         .iter()
-        .map(|g| (g.source.as_str(), g.from.as_deref().unwrap(), g.state))
+        .map(|g| {
+            (
+                g.source.as_str(),
+                g.from.as_deref().unwrap(),
+                g.state.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         spans,
@@ -349,7 +357,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     );
     let unknown = gaps(
         &mut conn,
-        &settings,
+        &settings.time_settings,
         Some(&["desktop.hyprland".to_owned()]),
         day("2026-09-14"),
         day("2026-09-14"),
@@ -362,7 +370,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     w.admit(vec![unbounded("shell.history")]).await;
     let unbounded = gaps(
         &mut conn,
-        &settings,
+        &settings.time_settings,
         Some(&["shell.history".to_owned()]),
         day("2026-09-14"),
         day("2026-09-14"),
@@ -371,7 +379,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     .unwrap();
     let rows: Vec<_> = unbounded
         .iter()
-        .map(|g| (g.from.as_deref(), g.to.as_deref(), g.state))
+        .map(|g| (g.from.as_deref(), g.to.as_deref(), g.state.as_str()))
         .collect();
     assert_eq!(
         rows,
@@ -428,7 +436,7 @@ async fn gaps_report_a_recorded_capture_gap_with_its_bounds(db: devkit::pg::Test
     let day = parse_day("2026-09-14").unwrap();
     let rows = gaps(
         &mut conn,
-        &Settings::operator_default(),
+        &Settings::operator_default().time_settings,
         Some(&["desktop.hyprland".to_owned()]),
         day,
         day,
@@ -441,7 +449,7 @@ async fn gaps_report_a_recorded_capture_gap_with_its_bounds(db: devkit::pg::Test
             (
                 g.from.as_deref().unwrap(),
                 g.to.as_deref().unwrap(),
-                g.state,
+                g.state.as_str(),
                 g.reason.as_deref(),
             )
         })

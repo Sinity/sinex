@@ -1,12 +1,16 @@
-//! Declaration, saved-question, completion and input-discovery reads.
+//! Declaration, saved-question, completion, coverage and discovery reads.
 use super::*;
-use sinex_protocol::reads::{Complete, Discover, Kinds, Saved};
+use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, Saved};
 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
-async fn answered<F>(context: &RequestContext, arguments: &Value, read: F) -> SurfaceAnswer<Value>
+async fn answered<T: Send + 'static, F>(
+    context: &RequestContext,
+    arguments: &Value,
+    read: F,
+) -> SurfaceAnswer<T>
 where
-    F: std::future::Future<Output = Result<(Value, Option<String>)>> + Send + 'static,
+    F: std::future::Future<Output = Result<(T, Option<String>)>> + Send + 'static,
 {
     let remaining = context
         .read_deadline()
@@ -136,6 +140,58 @@ impl Operation for DiscoverOperation {
             let api = self.0.clone();
             answered(&context, &Value::Null, async move {
                 Ok((api.sources_discover(request.last_plan).await?, None))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct CoverageOperation(pub Api);
+
+impl Operation for CoverageOperation {
+    type Request = Coverage;
+    type Response = CoverageReply;
+    fn execute(
+        &self,
+        request: Coverage,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<CoverageReply>> {
+        Box::pin(async move {
+            let caller = match caller(&context, "coverage") {
+                Ok(caller) => caller,
+                Err(error) => return SurfaceAnswer::error(error.failure()),
+            };
+            let api = self.0.clone();
+            answered(&context, &Value::Null, async move {
+                let day = |s: &str| {
+                    s.parse::<jiff::civil::Date>().map_err(|_| {
+                        Error::bad_value(format!("expected a logical day like 2026-09-14, got {s}"))
+                    })
+                };
+                let first = day(&request.first)?;
+                let last = day(&request.last)?;
+                if first > last {
+                    return Err(Error::bad_value(
+                        "the first coverage day must not follow the last",
+                    ));
+                }
+                let ctx = api.context();
+                let settings =
+                    sinex_model::time_settings::TimeSettings::from_parts(ctx.zone, ctx.day_start);
+                let mut conn = api.acquire(&caller).await?;
+                let mut tx = conn.begin().await?;
+                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let gaps =
+                    crate::gaps::gaps(&mut tx, &settings, request.source.as_deref(), first, last)
+                        .await?;
+                tx.commit().await?;
+                Ok((
+                    CoverageReply {
+                        day_setting: settings.label(),
+                        gaps,
+                    },
+                    None,
+                ))
             })
             .await
         })

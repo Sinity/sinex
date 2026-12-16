@@ -39,6 +39,9 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
         .bind("complete", reads::CompleteOperation)
         .expect("completion binds its typed request");
     table
+        .bind("coverage", reads::CoverageOperation(api.clone()))
+        .expect("coverage binds its typed request");
+    table
         .bind("discover", reads::DiscoverOperation(api))
         .expect("discovery binds its typed request");
     table

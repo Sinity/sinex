@@ -260,12 +260,6 @@ pub enum Request {
         #[serde(default)]
         by: Option<String>,
     },
-    Gaps {
-        first: String,
-        last: String,
-        #[serde(default)]
-        source: Option<Vec<String>>,
-    },
     AnalysisWhy {
         metric: String,
         day: String,

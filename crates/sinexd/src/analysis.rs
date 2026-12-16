@@ -2,8 +2,7 @@
 //! source bytes; the keyed product derivation maintains panels, answers,
 //! findings and context packs through the admission lifecycle.
 use crate::{Error, Result};
-use sinex_analysis::Span;
-use sinex_model::Timestamp;
+use sinex_model::span::Span;
 use sinex_model::time_settings::TimeSettings;
 
 mod access;
@@ -16,7 +15,7 @@ pub(crate) mod stored;
 pub(crate) use access::materialize;
 pub(crate) use access::question;
 pub(crate) use brief::{history_start, render_pack, why_not};
-pub(crate) use panel::{gaps, panel, table};
+pub(crate) use panel::{panel, table};
 pub(crate) use recipes::{Recipe, answer, tracked};
 
 /// The day setting the figures are derived under.
@@ -42,29 +41,13 @@ impl Settings {
         from: jiff::civil::Date,
         to_inclusive: jiff::civil::Date,
     ) -> Result<Span> {
-        let start = self.time_settings.day_start(from)?;
-        let end = self.time_settings.day_end(to_inclusive)?;
-        Ok(Span::new(micros(start), micros(end)))
+        Ok(self.time_settings.day_span(from, to_inclusive)?)
     }
 }
 
 pub(crate) fn parse_day(s: &str) -> Result<jiff::civil::Date> {
     s.parse()
         .map_err(|e| Error::internal(format!("`{s}` is not a date like 2026-10-18: {e}")))
-}
-
-fn micros(t: Timestamp) -> i64 {
-    i64::try_from(t.unix_ns() / 1000).unwrap_or(i64::MAX)
-}
-
-fn rfc3339(us: i64) -> String {
-    time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(us) * 1000)
-        .ok()
-        .and_then(|t| {
-            t.format(&time::format_description::well_known::Rfc3339)
-                .ok()
-        })
-        .unwrap_or_default()
 }
 
 #[cfg(test)]

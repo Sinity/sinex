@@ -99,17 +99,6 @@ impl Api {
                         "coverage": p.coverage, "coverage_evidence": p.coverage_observations, "cells": p.cells, "producer_versions": p.producer_versions, "citation": p.citation,
                     }))
                 }
-                Request::Gaps { first, last, source } => {
-                    let gaps = analysis::gaps(
-                        &mut conn,
-                        &settings,
-                        source.as_deref(),
-                        analysis::parse_day(&first)?,
-                        analysis::parse_day(&last)?,
-                    )
-                    .await?;
-                    Ok(json!({ "day_setting": settings.label(), "gaps": gaps }))
-                }
                 Request::AnalysisWhy { metric, day } => {
                     let metric = metrics(&[metric])?[0];
                     let day = analysis::parse_day(&day)?;

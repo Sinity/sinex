@@ -1,5 +1,5 @@
 //! Typed requests for the declaration, saved-question, completion and
-//! input-discovery reads. Each is one operation of the shared table.
+//! coverage and input-discovery reads. Each is one operation of the shared table.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -35,4 +35,32 @@ pub struct Discover {
     /// The binding runner's most recent discovery plan instead of a new scan.
     #[serde(default)]
     pub last_plan: bool,
+}
+
+/// Source coverage over inclusive logical days.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Coverage {
+    pub first: String,
+    pub last: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CoverageReply {
+    pub day_setting: String,
+    pub gaps: Vec<Gap>,
+}
+
+/// A recorded gap retains unknown bounds. Inferred stretches without
+/// evidence of temporal coverage are unknown, not observed outages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Gap {
+    pub source: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }

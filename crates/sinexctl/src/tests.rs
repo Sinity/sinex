@@ -17,7 +17,7 @@ fn the_cli_is_generated_from_the_table() {
 
 /// The table commands whose reads are now selection lines or declared
 /// operations.
-const MOVED_READS: [&str; 9] = [
+const MOVED_READS: [&str; 10] = [
     "recall",
     "context",
     "show",
@@ -27,6 +27,7 @@ const MOVED_READS: [&str; 9] = [
     "query-list",
     "query-complete",
     "sources-discover",
+    "gaps",
 ];
 
 #[devkit::test]
@@ -52,7 +53,13 @@ fn help_and_tool_list_omit_the_moved_reads() {
     }
     // Their replacements are listed: the recall verb and the declared reads.
     assert!(help.contains("recall"), "{help}");
-    for declared in ["help kinds", "help fields", "help saved", "status discover"] {
+    for declared in [
+        "help kinds",
+        "help fields",
+        "help saved",
+        "status discover",
+        "status coverage",
+    ] {
         assert!(
             help.contains(&format!("sinexctl {declared}")),
             "{declared}: {help}"

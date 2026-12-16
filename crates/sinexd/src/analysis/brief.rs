@@ -4,12 +4,12 @@ use super::panel::{panel, span_text};
 use super::recipes::{correlations, deviations, input, tracked};
 use crate::{Error, Result};
 use sinex_analysis::Eligibility;
-use sinex_analysis::SpanSet;
-use sinex_analysis::coverage::{Completeness, Coverage};
 use sinex_analysis::finding::{self, Caveat, Finding, Template};
 use sinex_analysis::methods::correlation::family;
 use sinex_analysis::panel::PanelCell;
+use sinex_model::coverage::{Completeness, Coverage};
 use sinex_model::presentation::{self, Context as Presented, Presentation};
+use sinex_model::span::SpanSet;
 
 type Section = presentation::Section<Finding>;
 use sinex_derivations::figures::{METRICS, Metric};

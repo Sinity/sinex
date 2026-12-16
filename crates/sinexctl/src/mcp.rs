@@ -280,7 +280,7 @@ impl ServerHandler for Sinex {
                          a timeline {\"arguments\":{\"selection\":\"events | sort by when\"}}, \
                          a trace {\"arguments\":{\"selection\":\"trace REF\"}}, \
                          recall and context {\"arguments\":{\"selection\":\"last 2h\",\"steps\":[{\"verb\":\"recall\"}]}}, \
-                         and the operations kinds, fields, saved, complete and discover \
+                         and the operations kinds, fields, saved, complete, coverage and discover \
                          {\"operation\":\"fields\",\"arguments\":{\"kind\":\"command.executed\"}}",
                     )
                     .with_candidates(tools);

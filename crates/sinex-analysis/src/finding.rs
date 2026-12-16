@@ -270,7 +270,7 @@ impl Finding {
                 } else {
                     format!(
                         "{} observed",
-                        crate::coverage::percent_label(*observed_fraction)
+                        sinex_model::coverage::percent_label(*observed_fraction)
                     )
                 };
                 format!("{source} on {unit}: {seen} ({completeness}; {bounded_by})")
@@ -281,7 +281,7 @@ impl Finding {
                 Caveat::PartialCoverage { observed_fraction } => {
                     format!(
                         "only {} of the unit was observed",
-                        crate::coverage::percent_label(*observed_fraction)
+                        sinex_model::coverage::percent_label(*observed_fraction)
                     )
                 }
                 Caveat::LowerBound => "a lower bound: the source's coverage is unknown".into(),

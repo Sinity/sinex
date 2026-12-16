@@ -146,6 +146,19 @@ impl TimeSettings {
             .logical_day(Self::instant(t)?)
             .map_err(|error| TimeSettingsError::OutOfRange(error.to_string()))
     }
+    pub fn day_span(
+        &self,
+        first: Date,
+        last: Date,
+    ) -> Result<crate::span::Span, TimeSettingsError> {
+        let micros =
+            |t: Timestamp| i64::try_from(t.unix_ns() / 1000).expect("timestamps fit microseconds");
+        Ok(crate::span::Span::new(
+            micros(self.day_start(first)?),
+            micros(self.day_end(last)?),
+        ))
+    }
+
     pub fn day_start(&self, day: Date) -> Result<Timestamp, TimeSettingsError> {
         Self::back(
             self.day_setting()?
