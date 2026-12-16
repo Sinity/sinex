@@ -72,3 +72,16 @@ fn summary_lists_problems_beside_a_healthy_verdict_and_turned_off_derivations() 
          (--json prints the complete report)\n"
     );
 }
+
+#[test]
+fn storage_names_shared_paths_and_unmeasured_estimates() {
+    let output = render(&json!({"storage":{"filesystems":[
+        {"components":["broker","store"],"available_bytes":8640,"seconds_left":259200},
+        {"components":["database"],"reason":"permission denied"}
+    ]}}));
+    assert_eq!(output.matches("8640 bytes available").count(), 1);
+    assert!(output.contains("broker, store") && output.contains("3.00 days to full"));
+    assert!(
+        output.contains("database") && output.contains("time to full unknown (permission denied)")
+    );
+}

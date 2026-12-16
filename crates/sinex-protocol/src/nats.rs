@@ -359,7 +359,7 @@ pub enum Ingress {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         replace: Option<Replacement>,
     },
-    /// Part of the bytes named `blob`, base64 in `data`, starting at `offset`
+    /// Part of the bytes named `blob`, raw in the NATS payload, starting at `offset`
     /// of `total`, for the frame named `for_frame`: how a producer on another
     /// host fills that frame's directory. Chunks are sent in order;
     /// Sinex keeps what it has by offset and checks the bytes against their
@@ -373,7 +373,8 @@ pub enum Ingress {
         blob: String,
         offset: u64,
         total: u64,
-        data: String,
+        #[serde(skip)]
+        data: Vec<u8>,
     },
     /// A material or events frame too large for one message, written to this
     /// frame's directory as the bytes named `blob` (its JSON). Sinex
@@ -404,6 +405,16 @@ impl Ingress {
     pub fn body_identity(frame: Option<&Self>, envelope: &[u8]) -> sinex_model::FrameBody {
         let (hash, length) = match frame {
             Some(Self::LargeFrame { blob, length, .. }) => (blob.clone(), *length),
+            Some(chunk @ Self::Chunk { data, .. }) => {
+                let header = serde_json::to_vec(chunk).expect("chunk metadata serializes");
+                let mut hash = blake3::Hasher::new();
+                hash.update(&header);
+                hash.update(data);
+                (
+                    format!("blake3:{}", hash.finalize().to_hex()),
+                    (header.len() + data.len()) as u64,
+                )
+            }
             _ => (
                 format!("blake3:{}", blake3::hash(envelope).to_hex()),
                 envelope.len() as u64,
@@ -754,14 +765,20 @@ pub struct AckHint {
     pub frame_hash: String,
 }
 
-pub const PRODUCER_VERSION: u32 = 8;
+pub const PRODUCER_VERSION: u32 = 10;
 
-/// Checked before any material or events are sent. Event declarations can
-/// be registered here before checking the names the producer will emit.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelloKind {
+    pub kind: sinex_model::KindRef,
+    pub recall_class: sinex_model::event_types::RecallClass,
+}
+
+/// Checked against registered kind versions before publication.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProducerHello {
     pub version: u32,
-    pub event_types: Vec<String>,
+    pub event_types: Vec<HelloKind>,
     pub class: Class,
 }
 

@@ -324,7 +324,8 @@ pub(super) fn source_totals(result: &Value) -> Value {
 pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, String> {
     let mut counts = query(
         cluster,
-        "SELECT json_build_object('events', (SELECT count(*) FROM core.events),
+        "SELECT json_build_object('events', (SELECT count(*) FROM core.events WHERE event_type <> 'source.coverage'),
+        'coverage', (SELECT count(*) FROM core.events WHERE event_type = 'source.coverage'),
         'event_positions', (SELECT count(DISTINCT commit_seq) FROM core.events),
         'last_commit', (SELECT value FROM core.counters WHERE name='commit_seq'),
         'source_counts', (SELECT coalesce(sum(events),0) FROM core.source_counts),
@@ -333,19 +334,30 @@ pub(super) fn correctness(cluster: &Cluster, events: u64) -> Result<Value, Strin
         'positions', (SELECT json_agg(p) FROM raw.positions p),
         'consumers', (SELECT json_agg(p) FROM core.consumer_positions p),
         'search_rows', (SELECT count(*) FROM core.search_text),
-        'live_equivalence_rows', (SELECT count(*) FROM core.live_equivalence),
-        'live_location_rows', (SELECT count(*) FROM core.live_locations),
+        'live_equivalence_rows', (SELECT count(*) FROM core.live_equivalence WHERE event_type <> 'source.coverage'),
+        'live_location_rows', (SELECT count(*) FROM core.live_locations WHERE event_type <> 'source.coverage'),
         'event_types', (SELECT json_object_agg(event_type,n) FROM (SELECT event_type,count(*) n FROM core.events GROUP BY event_type) t))",
     )?;
-    counts["complete"] = json!(
-        counts["events"].as_u64() == Some(events)
-            && counts["event_positions"].as_u64() == Some(events)
-            && counts["last_commit"].as_u64() == Some(events)
-            && counts["source_counts"].as_u64() == Some(events)
-            && counts["run_events"].as_u64() == Some(events)
-            && counts["failures"].as_u64() == Some(0)
-    );
+    counts["complete"] = json!(complete_population(&counts, events)?);
     Ok(counts)
+}
+
+/// Source observations consume real commit positions but cannot stand in
+/// for any of the input records offered to the benchmark.
+pub(super) fn complete_population(counts: &Value, events: u64) -> Result<bool, String> {
+    let total = events
+        .checked_add(
+            counts["coverage"]
+                .as_u64()
+                .ok_or("missing coverage count")?,
+        )
+        .ok_or("event count overflow")?;
+    Ok(counts["events"].as_u64() == Some(events)
+        && counts["event_positions"].as_u64() == Some(total)
+        && counts["last_commit"].as_u64() == Some(total)
+        && counts["source_counts"].as_u64() == Some(total)
+        && counts["run_events"].as_u64() == Some(total)
+        && counts["failures"].as_u64() == Some(0))
 }
 
 pub(crate) struct Process(pub(crate) Child, pub(crate) Option<String>);
@@ -512,7 +524,8 @@ impl ConsumerCounts {
 }
 
 fn consumer_positions(cluster: &Cluster) -> Result<Value, String> {
-    query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts),
+    query(cluster, "SELECT json_build_object('admitted', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source <> 'source.observation'),
+        'coverage', (SELECT coalesce(sum(events),0) FROM core.source_counts WHERE source = 'source.observation'),
         'final_commit', (SELECT value FROM core.counters WHERE name='commit_seq'),
         'search', coalesce((SELECT commit_seq FROM core.consumer_positions WHERE consumer='read.search_text'),0),
         'publisher', (SELECT max(commit_seq) FROM core.consumer_positions WHERE consumer LIKE 'publisher/%'))")
@@ -525,6 +538,47 @@ fn publisher_caught_up(positions: &Value) -> bool {
         .as_u64()
         .zip(positions["final_commit"].as_u64())
         .is_some_and(|(position, head)| position == head)
+}
+
+pub(super) fn consumer_sources(
+    catalog: &Value,
+    discovered: &BTreeMap<&str, Vec<PathBuf>>,
+) -> Result<Value, String> {
+    let derivations: serde_json::Map<String, Value> = catalog["derivations"]
+        .as_array()
+        .ok_or("catalog has no derivations")?
+        .iter()
+        .filter_map(|d| {
+            d["name"]
+                .as_str()
+                .map(|name| (name.to_owned(), json!(false)))
+        })
+        .collect();
+    let mut exclude = serde_json::Map::new();
+    let mut sources = serde_json::Map::new();
+    for source in catalog["sources"]
+        .as_array()
+        .ok_or("catalog has no sources")?
+    {
+        let name = source["name"].as_str().ok_or("source has no name")?;
+        if source["discovery"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry["format"].as_str())
+            .any(|format| discovered.contains_key(format))
+        {
+            sources.insert(name.into(), json!({"class":"open"}));
+        } else {
+            exclude.insert(
+                name.into(),
+                json!({"reason":"outside the synthetic workload"}),
+            );
+        }
+    }
+    Ok(
+        json!({"discovery":{"inputs":discovered}, "exclude":exclude, "sources":sources, "derivations":derivations}),
+    )
 }
 
 pub(super) fn with_consumers(
@@ -573,27 +627,25 @@ pub(super) fn with_consumers(
         return Err("sinexd admin catalog failed".into());
     }
     let catalog: Value = serde_json::from_slice(&catalog.stdout).map_err(|e| e.to_string())?;
-    let derivations: serde_json::Map<String, Value> = catalog["derivations"]
-        .as_array()
-        .ok_or("catalog has no derivations")?
-        .iter()
-        .filter_map(|d| {
-            d["name"]
-                .as_str()
-                .map(|name| (name.to_owned(), json!(false)))
-        })
-        .collect();
-    let mut discovered: BTreeMap<&str, Vec<&Path>> = BTreeMap::new();
-    for input in inputs.iter() {
-        discovered
-            .entry(input.format)
-            .or_default()
-            .push(input.path.as_ref());
+    let mut discovered: BTreeMap<&str, Vec<PathBuf>> = BTreeMap::new();
+    let mut histories = Vec::new();
+    for input in inputs {
+        // Discovery defers existing history for operator acceptance. Bind
+        // an empty file first, then append the generated records as live data.
+        let path = if input.format == "zsh" {
+            let path = input.path.with_extension("live");
+            fs::File::create_new(&path).map_err(|e| e.to_string())?;
+            histories.push((&input.path, path.clone()));
+            path
+        } else {
+            input.path.clone()
+        };
+        discovered.entry(input.format).or_default().push(path);
     }
     save(
         out,
         "sources.json",
-        &json!({"discovery": {"inputs": discovered}, "derivations": derivations}),
+        &consumer_sources(&catalog, &discovered)?,
     )?;
     let runtime = tempfile::Builder::new()
         .prefix("r")
@@ -628,6 +680,8 @@ pub(super) fn with_consumers(
             .args([
                 "--report-timings",
                 "run",
+                "--zone",
+                "UTC",
                 "--database",
                 &cluster.url(),
                 "--nats",
@@ -652,6 +706,33 @@ pub(super) fn with_consumers(
         Some(format!("{unit}.scope")),
     );
     let measured = (|| {
+        if !histories.is_empty() {
+            while query(
+                cluster,
+                "SELECT count(*) FROM raw.bindings WHERE source = 'terminal.zsh-history'",
+            )?
+            .as_u64()
+                != Some(histories.len() as u64)
+            {
+                if let Some(status) = daemon.0.try_wait().map_err(|e| e.to_string())? {
+                    return Err(format!(
+                        "benchmark daemon exited before binding history: {status}"
+                    ));
+                }
+                if started.elapsed() > Duration::from_secs(60) {
+                    return Err("daemon did not bind the empty benchmark history".into());
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            for (input, path) in histories {
+                let mut source = fs::File::open(input).map_err(|e| e.to_string())?;
+                let mut live = fs::OpenOptions::new()
+                    .append(true)
+                    .open(path)
+                    .map_err(|e| e.to_string())?;
+                std::io::copy(&mut source, &mut live).map_err(|e| e.to_string())?;
+            }
+        }
         let mut admission_s = None;
         let mut search_s = None;
         let mut publication_s = None;
@@ -713,7 +794,15 @@ pub(super) fn with_consumers(
                     .flat_map(|a| a["stream_detail"].as_array().into_iter().flatten())
                     .find(|s| s["name"] == "BENCH_CONFIRMED")
                     .and_then(|s| s["state"]["messages"].as_u64());
-                if messages.is_none_or(|messages| messages < expected.messages) {
+                let expected_messages = expected
+                    .messages
+                    .checked_add(
+                        positions["coverage"]
+                            .as_u64()
+                            .ok_or("missing coverage count")?,
+                    )
+                    .ok_or("message count overflow")?;
+                if messages.is_none_or(|messages| messages < expected_messages) {
                     publication_s = None;
                     std::thread::sleep(Duration::from_millis(200));
                     continue;
@@ -730,8 +819,8 @@ pub(super) fn with_consumers(
                     "search_catch_up_s": search_s.zip(admission_s).map(|(s,a)| s-a),
                     "publisher_catch_up_s": publication_s.zip(admission_s).map(|(p,a)| p-a),
                     "acknowledged_events": expected.events, "confirmed_messages": messages,
-                    "expected_messages": expected.messages,
-                    "additional_messages": messages.map(|messages| messages - expected.messages),
+                    "expected_messages": expected_messages,
+                    "additional_messages": messages.map(|messages| messages - expected_messages),
                     "position_resolution_s": 0.2}}),
                 );
             }

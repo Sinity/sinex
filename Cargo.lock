@@ -4640,7 +4640,6 @@ name = "sinex-transport"
 version = "0.1.0"
 dependencies = [
  "async-nats",
- "base64 0.23.1",
  "blake3",
  "devkit",
  "futures",
@@ -4670,6 +4669,7 @@ dependencies = [
  "jiff",
  "mcp-relaunch",
  "rmcp",
+ "rustix",
  "serde",
  "serde_json",
  "sinex-commands",

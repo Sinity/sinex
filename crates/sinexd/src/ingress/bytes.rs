@@ -27,9 +27,16 @@ impl Ingest {
                 "encoded chunk differs from its blob hash or stored length".into(),
             ));
         }
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| Check::Bytes(format!("chunk data is not base64: {e}")))?;
+        if data.is_empty()
+            || offset
+                .checked_add(data.len() as u64)
+                .is_none_or(|end| end > *total)
+        {
+            return Err(Check::Bytes(
+                "empty chunk or range outside encoded object".into(),
+            ));
+        }
+        let data = data.clone();
         let root = self.blobs.root().to_owned();
         let (producer, for_frame, offset) = (producer.to_owned(), for_frame.clone(), *offset);
         tokio::task::spawn_blocking(move || {

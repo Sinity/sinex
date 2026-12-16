@@ -6,7 +6,7 @@ use sqlx::Connection;
 pub(crate) async fn catch_up_search_text(conn: &mut PgConnection) -> Result<i64> {
     let mut position = crate::commit_log::consumer_position(conn, SEARCH_TEXT).await?;
     loop {
-        let page = crate::commit_log::after(conn, position, 2_000, i64::MAX).await?;
+        let page = crate::commit_log::tests::after(conn, position, 2_000, i64::MAX).await?;
         let Some(up_to) = page.up_to else {
             return Ok(position);
         };
@@ -154,7 +154,7 @@ async fn search_updates_can_run_during_vacuum(db: devkit::pg::TestDatabase) {
         .await
         .unwrap();
     crate::query::tests::admit_commands(&mut conn, &[("cargo check", "/src/tide")]).await;
-    let page = crate::commit_log::after(&mut conn, 0, 2_000, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 2_000, i64::MAX)
         .await
         .unwrap();
     let mut maintenance = PgConnection::connect(&db.url(None)).await.unwrap();
@@ -269,7 +269,7 @@ async fn writes_kind_policy_and_skips_unchanged_rows(db: devkit::pg::TestDatabas
             .iter()
             .all(|r| r.1.contains("strasse café café cargo test workspace"))
     );
-    let page = crate::commit_log::after(&mut conn, 0, 10, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, i64::MAX)
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
@@ -330,7 +330,7 @@ async fn older_versions_follow_the_current_declaration(db: devkit::pg::TestDatab
     .await
     .unwrap();
     tx.commit().await.unwrap();
-    let page = crate::commit_log::after(&mut conn, 0, 10, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, i64::MAX)
         .await
         .unwrap();
     let old = page
@@ -363,6 +363,7 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.search = sinex_model::kinds::Search::Words;
     sinex_schema::kinds::register(&mut conn, "synthetic", std::slice::from_ref(&declaration))
@@ -444,7 +445,7 @@ async fn sealed_and_empty_text_still_advance_search_position(db: devkit::pg::Tes
         .execute(&mut conn)
         .await
         .unwrap();
-    let page = crate::commit_log::after(&mut conn, 0, 10, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, i64::MAX)
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();
@@ -479,6 +480,7 @@ async fn long_text_is_indexed_in_pieces(db: devkit::pg::TestDatabase) {
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.search = sinex_model::kinds::Search::Words;
     sinex_schema::kinds::register(&mut conn, "synthetic", std::slice::from_ref(&declaration))

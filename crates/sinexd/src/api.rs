@@ -54,19 +54,6 @@ impl Tokens {
         })
     }
 
-    #[cfg(test)]
-    pub(crate) fn new(
-        read: Option<String>,
-        agent: Option<String>,
-        operator: Option<String>,
-    ) -> Self {
-        Self {
-            read,
-            agent,
-            operator,
-        }
-    }
-
     /// The access a presented token grants, the highest first.
     fn grant(&self, presented: &str) -> Option<Access> {
         let matches = |t: &Option<String>| {

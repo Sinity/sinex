@@ -123,8 +123,10 @@ async fn large_json_is_serialized_once_in_server_sized_units_and_verified_before
             .await
             .unwrap()
             .unwrap();
-        if let Ok(frame) = serde_json::from_slice::<ReplyFrame>(&message.payload) {
-            assert!(message.payload.len() <= 4096);
+        if let Ok(frame) = chunks::reply(message.headers.as_ref(), &message.payload) {
+            assert!(
+                message.payload.len() + message.headers.as_ref().map_or(0, chunks::size) <= 4096
+            );
             match frame {
                 ReplyFrame::Data { .. } => frames += 1,
                 ReplyFrame::End { .. } => break,
@@ -159,13 +161,14 @@ async fn corruption_discards_the_partial_reply_and_a_retry_uses_the_original_req
                 stream: stream.clone(),
                 sequence: 0,
                 offset: 0,
-                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                data: bytes.to_vec(),
             };
             responder
-                .publish_with_reply(
+                .publish_with_reply_and_headers(
                     inbox.clone(),
                     flow.clone(),
-                    frame_bytes(&data).unwrap().into(),
+                    chunks::headers(&data).unwrap(),
+                    bytes.to_vec().into(),
                 )
                 .await
                 .unwrap();
@@ -230,7 +233,7 @@ async fn a_disconnected_receiver_releases_the_serializer_after_idle_cancellation
     });
     let first = receiver.next().await.unwrap();
     assert!(matches!(
-        serde_json::from_slice::<ReplyFrame>(&first.payload).unwrap(),
+        chunks::reply(first.headers.as_ref(), &first.payload).unwrap(),
         ReplyFrame::Data { sequence: 0, .. }
     ));
     drop(receiver);

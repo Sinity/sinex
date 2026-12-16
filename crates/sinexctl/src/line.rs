@@ -1,6 +1,8 @@
 //! Selection lines use the declared steps, and declared operations their
 //! declared command words; query and reference interpretation remains with
 //! the daemon. Remaining table commands retain their owning handlers.
+mod bundle;
+
 use command_surface::{
     Failure, FailureKind, Format, RunnableRequest,
     line::{FirstWord, SelectionRules, SplitError},
@@ -15,6 +17,7 @@ struct Options {
     token_file: Option<String>,
     json: bool,
     has_request_options: bool,
+    directory: Option<std::path::PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,8 +348,22 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         }
         let split = sinex_commands::steps()
             .split_step(args, index, |verb, args, index| {
-                // Streaming belongs to this process's connection, not to
-                // the typed read, so MCP and HTTP reads never carry it.
+                // Destinations and live connections belong to this process.
+                // Neither can be supplied by a remote request.
+                if verb == "read" && (args[*index] == "--to" || args[*index].starts_with("--to=")) {
+                    if options.directory.is_some() {
+                        return Err(bad("use one --to directory"));
+                    }
+                    let path = match args[*index].strip_prefix("--to=") {
+                        Some(path) => path.to_owned(),
+                        None => value(args, index)?,
+                    };
+                    if path.is_empty() {
+                        return Err(bad("--to needs a directory name"));
+                    }
+                    options.directory = Some(path.into());
+                    return Ok(true);
+                }
                 if verb == "read" && args[*index] == "--follow" {
                     follow = true;
                     return Ok(true);
@@ -372,6 +389,10 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     }
     if stdin == Stdin::References {
         rows.references = Some(Vec::new());
+    }
+    if options.directory.is_some() && (follow || !matches!(rows.steps.as_slice(), [Step::Read(_)]))
+    {
+        return Err(bad("--to needs one finite read and no other steps"));
     }
     if follow
         && (rows.selection.is_none()
@@ -471,7 +492,16 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
             Err(error) => command_surface::Answer::error(error.failure(&operation)),
         };
         let exit = answer.exit_code();
-        return print_answer(&line, &answer, exit);
+        return print_answer(&line, &answer, exit, None);
+    }
+    if let Some(directory) = &line.options.directory {
+        return match bundle::write(&client, line.request, directory).await {
+            Ok(pages) => {
+                super::print_json(&serde_json::json!({"directory": directory,"pages":pages}));
+                std::process::ExitCode::SUCCESS
+            }
+            Err(error) => failure(&error, line.options.json),
+        };
     }
     let answer = match client
         .surface::<sinex_protocol::rows::RowsReply>(&line.request)
@@ -484,18 +514,42 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         .value()
         .and_then(|rows| rows.failure())
         .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code());
-    print_answer(&line, &answer, exit)
+    let tree = if line.options.json || exit != 0 {
+        None
+    } else {
+        match answer.value().map(|rows| rows.trace_text()).transpose() {
+            Ok(tree) => tree.flatten(),
+            Err(error) => {
+                return failure(
+                    &crate::client::protocol_mismatch(
+                        "rows",
+                        format!("invalid trace link: {error}"),
+                    ),
+                    false,
+                );
+            }
+        }
+    };
+    print_answer(&line, &answer, exit, tree)
 }
 
 fn print_answer<T: serde::Serialize>(
     line: &Line,
     answer: &command_surface::Answer<T>,
     exit: u8,
+    text: Option<String>,
 ) -> std::process::ExitCode {
     // The complete typed envelope keeps receipts, partial results and ready
     // requests available to scripts as well as a person reading the JSON.
-    let value = serde_json::to_value(&answer).expect("answer serializes");
-    super::print_json(&value);
+    if let Some(text) = text {
+        super::output::emit(&text);
+        for note in &answer.envelope.notes {
+            super::output::emit(&format!("{note}\n"));
+        }
+    } else {
+        let value = serde_json::to_value(&answer).expect("answer serializes");
+        super::print_json(&value);
+    }
     if !line.options.json {
         let mut program = "sinexctl".to_string();
         for (flag, value) in [

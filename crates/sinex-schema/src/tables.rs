@@ -711,11 +711,13 @@ fn kind_declarations() -> String {
   keep_known text[] NOT NULL,
   owned_blobs jsonb NOT NULL,
   search text NOT NULL {search},
+  recall_class text {recall_class},
   definition_hash text NOT NULL,
   registered_at timestamptz NOT NULL DEFAULT now(),
   PRIMARY KEY (name, version)
 )",
         normalization = Normalization::check("normalization"),
+        recall_class = sinex_model::event_types::RecallClass::check("recall_class"),
         search = Search::check("search")
     )
 }

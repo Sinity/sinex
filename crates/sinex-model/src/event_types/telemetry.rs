@@ -1,4 +1,4 @@
-//! Machine telemetry: the rows a host's telemetry collector writes to its
+//! Machine telemetry includes native counters and rows a host collector writes to its
 //! SQLite database. Every row is one event. The collector numbers each
 //! table's rows itself and carries the numbering over when it starts a new
 //! database file, so a row's table, ID and host identify it in every file
@@ -7,6 +7,22 @@ use crate::Timestamp;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+
+/// One Linux counter file at a boot-relative instant. Path bytes outside
+/// printable ASCII and literal percent signs are percent encoded.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 2, type = "resource.counter", key = ["host", "boot_id", "path", "boot_ns"],
+        replace = repeat, time = observed_at, quality = captured)]
+pub struct ResourceCounter {
+    pub host: String,
+    pub boot_id: String,
+    pub path: String,
+    pub boot_ns: i64,
+    pub observed_at: Timestamp,
+    pub ticks_per_second: u64,
+    pub inode: Option<u64>,
+    pub values: Map<String, Value>,
+}
 
 /// One row of a sample table (`metric_sample`, `service_state`,
 /// `process_memory_sample` and the rest): what the collector measured at one

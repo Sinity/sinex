@@ -10,6 +10,7 @@ async fn commit_pages_follow_commit_order_and_byte_bounds(db: devkit::pg::TestDa
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     sinex_schema::kinds::register(&mut conn, "synthetic", &[declaration])
         .await

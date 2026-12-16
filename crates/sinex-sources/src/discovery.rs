@@ -20,6 +20,35 @@ fn catalog_sources() -> &'static Vec<serde_json::Value> {
     })
 }
 
+/// A recorded exclusion and an explicit inclusion (null) both take
+/// precedence over the declaration. Never turn an absent setting into consent.
+pub fn apply_exclusions(exclude: &mut BTreeMap<String, Option<Exclusion>>) {
+    for format in sources::formats() {
+        if let Some(reason) = format.discovery.default_exclusion {
+            for spec in (format.specs)() {
+                exclude.entry(spec.name.to_owned()).or_insert_with(|| {
+                    Some(Exclusion {
+                        reason: reason.to_owned(),
+                    })
+                });
+            }
+        }
+    }
+}
+
+fn resolved(context: &DiscoveryContext) -> std::borrow::Cow<'_, DiscoveryContext> {
+    let mut result = std::borrow::Cow::Borrowed(context);
+    if sources::formats().iter().any(|format| {
+        format.discovery.default_exclusion.is_some()
+            && (format.specs)()
+                .iter()
+                .any(|spec| !context.exclude.contains_key(spec.name))
+    }) {
+        apply_exclusions(&mut result.to_mut().exclude);
+    }
+    result
+}
+
 fn known_source(name: &str) -> bool {
     if sources::spec(name).is_some() {
         return true;
@@ -79,6 +108,8 @@ pub fn validate(context: &DiscoveryContext) -> Result<(), String> {
 }
 
 pub fn discover(context: &DiscoveryContext) -> Result<Vec<DiscoveredInput>, String> {
+    let context = resolved(context);
+    let context = context.as_ref();
     validate(context)?;
     Ok(sources::formats()
         .iter()
@@ -99,6 +130,8 @@ pub fn discover(context: &DiscoveryContext) -> Result<Vec<DiscoveredInput>, Stri
 /// programs and capabilities a stream needs are the producer's to report, not
 /// facts about the daemon's account.
 pub fn status(context: &DiscoveryContext) -> Result<Vec<DiscoveredInput>, String> {
+    let context = resolved(context);
+    let context = context.as_ref();
     validate(context)?;
     Ok(sources::formats()
         .iter()
@@ -468,6 +501,8 @@ pub fn captures(
     context: &DiscoveryContext,
     captured_by: CapturedBy,
 ) -> Result<CapturePlan, String> {
+    let context = resolved(context);
+    let context = context.as_ref();
     validate(context)?;
     Ok(CapturePlan {
         bindings: select_captures(context, captured_by, sources::formats()),
@@ -505,6 +540,8 @@ pub fn spools(
     context: &DiscoveryContext,
     captured_by: CapturedBy,
 ) -> Result<Vec<(&'static InputFormat, Binding)>, String> {
+    let context = resolved(context);
+    let context = context.as_ref();
     validate(context)?;
     let inputs = capture_inputs(context, captured_by, false);
     let mut bindings = Vec::new();

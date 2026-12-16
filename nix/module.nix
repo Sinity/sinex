@@ -104,6 +104,16 @@ in
     };
     user = mkOption { type = types.str; default = "sinex"; };
     group = mkOption { type = types.str; default = "sinex"; };
+    producerGroup = mkOption {
+      type = types.str;
+      default = "sinex-producers";
+      description = "The group that publishes frame bytes under incoming/producers.";
+    };
+    agentGroup = mkOption {
+      type = types.str;
+      default = "sinex-agents";
+      description = "Accounts in this group can read the agent token.";
+    };
     stateDir = mkOption {
       type = types.path;
       default = "/var/lib/sinex";
@@ -114,7 +124,7 @@ in
       default = "${cfg.stateDir}/store";
       description = ''
         The content store: the original bytes events are read from. Producers on
-        this host write their frame bytes under it through the store's group; frame
+        this host write their frame bytes through producerGroup; frame
         files or directories with other ownership or modes are refused.
       '';
     };
@@ -360,7 +370,9 @@ in
             description = "The operator's reason for excluding ${source.name}.";
           };
         });
-        default = null;
+        default = let
+          reasons = lib.unique (lib.concatMap (d: lib.optional (d.description ? default_exclusion) d.description.default_exclusion) source.discovery);
+        in if reasons == [ ] then null else { reason = lib.concatStringsSep " " reasons; };
         description = "Exclude every binding of ${source.name}; null includes it.";
       };
     }) catalog.sources);
@@ -461,9 +473,9 @@ in
     };
     group = mkOption {
       type = types.str;
-      default = "sinex";
+      default = cfg.producerGroup;
       description = ''
-        The content store's group: the capture writes its frames' bytes through
+        The producer group: the capture writes its frames' bytes through
         it. When the store is a network mount, the group's ID must match the
         store host's.
       '';
@@ -488,13 +500,14 @@ in
         ${cfg.user} = {
           isSystemUser = true;
           group = cfg.group;
+          extraGroups = [ cfg.producerGroup ];
           home = cfg.stateDir;
         };
       } // lib.optionalAttrs (cfg.session.user != "") {
-        # Producers on this host write material bytes into the store.
-        ${cfg.session.user}.extraGroups = [ cfg.group ];
+        # The operator also uses the ordinary agent route in a login shell.
+        ${cfg.session.user}.extraGroups = [ cfg.producerGroup cfg.agentGroup ];
       };
-      users.groups.${cfg.group} = { };
+      users.groups = lib.genAttrs [ cfg.group cfg.producerGroup cfg.agentGroup ] (_: { });
       environment.systemPackages = [ cfg.package ];
       # sinexctl in a login shell talks to this daemon with the agent token.
       # The Unix socket is the daemon user's own; other users reach the API
@@ -530,6 +543,10 @@ in
         watch = cfg.session.watch;
       }) // {
         signals = cfg.signals;
+        storage_paths = {
+          database = cfg.database.dataDir;
+          broker = "${cfg.stateDir}/nats";
+        };
         derivations = mapAttrs (_: d: d.enable) cfg.derivations;
         staging_roots = cfg.stagingRoots;
         inherit (cfg) tags activity project_attribution rhythm screen_text;
@@ -544,6 +561,10 @@ in
       });
 
       assertions = [{
+        assertion = lib.allUnique [ cfg.group cfg.producerGroup cfg.agentGroup ]
+          && (!node.enable || !(builtins.elem node.group [ cfg.group cfg.agentGroup ]));
+        message = "Sinex daemon, producer and agent groups must be distinct.";
+      } {
         assertion = (cfg.backup.repository == null) == (cfg.backup.keysRepository == null)
           && (cfg.backup.repository == null
             || (cfg.backup.repository != cfg.backup.keysRepository && cfg.backup.passwordFile != null));
@@ -552,12 +573,13 @@ in
 
       systemd.tmpfiles.rules = [
         "d ${cfg.stateDir} 0750 ${cfg.user} ${cfg.group} -"
-        # Group mode 2770 marks the store root as shared with producers on this
-        # host; they write only under incoming/producers (frame directories).
-        "d ${cfg.storeDir} 2770 ${cfg.user} ${cfg.group} -"
-        "d ${cfg.storeDir}/incoming 2770 ${cfg.user} ${cfg.group} -"
-        "d ${cfg.storeDir}/incoming/producers 2770 ${cfg.user} ${cfg.group} -"
-        "d ${cfg.stateDir}/tokens 0750 ${cfg.user} ${cfg.group} -"
+        "a ${cfg.stateDir} - - - - g:${cfg.producerGroup}:--x,g:${cfg.agentGroup}:--x"
+        # Producers fsync each parent but create files only under producers.
+        "d ${cfg.storeDir} 2750 ${cfg.user} ${cfg.group} -"
+        "a ${cfg.storeDir} - - - - g:${cfg.producerGroup}:r-x"
+        "d ${cfg.storeDir}/incoming 2750 ${cfg.user} ${cfg.producerGroup} -"
+        "d ${cfg.storeDir}/incoming/producers 2770 ${cfg.user} ${cfg.producerGroup} -"
+        "d ${cfg.stateDir}/tokens 0750 ${cfg.user} ${cfg.agentGroup} -"
         "d ${cfg.stateDir}/nats 0750 ${cfg.user} ${cfg.group} -"
         "d ${cfg.stateDir}/spool 0750 ${cfg.user} ${cfg.group} -"
         # Scratch the daemon writes while reading an input (an Outlook PST
@@ -737,12 +759,18 @@ in
         };
         environment.TMPDIR = "${cfg.stateDir}/tmp";
         preStart = ''
-          # Tokens are made once; a missing file disables that level.
+          # Reapply account grants to existing tokens without rotating them.
           for level in read agent operator; do
             f=${cfg.stateDir}/tokens/$level.token
             if [ ! -s "$f" ]; then
-              (umask 0037; head -c 32 /dev/urandom | base64 | tr -d '=+/\n' > "$f")
+              (umask 0077; head -c 32 /dev/urandom | base64 | tr -d '=+/\n' > "$f")
             fi
+            if [ "$level" = agent ]; then
+              grant=",g:${cfg.agentGroup}:r--"
+            else
+              grant="${optionalString (cfg.session.user != "") ",u:${cfg.session.user}:r--"}"
+            fi
+            ${pkgs.acl}/bin/setfacl --set "u::rw-,g::---,o::---$grant" "$f"
           done
           # An older schema (78) is left for `sinexd run` to report, since
           # RestartPreventExitStatus does not apply to ExecStartPre.
@@ -783,6 +811,18 @@ in
           exec ${cfg.package}/bin/sinex-session capture journald \
             --spool ${cfg.stateDir}/spool/journald --sources /etc/sinex/system-sources.json
         '';
+      };
+
+      systemd.services.sinex-capture-resources = mkIf (cfg.exclude."machine.resources" == null) {
+        description = "Sinex Linux resource capture";
+        restartTriggers = [ config.environment.etc."sinex/system-sources.json".source ];
+        wantedBy = [ "multi-user.target" ];
+        unitConfig = startLimit;
+        serviceConfig = restartPolicy // {
+          User = cfg.user;
+          Group = cfg.group;
+          ExecStart = "${cfg.package}/bin/sinex-session capture linux-resources --spool ${cfg.stateDir}/spool/resources --sources /etc/sinex/system-sources.json";
+        };
       };
 
       systemd.services.sinex-capture-udev = mkIf (cfg.exclude."machine.udev" == null) {
@@ -832,6 +872,8 @@ in
         preStart = ''
           ${pkgs.coreutils}/bin/mkdir -p -- ${escapeShellArg cfg.session.stateDir}
           ${pkgs.coreutils}/bin/chmod 0700 -- ${escapeShellArg cfg.session.stateDir}
+          # Prepared files inherit the frame GID so producers can hard-link them.
+          ${pkgs.coreutils}/bin/install -d -m 2700 -g ${escapeShellArg cfg.producerGroup} -- ${escapeShellArg "${cfg.session.stateDir}/tmp"}
         '';
         # busctl, wl-paste, grim, pw-record and ffmpeg run as capture children.
         path = with pkgs; [ systemd wl-clipboard grim pipewire ffmpeg-headless ];

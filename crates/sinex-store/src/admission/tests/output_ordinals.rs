@@ -170,13 +170,15 @@ async fn largest_stored_output_round_trips_through_live_lookup_and_show(
     assert_eq!(staged, (i64::MAX, i64::MAX));
     tx.rollback().await.unwrap();
     let archive = sinex_model::lifecycle::Act::Archive;
-    crate::lifecycle::move_events(&mut conn, archive, vec![EventId(id)], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, archive, vec![EventId(id)], &NoDerivations)
+        .await;
     assert_eq!(
         crate::live::at(&mut conn, location, output).await.unwrap(),
         None
     );
     let restore = sinex_model::lifecycle::Act::Restore;
-    crate::lifecycle::move_events(&mut conn, restore, vec![EventId(id)], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, restore, vec![EventId(id)], &NoDerivations)
+        .await;
     assert_eq!(
         crate::live::at(&mut conn, location, output).await.unwrap(),
         Some(id)
@@ -189,9 +191,11 @@ async fn largest_stored_output_round_trips_through_live_lookup_and_show(
     );
 
     // The skeleton of a tombstoned reading keeps its largest coordinate.
-    crate::lifecycle::move_events(&mut conn, archive, vec![EventId(id)], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, archive, vec![EventId(id)], &NoDerivations)
+        .await;
     let tombstone = sinex_model::lifecycle::Act::Tombstone;
-    crate::lifecycle::move_events(&mut conn, tombstone, vec![EventId(id)], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, tombstone, vec![EventId(id)], &NoDerivations)
+        .await;
     let skeleton: i64 =
         sqlx::query_scalar("SELECT output_index FROM core.event_tombstones WHERE event_id=$1")
             .bind(id)

@@ -87,19 +87,27 @@ fn producer_seeds_decode_as_current_frames_in_every_class() {
     let seeds = seeds("producer_roundtrip");
     let names: Vec<&str> = seeds.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["chunk.json", "events.json"]);
+    let mut chunk = valid_frame("chunk.json", &seeds[0].1);
     let Ingress::Chunk {
         descriptor,
         offset,
         total,
         data,
         ..
-    } = valid_frame("chunk.json", &seeds[0].1)
+    } = &mut chunk
     else {
-        panic!("chunk.json is not a chunk frame");
+        panic!("expected chunk metadata")
     };
     assert_eq!(
-        (descriptor, offset, total, data.as_str()),
-        (vec![1, 0, 3], 0, 3, "YWJj")
+        (descriptor.as_slice(), *offset, *total),
+        (&[1, 0, 3][..], 0, 3)
+    );
+    assert!(data.is_empty());
+    // Attaching the NATS payload must leave the header unchanged.
+    data.extend_from_slice(b"abc");
+    assert_eq!(
+        serde_json::to_value(&chunk).unwrap(),
+        serde_json::from_slice::<serde_json::Value>(&seeds[0].1).unwrap()
     );
     for class in sinex_model::Class::VALUES {
         let mut frame: serde_json::Value = serde_json::from_slice(&seeds[1].1).unwrap();

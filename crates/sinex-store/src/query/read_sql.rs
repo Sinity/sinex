@@ -113,26 +113,3 @@ pub async fn end(conn: &mut PgConnection) -> Result<()> {
     sqlx::query("ROLLBACK").execute(&mut *conn).await?;
     Ok(())
 }
-
-/// Every row of `statement`, read page by page. For tests: the daemon hands
-/// pages to its caller instead of collecting them.
-#[cfg(test)]
-pub async fn run(conn: &mut PgConnection, statement: &str) -> Result<Vec<Json>> {
-    begin(conn, statement).await?;
-    let mut all = Vec::new();
-    loop {
-        match fetch(conn, DEFAULT_ROWS).await {
-            Ok(page) => {
-                all.extend(page.rows);
-                if page.done {
-                    end(conn).await?;
-                    return Ok(all);
-                }
-            }
-            Err(e) => {
-                let _ = end(conn).await;
-                return Err(e);
-            }
-        }
-    }
-}

@@ -76,6 +76,8 @@ pub(crate) struct Config {
     pub rhythm: sinex_derivations::portfolio::rhythm::RhythmProfile,
     pub screen_text: sinex_derivations::ScreenTextProfile,
     pub signals: Option<crate::signals::Config>,
+    /// Local service directories sharing capacity with the content store.
+    pub storage_paths: BTreeMap<String, std::path::PathBuf>,
     /// Directories the operator lets agents stage from, besides the declared
     /// source locations.
     pub staging_roots: Vec<std::path::PathBuf>,

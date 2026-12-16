@@ -152,7 +152,7 @@ fn main() {
     std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
     std::fs::set_permissions(binary, std::fs::Permissions::from_mode(0o755)).unwrap();
     for (name, uid, gid, permissions) in [
-        ("shared".to_owned(), RECEIVER, GROUP, 0o2770),
+        ("shared".to_owned(), RECEIVER, GROUP, 0o2750),
         ("private".to_owned(), SENDER, SENDER, 0o700),
         (format!("tmp-{SENDER}"), SENDER, SENDER, 0o700),
         (format!("tmp-{RECEIVER}"), RECEIVER, GROUP, 0o700),
@@ -165,11 +165,11 @@ fn main() {
     }
     // Mirror the configured tmpfiles parents; leaf frame directories are
     // created by the production helper under the sender's restrictive umask.
-    for relative in ["incoming", "incoming/producers"] {
+    for (relative, mode) in [("incoming", 0o2750), ("incoming/producers", 0o2770)] {
         let path = root.path().join("shared").join(relative);
         std::fs::create_dir(&path).unwrap();
         std::os::unix::fs::chown(&path, Some(RECEIVER), Some(GROUP)).unwrap();
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o2770)).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
     }
     run_actor(root.path(), "write", SENDER, SENDER);
     run_actor(root.path(), "denied", OUTSIDER, OUTSIDER);

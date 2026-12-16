@@ -110,6 +110,7 @@ fn integrated_source_families_are_registered_with_discovery() {
     for name in [
         "udev",
         "machine-telemetry",
+        "linux-resources",
         "freedom",
         "github",
         "beads",

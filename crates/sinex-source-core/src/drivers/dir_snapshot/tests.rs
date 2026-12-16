@@ -1016,3 +1016,16 @@ fn known(size: u64, changed_ns: i128, hash: [u8; 32]) -> FileFacts {
         changed_ns: Some(changed_ns),
     }
 }
+
+impl DirSnapshot {
+    fn poll_entries(
+        &self,
+        cursor: &Value,
+        state: &mut DirState,
+        previous: Cursor,
+        facts: ObservationFacts,
+        found: BTreeMap<PathBuf, EntryFacts>,
+    ) -> Result<Acquired, DriverError> {
+        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
+    }
+}
