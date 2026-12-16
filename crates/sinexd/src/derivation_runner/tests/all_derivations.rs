@@ -89,6 +89,33 @@ fn world() -> Vec<Event> {
         record_offset += 1;
         record_offset
     };
+    out.push(captured(
+        &sinex_model::event_types::machine::TerminalSession {
+            recording: "cast-a".into(),
+            session: "shell-a".into(),
+            started_at: Some(at(0)),
+            cols: Some(80),
+            rows: Some(24),
+            command: None,
+            header: json!({"version":3}),
+        },
+        "terminal.asciinema",
+        next(),
+    ));
+    out.push(captured(
+        &sinex_model::event_types::machine::TerminalOutput {
+            recording: "cast-a".into(),
+            session: "shell-a".into(),
+            sequence: 1,
+            code: "o".into(),
+            time: "1".into(),
+            started_at: Some(at(1)),
+            elapsed_ns: Some(1_000_000_000),
+            data_json: json!("finished task").to_string(),
+        },
+        "terminal.asciinema",
+        next(),
+    ));
     for (seconds, event) in [(0, "start"), (2 * 86_400, "stop")] {
         out.push(captured(
             &sinex_model::event_types::input::InputLogger {

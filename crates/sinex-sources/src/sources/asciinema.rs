@@ -6,21 +6,9 @@
 //! seconds (`timestamp`), the size (`width`/`height` in v2, `term.cols`/`rows`
 //! in v3), the command and environment. Each later line is `[time, code,
 //! data]`: in v3 the time is the interval since the previous event, in v2 the
-//! offset from the start. The cast stays whole as the material; its events
-//! are framed into spans (`cast_spans`), one shell command each: a span
-//! starts at a typed Enter (an `i` event holding a carriage return or a
-//! newline), so it holds the command's output up to the next Enter. It also
-//! ends at `SPAN_BYTES`, at a resize or the exit, and at a read boundary.
-//! Each span is one `terminal.output` with its plain text and its start and
-//! end; the span's record is its exact byte range, so the stream is
-//! replayable from the material. The parser carries the start and the
-//! running time across spans. The session ID is the capture's
-//! `SINNIX_CAPTURE_SESSION_ID`, else the directory name.
-//!
-//! The command boundaries come from the cast itself, not from `events.jsonl`:
-//! a span must be framed from its own material for replay, and
-//! the cast's start is whole seconds, too coarse to place a command's events
-//! by their clock time.
+//! offset from the start. Each event cites its own array in the material.
+//! Its one-based sequence counts recorded events, excluding comments.
+//! Rendering and command interpretation happen after admission.
 //!
 //! `events.jsonl` lines become `terminal.reported`, the same type the live kitty
 //! watcher writes: `type` is the event, `ts_ms` its time, `command` its command
@@ -28,7 +16,6 @@
 //! is kept. `session.json` restates the header and the capture's own fields;
 //! it is not read.
 use crate::sources::fields;
-use crate::sources::terminal_text::Escape;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Map, Value};
@@ -51,9 +38,9 @@ pub const CAST: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "what terminals showed and what was typed, replayable",
     parser: "asciinema-cast",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["terminal.session", "terminal.output"],
-    framer: sinex_source_core::Framer::incremental(cast_spans),
+    framer: sinex_source_core::Framer::incremental(cast_records),
     ..SourceSpec::of_class(Class::Guarded)
 };
 
@@ -83,13 +70,12 @@ pub struct Carry {
     pub start_ns: Option<i128>,
     pub version: u8,
     pub elapsed_ns: i128,
-    // Append cursors survive parser upgrades. Before control state was
-    // recorded each boundary started in plain text. Only replay from the
-    // beginning can recover a control string already open at upgrade.
+    // Cursors saved before individual events were counted resume at a
+    // new suffix. They still carry the known session and clock.
     #[serde(default)]
-    output_escape: Escape,
+    recording: String,
     #[serde(default)]
-    input_escape: Escape,
+    sequence: u64,
 }
 
 pub struct CastParser;
@@ -105,7 +91,7 @@ impl Parser for CastParser {
         carry: &Carry,
         context: &RecordContext<'_>,
     ) -> Result<(Vec<CastEvent>, Carry), RecordError> {
-        let text = std::str::from_utf8(record).record("cast span is not UTF-8")?;
+        let text = std::str::from_utf8(record).record("cast record is not UTF-8")?;
         let first = text.trim_start();
         if first.is_empty() {
             return Ok((vec![], carry.clone()));
@@ -113,7 +99,7 @@ impl Parser for CastParser {
         if first.starts_with('{') {
             return header(first.trim_end(), context);
         }
-        span(text, carry, context)
+        event(first.trim_end(), carry, context)
     }
 }
 
@@ -152,8 +138,10 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
             .or_else(|| header.get("term").and_then(|t| t.get(v3)))
             .and_then(Value::as_i64)
     };
+    let recording = recording_id(context, line, 0);
     Ok((
         vec![CastEvent::Session(TerminalSession {
+            recording: recording.clone(),
             session: session.clone(),
             started_at,
             cols: size("width", "cols"),
@@ -162,6 +150,7 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
             header: Value::Object(header),
         })],
         Carry {
+            recording,
             session,
             start_ns,
             version: version as u8,
@@ -170,106 +159,93 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
     ))
 }
 
-/// A span of cast event lines: one `terminal.output`.
-fn span(
-    text: &str,
+/// A recording can share its session label with another host or file.
+/// The starting offset distinguishes a followed suffix from a complete cast.
+fn recording_id(context: &RecordContext<'_>, header: &str, offset: u64) -> String {
+    let mut hash = blake3::Hasher::new();
+    for value in [
+        context.manifest.details.str("host").unwrap_or_default(),
+        context.path().unwrap_or_default(),
+        header,
+    ] {
+        hash.update(&(value.len() as u64).to_le_bytes());
+        hash.update(value.as_bytes());
+    }
+    hash.update(&offset.to_le_bytes());
+    hash.finalize().to_hex().to_string()
+}
+
+fn event(
+    line: &str,
     carry: &Carry,
     context: &RecordContext<'_>,
 ) -> Result<(Vec<CastEvent>, Carry), RecordError> {
+    if carry.version != 2 && line.starts_with('#') {
+        return Ok((vec![], carry.clone()));
+    }
     let mut next = carry.clone();
-    // Live follow can start after an unaccepted history. Without its
-    // header a number could be a v2 offset or a v3 interval.
     let known_clock = matches!(carry.version, 2 | 3);
+    let offset = context.manifest.file_offset.unwrap_or_default();
     if !known_clock {
-        if context.manifest.file_offset.unwrap_or_default() == 0 {
+        if offset == 0 {
             return Err(RecordError::new("a cast event before its header"));
         }
         next.session = directory(context);
     }
-    let mut elapsed_ns = carry.elapsed_ns;
-    let mut first_ns = None;
-    let mut events = 0u32;
-    let mut output = String::new();
-    let mut input = String::new();
-    let mut resize = None;
-    let mut exit = None;
-    for line in text.lines() {
-        let line = line.trim();
-        if line.is_empty() || (carry.version != 2 && line.starts_with('#')) {
-            continue;
-        }
-        let (time, code, data): (&RawValue, String, Value) =
-            serde_json::from_str(line).record("a cast event is not [time, code, data]")?;
-        let t_ns = query_language::number::Decimal::parse(time.get())
-            .and_then(|t| t.scaled_i128(9))
-            .record("invalid cast event time")?;
-        elapsed_ns = if carry.version == 3 {
-            elapsed_ns
-                .checked_add(t_ns)
+    if next.recording.is_empty() {
+        next.recording = recording_id(context, "", offset);
+    }
+    let (time, code, data): (&RawValue, String, &RawValue) =
+        serde_json::from_str(line).record("a cast event is not [time, code, data]")?;
+    let ns = query_language::number::Decimal::parse(time.get())
+        .and_then(|t| t.scaled_i128(9))
+        .record("invalid cast event time")?;
+    if known_clock {
+        next.elapsed_ns = if carry.version == 3 {
+            carry
+                .elapsed_ns
+                .checked_add(ns)
                 .record("cast elapsed time out of range")?
         } else {
-            t_ns
+            ns
         };
-        first_ns.get_or_insert(elapsed_ns);
-        events += 1;
-        let data = data.as_str().unwrap_or_default();
-        match code.as_str() {
-            "o" => next.output_escape.push(data, &mut output),
-            "i" => next.input_escape.push(data, &mut input),
-            "r" => resize = Some(data.to_owned()),
-            "x" => exit = Some(data.to_owned()),
-            _ => {}
-        }
     }
-    let Some(first_ns) = first_ns else {
-        return Ok((vec![], carry.clone()));
-    };
-    let at = |ns: i128| {
-        carry
-            .start_ns
-            .map(|start| {
-                Timestamp::from_unix_ns(
-                    start
-                        .checked_add(ns)
-                        .record("cast event time out of range")?,
-                )
-                .record("cast event time out of range")
-            })
-            .transpose()
-    };
-    let relative = |ns| {
-        known_clock
-            .then(|| i64::try_from(ns).record("cast offset out of range"))
-            .transpose()
-    };
-    if known_clock {
-        next.elapsed_ns = elapsed_ns;
-    }
+    next.sequence = carry
+        .sequence
+        .checked_add(1)
+        .record("cast sequence out of range")?;
+    let started_at = carry
+        .start_ns
+        .map(|start| {
+            Timestamp::from_unix_ns(
+                start
+                    .checked_add(next.elapsed_ns)
+                    .record("cast event time out of range")?,
+            )
+            .record("cast event time out of range")
+        })
+        .transpose()?;
+    let elapsed_ns = known_clock
+        .then(|| i64::try_from(next.elapsed_ns).record("cast offset out of range"))
+        .transpose()?;
     Ok((
         vec![CastEvent::Output(TerminalOutput {
+            recording: next.recording.clone(),
             session: next.session.clone(),
-            started_at: at(first_ns)?,
-            ended_at: at(elapsed_ns)?,
-            first_ns: relative(first_ns)?,
-            last_ns: relative(elapsed_ns)?,
-            events,
-            output,
-            input,
-            resize,
-            exit,
+            sequence: next.sequence,
+            code,
+            time: time.get().to_owned(),
+            started_at,
+            elapsed_ns,
+            data_json: data.get().to_owned(),
         })],
         next,
     ))
 }
 
-/// The most cast bytes in one span.
-const SPAN_BYTES: usize = 64 << 10;
-
-/// Frame a cast into records: the header line alone, then spans of complete
-/// event lines of at most `SPAN_BYTES` (a longer single line is a span
-/// alone). A typed Enter starts a new span; a resize (`"r"`) or the exit
-/// (`"x"`) ends one. An unfinished final array waits for more bytes.
-pub fn cast_spans(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
+/// The array alone is the record, even if the newline arrives later.
+/// The containing material retains whitespace and comments verbatim.
+pub fn cast_records(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
     let (mut lines, mut consumed) = complete_lines(bytes);
     // The closing array delimiter proves completion even at a live read
     // boundary. A later newline is whitespace and emits no second event.
@@ -280,64 +256,15 @@ pub fn cast_spans(bytes: &[u8]) -> (Vec<(usize, usize)>, usize) {
         lines.push((consumed, bytes.len()));
         consumed = bytes.len();
     }
-    let mut out = Vec::new();
-    let mut open: Option<(usize, usize)> = None;
-    for (s, e) in lines {
-        let line = &bytes[s..e];
-        let trimmed = line.trim_ascii_start();
-        if trimmed.first() == Some(&b'{') {
-            if let Some(span) = open.take() {
-                out.push(span);
-            }
-            out.push((s, e));
-            continue;
-        }
-        if is_enter(trimmed)
-            && let Some(span) = open.take()
-        {
-            out.push(span);
-        }
-        let ends_span = memchr_code(trimmed);
-        open = match open {
-            Some((start, _)) if e - start > SPAN_BYTES => {
-                out.push((start, s));
-                Some((s, e))
-            }
-            Some((start, _)) => Some((start, e)),
-            None => Some((s, e)),
-        };
-        if ends_span && let Some(span) = open.take() {
-            out.push(span);
+    for (start, end) in &mut lines {
+        let line = &bytes[*start..*end];
+        let content = line.trim_ascii();
+        if !content.is_empty() {
+            *start += line.len() - line.trim_ascii_start().len();
+            *end = *start + content.len();
         }
     }
-    if let Some(span) = open {
-        out.push(span);
-    }
-    (out, consumed)
-}
-
-/// Whether a cast event line is a resize or the exit: `[t, "r", …]` or
-/// `[t, "x", …]`, found without parsing the line.
-fn memchr_code(line: &[u8]) -> bool {
-    let Some(comma) = line.iter().position(|b| *b == b',') else {
-        return false;
-    };
-    let rest = line[comma + 1..].trim_ascii_start();
-    rest.starts_with(b"\"r\"") || rest.starts_with(b"\"x\"")
-}
-
-/// Whether a cast event line is typed input holding Enter: `[t, "i", data]`
-/// with a carriage return or a newline in `data`. Only input lines are
-/// parsed.
-fn is_enter(line: &[u8]) -> bool {
-    let Some(comma) = line.iter().position(|b| *b == b',') else {
-        return false;
-    };
-    if !line[comma + 1..].trim_ascii_start().starts_with(b"\"i\"") {
-        return false;
-    }
-    serde_json::from_slice::<(Value, String, String)>(line.trim_ascii_end())
-        .is_ok_and(|(_, _, data)| data.contains(['\r', '\n']))
+    (lines, consumed)
 }
 
 /// The recording's directory name, the session when the header names none.

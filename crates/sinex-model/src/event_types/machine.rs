@@ -65,8 +65,9 @@ pub struct FileChanged {
 /// environment, from the recording's header. The recording's place is its
 /// identity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "terminal.session", key = location, replace = repeat, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "terminal.session", key = location, replace = repeat, time = started_at, quality = intrinsic)]
 pub struct TerminalSession {
+    pub recording: String,
     pub session: String,
     pub started_at: Option<Timestamp>,
     pub cols: Option<i64>,
@@ -76,34 +77,34 @@ pub struct TerminalSession {
     pub header: Value,
 }
 
-/// A span of a terminal recording, as plain text with escape sequences
-/// removed: one shell command's output where the recording kept input. A span
-/// starts at a typed Enter, so it holds the command's output, the next prompt
-/// and the next command line as typed up to its own Enter; it also ends at a
-/// size bound, a resize or the exit. The cast stays whole as the material,
-/// and the span's record is its exact byte range there, so the original
-/// stream is replayable from the material; per-event detail is a read over
-/// it.
+/// A recorded cast event, in source order. The record cites the original
+/// array. Its data token is kept as JSON so unknown shapes, numeric spellings
+/// and terminal control characters round-trip without interpreting them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "terminal.output", key = location, replace = repeat, time = started_at, quality = intrinsic)]
+#[event(version = 4, type = "terminal.output", key = ["recording", "sequence"], replace = repeat, time = started_at, quality = intrinsic)]
 pub struct TerminalOutput {
+    pub recording: String,
     pub session: String,
+    pub sequence: u64,
+    pub code: String,
+    pub time: String,
     pub started_at: Option<Timestamp>,
-    pub ended_at: Option<Timestamp>,
-    /// Nanoseconds since recording start, even without a wall clock.
-    /// Unknown when following an existing recording without its header.
-    pub first_ns: Option<i64>,
-    pub last_ns: Option<i64>,
-    /// Cast events in the span.
-    pub events: u32,
-    /// What was written to the terminal (`o` events), escape sequences
-    /// removed.
-    pub output: String,
-    /// What was typed (`i` events), when the recording kept input.
-    pub input: String,
-    /// The last resize (`r`) or the exit status (`x`) the span ends with.
-    pub resize: Option<String>,
-    pub exit: Option<String>,
+    /// Unknown if following an existing cast without its version header.
+    pub elapsed_ns: Option<i64>,
+    pub data_json: String,
+}
+
+/// A changed visible row, derived from the events that painted it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
+#[event(version = 1, type = "terminal.screen", search = words, index_text = words, text_fields = ["text"],
+    key = ["recording", "sequence", "change"], replace = newer, time = observed_at, quality = intrinsic)]
+pub struct TerminalScreen {
+    pub recording: String,
+    pub session: String,
+    pub sequence: u64,
+    pub change: u64,
+    pub observed_at: Option<Timestamp>,
+    pub text: String,
 }
 
 /// What a kitty window's scrollback held when it was captured: a snapshot in

@@ -38,6 +38,7 @@ pub mod presence;
 pub mod session;
 pub mod state_interval;
 pub mod tags;
+pub mod terminal;
 pub mod unit_interval;
 pub mod work;
 
@@ -469,9 +470,10 @@ fn builtin(configuration: &Configuration) -> Vec<Box<dyn AnyKeyed>> {
         .iter()
         .map(|family| Box::new(fusion::Fusion(family)) as Box<dyn AnyKeyed>)
         .collect();
-    all.extend::<[Box<dyn AnyKeyed>; 24]>([
+    all.extend::<[Box<dyn AnyKeyed>; 25]>([
         Box::new(library::LibraryItems),
         Box::new(session::ShellSessions),
+        Box::new(terminal::Screens),
         Box::new(activitywatch::Windows),
         Box::new(activity::InputCoverage),
         Box::new(portfolio::input::InputWorkloads),

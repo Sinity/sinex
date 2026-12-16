@@ -230,6 +230,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<machine::FileChanged>(),
     info::<machine::TerminalSession>(),
     info::<machine::TerminalOutput>(),
+    info::<machine::TerminalScreen>(),
     info::<machine::ScrollbackCaptured>(),
     info::<machine::ScrollbackWindow>(),
     info::<desktop::DomainUsage>(),
