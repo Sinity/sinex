@@ -109,3 +109,13 @@ pub struct Trace {
     pub direction: TraceDirection,
     pub depth: Option<u64>,
 }
+
+/// A reading's shortest path relative to the trace root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceLink {
+    Root,
+    Up,
+    Down,
+    Both,
+}

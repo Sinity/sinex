@@ -85,7 +85,9 @@ fn trace_tree_draws_rows_under_their_links() {
         json!({"id":"c","direction":"up","depth":2,"event_type":"example.c","state":"tombstoned"}),
         json!({"id":"d","direction":"down","depth":1,"event_type":"example.d","state":"live","parents":["r"]}),
     ];
-    let tree = trace_tree(&rows);
+    let tree = trace_tree(&rows).unwrap();
+    assert!(trace_tree(&[json!({"direction":"sideways","depth":1,"id":"x"})]).is_err());
+    assert!(trace_tree(&[json!({"direction":"root","depth":0})]).is_err());
     let lines: Vec<_> = tree.lines().collect();
     assert_eq!(lines.len(), 5);
     for (line, prefix) in lines

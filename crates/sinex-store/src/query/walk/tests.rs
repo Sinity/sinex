@@ -716,3 +716,47 @@ async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDat
         assert_eq!(row["direction"], direction);
     }
 }
+
+#[devkit::test]
+async fn trace_reads_wide_detail_only_for_chosen_nodes(db: devkit::pg::TestDatabase) {
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let root = source(Class::Open);
+    let root_id = root.id;
+    insert(&mut conn, root).await;
+    let mut branches = Vec::new();
+    for side in ["left", "right"] {
+        let branch = derived(&[root_id], &side.repeat(16384));
+        branches.push(branch.id);
+        insert(&mut conn, branch).await;
+    }
+    let join = derived(&branches, "join");
+    let id = join.id;
+    insert(&mut conn, join).await;
+    // Preserve the visible projection. Fail if the executor asks for a
+    // payload outside this first page, even if the client never sees it.
+    sqlx::raw_sql(&format!(
+        r#"
+        ALTER VIEW core.visible_events RENAME TO fixture_visible;
+        CREATE FUNCTION core.page_payload(id uuid, body jsonb) RETURNS jsonb
+        LANGUAGE plpgsql STABLE AS $$
+        BEGIN
+          IF id <> '{}'::uuid THEN RAISE EXCEPTION 'off-page payload %', id; END IF;
+          RETURN body;
+        END $$;
+        CREATE VIEW core.visible_events AS
+            SELECT id,ts_orig,material_id,record_offset,output_index,event_type,
+                   kind_version,validation,source,class,run_id,
+                   core.page_payload(id,payload) AS payload
+            FROM core.fixture_visible;
+    "#,
+        id.0
+    ))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let first = page(&mut conn, &format!("trace {}", id.0), 1, None).await;
+    assert_eq!(first.total, 4);
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.rows[0]["id"], json!(id));
+    assert!(first.page.cursor.is_some());
+}

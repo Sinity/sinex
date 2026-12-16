@@ -487,7 +487,18 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
     let tree = if line.options.json || exit != 0 {
         None
     } else {
-        answer.value().and_then(|rows| rows.trace_text())
+        match answer.value().map(|rows| rows.trace_text()).transpose() {
+            Ok(tree) => tree.flatten(),
+            Err(error) => {
+                return failure(
+                    &crate::client::protocol_mismatch(
+                        "rows",
+                        format!("invalid trace link: {error}"),
+                    ),
+                    false,
+                );
+            }
+        }
     };
     print_answer(&line, &answer, exit, tree)
 }

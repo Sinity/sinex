@@ -4,7 +4,7 @@ use crate::{Error, Result};
 use serde_json::{Value as Json, json};
 use sinex_model::{
     Event, EventId,
-    query_reply::{Trace, TraceDirection},
+    query_reply::{Trace, TraceDirection, TraceLink},
 };
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
@@ -278,13 +278,13 @@ pub(super) async fn nodes(
         _ => std::slice::from_ref(&walk),
     };
     if matches!(walk, Walk::Trace) {
-        seen.insert(id, (0, "root"));
+        seen.insert(id, (0, TraceLink::Root));
     }
     for &direction in directions {
         let label = if matches!(direction, Walk::Descendants) {
-            "down"
+            TraceLink::Down
         } else {
-            "up"
+            TraceLink::Up
         };
         for (node, depth) in lineage(conn, id, direction, cut, options.depth).await? {
             match seen.entry(node) {
@@ -295,7 +295,7 @@ pub(super) async fn nodes(
                     entry.insert((depth, label));
                 }
                 Entry::Occupied(mut entry) if depth > 0 && depth == entry.get().0 => {
-                    entry.insert((depth, "both"));
+                    entry.insert((depth, TraceLink::Both));
                 }
                 Entry::Occupied(_) => {}
             }

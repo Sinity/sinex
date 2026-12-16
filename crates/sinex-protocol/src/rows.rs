@@ -292,15 +292,26 @@ impl RowsReply {
 
 /// Show each reading once under its first nearer neighbour on this page.
 /// All parent references remain visible, including edges across pages.
-fn trace_tree(rows: &[serde_json::Value]) -> String {
+fn trace_tree(rows: &[serde_json::Value]) -> Result<String, serde_json::Error> {
+    use sinex_model::query_reply::TraceLink;
+    #[derive(Deserialize)]
+    struct Link<'a> {
+        id: &'a str,
+        direction: TraceLink,
+        depth: u64,
+    }
+    let links = rows
+        .iter()
+        .map(Link::deserialize)
+        .collect::<Result<Vec<_>, _>>()?;
     use std::collections::HashMap;
     use std::fmt::Write;
     let mut children = vec![Vec::new(); rows.len()];
     let mut linked = vec![false; rows.len()];
-    let index: HashMap<_, _> = rows
+    let index: HashMap<_, _> = links
         .iter()
         .enumerate()
-        .filter_map(|(i, r)| Some((r["id"].as_str()?, i)))
+        .map(|(i, link)| (link.id, i))
         .collect();
     for (child, row) in rows.iter().enumerate() {
         for parent in row["parents"].as_array().into_iter().flatten() {
@@ -312,10 +323,7 @@ fn trace_tree(rows: &[serde_json::Value]) -> String {
             } else {
                 (parent, child)
             };
-            if !linked[far]
-                && rows[near]["depth"].as_u64().and_then(|d| d.checked_add(1))
-                    == rows[far]["depth"].as_u64()
-            {
+            if !linked[far] && links[near].depth.checked_add(1) == Some(links[far].depth) {
                 children[near].push(far);
                 linked[far] = true;
             }
@@ -329,13 +337,13 @@ fn trace_tree(rows: &[serde_json::Value]) -> String {
     let mut text = String::new();
     while let Some((i, level)) = pending.pop() {
         let row = &rows[i];
-        let arrow = match row["direction"].as_str() {
-            Some("up") => "↑",
-            Some("down") => "↓",
-            Some("both") => "↕",
-            _ => "root",
+        let arrow = match links[i].direction {
+            TraceLink::Up => "↑",
+            TraceLink::Down => "↓",
+            TraceLink::Both => "↕",
+            TraceLink::Root => "root",
         };
-        let id = row["id"].as_str().unwrap_or("?");
+        let id = links[i].id;
         writeln!(
             text,
             "{}{arrow} {id} {} {} depth {} parents {}",
@@ -348,11 +356,11 @@ fn trace_tree(rows: &[serde_json::Value]) -> String {
         .expect("writing to a string");
         pending.extend(children[i].iter().rev().map(|&child| (child, level + 1)));
     }
-    text
+    Ok(text)
 }
 
 impl RowsReply {
-    pub fn trace_text(&self) -> Option<String> {
+    pub fn trace_text(&self) -> Result<Option<String>, serde_json::Error> {
         let [
             StepReport {
                 outcome:
@@ -363,10 +371,10 @@ impl RowsReply {
             },
         ] = self.steps.as_slice()
         else {
-            return None;
+            return Ok(None);
         };
         if pages.is_empty() {
-            return None;
+            return Ok(None);
         }
         let mut text = String::new();
         for page in pages {
@@ -377,8 +385,8 @@ impl RowsReply {
                 page.rows.len(),
                 page.total
             ));
-            text.push_str(&trace_tree(&page.rows));
+            text.push_str(&trace_tree(&page.rows)?);
         }
-        Some(text)
+        Ok(Some(text))
     }
 }

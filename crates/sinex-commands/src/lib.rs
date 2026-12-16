@@ -389,8 +389,11 @@ fn read_description() -> String {
 }
 
 fn render_page(page: &RowsReply, _: TextStyle) -> String {
-    page.trace_text()
-        .unwrap_or_else(|| serde_json::to_string_pretty(page).expect("query page serializes"))
+    match page.trace_text() {
+        Ok(Some(tree)) => tree,
+        Ok(None) => serde_json::to_string_pretty(page).expect("query page serializes"),
+        Err(error) => format!("invalid trace link: {error}"),
+    }
 }
 
 fn render_status(status: &serde_json::Value, _: TextStyle) -> String {
