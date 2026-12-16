@@ -184,9 +184,9 @@ An application outside the daemon publishes results through the same admission a
 
 A kind declaration has the same shape for an outside producer as for Sinex's own kinds: name, version, payload fields, [field hints](privacy.md#field-hints) per field, keying, and search participation (`none`, `words` or `words_and_trigram`). Admission checks every event against its registered kind, so an outside kind gets the same checks, read models and output rules as a built-in one. The per-kind typed views are generated from the registry over live readings.
 
-**Polylogue in primary mode** will own the declarations of `polylogue.session`, `polylogue.prompt`, `polylogue.tool_call`, `polylogue.live_interval`, `polylogue.commit_link`, `polylogue.delivery` and `polylogue.assertion`. Each kind declares its recall class in `hello`. The operator installs the generated catalog before producers register changed definitions. Sinex must know none of these kinds by name. Recall, agency and episodes read them through their declarations.
+Every outside producer declares a [recall class](recall.md#recall-classes) for each kind in `hello`. Registration refuses a kind with no recall class. This classification is independent of the privacy classes the producer may submit.
 
-**Polylogue runs standalone.** Its planned primary mode would supply its own catalog and register its kinds through the same producer protocol. The existing [work reader](higher-layer.md) consumes historical snapshots. A message role inside a snapshot does not establish that a separately queryable message kind is installed.
+**Polylogue in primary mode** owns the declarations of `polylogue.session`, `polylogue.prompt`, `polylogue.tool_call`, `polylogue.live_interval`, `polylogue.commit_link`, `polylogue.delivery` and `polylogue.assertion`. The operator installs the generated catalog before producers register changed definitions. Sinex must know none of these kinds by name. Recall, agency and episodes read them through their declarations.
 
 ## Lifecycle requests
 

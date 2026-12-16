@@ -148,7 +148,7 @@ Measure actual allocated bytes, row and index growth and backup increments on an
 
 ### Verify a held revision
 
-The current CLI has no general file extraction command. A stage receipt or metadata query alone cannot verify recovery. The client for [material readback](materials.md#reading-bytes-back) must meet the following requirements before a selected file can pass custody verification.
+The current CLI has no general file extraction command. A stage result or metadata query alone cannot verify recovery. The client for [material readback](materials.md#reading-bytes-back) must meet the following requirements before a selected file can pass custody verification.
 
 - **Identify the revision.** Compare the selected observation, material ID, expected length, independent BLAKE3 digest and available metadata. For a growing file use the committed byte boundary and ordered part chain at that observation. An append tomorrow leaves today's boundary unchanged. Observation time, file modification time and timestamps inside the file answer different questions. None determines the committed offset.
 - **Read independently.** After [restoring the paired backup](#restore) in isolation, an authorized [producer](producers.md#the-producer-client) can send `FetchMaterial` with the original ID, offset zero, no end and a positive byte budget. The client must check ID, length, blob digest and requested offset on every page. Each `next_offset` must advance by the bytes received. A refusal, changed identity, gap or premature end leaves the revision unverified.
