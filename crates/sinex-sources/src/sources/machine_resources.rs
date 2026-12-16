@@ -322,19 +322,23 @@ super::input_format! {
     /// Linux kernel resource samples read from the capture spool.
     pub FORMAT = "linux-resources" {
     specs: [SPEC],
-    parser: |b| Stateless(Resources {host:b.settings.host.clone()}),
+    parser: |b| Stateless(Resources { host: b.settings.host.clone() }),
     discovery: DiscoverySpec {
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "resources")],
-        streams: &[CaptureStream { spool: "resources", options: &[CaptureOption {name:"enabled",value:CaptureValue::Boolean(false)}], capabilities: &[] }],
+        streams: &[CaptureStream {
+            spool: "resources",
+            options: &[CaptureOption { name: "enabled", value: CaptureValue::Boolean(false) }],
+            capabilities: &[],
+        }],
         ..DiscoverySpec::DEFAULT
     },
     plan: single,
     reader: polled(driver),
     capture: |b, _context, stop| capture(&b.input, stop).map_err(|error| {
-        match live_stream::mark_unable(&b.input,Timestamp::now(),live_stream::Outage::CaptureFailed,&error.to_string()) {
-            Ok(())=>error.to_string(),
-            Err(mark)=>format!("{error}; cannot record resource capture interruption: {mark}"),
+        match live_stream::mark_unable(&b.input, Timestamp::now(), live_stream::Outage::CaptureFailed, &error.to_string()) {
+            Ok(()) => error.to_string(),
+            Err(mark) => format!("{error}; cannot record resource capture interruption: {mark}"),
         }
     }),
 } }

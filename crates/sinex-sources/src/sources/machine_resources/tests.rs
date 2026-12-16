@@ -24,12 +24,12 @@ fn parse(path: &str, body: &[u8], boot_ns: i64) -> ResourceSampled {
 
 #[test]
 fn pid_reuse_even_within_one_second_keeps_start_ticks_and_raw_cpu() {
-    let read =
-        |start, user, ns| {
-            parse("proc/82/stat",format!(
-        "82 (unusual ) name) R 1 2 3 4 5 6 7 8 9 10 {user} 8 0 0 0 0 1 0 {start} 900 8\n"
-    ).as_bytes(),ns)
-        };
+    let read = |start, user, ns| {
+        let stat = format!(
+            "82 (unusual ) name) R 1 2 3 4 5 6 7 8 9 10 {user} 8 0 0 0 0 1 0 {start} 900 8\n"
+        );
+        parse("proc/82/stat", stat.as_bytes(), ns)
+    };
     let first = read(1201, 300, 15500000000);
     let second = read(1202, 1, 15500000001);
     assert_eq!(first.values["start_ticks"], 1201);
