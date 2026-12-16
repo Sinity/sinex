@@ -1,6 +1,6 @@
 # Producers and outside consumers
 
-This page is the public contract for any program outside the Sinex daemon that writes to Sinex or reads its committed changes, in any language: the NATS ingress, the producer client, how refusals are handled without stalling capture, the confirmed stream, outside consumers and handlers with their credentials, kind registration, and lifecycle and replay requests on the wire. The one admission function behind the ingress, the commit log and storage are in [admission](admission.md); the meaning of archive, restore, replay, undo and tombstone is in [the lifecycle](lifecycle.md); which fields a reader may see is in [privacy](privacy.md); spools and capture survival for Sinex's own capture programs are in [sources](sources.md). What Polylogue sends and how it applies the stream is in Polylogue's [primary mode](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md).
+This page is the public contract for any program outside the Sinex daemon that writes to Sinex or reads its committed changes, in any language: the NATS ingress, the producer client, how refusals are handled without stalling capture, the confirmed stream, outside consumers and handlers with their credentials, kind registration, and lifecycle and replay requests on the wire. The one admission function behind the ingress, the commit log and storage are in [admission](admission.md); the meaning of archive, restore, replay, undo and tombstone is in [the lifecycle](lifecycle.md); which fields a reader may see is in [privacy](privacy.md); spools and capture survival for Sinex's own capture programs are in [sources](sources.md). Polylogue describes its planned integration in [primary mode](https://github.com/Sinity/polylogue/blob/master/docs/primary-mode.md).
 
 ## The ingress
 
@@ -64,7 +64,7 @@ A producer that re-parsed its own materials (a parser upgrade, a corrected kind)
 
 ## The producer client
 
-The producer client is the Rust implementation of this contract, in the `sinex-transport` crate. Sinex's own capture programs and Polylogue use it; a producer in another language implements the same behaviour against the frames above.
+The producer client is the Rust implementation of this contract, in the `sinex-transport` crate. Sinex's own capture programs use it; a producer in another language implements the same behaviour against the frames above.
 
 - **Save before send.** Bytes and frames are written to the producer's local spool before they are sent, so nothing is lost when NATS or Sinex is down. Capture starts before any connection exists and continues while either is unavailable (capture survival for Sinex's own programs is in [sources](sources.md)).
 - **Retry forever.** Publishing retries with interruptible backoff. There is no attempt count and no age limit.
@@ -75,7 +75,7 @@ The producer client is the Rust implementation of this contract, in the `sinex-t
 - **Fetch by ID.** The client fetches material bytes and ranges, and events in pages by ID (`FetchEvents`), each under the caller's grants ([privacy](privacy.md#output-parity)). A page answers each ID in request order: the complete event, its tombstone skeleton, or a typed refusal (`denied`, `missing`, `locked`, `unavailable`) for that event alone; a caller with no read grant, or a malformed request, is refused as a whole.
 - **Transfer classes and connect on demand** for producers on metered or battery-powered hosts ([hosts](hosts.md#producer-identity-credentials-and-sending)).
 
-**One client, one conformance kit.** The client lives in `sinex-transport` with an API of wire types only; Polylogue uses it and keeps no producer client of its own. The contract's test is a conformance kit in devkit: any producer in any language runs it against a test Sinex, and it covers resend, crash at every step, refusal, outage and `have`. Sinex's own producers, Polylogue and any third-language producer (a phone app through a generated binding) pass it.
+**Producer conformance.** Exercise resend, crash recovery, refusal, outage and `have` against a test Sinex. Use the producer's own versioned declaration and payload. Check that public queries can bind the fields used by consumers and that admission refuses a payload violating the declaration.
 
 ## Refusals
 
@@ -184,7 +184,7 @@ An application outside the daemon publishes results through the same admission a
 
 A kind declaration has the same shape for an outside producer as for Sinex's own kinds: name, version, payload fields, [field hints](privacy.md#field-hints) per field, keying, and search participation (`none`, `words` or `words_and_trigram`). Admission checks every event against its registered kind, so an outside kind gets the same checks, read models and output rules as a built-in one. The per-kind typed views are generated from the registry over live readings.
 
-**Polylogue registers the `polylogue.*` kinds**, declared in its `hello` with each kind's recall class: `polylogue.session`, `polylogue.prompt`, `polylogue.tool_call`, `polylogue.live_interval`, `polylogue.commit_link`, `polylogue.delivery` and `polylogue.assertion`. Sinex knows none of them by name; recall, agency and episodes read them through their declarations. Their declarations live in Polylogue's own code. A change to a `polylogue.*` kind ships with Polylogue's generated catalog; the operator installs that catalog before its producers register the new definitions.
+**Polylogue runs standalone.** Its planned primary mode would supply its own catalog and register its kinds through the same producer protocol. The existing [work reader](higher-layer.md) consumes historical snapshots. A message role inside a snapshot does not establish that a separately queryable message kind is installed.
 
 ## Lifecycle requests
 
