@@ -104,7 +104,7 @@ Deduplication here is of stored bytes only. Whether a second copy of the same co
 ## Reading bytes back
 
 - **Reads verify hashes as they read.** A mismatch is an error naming the material; it is never returned silently and never replaced by reading the live path.
-- `material read <id> [--range A..B] [--to PATH]` returns or writes the exact verified bytes. A partial or failed write never leaves a complete-looking file, and the command never touches the original captured file. See [verification](operations.md#verify-a-held-revision).
+- The planned `material read <id> [--range A..B] [--to PATH]` returns or writes the exact verified bytes. A partial or failed write never leaves a complete-looking file, and the command never touches the original captured file. See [verification](operations.md#verify-a-held-revision).
 - **One on-demand scan** in the segment container reports mismatches and repairs nothing. There is no scheduled scrub: invariants are kept by construction, and a corrupt extent is restored from backup ([backup and restore](operations.md#backup-and-restore)).
 - **Event bodies stay as admitted.** An event's expanded payload is not dropped to be rebuilt from its material later.
 
