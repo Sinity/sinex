@@ -24,6 +24,14 @@ impl Api {
             }
             return Ok(saved.to_owned());
         }
+        if let Some(words) = selection
+            && cwd.is_none()
+            && query::template::topic_selection(words, &self.context())
+        {
+            return Ok(format!(
+                "{words} | fields id, event_type, kind_version, source, when, payload, recall_class"
+            ));
+        }
         let mut text = match selection {
             Some(around) if !around.is_empty() => format!("recall {around}"),
             _ => "recall".to_owned(),
@@ -150,7 +158,11 @@ impl Api {
             sinex_model::presentation::Context {
                 citation: None,
                 producer_versions: Some(versions.clone()),
-                title: "Recorded context".into(),
+                title: if read.table == "events" {
+                    "Topic".into()
+                } else {
+                    "Recorded context".into()
+                },
                 evaluated_at: read.resolved.now.clone(),
                 as_of: read.resolved.commit_seq,
                 day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),

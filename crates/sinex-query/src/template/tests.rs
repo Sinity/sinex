@@ -168,3 +168,23 @@ fn window_endpoints_use_the_same_logical_clock() {
     let reversed = parse("recall today..yesterday", &ctx).unwrap();
     assert!(bind(&reversed, &ctx).is_err());
 }
+
+#[devkit::test]
+fn recall_words_do_not_take_over_time_or_session_subjects() {
+    let ctx = context();
+    assert!(topic_selection("vacuum freeze", &ctx));
+    for subject in [
+        "now",
+        "today",
+        "2026-09-14",
+        "last 2h",
+        "last",
+        "mark 2",
+        "yesterday where source = tide",
+        "2026-09-14 14:05 ±20m",
+        "query:saved",
+        "events | count",
+    ] {
+        assert!(!topic_selection(subject, &ctx), "{subject}");
+    }
+}

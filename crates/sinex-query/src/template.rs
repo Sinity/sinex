@@ -173,6 +173,34 @@ pub fn is_command(text: &str) -> bool {
     })
 }
 
+/// Time and session subjects take precedence over words. Only a ranked
+/// event search without transforms has the original evidence for a topic.
+pub fn topic_selection(text: &str, ctx: &Context) -> bool {
+    let (subject, _) = split_subject(text);
+    let first = subject.split_whitespace().next().unwrap_or_default();
+    if subject.is_empty()
+        || first.eq_ignore_ascii_case("mark")
+        || first.eq_ignore_ascii_case("last")
+        || subject.starts_with("sinex:")
+        || subject.contains('±')
+        || subject.contains("..")
+        || sinex_model::query_definition::time_selection(subject.trim())
+    {
+        return false;
+    }
+    super::bind(text, ctx).is_ok_and(|plan| {
+        plan.ranked
+            && plan.stages.is_empty()
+            && matches!(
+                plan.source,
+                Source::Table {
+                    table: Table::Events,
+                    alias: None
+                }
+            )
+    })
+}
+
 /// The command owns its subject. The shared parser owns the entire relation.
 pub fn parse(text: &str, ctx: &Context) -> Result<Template, QueryError> {
     let text = text.trim();
