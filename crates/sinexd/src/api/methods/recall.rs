@@ -56,8 +56,14 @@ impl Api {
             size: request.page_size,
             cursor: metadata.cursor().map(str::to_owned),
         };
+        // command-surface counts one token per four UTF-8 bytes, rounded up.
+        let budget = metadata
+            .request()
+            .budget_tokens
+            .resolve(Some(1200))
+            .map_or(usize::MAX, |tokens| (tokens as usize).saturating_mul(4));
         let (mut population, mut pack) = self
-            .recall_answer(caller, &text, page, self.context())
+            .recall_answer(caller, &text, page, self.context(), budget)
             .await
             .map_err(|error| error.in_query(&text))?;
         if caller.grants.split(',').any(|grant| grant == "sealed") {
@@ -74,9 +80,20 @@ impl Api {
         let count = population.total as u64;
         let cursor = population.page.cursor.clone();
         let read_as = population.read_as.clone();
+        let references = population
+            .rows
+            .iter()
+            .filter_map(|row| {
+                row["id"]
+                    .as_str()?
+                    .parse::<uuid::Uuid>()
+                    .ok()
+                    .map(|id| format!("sinex:ev/{id}"))
+            })
+            .collect();
         let mut answer = command_surface::Answer::ok(RowsReply {
             population: Some(population),
-            references: Vec::new(),
+            references,
             steps: vec![StepReport {
                 verb: "recall".into(),
                 outcome: StepOutcome::Done {
@@ -109,12 +126,15 @@ impl Api {
         text: &str,
         page: Page,
         ctx: Context,
+        budget: usize,
     ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let mut conn = self.acquire(caller).await?;
         let text = text.trim();
         let selected = sinex_store::query::read_recall(&mut conn, text, &ctx, &page).await?;
         if selected.historical {
-            return self.recall_preview(&mut conn, caller, selected).await;
+            return self
+                .recall_preview(&mut conn, caller, selected, budget)
+                .await;
         }
         let read = selected.answer;
         let answer = serde_json::to_value(&read)?;
@@ -136,7 +156,7 @@ impl Api {
                 day_setting: format!("{} {}", read.resolved.day_start, read.resolved.zone),
             },
             crate::recall::sections(&answer),
-            4000,
+            budget,
         );
         pack["machine"] = json!({"read_as":presentation.context.as_of,
             "sections":presentation.sections.iter().filter(|section| section.title=="Machine").collect::<Vec<_>>()});
@@ -151,6 +171,7 @@ impl Api {
         conn: &mut sqlx::PgConnection,
         caller: &Caller,
         selected: sinex_store::query::RecallRead,
+        budget: usize,
     ) -> Result<(sinex_model::query_reply::QueryPage, Value)> {
         let versions = sinex_store::derivations::producer_versions(conn, &selected.parents).await?;
         let answer = serde_json::to_value(&selected.answer)?;
@@ -179,7 +200,7 @@ impl Api {
                 day_setting,
             },
             sections,
-            4000,
+            budget,
         );
         pack["historical_preview"] = json!({"materialized":false,
             "reason":"Historical read contexts use an unmaterialized preview because their selected inputs can already be archived.",

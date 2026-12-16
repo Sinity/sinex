@@ -185,6 +185,7 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     for (index, row) in observations {
         let event_type = row["event_type"].as_str().unwrap_or("query.result");
         let finding = Recorded::Observation {
+            event: row["id"].as_str().and_then(|id| id.parse().ok()),
             event_type: event_type.into(),
             source: row["source"].as_str().unwrap_or("selected query").into(),
             when: row["when"]

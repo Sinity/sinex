@@ -405,6 +405,23 @@ fn trace_tree(rows: &[serde_json::Value]) -> Result<String, serde_json::Error> {
 }
 
 impl RowsReply {
+    /// The compiler has already selected whole lines within the caller's budget.
+    pub fn recall_text(&self) -> Option<&str> {
+        let [
+            StepReport {
+                outcome:
+                    StepOutcome::Done {
+                        reply: StepReply::Recall(pack),
+                    },
+                ..
+            },
+        ] = self.steps.as_slice()
+        else {
+            return None;
+        };
+        pack["text"].as_str()
+    }
+
     pub fn trace_text(&self) -> Result<Option<String>, serde_json::Error> {
         let [
             StepReport {
