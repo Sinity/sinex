@@ -217,7 +217,7 @@ async fn check_group_key_pages(conn: &mut PgConnection, text: &str, expected: &[
         let answer = ask_page(conn, text, page.clone()).await;
         assert_eq!(
             answer.rows,
-            std::slice::from_ref(&row),
+            std::slice::from_ref(row),
             "{text}, row {index}"
         );
         assert_eq!(answer.total, expected.len() as i64);

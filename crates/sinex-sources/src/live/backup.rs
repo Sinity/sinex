@@ -10,19 +10,16 @@ use std::{
 
 type Events = std::sync::mpsc::Receiver<notify::Result<notify::Event>>;
 
+type MediaLatch = (
+    notify::RecommendedWatcher,
+    Events,
+    BTreeMap<PathBuf, Vec<String>>,
+);
+
 /// Audio and screen capture publish one completed pair by renaming data last.
 /// Latch only generations present now. Subsequent capture continues into new
 /// generations, which cannot extend this wait indefinitely.
-fn latch_media(
-    bindings: &[Binding],
-) -> Result<
-    (
-        notify::RecommendedWatcher,
-        Events,
-        BTreeMap<PathBuf, Vec<String>>,
-    ),
-    String,
-> {
+fn latch_media(bindings: &[Binding]) -> Result<MediaLatch, String> {
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let mut watcher = notify::recommended_watcher(move |event| {
         let _already_queued = send.try_send(event);

@@ -22,7 +22,7 @@ pub fn query(bytes: &[u8]) {
             let sentence = sinex_query::read_as(&bound, &context.zone);
             assert!(!sentence.is_empty());
         }
-        let _ = sinex_query::parse_reference(text);
+        drop(sinex_query::parse_reference(text));
     }
 }
 /// Compare the admission encoder with PostgreSQL's COPY reader, including
