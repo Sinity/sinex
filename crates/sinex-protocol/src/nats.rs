@@ -8,6 +8,7 @@
 //! |---|---|---|
 //! | `<root>.ingress.<producer>` | the producer | an [`Ingress`] frame, into the ingress stream |
 //! | `<root>.ack.<producer>` | `sinexd` | the [`Acknowledgment`] of each frame |
+//! | `<root>.request.<producer>` | the producer | a shared operation request under the authenticated producer grants |
 //! | `<root>.recorded.<producer>` | the producer, as a request | [`RecordedQuery`]: what Sinex recorded for these frames |
 //! | `<root>.materials.<producer>` | the producer, as a request | [`Materials`]: a page of the materials it registered |
 //! | `<root>.lifecycle.<producer>` | the producer, as a request | [`Lifecycle`]: archive, restore, undo or tombstone, with the producer as actor |
@@ -162,18 +163,18 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("materials."))
             .or_else(|| rest.strip_prefix("lifecycle."))
             .or_else(|| rest.strip_prefix("replay_scope."))
-            .or_else(|| rest.strip_prefix("public_context."))
+            .or_else(|| rest.strip_prefix("request."))
             .or_else(|| rest.strip_prefix("fetch_events."))
             .or_else(|| rest.strip_prefix("fetch_material."))
             .or_else(|| rest.strip_prefix("confirmed_consumer."))?;
         valid_producer(producer).then_some(producer)
     }
 
-    pub fn public_context(&self, producer: &str) -> String {
-        format!("{}.public_context.{producer}", self.root)
+    pub fn request(&self, producer: &str) -> String {
+        format!("{}.request.{producer}", self.root)
     }
-    pub fn public_context_all(&self) -> String {
-        format!("{}.public_context.*", self.root)
+    pub fn request_all(&self) -> String {
+        format!("{}.request.*", self.root)
     }
 
     pub fn fetch_events(&self, producer: &str) -> String {
@@ -211,7 +212,7 @@ impl Subjects {
             self.recorded(producer),
             self.materials(producer),
             self.replay_scope(producer),
-            self.public_context(producer),
+            self.request(producer),
             self.fetch_events(producer),
             self.fetch_material(producer),
             self.confirmed_consumer(producer),

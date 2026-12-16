@@ -8,6 +8,21 @@ This page is the public contract for any program outside the Sinex daemon that w
 
 **The API socket means the ingress is ready.** The daemon opens its API socket only after every producer request subscription is in place, so a client may send its first producer request as soon as the socket appears, including after a restart.
 
+### Requests
+
+A producer sends a typed client request to `<root>.request.<producer>`. Its
+credentials restrict it to its own subject and reply inbox. The daemon takes
+the producer identity from that subject. An operation must explicitly admit
+producer callers, and the producer must have the grants the operation needs.
+Neither request arguments nor an operation's availability to a socket reader
+confer those grants.
+
+The `public_context` request takes no arguments and requires the producer's
+`public_context` grant. Like `/v1/public-context`, it reads the logical day,
+quiet hours and remaining interrupt budget at one committed policy revision.
+An authorized reader can distinguish a pending revision from unavailable
+settings. A caller without the grant receives a refusal before the read.
+
 ### Frames
 
 A producer sends typed frames on its own ingress subject and receives typed replies.

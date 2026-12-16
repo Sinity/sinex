@@ -189,6 +189,14 @@ impl Api {
         Ok(conn)
     }
 
+    pub(crate) fn public_context(&self) -> Result<crate::public_context::Provider> {
+        crate::public_context::Provider::new(
+            self.context().clock()?.day.wire(),
+            self.host.clone(),
+            self.source_config.signals.as_ref(),
+        )
+    }
+
     pub(crate) fn context_at(&self, at: sinex_model::Timestamp) -> Result<Context> {
         let now = jiff::Timestamp::from_nanosecond(at.unix_ns())?;
         Ok(Context::new(now, self.zone.clone(), self.day_start))

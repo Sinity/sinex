@@ -103,7 +103,6 @@ pub(crate) async fn ensure_stream(
 
 /// What the ingress needs from the daemon.
 pub(crate) struct Ingest {
-    pub public_context: Option<crate::public_context::Provider>,
     pub transport_client: Option<async_nats::Client>,
     pub grants: std::sync::Arc<fetch::ProducerGrants>,
     pub subjects: Subjects,
@@ -130,7 +129,6 @@ impl Ingest {
         grants: std::sync::Arc<fetch::ProducerGrants>,
     ) -> Result<Self> {
         Ok(Self {
-            public_context: None,
             transport_client: None,
             grants,
             subjects,
@@ -1244,8 +1242,8 @@ const REQUESTS_AT_ONCE: usize = 4;
 /// consumer from reading its stream.
 #[derive(Clone)]
 pub(crate) struct Requests {
+    pub operations: std::sync::Arc<command_surface::OperationTable>,
     pub client: async_nats::Client,
-    pub public_context: crate::public_context::Provider,
     pub consumer_admin: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub read_grants: std::sync::Arc<fetch::ProducerGrants>,
     pub subjects: Subjects,
@@ -1257,7 +1255,7 @@ pub(crate) struct Requests {
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum ResponseBody {
-    Context(sinex_protocol::PublicContext),
+    Operation(command_surface::Answer<Value>),
     Welcome(ProducerWelcome),
     Consumer(sinex_protocol::ConfirmedConsumerReply),
     Events(sinex_protocol::FetchEventsReply),
@@ -1270,26 +1268,36 @@ enum ResponseBody {
     Error { refusal: String },
 }
 
+pub(crate) struct Producer {
+    pub name: String,
+    pub requests: Requests,
+}
+
 impl Requests {
-    /// The host's current day, quiet hours and interrupt budget, read at one
-    /// database snapshot.
-    pub(super) async fn public_context(&self) -> sinex_protocol::PublicContext {
-        let result: Result<_> = async {
-            use sqlx::Connection;
-            let mut conn = self.reads.acquire().await?;
-            let mut tx = conn.begin().await?;
-            sinex_store::query::read_one_snapshot(&mut tx).await?;
-            let context = self
-                .public_context
-                .snapshot(&mut tx, Timestamp::now())
-                .await?;
-            tx.commit().await?;
-            Ok(context)
+    async fn dispatch(&self, producer: String, payload: &[u8]) -> command_surface::Answer<Value> {
+        use command_surface::{Access, Answer, Caller, CancellationToken, RunnableRequest, Via};
+        let request: RunnableRequest = match serde_json::from_slice(payload) {
+            Ok(request) => request,
+            Err(error) => return Answer::error(Error::bad_request(error.to_string()).failure()),
+        };
+        // Subject permissions authenticate the producer. A host operation must
+        // opt in before dispatch, even when it requires only read access.
+        if !sinex_commands::accepts_producer(&request.operation) {
+            return Answer::error(Error::refused("operation unavailable to producers").failure());
         }
-        .await;
-        result.unwrap_or_else(|reason| sinex_protocol::PublicContext::Unavailable {
-            reason: reason.to_string(),
-        })
+        let identity = Producer {
+            name: producer.clone(),
+            requests: self.clone(),
+        };
+        let caller = Caller::authenticated(format!("producer:{producer}"), identity)
+            .with_access(Access::Read);
+        crate::request_deadline::with_cleanup(self.operations.call_as(
+            request,
+            Via::Daemon,
+            caller,
+            CancellationToken::new(),
+        ))
+        .await
     }
 
     async fn connect(&self, producer: &str, hello: &ProducerHello) -> Result<ProducerWelcome> {
@@ -1512,24 +1520,8 @@ impl Requests {
     /// producer.
     async fn answer(&self, subject: &str, payload: &[u8]) -> Option<ResponseBody> {
         let producer = self.subjects.producer_of(subject)?.to_owned();
-        let response = if subject == self.subjects.public_context(&producer) {
-            let response = if !self
-                .read_grants
-                .get(&producer)
-                .is_some_and(|grant| grant.public_context)
-            {
-                sinex_protocol::PublicContext::Refused {
-                    reason: "public_context_not_authorized".into(),
-                }
-            } else {
-                match serde_json::from_slice::<sinex_protocol::PublicContextRequest>(payload) {
-                    Err(error) => sinex_protocol::PublicContext::Refused {
-                        reason: error.to_string(),
-                    },
-                    Ok(sinex_protocol::PublicContextRequest {}) => self.public_context().await,
-                }
-            };
-            ResponseBody::Context(response)
+        let response = if subject == self.subjects.request(&producer) {
+            ResponseBody::Operation(self.dispatch(producer, payload).await)
         } else if subject == self.subjects.connect(&producer) {
             match serde_json::from_slice::<ProducerHello>(payload) {
                 Ok(hello) => {
@@ -1670,7 +1662,6 @@ pub(crate) async fn run(
     mut stop: watch::Receiver<bool>,
     ready: tokio::sync::oneshot::Sender<()>,
 ) -> Result<()> {
-    ingest.public_context = Some(requests.public_context.clone());
     ingest.transport_client = Some(client.clone());
     let stopped = async move {
         while stop.changed().await.is_ok() {
@@ -1780,7 +1771,7 @@ async fn serve(
     };
     let mut incoming = futures::stream::select_all([
         subscribe(requests.subjects.connect_all()).await?,
-        subscribe(requests.subjects.public_context_all()).await?,
+        subscribe(requests.subjects.request_all()).await?,
         subscribe(requests.subjects.confirmed_consumer_all()).await?,
         subscribe(requests.subjects.recorded_all()).await?,
         subscribe(requests.subjects.materials_all()).await?,

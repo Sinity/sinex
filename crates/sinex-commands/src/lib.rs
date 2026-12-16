@@ -85,7 +85,27 @@ pub fn query_help(program: &str) -> String {
 pub struct Status {}
 
 pub fn declarations() -> &'static Arc<OperationDeclarations> {
-    static DECLARATIONS: LazyLock<Arc<OperationDeclarations>> = LazyLock::new(|| {
+    &operations().table
+}
+
+/// Only operations whose handlers accept scoped producer identities can be
+/// requested over NATS. The handler checks grants for the selected inputs.
+pub fn accepts_producer(operation: &str) -> bool {
+    operations().producer.contains(operation)
+}
+
+struct Operations {
+    table: Arc<OperationDeclarations>,
+    producer: std::collections::BTreeSet<String>,
+}
+
+fn operations() -> &'static Operations {
+    static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
+        let mut producer = std::collections::BTreeSet::new();
+        let mut shared = |spec: OperationSpec| {
+            producer.insert(spec.name.clone());
+            spec
+        };
         let mut deadlines = Deadlines::default();
         for class in LatencyClass::ALL {
             deadlines.set(class, Some(sinex_protocol::default_deadline(class)));
@@ -144,6 +164,30 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 })
                 .expect("each tier is declared once");
         }
+        table
+            .declare::<sinex_protocol::PublicContextRequest, sinex_protocol::PublicContext>(
+                shared(OperationSpec {
+                    name: "public_context".into(),
+                    command: Vec::new(),
+                    summary: "Read the public day and attention settings at one revision".into(),
+                    reason: "Clients need the same day, quiet hours and remaining interrupt budget"
+                        .into(),
+                    kind: command_surface::OperationKind::Request { tool: None },
+                    http_route: Some("/v1/public-context".into()),
+                    latency: LatencyClass::Read,
+                    failures: vec![
+                        FailureKind::BadValue,
+                        FailureKind::Refused,
+                        FailureKind::Internal,
+                        FailureKind::NotRunning,
+                    ],
+                    access: command_surface::Access::Read,
+                    arguments: vec![],
+                    listed: false,
+                }),
+                |context, _| serde_json::to_string(context).expect("public context serializes"),
+            )
+            .expect("public context binds the public policy fields");
         let mut rows = OperationSpec::request(
             "rows",
             &[],
@@ -342,9 +386,12 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");
-        table.finish()
+        Operations {
+            table: table.finish(),
+            producer,
+        }
     });
-    &DECLARATIONS
+    &OPERATIONS
 }
 
 /// The declared verbs as help lists them: each verb's fields, and the closed

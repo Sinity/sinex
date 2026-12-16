@@ -425,9 +425,19 @@ async fn shutdown_releases_source_and_backup_waiting_on_publication(db: devkit::
     let mut api_stop = stopped;
     tasks.spawn(
         "API",
-        api::serve(config, api, commits, models, async move {
-            let _ = api_stop.wait_for(|s| *s).await;
-        }),
+        api::serve(
+            config,
+            api.clone(),
+            std::sync::Arc::new(api::operation_table(api)),
+            commits,
+            models,
+            async move {
+                api_stop
+                    .wait_for(|s| *s)
+                    .await
+                    .expect("test signals API shutdown");
+            },
+        ),
     );
     // The real API listener accepts.
     let mut request = loop {

@@ -13,6 +13,9 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
         command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
     table
+        .bind("public_context", reads::PublicContext(api.clone()))
+        .expect("public context binds the policy read");
+    table
         .bind("rows", RowsOperation(api.clone()))
         .expect("rows binds its declared request and reply");
     table
