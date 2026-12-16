@@ -171,11 +171,13 @@ impl Question {
             let ids = ids
                 .into_iter()
                 .map(|id| {
-                    id.parse::<uuid::Uuid>().map_err(|_parse_error| {
-                        Error::Invalid(
+                    // Avoid echoing a selected value before checking lifecycle grants.
+                    let Ok(subject) = id.parse::<uuid::Uuid>() else {
+                        return Err(Error::Invalid(
                             "lifecycle selection contains a row without a subject identity".into(),
-                        )
-                    })
+                        ));
+                    };
+                    Ok(subject)
                 })
                 .collect::<Result<Vec<_>>>()?;
             if table == Table::Materials {

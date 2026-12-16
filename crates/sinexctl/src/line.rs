@@ -140,7 +140,7 @@ fn listing(
         "--page-size" => {
             let size = argument()?
                 .parse::<u64>()
-                .map_err(|_invalid_argument| bad("page-size needs a positive integer"))?;
+                .map_err(|e| bad(format!("page-size needs a positive integer: {e}")))?;
             if size == 0 {
                 return Err(bad("page-size needs a positive integer"));
             }

@@ -86,7 +86,8 @@ pub(crate) fn read_limits(length: u64) -> Result<sinex_store::blobs::SealedReadL
         .ok_or_else(|| Error::internal("sealed index budget overflow"))?;
     Ok(sinex_store::blobs::SealedReadLimits {
         frame_bytes: frame,
-        index_bytes: usize::try_from(index)
-            .map_err(|_cause| Error::internal("sealed index exceeds address space"))?,
+        index_bytes: usize::try_from(index).map_err(|error| {
+            Error::internal(format!("sealed index exceeds address space: {error}"))
+        })?,
     })
 }

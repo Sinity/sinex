@@ -31,7 +31,9 @@ impl Dir {
 
 impl Drop for Dir {
     fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.0);
+        if let Err(error) = std::fs::remove_dir_all(&self.0) {
+            eprintln!("failed to remove test directory: {error}");
+        }
     }
 }
 
@@ -45,7 +47,9 @@ fn zsh_line(start: i64, command: &str) -> String {
 type AtuinRow = (String, i64, i64, i64, String, Option<i64>);
 
 fn atuin_db(path: &Path, rows: &[AtuinRow]) {
-    let _cleanup = std::fs::remove_file(path);
+    if let Err(error) = std::fs::remove_file(path) {
+        assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+    }
     let c = rusqlite::Connection::open(path).unwrap();
     c.execute_batch(
         "CREATE TABLE history (id TEXT PRIMARY KEY, timestamp INTEGER, duration INTEGER, exit INTEGER, command TEXT, cwd TEXT, session TEXT, hostname TEXT, deleted_at INTEGER); BEGIN;",

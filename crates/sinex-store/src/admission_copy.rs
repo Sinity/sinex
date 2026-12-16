@@ -34,11 +34,13 @@ impl CopyText<'_> {
                 Field::Small(location.material.0.to_string()),
                 Field::Small(
                     i64::try_from(location.record_offset)
-                        .map_err(|_parse_error| Error::Invalid("record_offset beyond i64".into()))?
+                        .map_err(|error| {
+                            Error::Invalid(format!("record_offset beyond i64: {error}"))
+                        })?
                         .to_string(),
                 ),
                 i64::try_from(*output_index)
-                    .map_err(|_parse_error| Error::Invalid("output index beyond i64".into()))?,
+                    .map_err(|error| Error::Invalid(format!("output index beyond i64: {error}")))?,
                 Field::Null,
             ),
             Origin::Derived { parents } => (Field::Null, Field::Null, 0, Field::Parents(parents)),
@@ -46,7 +48,7 @@ impl CopyText<'_> {
         let timestamp = match e.ts_orig.at {
             Some(t) => Field::Small(
                 t.0.format(&time::format_description::well_known::Rfc3339)
-                    .map_err(|_parse_error| Error::Invalid("unformattable ts_orig".into()))?,
+                    .map_err(|error| Error::Invalid(format!("unformattable ts_orig: {error}")))?,
             ),
             None => Field::Null,
         };

@@ -63,10 +63,10 @@ fn recorded_path(display: String, native: Option<String>) -> std::io::Result<std
         Some(encoded) => {
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(encoded)
-                .map_err(|_cause| {
+                .map_err(|error| {
                     std::io::Error::new(
                         std::io::ErrorKind::InvalidData,
-                        "invalid recorded path encoding",
+                        format!("invalid recorded path encoding: {error}"),
                     )
                 })?;
             Ok(std::ffi::OsString::from_vec(bytes).into())

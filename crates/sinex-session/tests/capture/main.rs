@@ -151,15 +151,23 @@ impl Drop for Session {
             if self.reaped {
                 return;
             }
-            let _already_exited = Command::new("sh")
+            // The fixture may have exited before TERM. The wait loop below
+            // checks that it is gone and escalates if necessary.
+            Command::new("sh")
                 .args(["-c", "kill -TERM $1", "fixture", &child.id().to_string()])
-                .status();
+                .status()
+                .ok();
             let until = Instant::now() + Duration::from_secs(1);
             while child.try_wait().ok().flatten().is_none() && Instant::now() < until {
                 std::thread::sleep(Duration::from_millis(10));
             }
-            let _reap = child.kill();
-            let _reap = child.wait();
+            // Drop must still reap a child that exited just before kill.
+            if let Err(error) = child.kill() {
+                eprintln!("could not stop session fixture: {error}");
+            }
+            if let Err(error) = child.wait() {
+                eprintln!("could not reap session fixture: {error}");
+            }
         }
     }
 }
@@ -471,8 +479,8 @@ fn capture_deadline_reaps_a_child_still_starting() {
 fn run_deadline_reaps_both_clipboard_selections() {
     let until = fixture_deadline();
     let nats = devkit::nats::test_nats().unwrap();
-    let _runtime = hello_runtime();
-    let _hello = _runtime.block_on(hello::hello(
+    let runtime = hello_runtime();
+    let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
         &nats,
         &sinex_protocol::Subjects::new(nats.prefix()),
         "fixture",
@@ -495,8 +503,8 @@ fn run_signals_join_capture_threads_and_reap_children() {
     let until = fixture_deadline();
     for signal in ["INT", "TERM"] {
         let nats = devkit::nats::test_nats().unwrap();
-        let _runtime = hello_runtime();
-        let _hello = _runtime.block_on(hello::hello(
+        let runtime = hello_runtime();
+        let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
             &nats,
             &sinex_protocol::Subjects::new(nats.prefix()),
             "fixture",
@@ -519,8 +527,8 @@ fn run_signals_join_capture_threads_and_reap_children() {
 fn publishing_errors_leave_capture_children_running_until_stopped() {
     let until = fixture_deadline();
     let nats = devkit::nats::test_nats().unwrap();
-    let _runtime = hello_runtime();
-    let _hello = _runtime.block_on(hello::hello(
+    let runtime = hello_runtime();
+    let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
         &nats,
         &sinex_protocol::Subjects::new(nats.prefix()),
         "fixture",
@@ -542,8 +550,8 @@ fn publishing_errors_leave_capture_children_running_until_stopped() {
 fn a_first_record_after_saved_empty_polls_reaches_transport_while_capture_continues() {
     let until = fixture_deadline();
     let nats = devkit::nats::test_nats().unwrap();
-    let _runtime = hello_runtime();
-    let _hello = _runtime.block_on(hello::hello(
+    let runtime = hello_runtime();
+    let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
         &nats,
         &sinex_protocol::Subjects::new(nats.prefix()),
         "fixture",
@@ -588,8 +596,8 @@ fn a_first_record_after_saved_empty_polls_reaches_transport_while_capture_contin
 fn drain_without_spools_exits_without_starting_session_captures() {
     let until = fixture_deadline();
     let nats = devkit::nats::test_nats().unwrap();
-    let _runtime = hello_runtime();
-    let _hello = _runtime.block_on(hello::hello(
+    let runtime = hello_runtime();
+    let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
         &nats,
         &sinex_protocol::Subjects::new(nats.prefix()),
         "fixture",
@@ -610,8 +618,8 @@ fn drain_reads_a_stopped_spool_without_session_capabilities_and_keeps_unacknowle
     use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
     let until = fixture_deadline();
     let nats = devkit::nats::test_nats().unwrap();
-    let _runtime = hello_runtime();
-    let _hello = _runtime.block_on(hello::hello(
+    let runtime = hello_runtime();
+    let _hello: tokio::task::JoinHandle<()> = runtime.block_on(hello::hello(
         &nats,
         &sinex_protocol::Subjects::new(nats.prefix()),
         "fixture",

@@ -30,6 +30,7 @@ fn main() -> ExitCode {
         Cli::Tools(command) => devkit::cli::tools::tools(
             "sinex",
             command,
+            &["sinex"],
             &["module", "vm-stack", "vm-topology", "vm-restore"],
             generate::generate,
         ),
@@ -47,6 +48,7 @@ fn main() -> ExitCode {
         Cli::Lint => recorded("lint", &[], lint),
         Cli::Check => recorded("check", &[], |run| {
             lint(run)?;
+            run.step("generated files", |_| Ok(generate::generate(true)?))?;
             run.command(
                 "PostgreSQL checks",
                 std::process::Command::new("nix").args([

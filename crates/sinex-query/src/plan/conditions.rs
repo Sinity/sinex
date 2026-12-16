@@ -95,7 +95,7 @@ impl Planner<'_> {
             }
             F::Bool => Value::Bool(
                 raw.parse()
-                    .map_err(|_parse_error| QueryError::at(at, "expected true or false"))?,
+                    .map_err(|e| QueryError::at(at, format!("expected true or false: {e}")))?,
             ),
             F::Id | F::IdList => Value::Id(
                 super::reference::parse_id(raw)

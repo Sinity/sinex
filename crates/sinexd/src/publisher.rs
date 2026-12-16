@@ -521,7 +521,7 @@ impl Appended {
 /// published position leaves the position checkpoint where it was.
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "A chunk may finish a position while its append and confirmation totals span several chunks"
 )]
 async fn publish_chunk(
     conn: &mut PgConnection,

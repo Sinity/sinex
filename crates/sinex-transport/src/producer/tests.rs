@@ -513,13 +513,18 @@ async fn query_without_continuations_keeps_old_wire_shape() {
                 assert_eq!(previous.after, 0);
                 serde_json::json!({"acknowledgments":[],"next":null})
             };
-            let _disconnected = crate::replies::respond_json(
+            let sent = crate::replies::respond_json(
                 &daemon,
                 request.reply.unwrap().to_string(),
                 async move { Some(value) },
                 HINT_IDLE,
             )
             .await;
+            // The old peer's refusal cannot decode as a recorded page. Its
+            // receiver can cancel before acknowledging the last frame.
+            if !explicit || !matches!(sent, Err(crate::replies::ReplyError::Cancelled)) {
+                sent.unwrap();
+            }
         }
     });
     let plain = RecordedQuery {

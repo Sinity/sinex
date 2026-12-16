@@ -1039,7 +1039,7 @@ async fn shown_values_match_function_after_generated_history(db: devkit::pg::Tes
             if let Some(act) = act {
                 // Refusals (nothing to untag, a slot already held) are part
                 // of the sequence; they write nothing.
-                let _possibly_refused = w.curate_as(author, json!([act])).await;
+                w.curate_as(author, json!([act])).await.ok();
             }
             let expected = expected_shown_values(&mut w).await;
             for item in &items {

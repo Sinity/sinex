@@ -20,7 +20,7 @@ pub(crate) fn ranges(
     if framing == Framing::Whole {
         let length = std::io::copy(reader, &mut std::io::sink())?;
         let length = usize::try_from(length)
-            .map_err(|_cause| std::io::Error::other("material exceeds address space"))?;
+            .map_err(|e| std::io::Error::other(format!("material exceeds address space: {e}")))?;
         return Ok(if length == 0 {
             vec![]
         } else {

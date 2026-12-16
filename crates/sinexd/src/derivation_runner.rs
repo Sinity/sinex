@@ -574,7 +574,7 @@ impl DerivationRunner {
         range: Option<(Timestamp, Timestamp)>,
         settles: Option<uuid::Uuid>,
     ) -> Result<RecomputedKeys> {
-        let _lock = self.writer.lock_derivations().await;
+        let _lock: tokio::sync::OwnedMutexGuard<()> = self.writer.lock_derivations().await;
         let d = self
             .keyed
             .iter()
@@ -820,7 +820,7 @@ impl DerivationRunner {
     }
 
     async fn per_event_pass(&mut self, index: usize, env: &Env) -> Result<usize> {
-        let _lock = self.writer.lock_derivations().await;
+        let _lock: tokio::sync::OwnedMutexGuard<()> = self.writer.lock_derivations().await;
         let d = &self.per_event[index];
         let name = d.name();
         let version = d.version();
@@ -1261,7 +1261,7 @@ impl DerivationRunner {
     /// the whole history as it stands, including inputs newer than the
     /// comparison.
     async fn select(&mut self, name: &str, comparison: i64, actor: &str) -> Result<usize> {
-        let _lock = self.writer.lock_derivations().await;
+        let _lock: tokio::sync::OwnedMutexGuard<()> = self.writer.lock_derivations().await;
         let (version, inputs, outputs, kind, history) =
             if let Some(d) = self.keyed.iter().find(|d| d.name() == name) {
                 (
@@ -1373,7 +1373,7 @@ impl DerivationRunner {
             // until its last batch commits. Ending the switch under it means
             // no batch computed from the old position commits after the
             // position is reset and moves it past the history again.
-            let _lock = self.writer.lock_derivations().await;
+            let _lock: tokio::sync::OwnedMutexGuard<()> = self.writer.lock_derivations().await;
             let ended = !derivations::selection::unfinished_switches(&mut self.read)
                 .await?
                 .iter()
@@ -1682,7 +1682,7 @@ impl KeyComputation<'_> {
     /// and the writer's own chunk locks then queue behind that request, a
     /// wait cycle PostgreSQL cannot see because one edge is inside the daemon.
     async fn compute(&mut self, mut work: Vec<KeyWork>, env: &Env) -> Result<()> {
-        let _lock = self.writer.lock_derivations().await;
+        let _lock: tokio::sync::OwnedMutexGuard<()> = self.writer.lock_derivations().await;
         // A command or background pass may have selected work before waiting
         // here. Another computation can diagnose it while this one is queued.
         let keys: Vec<_> = work.iter().map(|(key, _)| key.clone()).collect();

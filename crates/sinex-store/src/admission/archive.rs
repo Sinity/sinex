@@ -26,8 +26,8 @@ pub(super) async fn replay_scope(
     let failed_offsets: Vec<i64> = failed_records
         .iter()
         .map(|record| {
-            i64::try_from(record.record_offset).map_err(|_parse_error| {
-                crate::Error::Invalid("record offset exceeds database integer".into())
+            i64::try_from(record.record_offset).map_err(|error| {
+                crate::Error::Invalid(format!("record offset exceeds database integer: {error}"))
             })
         })
         .collect::<Result<_>>()?;

@@ -400,6 +400,16 @@ struct FollowParams {
     deadline: Option<String>,
 }
 
+async fn terminal_error(
+    tx: &mpsc::Sender<Result<Event, std::convert::Infallible>>,
+    message: String,
+) {
+    // A disconnected SSE client has no other destination for the last event.
+    tx.send(Ok(Event::default().event("error").data(message)))
+        .await
+        .ok();
+}
+
 /// New events matching a query, as they are committed: each row once, in
 /// commit order, as `data:` lines.
 async fn follow(
@@ -447,15 +457,12 @@ async fn follow(
             })
             .await
         };
-        // A failed position read ends the stream with its reason, as a failed
-        // page read does.
-        let error = |error: Error| Ok(Event::default().event("error").data(error.to_string()));
         commits.borrow_and_update();
         read_models.borrow_and_update();
         let mut last = match position(api.clone()).await {
             Ok(last) => last,
             Err(failure) => {
-                let _receiver_gone = tx.send(error(failure)).await;
+                terminal_error(&tx, failure.to_string()).await;
                 return;
             }
         };
@@ -484,7 +491,7 @@ async fn follow(
             {
                 Ok(now) => now,
                 Err(failure) => {
-                    let _receiver_gone = tx.send(error(failure)).await;
+                    terminal_error(&tx, failure.to_string()).await;
                     return;
                 }
             };
@@ -515,7 +522,7 @@ async fn follow(
                 {
                     Ok(answer) => answer,
                     Err(failure) => {
-                        let _receiver_gone = tx.send(error(failure)).await;
+                        terminal_error(&tx, failure.to_string()).await;
                         return;
                     }
                 };
@@ -567,7 +574,7 @@ async fn backup_prepare(
         let caller = api.caller(granted).await;
         let stop = api.stop.clone();
         let stopped = |mut stop: watch::Receiver<bool>| async move {
-            let _disconnected = stop.wait_for(|stopped| *stopped).await;
+            crate::daemon::wait_for_stop(&mut stop).await;
         };
         // The guard is the active-copy owner and a shutdown completion barrier.
         let _copy = tokio::select! {
@@ -580,9 +587,7 @@ async fn backup_prepare(
             Ok(writer) => writer.clone(),
             Err(error) => {
                 let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-                let _receiver_gone = tx
-                    .send(Ok(Event::default().event("error").data(failure)))
-                    .await;
+                terminal_error(&tx, failure).await;
                 return;
             }
         };
@@ -595,11 +600,11 @@ async fn backup_prepare(
             let started = tokio::select! {
                 biased;
                 _ = stopped(stop.clone()) => {
-                    let _receiver_gone = cancel.send(true);
+                    cancel.send_replace(true);
                     preparing.await
                 }
                 () = tx.closed() => {
-                    let _receiver_gone = cancel.send(true);
+                    cancel.send_replace(true);
                     preparing.await
                 }
                 started = &mut preparing => started,
@@ -637,9 +642,7 @@ async fn backup_prepare(
         if let Err(error) = result {
             eprintln!("sinexd backup {operation}: {error}");
             let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-            let _receiver_gone = tx
-                .send(Ok(Event::default().event("error").data(failure)))
-                .await;
+            terminal_error(&tx, failure).await;
         }
     });
     Sse::new(ReceiverStream::new(rx))
@@ -671,8 +674,9 @@ fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with(&prefix)
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Err(error) = std::fs::remove_dir_all(entry.path())
             {
-                let _cleanup = std::fs::remove_dir_all(entry.path());
+                eprintln!("sinexd: could not remove a stale socket directory: {error}");
             }
         }
     }
@@ -735,7 +739,7 @@ pub(crate) async fn serve(
     let unix_task = tokio::spawn(
         axum::serve(unix, app.clone())
             .with_graceful_shutdown(async move {
-                let _disconnected = unix_stop.wait_for(|s| *s).await;
+                crate::daemon::wait_for_stop(&mut unix_stop).await;
             })
             .into_future(),
     );
@@ -753,7 +757,7 @@ pub(crate) async fn serve(
             Some(tokio::spawn(
                 axum::serve(tcp, app)
                     .with_graceful_shutdown(async move {
-                        let _disconnected = tcp_stop.wait_for(|s| *s).await;
+                        crate::daemon::wait_for_stop(&mut tcp_stop).await;
                     })
                     .into_future(),
             ))
@@ -762,14 +766,18 @@ pub(crate) async fn serve(
     };
     crate::notify::ready(config.notify.as_ref());
     shutdown.await;
-    let _receiver_gone = stop.send(true);
+    stop.send_replace(true);
     // No detached copy can keep policy or snapshot ownership past API shutdown.
     drop(backup_copy.lock().await);
     unix_task.await??;
     if let Some(t) = tcp_task {
         t.await??;
     }
-    let _cleanup = std::fs::remove_file(&config.socket);
+    if let Err(error) = std::fs::remove_file(&config.socket)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(Error::file(&config.socket, error));
+    }
     Ok(())
 }
 

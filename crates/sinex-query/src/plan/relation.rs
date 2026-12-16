@@ -315,8 +315,8 @@ impl Planner<'_> {
                 }
                 T::AsOf { value, sequence } => {
                     Stage::AsOf(if *sequence {
-                        AsOf::Seq(self.scalar(value, at)?.parse().map_err(|_parse_error| {
-                            QueryError::at(at, "invalid commit position")
+                        AsOf::Seq(self.scalar(value, at)?.parse().map_err(|e| {
+                            QueryError::at(at, format!("invalid commit position: {e}"))
                         })?)
                     } else {
                         AsOf::Time(self.instant(value, at)?)

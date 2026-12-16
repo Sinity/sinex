@@ -185,11 +185,13 @@ fn page_server(statuses: Vec<u16>) -> (String, std::sync::Arc<std::sync::atomic:
                     "<title>Synthetic</title>".to_owned(),
                 )
             };
-            let _disconnected = write!(
+            if let Err(error) = write!(
                 stream,
                 "HTTP/1.1 {status} X\r\ncontent-type: text/html\r\nretry-after: 0\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                 body.len()
-            );
+            ) {
+                eprintln!("crawl fixture could not send HTTP response: {error}");
+            }
         }
     });
     (address, pages)

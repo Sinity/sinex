@@ -77,7 +77,7 @@ pub fn unwrap(wrapped: &[u8], identity: &age::x25519::Identity) -> Result<[u8; 3
         .read_to_end(&mut key)
         .map_err(|e| Error(format!("unwrap: {e}")))?;
     key.try_into()
-        .map_err(|_cause| Error("unwrapped key is not 32 bytes".into()))
+        .map_err(|key: Vec<u8>| Error(format!("unwrapped key is {} bytes, expected 32", key.len())))
 }
 
 fn hash_key_for(key: &[u8; 32]) -> [u8; 32] {
@@ -129,7 +129,7 @@ pub fn seal_value(value: &Value, key: &DataKey) -> Result<Value> {
     let cipher = XChaCha20Poly1305::new((&payload_key(&key.key)).into());
     let sealed = cipher
         .encrypt(&XNonce::from(nonce), plain.as_slice())
-        .map_err(|_decode_error| Error("payload encryption failed".into()))?;
+        .map_err(|e| Error(format!("payload encryption failed: {e}")))?;
     let mut body = nonce.to_vec();
     body.extend(sealed);
     Ok(json!({
@@ -158,9 +158,11 @@ pub fn unseal_payload(payload: &Value, key: &[u8; 32]) -> Result<Value> {
     let (nonce, ct) = body.split_at(24);
     let nonce: [u8; 24] = nonce.try_into().expect("split at 24");
     let cipher = XChaCha20Poly1305::new((&payload_key(key)).into());
-    let plain = cipher
-        .decrypt(&XNonce::from(nonce), ct)
-        .map_err(|_decode_error| Error("sealed payload does not decrypt under its key".into()))?;
+    let plain = cipher.decrypt(&XNonce::from(nonce), ct).map_err(|e| {
+        Error(format!(
+            "sealed payload does not decrypt under its key: {e}"
+        ))
+    })?;
     serde_json::from_slice(&plain).map_err(|e| Error(format!("sealed payload: {e}")))
 }
 

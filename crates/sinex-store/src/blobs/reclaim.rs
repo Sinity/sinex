@@ -84,11 +84,8 @@ pub(crate) async fn finish_deleting_extents(
     let mut cancelled = Vec::new();
     let mut descriptors = Vec::new();
     {
-        let _claims = blobs
-            .0
-            .pending_claims
-            .write()
-            .map_err(|_poisoned| claim_lock_error())?;
+        let _claims: std::sync::RwLockWriteGuard<'_, ()> =
+            blobs.0.pending_claims.write().map_err(claim_lock_error)?;
         let mut state = blobs.state()?;
         state.require_known_punch()?;
         let mut pending: BTreeMap<Hash, Vec<&Extent>> = BTreeMap::new();

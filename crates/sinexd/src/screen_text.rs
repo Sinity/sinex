@@ -97,7 +97,11 @@ fn read_within(
         let stopped = stop.load(Ordering::Relaxed);
         if stopped || Instant::now() >= deadline {
             control.kill();
-            let _thread_exit = waiter.join();
+            match waiter.join() {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => return Err(Error::from(error).within("reaping tesseract")),
+                Err(_) => return Err(Error::internal("the OCR waiter panicked during shutdown")),
+            }
             return Err(Error::internal(if stopped {
                 "the OCR engine was stopped at shutdown".to_owned()
             } else {
@@ -110,10 +114,11 @@ fn read_within(
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-    let status = waiter
-        .join()
-        .map_err(|_panic| Error::internal("the OCR waiter panicked"))?
-        .map_err(|e| Error::from(e).within("tesseract"))?;
+    // A panic payload may include the input or the OCR output.
+    let Ok(status) = waiter.join() else {
+        return Err(Error::internal("the OCR waiter panicked"));
+    };
+    let status = status.map_err(|e| Error::from(e).within("tesseract"))?;
     if !status.success() {
         return Err(Error::internal(format!("tesseract exited with {status}")));
     }
@@ -121,7 +126,11 @@ fn read_within(
         .map_err(|e| Error::from(e).within("tesseract output"))?;
     String::from_utf8(text)
         .map(|text| text.trim().to_owned())
-        .map_err(|_utf8| Error::internal("tesseract returned text that is not UTF-8"))
+        .map_err(|error| {
+            Error::internal(format!(
+                "tesseract returned text that is not UTF-8: {error}"
+            ))
+        })
 }
 
 fn text_for(

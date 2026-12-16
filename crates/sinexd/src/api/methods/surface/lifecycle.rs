@@ -55,9 +55,9 @@ impl Api {
             .as_deref()
             .and_then(|text| text.strip_prefix("op:"))
         {
-            let operation = text
-                .parse::<uuid::Uuid>()
-                .map_err(|_cause| Error::bad_request("op: needs an operation ID"))?;
+            let operation = text.parse::<uuid::Uuid>().map_err(|error| {
+                Error::bad_request(format!("op: needs an operation ID: {error}"))
+            })?;
             Population {
                 scope: Scope::Operation {
                     operation: OperationId(operation),

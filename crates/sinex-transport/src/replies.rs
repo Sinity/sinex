@@ -27,6 +27,11 @@ pub enum ReplyError {
     #[error("reply JSON: {0}")]
     Json(String),
 }
+impl From<tokio::time::error::Elapsed> for ReplyError {
+    fn from(_: tokio::time::error::Elapsed) -> Self {
+        Self::Idle
+    }
+}
 fn transport(error: impl std::fmt::Display) -> ReplyError {
     ReplyError::Transport(error.to_string())
 }
@@ -88,9 +93,7 @@ impl ChunkWriter {
         let bytes = std::mem::replace(&mut self.bytes, Vec::with_capacity(self.limit));
         self.send
             .blocking_send(Serialized::Data(bytes))
-            .map_err(|_cause| {
-                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "reply receiver closed")
-            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()))
     }
     fn finish(mut self) -> std::io::Result<()> {
         self.emit()?;
@@ -99,9 +102,7 @@ impl ChunkWriter {
                 total: self.total,
                 hash: self.hash.finalize().to_hex().to_string(),
             })
-            .map_err(|_cause| {
-                std::io::Error::new(std::io::ErrorKind::BrokenPipe, "reply receiver closed")
-            })
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e.to_string()))
     }
 }
 impl Write for ChunkWriter {
@@ -147,8 +148,7 @@ async fn flow(
         }
         Err(ReplyError::Closed)
     })
-    .await
-    .map_err(|_elapsed| ReplyError::Idle)?
+    .await?
 }
 /// Start cancellation observation before loading the response DTO, then serialize it once.
 pub async fn respond_json<T, F>(
@@ -218,7 +218,7 @@ where
                         }
                     }
                     Err(ReplyError::Closed)
-                }).await.map_err(|_elapsed|ReplyError::Idle)??;
+                }).await??;
             }
         }
     }
@@ -244,15 +244,15 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
             total: 0,
         };
         if serde_json::to_writer(&mut writer, &value).is_err() || writer.finish().is_err() {
-            let _receiver_gone = send.blocking_send(Serialized::Failed);
+            // No receiver remains to notify after the flow was cancelled.
+            send.blocking_send(Serialized::Failed).ok();
         }
     });
     let result = async {
         let (mut sequence, mut offset) = (0u64, 0u64);
         loop {
             let item = tokio::time::timeout(idle, receive.recv())
-                .await
-                .map_err(|_elapsed| ReplyError::Idle)?
+                .await?
                 .ok_or(ReplyError::Closed)?;
             let end = matches!(item, Serialized::End { .. });
             let frame = match item {
@@ -275,7 +275,8 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
                     hash,
                 },
                 Serialized::Failed => {
-                    let _disconnected = client
+                    // A failed abort notification must not replace the serialization error.
+                    client
                         .publish_with_reply(
                             inbox.clone(),
                             flow_subject.clone(),
@@ -285,7 +286,8 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
                             })?
                             .into(),
                         )
-                        .await;
+                        .await
+                        .ok();
                     return Err(ReplyError::Json("serialization failed".into()));
                 }
             };
@@ -308,7 +310,17 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
     }
     .await;
     drop(receive);
-    let _thread_exit = serializer.await;
+    if let Err(e) = serializer.await {
+        // Panic payloads can contain private reply data.
+        return Err(ReplyError::Json(
+            if e.is_panic() {
+                "serializer panicked"
+            } else {
+                "serializer cancelled"
+            }
+            .into(),
+        ));
+    }
     result
 }
 struct ChunkReader {
@@ -390,8 +402,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
         let (mut sequence, mut offset, mut hash) = (0u64, 0u64, blake3::Hasher::new());
         loop {
             let message = tokio::time::timeout(idle, messages.next())
-                .await
-                .map_err(|_elapsed| ReplyError::Idle)?
+                .await?
                 .ok_or(ReplyError::Closed)?;
             if let Some(status) = message.status {
                 return Err(if status == async_nats::StatusCode::NO_RESPONDERS {
@@ -404,7 +415,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                 return Err(protocol("reply flow inbox differs from this request"));
             }
             let frame: ReplyFrame = serde_json::from_slice(&message.payload)
-                .map_err(|_cause| protocol("not a framed reply"))?;
+                .map_err(|e| protocol(format!("not a framed reply ({:?})", e.classify())))?;
             match frame {
                 ReplyFrame::Waiting { stream: found } => {
                     if found != stream || sequence != 0 || offset != 0 {
@@ -434,7 +445,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                     }
                     let data = base64::engine::general_purpose::STANDARD
                         .decode(data)
-                        .map_err(|_parse_error| protocol("invalid reply data encoding"))?;
+                        .map_err(|e| protocol(format!("invalid reply data encoding: {e}")))?;
                     if data.is_empty() {
                         return Err(protocol("empty reply data frame"));
                     }
@@ -444,7 +455,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                     hash.update(&data);
                     send.send(data)
                         .await
-                        .map_err(|_disconnected| protocol("reply JSON decoder stopped"))?;
+                        .map_err(|e| protocol(format!("reply JSON decoder stopped: {e}")))?;
                 }
                 ReplyFrame::End {
                     stream: found,
@@ -506,15 +517,18 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
             Ok(value)
         }
         (result, decoded) => {
-            let _disconnected = client
+            // Cancellation is advisory. If the peer is gone, preserve the
+            // framing or decoding failure that caused cancellation.
+            client
                 .publish(
                     flow_subject,
                     serde_json::to_vec(&FlowAck::Cancel { stream })
                         .expect("flow cancel serializes")
                         .into(),
                 )
-                .await;
-            let _disconnected = client.flush().await;
+                .await
+                .ok();
+            client.flush().await.ok();
             Err(result
                 .err()
                 .or_else(|| decoded.err())

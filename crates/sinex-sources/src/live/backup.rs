@@ -22,7 +22,9 @@ type MediaLatch = (
 fn latch_media(bindings: &[Binding]) -> Result<MediaLatch, String> {
     let (send, receive) = std::sync::mpsc::sync_channel(1);
     let mut watcher = notify::recommended_watcher(move |event| {
-        let _already_queued = send.try_send(event);
+        // One pending wakeup covers all changes; once the receiver closes
+        // the backup watcher has no consumer.
+        send.try_send(event).ok();
     })
     .map_err(|e| e.to_string())?;
     let mut latched = BTreeMap::<PathBuf, Vec<String>>::new();

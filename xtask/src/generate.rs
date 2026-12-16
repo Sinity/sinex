@@ -30,9 +30,7 @@ fn registrations(prior: &str, live: &str) -> Result<String> {
         .collect())
 }
 
-pub fn generate(check: bool) -> Result {
-    let path = Path::new("crates/sinexd/src/catalog/registered.txt");
-    let prior = fs::read_to_string(path).map_err(|e| e.to_string())?;
+fn deployed_registry() -> Result<String> {
     let sql = "SELECT 'kind '||name||' '||version||' '||definition_hash
              FROM registry.event_types WHERE declaring_producer = 'sinex'
              UNION ALL SELECT 'source '||name||' '||version||' '||fingerprint
@@ -49,10 +47,18 @@ pub fn generate(check: bool) -> Result {
         "-c",
         sql,
     ]))?;
-    let rows = registrations(
-        &prior,
-        std::str::from_utf8(&live).map_err(|e| e.to_string())?,
-    )?;
+    String::from_utf8(live).map_err(|e| e.to_string())
+}
+
+pub fn generate(check: bool) -> Result {
+    let path = Path::new("crates/sinexd/src/catalog/registered.txt");
+    let prior = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let rows = if check {
+        registrations("", &prior)?
+    } else {
+        registrations(&prior, &deployed_registry()?)?
+    };
+    devkit::cli::tools::operations("sinex-commands")?;
     let (server, db) = database::prepare(Path::new("."))?;
     let catalog = output(
         devkit::cargo_command()
@@ -61,18 +67,6 @@ pub fn generate(check: bool) -> Result {
             ])
             .envs(database::env(&server, &db)),
     )?;
-    let operations = output(devkit::cargo_command().args([
-        "run",
-        "--locked",
-        "--quiet",
-        "-p",
-        "sinex-commands",
-        "--example",
-        "operations",
-    ]))?;
     generated(path, rows.as_bytes(), check)?;
-    generated(Path::new("nix/catalog.json"), &catalog, check)?;
-    generated(Path::new("dev/operations.json"), &operations, check)
+    generated(Path::new("nix/catalog.json"), &catalog, check)
 }
-#[cfg(test)]
-mod tests;

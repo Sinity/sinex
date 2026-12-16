@@ -382,6 +382,13 @@ impl Harness {
         .await
     }
 
+    fn remove_fixture(&self, blob: &str) {
+        // The whole-blob fixture may never have been written for a chunked frame.
+        if let Err(error) = std::fs::remove_file(self.fixture_path(blob)) {
+            assert_eq!(error.kind(), std::io::ErrorKind::NotFound, "{error}");
+        }
+    }
+
     fn fixture_path(&self, blob: &str) -> std::path::PathBuf {
         self.store_dir
             .join("fixtures")
@@ -527,8 +534,10 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
-        let _receiver_gone = self.stop.send(true);
-        let _cleanup = std::fs::remove_dir_all(&self.store_dir);
+        self.stop.send_replace(true);
+        if let Err(error) = std::fs::remove_dir_all(&self.store_dir) {
+            eprintln!("failed to remove test directory: {error}");
+        }
     }
 }
 
@@ -1019,26 +1028,37 @@ async fn producers_are_limited_to_their_own_subjects() {
     assert!(connect("daemon", "wrong").await.is_err());
     let daemon = connect("daemon", "dpw").await.unwrap();
     let mut kitty = None;
+    // Record the NATS category without disclosing credentials or message bodies.
     let initial = tokio::time::timeout(Duration::from_secs(5), async {
         let mut seen = daemon
             .subscribe("sx.ingress.*")
             .await
-            .map_err(|_cause| "subscribe")?;
-        daemon.flush().await.map_err(|_cause| "flush")?;
+            .map_err(|error| format!("subscribe: {:?}", error.kind()))?;
+        daemon
+            .flush()
+            .await
+            .map_err(|error| format!("flush: {:?}", error.kind()))?;
         acl_diagnostics::ready(&daemon).await?;
-        kitty = Some(connect("kitty", "kpw").await.map_err(|_cause| "connect")?);
+        kitty = Some(
+            connect("kitty", "kpw")
+                .await
+                .map_err(|error| format!("connect: {:?}", error.kind()))?,
+        );
         let kitty = kitty.as_ref().unwrap();
         kitty
             .publish("sx.ingress.phone", "forged".into())
             .await
-            .map_err(|_cause| "publish")?;
+            .map_err(|error| format!("publish: {:?}", error.kind()))?;
         kitty
             .publish("sx.ingress.kitty", "mine".into())
             .await
-            .map_err(|_cause| "publish")?;
-        kitty.flush().await.map_err(|_cause| "flush")?;
+            .map_err(|error| format!("publish: {:?}", error.kind()))?;
+        kitty
+            .flush()
+            .await
+            .map_err(|error| format!("flush: {:?}", error.kind()))?;
         let first = seen.next().await.ok_or("subscriber_closed")?;
-        Ok::<_, &'static str>((seen, first))
+        Ok::<_, String>((seen, first))
     })
     .await;
     acl_diagnostics::report(
@@ -1082,18 +1102,24 @@ async fn producers_are_limited_to_their_own_subjects() {
         let mut api = daemon
             .subscribe("$JS.API.>")
             .await
-            .map_err(|_cause| "subscribe")?;
-        daemon.flush().await.map_err(|_cause| "flush")?;
+            .map_err(|error| format!("subscribe: {:?}", error.kind()))?;
+        daemon
+            .flush()
+            .await
+            .map_err(|error| format!("flush: {:?}", error.kind()))?;
         acl_diagnostics::ready(&daemon).await?;
         for subject in api_subjects {
             kitty
                 .publish(subject, "{}".into())
                 .await
-                .map_err(|_cause| "publish")?;
+                .map_err(|error| format!("publish: {:?}", error.kind()))?;
         }
-        kitty.flush().await.map_err(|_cause| "flush")?;
+        kitty
+            .flush()
+            .await
+            .map_err(|error| format!("flush: {:?}", error.kind()))?;
         let allowed = api.next().await.ok_or("subscriber_closed")?;
-        Ok::<_, &'static str>((api, allowed))
+        Ok::<_, String>((api, allowed))
     })
     .await;
     acl_diagnostics::report(
@@ -2514,12 +2540,10 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
                 h.fixture_blob(chunk);
                 new += 1;
             } else {
-                let _cleanup = std::fs::remove_file(
-                    h.fixture_path(&format!("blake3:{}", blake3::hash(chunk).to_hex())),
-                );
+                h.remove_fixture(&format!("blake3:{}", blake3::hash(chunk).to_hex()));
             }
         }
-        let _cleanup = std::fs::remove_file(h.fixture_path(&inner.blob));
+        h.remove_fixture(&inner.blob);
         (material, chunks.len(), new)
     };
     let (frame, total, new) = frame_for("rewrite-1", &first);
@@ -2590,7 +2614,7 @@ async fn chunks_that_are_not_the_material_are_refused(db: devkit::pg::TestDataba
     let Ingress::Material { material, .. } = &mut frame else {
         unreachable!()
     };
-    let _cleanup = std::fs::remove_file(h.fixture_path(&material.blob));
+    h.remove_fixture(&material.blob);
     let wrong = h.fixture_blob(b"other bytes");
     material.chunks = vec![sinex_protocol::MaterialChunk {
         blob: wrong,

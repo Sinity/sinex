@@ -11,8 +11,10 @@ impl Reader for SlowReader {
         self.entered.take().unwrap().send(()).unwrap();
         self.release
             .recv_timeout(std::time::Duration::from_secs(5))
-            .map_err(|_cause| {
-                drivers::DriverError::Read("runtime did not progress during the poll".into())
+            .map_err(|error| {
+                drivers::DriverError::Read(format!(
+                    "runtime did not progress during the poll: {error}"
+                ))
             })?;
         Err(drivers::DriverError::Read("synthetic poll finished".into()))
     }

@@ -738,7 +738,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         ) -> Result<sinex_source_core::drivers::Acquired, sinex_source_core::drivers::DriverError>
         {
             if let Some(entered) = self.entered.take() {
-                let _receiver_gone = entered.send(());
+                entered.send(()).unwrap();
                 self.release.recv().map_err(|error| {
                     sinex_source_core::drivers::DriverError::Read(error.to_string())
                 })?;
@@ -788,7 +788,7 @@ async fn backup_mid_acquisition_restores_pending_spool(db: devkit::pg::TestDatab
         waiting.await.unwrap();
         let publication = context.writer.source_publication();
         let copied = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            let _paused = publication.pause().await;
+            let _paused: tokio::sync::OwnedRwLockWriteGuard<()> = publication.pause().await;
             let snapshot = context
                 .writer
                 .backup_snapshot(sinex_model::OperationId::new(), "synthetic-backup")
@@ -1378,7 +1378,7 @@ async fn leader_crash_reaps_real_dump_waiting_on_a_relation_lock(db: devkit::pg:
             self.0.kill();
         }
     }
-    let _stop = Stop(ready.await.unwrap());
+    let _stop: Stop = Stop(ready.await.unwrap());
     let crashed = async {
         loop {
             let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND application_name=$1 AND wait_event_type='Lock')").bind(&tag).fetch_one(&mut observer).await.unwrap();

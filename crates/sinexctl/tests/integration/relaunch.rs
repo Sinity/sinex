@@ -179,8 +179,13 @@ impl Server {
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _reap = self.child.kill();
-        let _reap = self.child.wait();
+        // Drop must still reap a fixture that exited before kill.
+        if let Err(e) = self.child.kill() {
+            eprintln!("could not stop relaunch fixture: {e}");
+        }
+        if let Err(e) = self.child.wait() {
+            eprintln!("could not reap relaunch fixture: {e}");
+        }
     }
 }
 

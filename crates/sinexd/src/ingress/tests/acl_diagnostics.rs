@@ -65,7 +65,7 @@ pub(super) async fn ready(client: &Client) -> Result<(), &'static str> {
 
 pub(super) fn report<T>(
     phase: &str,
-    outcome: &Result<Result<T, &'static str>, tokio::time::error::Elapsed>,
+    outcome: &Result<Result<T, String>, tokio::time::error::Elapsed>,
     server: &devkit::nats::Server,
     clients: [Option<&Client>; 2],
     events: [&Events; 2],
@@ -73,7 +73,7 @@ pub(super) fn report<T>(
 ) {
     let category = match outcome {
         Ok(Ok(_)) => "delivered",
-        Ok(Err(category)) => category,
+        Ok(Err(category)) => category.as_str(),
         Err(_) => "timeout",
     };
     let log = server.log();
@@ -104,7 +104,7 @@ pub(super) fn report<T>(
     if !matches!(outcome, Ok(Ok(_))) {
         match log
             .as_deref()
-            .ok_or("server_log_unavailable")
+            .ok_or_else(|| "server_log_unavailable".to_owned())
             .and_then(save_log)
         {
             Ok(path) => eprintln!("acl_private_server_log={}", path.display()),
@@ -113,45 +113,45 @@ pub(super) fn report<T>(
     }
 }
 
-fn save_log(log: &str) -> Result<std::path::PathBuf, &'static str> {
+fn save_log(log: &str) -> Result<std::path::PathBuf, String> {
     use std::io::Write;
     use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
     let base = std::env::var_os("TEST_DURABLE_TMPDIR")
         .map(std::path::PathBuf::from)
         .ok_or("durable_root_not_configured")?;
     if !base.is_absolute() {
-        return Err("durable_root_not_absolute");
+        return Err("durable_root_not_absolute".into());
     }
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(&base)
-        .map_err(|_cause| "durable_root_create_failed")?;
+        .map_err(|error| format!("durable_root_create_failed: {:?}", error.kind()))?;
     let base = base
         .canonicalize()
-        .map_err(|_cause| "durable_root_resolve_failed")?;
+        .map_err(|error| format!("durable_root_resolve_failed: {:?}", error.kind()))?;
     if let Ok(disposable) = std::env::temp_dir().canonicalize()
         && base.starts_with(disposable)
     {
-        return Err("durable_root_is_disposable");
+        return Err("durable_root_is_disposable".into());
     }
     let directory = base.join(format!("producer-acl-{}", uuid::Uuid::now_v7()));
     std::fs::DirBuilder::new()
         .mode(0o700)
         .create(&directory)
-        .map_err(|_cause| "private_directory_create_failed")?;
+        .map_err(|error| format!("private_directory_create_failed: {:?}", error.kind()))?;
     let path = directory.join("server.log");
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
         .open(&path)
-        .map_err(|_cause| "private_log_create_failed")?;
+        .map_err(|error| format!("private_log_create_failed: {:?}", error.kind()))?;
     file.write_all(log.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|_cause| "private_log_sync_failed")?;
+        .map_err(|error| format!("private_log_sync_failed: {:?}", error.kind()))?;
     std::fs::File::open(&directory)
         .and_then(|directory| directory.sync_all())
-        .map_err(|_cause| "private_directory_sync_failed")?;
+        .map_err(|error| format!("private_directory_sync_failed: {:?}", error.kind()))?;
     Ok(path)
 }

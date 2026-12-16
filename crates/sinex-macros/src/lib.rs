@@ -109,8 +109,8 @@ fn expand_tag_name(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream>
     };
     let tag = serde_value(&input.attrs, "tag")?
         .ok_or_else(|| syn::Error::new_spanned(name, "TagName needs #[serde(tag = \"name\")]"))?;
-    let method: Ident = syn::parse_str(&tag.value()).map_err(|_parse_error| {
-        syn::Error::new_spanned(&tag, "the tag must be a Rust method name")
+    let method: Ident = syn::parse_str(&tag.value()).map_err(|e| {
+        syn::Error::new_spanned(&tag, format!("the tag must be a Rust method name: {e}"))
     })?;
     let rename_all = serde_value(&input.attrs, "rename_all")?;
     if let Some(rename) = &rename_all

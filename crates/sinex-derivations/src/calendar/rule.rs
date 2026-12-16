@@ -145,7 +145,7 @@ impl Rule {
                     rule.count = Some(
                         value
                             .parse()
-                            .map_err(|_cause| format!("COUNT={value} is not a number"))?,
+                            .map_err(|e| format!("COUNT={value} is not a number: {e}"))?,
                     );
                 }
                 "UNTIL" => rule.until = Some(until(value)?),

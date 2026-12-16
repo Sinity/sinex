@@ -168,7 +168,10 @@ impl Pending {
                 invalid()
             }
         })?;
-        let metadata = serde_json::from_str(metadata).map_err(|_parse_error| invalid())?;
+        // A cursor is opaque. A decoding diagnostic can quote its private metadata.
+        let Ok(metadata) = serde_json::from_str(metadata) else {
+            return Err(invalid());
+        };
         Ok(Self {
             authenticated,
             metadata,
@@ -242,7 +245,9 @@ impl Cursor {
             BTreeMap::from([("events".into(), seq.to_string())]),
             BTreeMap::from([(
                 METADATA_KEY.into(),
-                serde_json::to_string(&m).map_err(|_parse_error| invalid())?,
+                serde_json::to_string(&m).map_err(|error| {
+                    Error::Invalid(format!("cannot encode query cursor: {error}"))
+                })?,
             )]),
             after,
         )
@@ -269,7 +274,7 @@ pub(super) fn question_identity(
 }
 pub(super) fn digest(value: &Json) -> Result<String> {
     Ok(canonical_json::canonical_hash("sinex-query-digest", value)
-        .map_err(|_parse_error| invalid())?
+        .map_err(|error| Error::Invalid(format!("cannot hash query: {error}")))?
         .to_hex()
         .to_string())
 }

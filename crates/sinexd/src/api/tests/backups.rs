@@ -81,7 +81,7 @@ async fn backup_captures_producer_while_saved_binding_metadata_is_blocked(
         sinex_transport::backup::Publication::default(),
         Arc::new(move |_| {
             if let Some(captured) = captured.lock().unwrap().take() {
-                let _receiver_gone = captured.send(());
+                captured.send(()).unwrap();
             }
             Err("synthetic producer capture refusal".into())
         }),

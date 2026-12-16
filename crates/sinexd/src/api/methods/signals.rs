@@ -45,7 +45,7 @@ impl Api {
             .as_ref()
             .ok_or_else(|| Error::not_configured("watches are not configured"))?;
         let writer = self.writer.as_ref().ok_or_else(Error::no_writer)?;
-        let _serial = writer.lock_watches().await;
+        let _serial: crate::writer::WatchTurn = writer.lock_watches().await;
         // A temporary unlock cannot authorize an unattended query. Resolve
         // its references under the same durable grants the rule records.
         let guarded = caller.grants.split(',').any(|grant| grant == "guarded");

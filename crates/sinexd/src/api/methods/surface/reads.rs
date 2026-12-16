@@ -164,8 +164,10 @@ impl Operation for CoverageOperation {
             let api = self.0.clone();
             answered(&context, &Value::Null, async move {
                 let day = |s: &str| {
-                    s.parse::<jiff::civil::Date>().map_err(|_parse_error| {
-                        Error::bad_value(format!("expected a logical day like 2026-09-14, got {s}"))
+                    s.parse::<jiff::civil::Date>().map_err(|error| {
+                        Error::bad_value(format!(
+                            "expected a logical day like 2026-09-14, got {s}: {error}"
+                        ))
                     })
                 };
                 let first = day(&request.first)?;

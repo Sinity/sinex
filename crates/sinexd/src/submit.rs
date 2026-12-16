@@ -283,7 +283,7 @@ pub(crate) async fn request(
 /// admitted only while `precondition` holds in the admitting transaction.
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "A planned acquisition must supply its read precondition separately from source data"
 )]
 pub(crate) async fn request_planned(
     conn: &mut PgConnection,
@@ -311,7 +311,7 @@ pub(crate) async fn request_planned(
 /// A request's authored records and its response commit together.
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "A request step pairs a source acquisition with the writer’s durable request identity"
 )]
 pub(crate) async fn request_step(
     conn: &mut PgConnection,
@@ -350,7 +350,7 @@ enum Admission<'a> {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "The signal checkpoint and its watch turn must travel with the acquisition until the writer accepts it"
 )]
 pub(crate) async fn request_checkpoint(
     conn: &mut PgConnection,
@@ -378,7 +378,7 @@ pub(crate) async fn request_checkpoint(
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "All submission modes share the same read connection, writer and source inputs but carry distinct admission rules"
 )]
 async fn request_inner(
     conn: &mut PgConnection,

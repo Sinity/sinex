@@ -51,9 +51,9 @@ pub async fn at(
     output: u64,
 ) -> Result<Option<Uuid>> {
     let record_offset = i64::try_from(location.record_offset)
-        .map_err(|_parse_error| crate::Error::Invalid("record offset beyond i64".into()))?;
+        .map_err(|error| crate::Error::Invalid(format!("record offset beyond i64: {error}")))?;
     let output = i64::try_from(output)
-        .map_err(|_parse_error| crate::Error::Invalid("output number beyond i64".into()))?;
+        .map_err(|error| crate::Error::Invalid(format!("output number beyond i64: {error}")))?;
     Ok(sqlx::query_scalar!(
         r#"SELECT e.id AS "id!" FROM core.visible_events e
            WHERE e.material_id = $1 AND e.record_offset = $2 AND e.output_index = $3

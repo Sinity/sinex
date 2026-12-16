@@ -500,7 +500,7 @@ pub fn validator(d: &KindDeclaration) -> Result<Option<Arc<jsonschema::Validator
     let mut cache = CACHE
         .get_or_init(Default::default)
         .lock()
-        .map_err(|_disconnected| "validator cache unavailable")?;
+        .map_err(|e| format!("validator cache unavailable: {e}"))?;
     let hash = d.definition_hash();
     if let Some(v) = cache.get(&hash) {
         return Ok(Some(v.clone()));

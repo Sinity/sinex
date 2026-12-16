@@ -21,6 +21,14 @@ pub struct Child {
 
 pub struct Control(Mutex<Option<Pid>>);
 
+fn signal_group(pid: Pid, signal: Signal) -> io::Result<()> {
+    match kill_process_group(pid, signal) {
+        // A group can exit between observing its leader and sending the signal.
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 impl Control {
     pub fn interrupt(&self) {
         self.signal(Signal::INT);
@@ -31,8 +39,10 @@ impl Control {
     }
 
     fn signal(&self, signal: Signal) {
-        if let Some(pid) = *self.0.lock().unwrap_or_else(|e| e.into_inner()) {
-            let _cleanup = kill_process_group(pid, signal);
+        if let Some(pid) = *self.0.lock().unwrap_or_else(|e| e.into_inner())
+            && let Err(error) = signal_group(pid, signal)
+        {
+            eprintln!("failed to signal capture process group: {error}");
         }
     }
 
@@ -43,7 +53,8 @@ impl Control {
 
 impl Child {
     pub fn spawn(command: &mut Command) -> io::Result<Self> {
-        let _spawning = SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
+        let _spawning: std::sync::MutexGuard<'_, ()> =
+            SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
         // A nonzero value enables Linux's process-wide child-subreaper flag.
         set_child_subreaper(Some(Pid::INIT))?;
         let child = command.process_group(0).spawn()?;
@@ -85,8 +96,9 @@ impl Child {
                 WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT,
             ) {
                 Ok(Some(_)) => {
-                    let _reaping = SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
-                    let _cleanup = kill_process_group(pid, Signal::KILL);
+                    let _reaping: std::sync::MutexGuard<'_, ()> =
+                        SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
+                    signal_group(pid, Signal::KILL)?;
                     let status = self.child.wait()?;
                     reap_group(pid)?;
                     *registered = None;
@@ -107,10 +119,18 @@ impl Drop for Child {
     fn drop(&mut self) {
         let mut pid = self.control.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(process) = *pid {
-            let _reaping = SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
-            let _cleanup = kill_process_group(process, Signal::KILL);
-            let _reap = self.child.wait();
-            let _reap = reap_group(process);
+            let _reaping: std::sync::MutexGuard<'_, ()> =
+                SPAWN_REAP.lock().unwrap_or_else(|e| e.into_inner());
+            // Drop cannot return errors. Attempt both waits even if signalling fails.
+            for result in [
+                signal_group(process, Signal::KILL),
+                self.child.wait().map(|_| ()),
+                reap_group(process),
+            ] {
+                if let Err(error) = result {
+                    eprintln!("failed to clean up capture process group: {error}");
+                }
+            }
             *pid = None;
         }
     }

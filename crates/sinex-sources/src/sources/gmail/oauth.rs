@@ -197,7 +197,7 @@ impl<E: Exchange, C: Clock> TokenProvider<E, C> {
         let mut cache = self
             .cached
             .lock()
-            .map_err(|_poisoned| Error::Unavailable(None))?;
+            .map_err(|e| Error::Unavailable(Cause::of(std::io::Error::other(e.to_string()))))?;
         let now = self.clock.now();
         if let Some(token) = cache.as_ref()
             && token.until > now

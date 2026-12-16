@@ -183,7 +183,7 @@ pub async fn register_unparsed(conn: &mut PgConnection, unparsed: &Unparsed) -> 
     )
     .await?;
     let length = i64::try_from(unparsed.length)
-        .map_err(|_parse_error| Error::Invalid("material length beyond i64".into()))?;
+        .map_err(|error| Error::Invalid(format!("material length beyond i64: {error}")))?;
     crate::blobs::register(conn, std::slice::from_ref(&unparsed.blob), &[length]).await?;
     sqlx::query!(
         r#"INSERT INTO raw.materials (id, input_id, revision_id, blob, length, manifest, parser, parser_version)

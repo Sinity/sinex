@@ -390,9 +390,16 @@ impl Drop for Process {
     fn drop(&mut self) {
         if let Err(error) = self.stop() {
             eprintln!("{error}");
-            let _reap = self.signal("KILL");
-            let _reap = self.0.kill();
-            let _reap = self.0.wait();
+            // A failed scope kill must not prevent reaping the launcher.
+            if let Err(e) = self.signal("KILL") {
+                eprintln!("killing benchmark process group: {e}");
+            }
+            if let Err(e) = self.0.kill() {
+                eprintln!("killing benchmark launcher: {e}");
+            }
+            if let Err(e) = self.0.wait() {
+                eprintln!("reaping benchmark launcher: {e}");
+            }
         }
     }
 }

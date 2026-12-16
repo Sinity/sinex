@@ -182,7 +182,7 @@ async fn sample_reconnecting(
 /// and the next one tried; telemetry never stops the daemon.
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "This task owns the sampler connection and stop channel separately from the streams it observes"
 )]
 pub(crate) async fn run(
     connection: (PgConnection, String),

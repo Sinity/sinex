@@ -7,11 +7,11 @@ together. Coverage uses that toolchain's LLVM tools; fuzz instrumentation
 uses its bundled sanitizer runtime.
 
 The development shell gets `cargo-nextest` from its pinned nixpkgs input.
-The compiler and LLVM tools come from `rust-toolchain.toml`.
+The [shared command guide](https://github.com/Sinity/polylogue-sinex-common/blob/master/docs/development.md#shared-development-commands) covers the shell, formatting and command names.
 
 | Command | Does |
 |---|---|
-| `cargo xtask check` | lint, PostgreSQL provider checks and the full test suite |
+| `cargo xtask check` | generated file checks, lint, PostgreSQL provider checks and the full test suite |
 | `cargo xtask lint` | formatting, boundaries and workspace Clippy for all targets against the schema database |
 | `cargo xtask compile -p <crate> [--tests]` | compile selected packages, preparing the schema database when needed |
 | `cargo xtask test -p <crate> -E 'test(<name>)'` | selected Rust tests under nextest |
@@ -133,19 +133,34 @@ Cargo's selected packages, default features and explicit feature flags own
 feature resolution. `sinex-sources` defaults to its full source set, and
 `sinexd` explicitly enables that set, archive/SQLite readers and CLI
 protocol support. Selecting different packages can produce a different
-feature build. The complete workspace run is what CI runs on master.
+feature build. The landing queue checks the full workspace.
+
+## Generated files
+
+Before assigning a kind or source version, run `cargo xtask gen` on the
+deployment host. It reads the registry through `sudo -n -u sinex psql`,
+merges the registrations into `crates/sinexd/src/catalog/registered.txt`
+and regenerates `nix/catalog.json` from the schema-backed daemon. A missing
+registry or a conflicting definition for an existing version fails the
+refresh. Keep previous registrations and choose a version above every
+registered one.
+
+`cargo xtask gen --check` and `cargo xtask check` use the committed history
+and current declarations without contacting the deployment. They check
+the generated catalog and validate the JSON representation of the operation
+declarations in memory. Neither command refreshes the registry history.
 
 ## Landing
 
 The queue takes ready same-repository pull requests in order, excluding
 drafts and conflicts. It checks each head in a fresh committed snapshot
 inside the locked Nix environment. The required `local-check` status
-identifies the host-signed receipt verified for that commit. The queue
+identifies the signed check result for that commit. The queue
 also checks the proposed merge tree and verifies each squash as it lands.
 The nightly hosted confirmation is advisory.
 
 Use `cargo xtask land --verify NUMBER` to qualify a draft without merging.
-A failed check names a local job. Use `cargo xtask reproduce JOB` to check
+A failed check names a local job. Use `cargo xtask reproduce TASK_NUMBER/JOB_ID` to check
 that commit again. Test output and signing keys stay on the host. A new
 head requeues a change that failed alone. Never launch a second queue.
 
@@ -207,8 +222,8 @@ dependency artifact uses the exact production Cargo graph; the runtime
 builds `sinexd`, `sinexctl`, `sinex-session` and `sinex-capture` together and
 ships those four binaries. A separately built schema tool prepares
 the read-only PostgreSQL database used by compile-time query checks.
-Required CI owns workspace boundaries and tests; packaging does not repeat
-them or ship `xtask`. The development shell, package and VM checks use the
+The landing queue checks workspace boundaries and runs tests. Packaging
+omits those checks and `xtask`. The development shell, package and VM checks use the
 same pinned nixpkgs revision as Polylogue and the shared crates.
 Sinnix deploys a revision only
 after fetching that package, so its switches never compile Sinex. To deploy a
@@ -226,26 +241,3 @@ The package workflow builds VM verification derivations one at a time, keeping
 each scenario's CPU and memory budget independent of other scenarios. For manual
 dispatch, the workflow ref selects the workflow code; the existing `rev` input
 selects the immutable product revision to build and verify.
-
-
-## Shared development commands
-
-In the development shell, use `cargo xtask doctor` to verify tools and the
-locked dependency graph. Use `lint` for formatting and strict Clippy,
-`test` for nextest and `check` for the full gate. Use `compile` to type-check
-and `build` to produce binaries. The profiling profile keeps debug symbols.
-The shell links with mold, keeps frame pointers and uses an available
-sccache server for non-incremental units without SQLx externs. Run
-`nix develop .#format -c cargo fmt --all` to format without building.
-
-`cargo xtask gen --check` compares generated files without rewriting them.
-Generation reads the deployed registry through a read-only psql query as
-the service user. Keep all previous registrations. An unavailable registry
-or a new hash for an existing version fails generation. The catalog comes
-from the schema-backed daemon and the protocol from sinex-commands.
-
-Use `cargo xtask reproduce JOB` with the local job ID reported by the landing queue.
-Use `fuzz list` to find targets, `coverage --output DIR` for coverage and
-`vm --output DIR` to run exported checks. See `run --help` and `bench --help`
-for workspace workloads. Where labd is installed, `lab -- /absolute/program`
-runs a prebuilt program in a disposable product lab.

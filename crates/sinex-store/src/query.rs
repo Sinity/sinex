@@ -1093,7 +1093,7 @@ fn render_page(compiled: &Compiled, read: &ReadPage) -> Result<SqlFragment> {
                 .checked_add(1)
                 .ok_or_else(|| Error::Invalid("page size overflow".into()))?,
         )
-        .map_err(|_parse_error| Error::Invalid("page size overflow".into()))?,
+        .map_err(|error| Error::Invalid(format!("page size overflow: {error}")))?,
     );
     Ok(rows)
 }

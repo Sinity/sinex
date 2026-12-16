@@ -146,8 +146,12 @@ async fn command_effect(command: &Command, reference: &str, deadline: Duration) 
         // A spawned process may already have acted; stopping it never turns
         // that into a claim that nothing happened.
         Ok(Err(_)) | Err(_) => {
-            let _cleanup = child.start_kill();
-            let _reap = child.wait().await;
+            if let Err(error) = child.start_kill() {
+                eprintln!("sinexd: stopping signal command failed: {error}");
+            }
+            if let Err(error) = child.wait().await {
+                eprintln!("sinexd: reaping signal command failed: {error}");
+            }
             AttemptResult::Unknown
         }
     }

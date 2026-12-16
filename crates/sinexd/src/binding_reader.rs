@@ -401,7 +401,8 @@ pub(crate) async fn read(
                     // A backup keeps its saved cursor and stored spools
                     // together until the local copy is complete.
                     let publication = writer.source_publication();
-                    let _publication = publication.enter().await;
+                    let _publication: tokio::sync::OwnedRwLockReadGuard<()> =
+                        publication.enter().await;
                     match positions::load(conn, &b.binding.name).await {
                         Ok(Some((cursor, _))) => reader
                             .committed(&cursor)

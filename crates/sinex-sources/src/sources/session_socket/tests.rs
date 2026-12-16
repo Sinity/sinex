@@ -290,7 +290,7 @@ fn a_burst_of_lines_is_synced_once() {
         .material
         .unwrap();
     assert_eq!(material.records.len(), 200);
-    let _cleanup = std::fs::remove_dir_all(socket.parent().unwrap());
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }
 
 #[devkit::test]
@@ -307,7 +307,7 @@ fn the_socket_spools_what_connections_write() {
         .material
         .unwrap();
     assert_eq!(material.records.len(), 2);
-    let _cleanup = std::fs::remove_dir_all(socket.parent().unwrap());
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }
 
 #[devkit::test]
@@ -345,7 +345,7 @@ fn shutdown_drains_sent_records_and_a_partial_line_with_idle_clients_open() {
     );
     // Both clients remain open until after capture has finished.
     drop(client);
-    let _cleanup = std::fs::remove_dir_all(socket.parent().unwrap());
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }
 
 #[devkit::test]
@@ -382,7 +382,7 @@ fn spool_errors_are_returned_after_readers_finish() {
     drop(client);
     let error = capture_connections(listener, writer, &dir.join("s.sock"), || true).unwrap_err();
     assert!(error.to_string().contains("spool lock poisoned"));
-    let _cleanup = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[devkit::test]
@@ -444,7 +444,7 @@ fn continuously_writing_peer_cannot_extend_shutdown() {
         })
         .sum();
     assert_eq!(captured, sent);
-    let _cleanup = std::fs::remove_dir_all(socket.parent().unwrap());
+    std::fs::remove_dir_all(socket.parent().unwrap()).unwrap();
 }
 
 #[devkit::test]
@@ -461,7 +461,7 @@ fn public_capture_removes_its_socket_on_stop_and_setup_error() {
     std::fs::write(&invalid_spool, b"not a directory").unwrap();
     assert!(capture(&socket, &invalid_spool, Some(Duration::ZERO)).is_err());
     assert!(!socket.exists());
-    let _cleanup = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[devkit::test]
@@ -493,7 +493,7 @@ fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
         .unwrap();
     assert_eq!(material.records.len(), ACCEPT_BATCH);
     drop(clients);
-    let _cleanup = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[devkit::test]

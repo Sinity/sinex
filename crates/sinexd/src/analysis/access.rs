@@ -13,7 +13,7 @@ use sqlx::PgConnection;
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "keep independent inputs explicit at this call boundary"
+    reason = "The date window and eligibility are shared by every metric in this one analysis request"
 )]
 pub(crate) async fn question(
     conn: &mut PgConnection,

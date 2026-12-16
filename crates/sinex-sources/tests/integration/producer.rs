@@ -442,7 +442,9 @@ async fn drain_retries_pending_frames_then_requires_the_missing_spool() {
     );
     std::fs::rename(&spool, root.path().join("kept-spool")).unwrap();
     hello.abort();
-    let _thread_exit = hello.await;
+    if let Err(e) = hello.await {
+        assert!(e.is_cancelled(), "hello task failed: {e}");
+    }
     let received = standin(&nats, &subjects, "session-test").await;
     let missing = live::drain(
         &connection,

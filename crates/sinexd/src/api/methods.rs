@@ -104,11 +104,9 @@ fn time_argument(
         ))
     };
     match query::time::duration(text) {
-        Some(seconds) => anchor
-            .checked_sub(
-                jiff::SignedDuration::try_from_secs_f64(seconds).map_err(|_cause| refused())?,
-            )
-            .map_err(|_cause| refused()),
+        Some(seconds) => jiff::SignedDuration::try_from_secs_f64(seconds)
+            .and_then(|duration| anchor.checked_sub(duration))
+            .map_err(|error| refused().with_note(error)),
         None => query::time::instant(ctx, text).ok_or_else(refused),
     }
 }
@@ -137,9 +135,11 @@ fn future_timestamp(ctx: &Context, name: &str, text: &str) -> Result<sinex_model
 
 fn stored(name: &str, text: &str, at: jiff::Timestamp) -> Result<sinex_model::Timestamp> {
     Ok(sinex_model::Timestamp(
-        time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond()).map_err(
-            |_overflow| Error::bad_value(format!("{name} {text}: outside the supported range")),
-        )?,
+        time::OffsetDateTime::from_unix_timestamp_nanos(at.as_nanosecond()).map_err(|error| {
+            Error::bad_value(format!(
+                "{name} {text}: outside the supported range: {error}"
+            ))
+        })?,
     ))
 }
 

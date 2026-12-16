@@ -322,14 +322,23 @@ impl Request {
                 return Err(refused());
             }
         }
-        let plan = sinex_sources::stage::plan(
+        // A planner error can name a private path reached through an input.
+        let Ok(plan) = sinex_sources::stage::plan(
             sources::formats(),
             &self.items,
             &self.settings(),
-            Some(&|path| within_roots([path], roots).map_err(|_cause| String::new())),
-        )
-        .map_err(|_cause| refused())?;
-        within_roots(planned_paths(&plan), roots).map_err(|_cause| refused())?;
+            Some(&|path| {
+                if within_roots([path], roots).is_err() {
+                    return Err("path outside staging roots".into());
+                }
+                Ok(())
+            }),
+        ) else {
+            return Err(refused());
+        };
+        if within_roots(planned_paths(&plan), roots).is_err() {
+            return Err(refused());
+        }
         Ok(plan)
     }
 }
@@ -512,14 +521,16 @@ impl Staging<'_> {
         begun: tokio::sync::oneshot::Sender<Report>,
     ) -> Result<Report> {
         // The caller may have stopped waiting; the stage reads on.
-        let _receiver_gone = begun.send(Report {
-            operation,
-            result: None,
-            inventory: progress.inventory(),
-            counts: None,
-            sources: BTreeMap::new(),
-            failures: Vec::new(),
-        });
+        begun
+            .send(Report {
+                operation,
+                result: None,
+                inventory: progress.inventory(),
+                counts: None,
+                sources: BTreeMap::new(),
+                failures: Vec::new(),
+            })
+            .ok();
         let mut failures = Vec::new();
         let mut per_source: Vec<(String, Totals)> = Vec::new();
         // One run per source, parser version and host for the whole stage.

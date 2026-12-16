@@ -106,8 +106,9 @@ fn flagged(
                         .collect();
                     format!("* SEARCH {}\r\n{tag} OK searched\r\n", uids.join(" "))
                 } else if cmd.starts_with("LOGOUT") {
-                    let _disconnected =
-                        s.write_all(format!("* BYE\r\n{tag} OK bye\r\n").as_bytes());
+                    // The peer may close as soon as it sends LOGOUT.
+                    s.write_all(format!("* BYE\r\n{tag} OK bye\r\n").as_bytes())
+                        .ok();
                     break;
                 } else {
                     format!("{tag} BAD unknown\r\n")

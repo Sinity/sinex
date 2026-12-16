@@ -156,10 +156,12 @@ impl Refusal {
             });
         // Receipts that predate the typed ref kept these two IDs only
         // in the explanation. Their disclosure still needs a grant.
-        reference
-            .map(Uuid::parse_str)
-            .transpose()
-            .map_err(|_cause| Error::LifecycleGrant)
+        // A malformed reference cannot establish a grant. Do not disclose
+        // any part of the protected identifier through a UUID diagnostic.
+        let Ok(id) = reference.map(Uuid::parse_str).transpose() else {
+            return Err(Error::LifecycleGrant);
+        };
+        Ok(id)
     }
 
     fn extend_disclosed_events(refusals: &[Self], events: &mut Vec<Uuid>) -> Result<()> {

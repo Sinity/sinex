@@ -43,6 +43,11 @@ const STOP_GRACE: Duration = Duration::from_secs(7);
 const ABORT_GRACE: Duration = Duration::from_secs(1);
 pub(crate) const RUNTIME_STOP_GRACE: Duration = Duration::from_secs(1);
 
+/// Losing the supervisor also ends the service, even without a final true.
+pub(crate) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+    stop.wait_for(|stopped| *stopped).await.ok();
+}
+
 #[derive(Default, serde::Serialize)]
 struct ShutdownSummary {
     requested: usize,
@@ -141,7 +146,8 @@ impl Tasks {
     }
 
     async fn join_until(&mut self, grace: Duration) {
-        let _timed_out = tokio::time::timeout(grace, async {
+        // finish_reporting counts and aborts the tasks left when grace expires.
+        tokio::time::timeout(grace, async {
             while let Some(joined) = self.join_next().await {
                 if let Err(error) = joined
                     && self.failure.is_none()
@@ -155,7 +161,8 @@ impl Tasks {
                 }
             }
         })
-        .await;
+        .await
+        .ok();
     }
 
     #[cfg(test)]
@@ -339,7 +346,7 @@ async fn serve(
     }
     let (readers_stop, mut s) = (catalog.readers_stop.clone(), stop.clone());
     tasks.spawn("reader stop", async move {
-        let _disconnected = s.wait_for(|stopped| *stopped).await;
+        crate::daemon::wait_for_stop(&mut s).await;
         readers_stop.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     });
@@ -514,7 +521,7 @@ async fn serve(
             Ok(()) => {
                 eprintln!("sinexd: API on {}", config.socket.display());
                 api::serve(config, reader_api, c, read_models, async move {
-                    let _disconnected = s.wait_for(|s| *s).await;
+                    crate::daemon::wait_for_stop(&mut s).await;
                 })
                 .await
             }

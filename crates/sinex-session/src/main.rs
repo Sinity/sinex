@@ -230,7 +230,7 @@ fn report_command(
     let execution: uuid::Uuid = report
         .execution
         .parse()
-        .map_err(|_parse_error| "invalid execution UUID")?;
+        .map_err(|e| format!("invalid execution UUID: {e}"))?;
     if execution.get_version_num() != 7 {
         return Err("invalid execution UUID: expected version 7".into());
     }

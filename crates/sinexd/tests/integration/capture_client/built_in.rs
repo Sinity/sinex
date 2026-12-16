@@ -104,8 +104,12 @@ impl Bus {
 }
 impl Drop for Bus {
     fn drop(&mut self) {
-        let _reap = self.process.kill();
-        let _reap = self.process.wait();
+        if let Err(error) = self.process.kill() {
+            eprintln!("failed to stop test bus: {error}");
+        }
+        if let Err(error) = self.process.wait() {
+            eprintln!("failed to reap test bus: {error}");
+        }
     }
 }
 struct Notifications(AtomicU32);

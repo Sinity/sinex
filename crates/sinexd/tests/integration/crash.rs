@@ -173,7 +173,9 @@ impl Inputs {
 
 impl Drop for Inputs {
     fn drop(&mut self) {
-        let _cleanup = std::fs::remove_dir_all(&self.dir);
+        if let Err(error) = std::fs::remove_dir_all(&self.dir) {
+            eprintln!("failed to remove test directory: {error}");
+        }
     }
 }
 

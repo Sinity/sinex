@@ -335,8 +335,8 @@ fn chain(snapshot: &Snapshot, zsh: bool) -> Check<Vec<(&Part, usize)>> {
         } else {
             number(&snapshot.cursor, "through")?
         };
-        let consumed =
-            usize::try_from(consumed).map_err(|_cause| "through exceeds address space")?;
+        let consumed = usize::try_from(consumed)
+            .map_err(|error| format!("through exceeds address space: {error}"))?;
         require(consumed <= part.bytes.len(), "through exceeds the material")?;
         require(
             consumed == 0
@@ -517,7 +517,7 @@ fn validate(snapshot: &Snapshot, fixture: &Fixture) -> Check<Value> {
                 {
                     let raw = &part.bytes[start..end];
                     let row: Value = serde_json::from_slice(raw)
-                        .map_err(|_parse_error| "invalid captured SQLite row")?;
+                        .map_err(|error| format!("invalid captured SQLite row: {error}"))?;
                     let rowid = row["_rowid"].as_i64().ok_or("missing captured rowid")?;
                     require(
                         rowid > 0 && rowid <= *rows as i64,

@@ -397,7 +397,7 @@ impl SlowSink {
                 .lock()
                 .unwrap()
                 .recv_timeout(std::time::Duration::from_secs(5))
-                .map_err(|_cause| "runtime did not progress during storage".to_owned())?;
+                .map_err(|error| format!("runtime did not progress during storage: {error}"))?;
         }
         Ok(())
     }
