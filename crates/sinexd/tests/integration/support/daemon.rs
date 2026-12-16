@@ -3,11 +3,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-/// A child process whose exit is observed through its pidfd, never by
-/// polling, and which is killed and reaped when dropped.
+/// A child process that is killed and reaped when dropped.
 pub(crate) struct Process {
     child: Child,
-    exit: std::os::fd::OwnedFd,
     log: PathBuf,
 }
 
@@ -18,12 +16,7 @@ impl Process {
             .stderr(std::fs::File::create(&log).unwrap())
             .spawn()
             .unwrap();
-        let exit = rustix::process::pidfd_open(
-            rustix::process::Pid::from_child(&child),
-            rustix::process::PidfdFlags::empty(),
-        )
-        .unwrap();
-        Self { child, exit, log }
+        Self { child, log }
     }
 
     pub(crate) fn id(&self) -> u32 {
@@ -42,38 +35,36 @@ impl Process {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
-    /// Resolves when the process has exited, leaving it to be reaped.
-    async fn exited(&self) {
-        let exit = tokio::io::unix::AsyncFd::with_interest(
-            self.exit.try_clone().unwrap(),
-            tokio::io::Interest::READABLE,
-        )
-        .unwrap();
-        drop(exit.readable().await.unwrap());
-    }
-
-    /// The exit status, once [`Self::exited`] has resolved.
-    fn status(&mut self) -> std::process::ExitStatus {
-        self.child.wait().unwrap()
+    async fn exited(&mut self) -> std::process::ExitStatus {
+        // Subscribe before checking the child. A signal can refer to another
+        // child or several at once, so only try_wait proves this one's exit.
+        use tokio::signal::unix::{SignalKind, signal};
+        let mut changed = signal(SignalKind::child()).unwrap();
+        loop {
+            if let Some(status) = self.child.try_wait().unwrap() {
+                return status;
+            }
+            changed.recv().await.expect("child signal listener");
+        }
     }
 
     /// SIGTERM, then the daemon's own ten-second stop bound for a clean exit.
     pub(crate) async fn stop(mut self) {
         let started = Instant::now();
-        self.terminate();
-        let exited = tokio::time::timeout(Duration::from_secs(10), self.exited()).await;
-        assert!(exited.is_ok(), "process did not stop: {}", self.log());
+        rustix::process::kill_process(
+            rustix::process::Pid::from_child(&self.child),
+            rustix::process::Signal::TERM,
+        )
+        .unwrap();
+        let status = tokio::time::timeout(Duration::from_secs(10), self.exited())
+            .await
+            .unwrap_or_else(|_| panic!("process did not stop: {}", self.log()));
         eprintln!("SIGTERM to exit: {:?}", started.elapsed());
-        let status = self.status();
         assert!(
             status.success(),
             "process stopped unsuccessfully: {}",
             self.log()
         );
-    }
-
-    fn terminate(&self) {
-        rustix::process::pidfd_send_signal(&self.exit, rustix::process::Signal::TERM).unwrap();
     }
 }
 
@@ -502,7 +493,7 @@ impl Daemon {
                                 return true;
                             }
                         }
-                        () = &mut exited => return false,
+                        _ = &mut exited => return false,
                     }
                 }
             };
