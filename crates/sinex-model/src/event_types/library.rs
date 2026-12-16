@@ -527,7 +527,7 @@ pub struct DocumentText {
 /// Why a document reading yielded no searchable text. A failed read
 /// remains a derivation failure and can be retried.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 1, type = "document.no_text", key = ["record"], replace = newer,
+#[event(version = 2, type = "document.no_text", key = ["record"], replace = newer,
     time = modified_at, quality = file_mtime)]
 pub struct DocumentNoText {
     pub record: String,

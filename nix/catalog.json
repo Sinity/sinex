@@ -415,6 +415,17 @@
     {
       "history": "recompute",
       "inputs": [
+        "lake.observed"
+      ],
+      "kind": "per-event",
+      "name": "accessibility.text",
+      "outputs": [
+        "accessibility.text"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
         "embedding.supplied"
       ],
       "kind": "per-event",
@@ -437,6 +448,7 @@
     {
       "history": "recompute",
       "inputs": [
+        "accessibility.text",
         "account.row",
         "account.setting",
         "action.recorded",
@@ -484,6 +496,7 @@
         "dhcp_lease.sampled",
         "display.sampled",
         "document.captured",
+        "document.no_text",
         "document.text",
         "domain.usage",
         "editor.reported",
@@ -621,7 +634,8 @@
       "kind": "per-event",
       "name": "document.text",
       "outputs": [
-        "document.text"
+        "document.text",
+        "document.no_text"
       ]
     },
     {
