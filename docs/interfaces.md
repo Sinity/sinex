@@ -426,10 +426,17 @@ without a delivery rule, delivered to the open connection. It stores no new ques
 
 - A commit after the initial data notice is delivered once. Before reading a position,
   every read model the query uses must have taken it in.
-- Each message's SSE `id` is its commit position; a reconnect with `Last-Event-ID`
-  receives everything after it, including lifecycle changes. An unavailable position
-  is refused with a named gap, never restarted from now, and an incomplete read ends
-  the stream with an `error` event. Keepalives are not capture evidence.
+- `--after POSITION` sends `Last-Event-ID`. Resume strictly after the last
+  complete commit, including changes made during a disconnect. An event’s
+  SSE `id` is its commit position. A lifecycle change can affect many rows.
+  Use the position after its final page to resume. A disconnect midway can
+  replay the unfinished changes. Archive reports the matching identity and
+  restore returns the selected row. JSON lines carry `change`, `position` and `row`.
+- `--until-idle` stops when the reader reaches the head observed at connection
+  time, including the wait for required read models. A position ahead of
+  the head or erased history that prevents matching gives a named gap. An
+  incomplete read ends with an `error` event and a failing command. Keepalives
+  are not capture evidence.
 
 ## Latency budgets
 

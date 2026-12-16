@@ -409,21 +409,26 @@ async fn follow(
         Ok(g) => g,
         Err(r) => return r,
     };
-    let after = match headers.get("last-event-id") {
-        None => None,
-        Some(header) => match header
-            .to_str()
-            .ok()
-            .and_then(|value| value.parse::<i64>().ok())
-            .filter(|p| *p >= 0)
-        {
-            Some(position) => Some(position),
-            None => {
-                return respond(Reply::failed(Error::bad_request(
-                    "Last-Event-ID needs a nonnegative commit position",
-                )));
+    let after = match headers
+        .get("last-event-id")
+        .map(|header| {
+            let raw = header.to_str().map_err(|error| {
+                Error::bad_request(format!("invalid Last-Event-ID header: {error}"))
+            })?;
+            let position = raw.parse::<i64>().map_err(|error| {
+                Error::bad_request(format!("invalid Last-Event-ID position: {error}"))
+            })?;
+            if position < 0 {
+                return Err(Error::bad_request(
+                    "Last-Event-ID needs a nonnegative position",
+                ));
             }
-        },
+            Ok(position)
+        })
+        .transpose()
+    {
+        Ok(position) => position,
+        Err(error) => return respond(Reply::failed(error)),
     };
     let deadline = match params
         .deadline
@@ -534,17 +539,14 @@ impl Subscription {
         let mut wait = last == start;
         loop {
             if until_idle && last >= start {
-                if !self
-                    .send(
-                        Event::default()
-                            .event("idle")
-                            .id(last.to_string())
-                            .data(last.to_string()),
-                    )
-                    .await
-                {
-                    return Ok(());
-                }
+                // The connection ends here whether or not its peer is still listening.
+                self.send(
+                    Event::default()
+                        .event("idle")
+                        .id(last.to_string())
+                        .data(last.to_string()),
+                )
+                .await;
                 return Ok(());
             }
             if wait {
