@@ -109,9 +109,14 @@ fn expand_tag_name(input: &DeriveInput) -> syn::Result<proc_macro2::TokenStream>
     };
     let tag = serde_value(&input.attrs, "tag")?
         .ok_or_else(|| syn::Error::new_spanned(name, "TagName needs #[serde(tag = \"name\")]"))?;
-    let method: Ident = syn::parse_str(&tag.value()).map_err(|e| {
-        syn::Error::new_spanned(&tag, format!("the tag must be a Rust method name: {e}"))
-    })?;
+    // Report the tag requirement at the literal. The parser sees only the
+    // string contents, so its token diagnostic has no useful source span.
+    let Ok(method) = syn::parse_str::<Ident>(&tag.value()) else {
+        return Err(syn::Error::new_spanned(
+            &tag,
+            "the tag must be a Rust method name",
+        ));
+    };
     let rename_all = serde_value(&input.attrs, "rename_all")?;
     if let Some(rename) = &rename_all
         && !matches!(rename.value().as_str(), "snake_case" | "kebab-case")
