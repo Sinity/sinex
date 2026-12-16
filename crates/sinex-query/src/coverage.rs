@@ -1,7 +1,8 @@
 //! What a timed answer over events read, for its coverage facet: the span
 //! every row's time lies in, and the kinds and sources its conditions limit
-//! it to. A condition this cannot read as a limit (a pattern, an OR, a later
-//! grouping) leaves the answer unlimited there, which can only name more
+//! it to, read from the conditions on the rows before any grouping. A
+//! condition this cannot read as a limit (a pattern, an OR) leaves the
+//! answer unlimited there, which can only name more
 //! sources in the facet, never fewer.
 use super::*;
 use jiff::Timestamp;
@@ -28,14 +29,16 @@ impl Plan {
         else {
             return None;
         };
-        let (from, to) = self.finite_time_bounds(&FieldRef::Field(Table::Events.field("when")?))?;
+        // A grouped answer counts these rows, so its span is theirs.
+        let when = FieldRef::Field(Table::Events.field("when")?);
+        let (from, to) = super::fill::input_time_bounds(self, &when)?;
         let mut kinds: Option<BTreeSet<String>> =
             alias.map(|alias| alias.kinds.iter().map(|kind| (*kind).to_owned()).collect());
         let mut sources = None;
         let filters = self.filter.iter().chain(
             self.stages
                 .iter()
-                .take_while(|stage| !matches!(stage, Stage::Group(_)))
+                .take_while(|stage| !matches!(stage, Stage::Group(_) | Stage::GroupFirst { .. }))
                 .filter_map(|stage| match stage {
                     Stage::Where(e) => Some(e),
                     _ => None,

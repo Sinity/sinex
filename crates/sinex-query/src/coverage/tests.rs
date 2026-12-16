@@ -44,6 +44,19 @@ fn an_alias_limits_the_scope_to_its_kinds() {
     assert_eq!(scope.sources, None);
 }
 
+/// A count over a span is the case whose total is a lower bound, so a
+/// grouped answer keeps the span of the rows it counts.
+#[devkit::test]
+fn a_grouped_answer_keeps_the_span_of_its_rows() {
+    let scope = q("commands where when in last 7d | count")
+        .coverage_scope()
+        .unwrap();
+    assert_eq!(
+        scope.to.duration_since(scope.from),
+        jiff::SignedDuration::from_hours(7 * 24)
+    );
+}
+
 /// An OR names no limit that holds for every row, so the facet keeps every
 /// source; an answer without a finite span has no facet.
 #[devkit::test]

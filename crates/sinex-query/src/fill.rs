@@ -107,6 +107,28 @@ pub(super) fn bind(q: &mut Plan, ctx: &Context) -> Result<(), QueryError> {
     Ok(())
 }
 
+/// Bounds that hold for every input row, before any grouping.
+pub(super) fn input_time_bounds(
+    q: &Plan,
+    field: &FieldRef,
+) -> Option<(jiff::Timestamp, jiff::Timestamp)> {
+    let (mut from, mut to) = (None, None);
+    if let Some(e) = &q.filter {
+        bounds(e, field, &mut from, &mut to);
+    }
+    for stage in &q.stages {
+        match stage {
+            Stage::Where(e) => bounds(e, field, &mut from, &mut to),
+            Stage::Group(_) | Stage::GroupFirst { .. } => break,
+            _ => {}
+        }
+    }
+    match (from, to) {
+        (Some(from), Some(to)) if from < to => Some((from, to)),
+        _ => None,
+    }
+}
+
 /// Bounds that hold for every row at this phase. OR and later groups never
 /// supply a narrowing bound; callers can use the result as a safe candidate range.
 pub(super) fn finite_time_bounds(
