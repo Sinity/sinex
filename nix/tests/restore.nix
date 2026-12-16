@@ -184,13 +184,16 @@ self: {
         # the commit position the backup recorded for its boundary.
         restored_position = int(machine.succeed("sudo -u postgres psql -d sinex -tAc \"SELECT value FROM core.counters WHERE name='commit_seq'\"").strip())
         assert restored_position == manifest["boundary"]["commit_position"], (restored_position, manifest["boundary"])
+        # Compare the entire tree before the writer creates its local lock
+        # and owner record, then verify its recovery kept the exact prefix.
+        after_files = files("/var/lib/sinex/store")
+        assert after_files == before_files, f"restored segment bytes differ: {before_files!r} vs {after_files!r}"
         machine.succeed("systemctl start sinexd.service")
         wait_for_daemon()
 
     after = events()
-    after_files = files("/var/lib/sinex/store")
     assert after == before, f"restored events differ: {before} vs {after}"
-    assert after_files == before_files, f"restored segment bytes differ: {before_files!r} vs {after_files!r}"
+    machine.succeed("cmp /run/expected-store/segments/current.hb /var/lib/sinex/store/segments/current.hb")
 
     with subtest("stopping the backup stops its snapshot and keeps the run and hold"):
         machine.succeed("rm -f /run/release-backup-copy; touch /run/hold-backup-copy")

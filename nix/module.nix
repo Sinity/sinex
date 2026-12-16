@@ -854,7 +854,7 @@ in
         preStart = ''
           ${pkgs.coreutils}/bin/mkdir -p -- ${escapeShellArg cfg.session.stateDir}
           ${pkgs.coreutils}/bin/chmod 0700 -- ${escapeShellArg cfg.session.stateDir}
-          # Prepared files inherit the frame GID for a local hard-link handoff.
+          # Prepared files inherit the frame GID so producers can hard-link them.
           ${pkgs.coreutils}/bin/install -d -m 2700 -g ${escapeShellArg cfg.producerGroup} -- ${escapeShellArg "${cfg.session.stateDir}/tmp"}
         '';
         # busctl, wl-paste, grim, pw-record and ffmpeg run as capture children.
