@@ -11,8 +11,15 @@ use serde_json::Value;
 use sinex_protocol::rows::{Rows, Step};
 use std::convert::Infallible;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFormat {
+    Citation,
+    Schema,
+}
+
 #[derive(Default)]
 struct Options {
+    read_format: Option<ReadFormat>,
     endpoint: Option<String>,
     token_file: Option<String>,
     json: bool,
@@ -105,6 +112,21 @@ fn option(
     match name {
         "--endpoint" => options.endpoint = Some(argument()?),
         "--token-file" => options.token_file = Some(argument()?),
+        "--format" => {
+            if options.read_format.is_some() || options.json {
+                return Err(bad("choose one output format"));
+            }
+            match argument()?.as_str() {
+                "citation" => options.read_format = Some(ReadFormat::Citation),
+                "schema" => options.read_format = Some(ReadFormat::Schema),
+                "json" => {
+                    options.json = true;
+                    request.format = Format::Json;
+                }
+                _ => return Err(bad("--format expects citation, schema or json")),
+            }
+        }
+        "--json" if options.read_format.is_some() => return Err(bad("choose one output format")),
         "--json" if inline.is_none() => {
             options.json = true;
             request.format = Format::Json;
@@ -175,7 +197,7 @@ fn command_start(args: &[String]) -> (usize, bool) {
             .map_or((args[index].as_str(), false), |(name, _)| (name, true));
         match name {
             "--endpoint" | "--token-file" | "--deadline" | "--request-id" | "--budget"
-            | "--cursor" => index += if inline { 1 } else { 2 },
+            | "--cursor" | "--format" => index += if inline { 1 } else { 2 },
             "--json" => {
                 json = true;
                 index += 1;
@@ -425,6 +447,11 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     {
         return Err(bad("--to needs one finite read and no other steps"));
     }
+    if options.read_format.is_some()
+        && (follow || options.directory.is_some() || !plain_read(&rows))
+    {
+        return Err(bad("citation and schema need a listing or a plain read"));
+    }
     if follow
         && (rows.explain
             || rows.selection.is_none()
@@ -446,12 +473,19 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     }))
 }
 
+fn plain_read(rows: &Rows) -> bool {
+    !rows.explain && (rows.steps.is_empty() || rows.steps == [Step::Read(Default::default())])
+}
+
 /// Structured follow-ups retain every request option and never repeat writes.
-fn validate(request: &RunnableRequest) -> Result<(), Failure> {
+fn validate(request: &RunnableRequest, format: Option<ReadFormat>) -> Result<(), Failure> {
     if request.request_id.is_empty() {
         return Err(bad("request_id must not be empty"));
     }
     if request.operation != "rows" {
+        if format.is_some() {
+            return Err(bad("citation and schema need a listing or a plain read"));
+        }
         // The daemon checks the arguments against the same declaration.
         return match sinex_commands::declarations()
             .descriptions()
@@ -467,6 +501,9 @@ fn validate(request: &RunnableRequest) -> Result<(), Failure> {
     }
     let rows: Rows = serde_json::from_value(request.arguments.clone())
         .map_err(|error| bad(error.to_string()))?;
+    if format.is_some() && !plain_read(&rows) {
+        return Err(bad("citation and schema need a listing or a plain read"));
+    }
     rows.validate()
 }
 
@@ -492,12 +529,21 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
                     serde_json::to_value(references).expect("references serialize");
             }
         }
-        validate(&line.request)
+        validate(&line.request, line.options.read_format)
     }
     .await;
     line.options.json |= line.request.format == Format::Json;
     if let Err(error) = prepared {
         return failure(&error, line.options.json);
+    }
+    if line.options.read_format == Some(ReadFormat::Schema) {
+        let description = sinex_commands::declarations()
+            .descriptions()
+            .iter()
+            .find(|op| op.spec.name == line.request.operation)
+            .expect("validated operation");
+        super::print_json(&description.output_schema);
+        return std::process::ExitCode::SUCCESS;
     }
     let client = match super::client_options(
         line.options.endpoint.clone(),
@@ -546,6 +592,40 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         .value()
         .and_then(|rows| rows.failure())
         .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code());
+    if line.options.read_format == Some(ReadFormat::Citation) {
+        if let Some(error) = answer
+            .outcome
+            .failure()
+            .or_else(|| answer.value().and_then(|reply| reply.failure()))
+        {
+            return failure(error, false);
+        }
+        let reply = answer.value().expect("successful read");
+        if reply
+            .population
+            .as_ref()
+            .is_some_and(|page| page.rows.len() != reply.references.len())
+        {
+            return failure(&bad("these rows have no individual event citations"), false);
+        }
+        if let command_surface::Outcome::Degraded { missing, .. } = &answer.outcome {
+            eprintln!("incomplete answer: {}", missing.join(", "));
+        }
+        for note in &answer.envelope.notes {
+            eprintln!("{note}");
+        }
+        for omission in &answer.envelope.left_out {
+            eprintln!(
+                "omitted: {}",
+                serde_json::to_string(omission).expect("omission serializes")
+            );
+        }
+        for reference in &reply.references {
+            super::output::emit(&format!("{reference}\n"));
+        }
+        print_next(&line, &answer);
+        return std::process::ExitCode::from(exit);
+    }
     let tree = if line.options.json || exit != 0 {
         None
     } else {
@@ -583,28 +663,39 @@ fn print_answer<T: serde::Serialize>(
         super::print_json(&value);
     }
     if !line.options.json {
-        let mut program = "sinexctl".to_string();
-        for (flag, value) in [
-            ("--endpoint", line.options.endpoint.as_ref()),
-            ("--token-file", line.options.token_file.as_ref()),
-        ] {
-            if let Some(value) = value {
-                program.push_str(&format!(
-                    " {flag} {}",
-                    command_surface::quote_argument(value)
-                ));
-            }
-        }
-        for next in &answer.envelope.next {
-            let request = serde_json::to_string(&next.request).expect("request serializes");
-            let label = serde_json::to_string(&next.label).expect("label serializes");
-            super::output::emit(&format!(
-                "next: {label}: {program} --request {}\n",
-                command_surface::quote_argument(&request)
+        print_next(line, answer);
+    }
+    std::process::ExitCode::from(exit)
+}
+
+fn print_next<T>(line: &Line, answer: &command_surface::Answer<T>) {
+    let mut program = "sinexctl".to_string();
+    for (flag, value) in [
+        ("--endpoint", line.options.endpoint.as_ref()),
+        ("--token-file", line.options.token_file.as_ref()),
+    ] {
+        if let Some(value) = value {
+            program.push_str(&format!(
+                " {flag} {}",
+                command_surface::quote_argument(value)
             ));
         }
     }
-    std::process::ExitCode::from(exit)
+    for next in &answer.envelope.next {
+        let request = serde_json::to_string(&next.request).expect("request serializes");
+        let label = serde_json::to_string(&next.label).expect("label serializes");
+        let citation = line.options.read_format == Some(ReadFormat::Citation);
+        let format = if citation { " --format citation" } else { "" };
+        let next = format!(
+            "next: {label}: {program}{format} --request {}",
+            command_surface::quote_argument(&request)
+        );
+        if citation {
+            eprintln!("{next}");
+        } else {
+            super::output::emit(&format!("{next}\n"));
+        }
+    }
 }
 
 /// `read --follow`: each new matching row, once, in commit order.

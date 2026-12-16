@@ -201,6 +201,12 @@ continuation leaves the destination untouched. Opening in an
 application uses a declared opener at the exact part and records a view only when
 shown.
 
+On a listing or plain read, `--format citation` prints the selected event
+references one per line, with omissions and the continuation on standard error.
+A grouped row has no individual event citation. `--format schema` prints the
+declared JSON Schema of the answer without connecting. `--format json` returns
+the complete answer with its context.
+
 ### Completion, picker and references
 
 Completion works offline from the catalog the daemon publishes: grammar position,

@@ -377,3 +377,16 @@ fn follow_resume_options_require_a_stream_and_a_nonnegative_position() {
         assert!(parse(&words(&args)).is_err(), "{args:?}");
     }
 }
+
+#[devkit::test]
+fn read_formats_cannot_hide_writes_or_streams() {
+    for args in [
+        vec!["events", "archive", "--format", "citation"],
+        vec!["events", "read", "--format", "schema", "--follow"],
+        vec!["events", "--json", "--format=citation"],
+        vec!["events", "--format=citation", "--json"],
+        vec!["events", "--format=other"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
+}
