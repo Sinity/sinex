@@ -144,6 +144,7 @@ fn operations() -> &'static Operations {
             ("no_writer", FailureKind::NotConfigured),
             ("read_pool_busy", FailureKind::Timeout),
             ("statement_timeout", FailureKind::Timeout),
+            ("material_locked", FailureKind::Refused),
             ("database_unavailable", FailureKind::NotRunning),
             ("writer_stopped", FailureKind::NotRunning),
             ("storage_refused", FailureKind::Refused),
@@ -185,26 +186,11 @@ fn operations() -> &'static Operations {
                 .expect("each tier is declared once");
         }
         // Material bytes are a file stream. They never enter a tool family.
-        let material = OperationSpec {
-            name: "material_bytes".into(),
-            command: Vec::new(),
-            summary: "Read an authorized byte range of one stored material".into(),
-            reason: "The caller writes original bytes to a file or escapes them for a terminal"
-                .into(),
-            kind: command_surface::OperationKind::Request { tool: None },
-            http_route: Some("/v1/material-bytes".into()),
-            latency: LatencyClass::Read,
-            failures: vec![
-                FailureKind::BadValue,
-                FailureKind::Refused,
-                FailureKind::NotFound,
-                FailureKind::Internal,
-                FailureKind::NotRunning,
-            ],
-            access: command_surface::Access::Read,
-            arguments: vec![],
-            listed: false,
-        };
+        let material = shared_request(
+            "material_bytes",
+            "Read an authorized byte range of one stored material",
+            "The caller writes original bytes to a file or escapes them for a terminal",
+        );
         table
             .declare::<sinex_protocol::FetchMaterial, sinex_protocol::reads::MaterialPage>(
                 material,

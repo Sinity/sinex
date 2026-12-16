@@ -5,7 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 /// Whether stored material contributes to the original input byte stream.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
 #[serde(rename_all = "kebab-case")]
 pub enum MaterialRole {
     /// The input's own bytes.
@@ -23,7 +25,7 @@ impl MaterialRole {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     #[serde(default, skip_serializing_if = "MaterialRole::is_input")]
     pub role: MaterialRole,
@@ -61,7 +63,7 @@ pub struct Manifest {
 
 /// One member of a material made of members: an archive member or a file of
 /// a directory tar.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Member {
     pub path: String,
     /// Where the member starts in the material's bytes.
@@ -77,7 +79,7 @@ pub struct Member {
 }
 
 /// Filesystem facts stored independently of how a parser reads the file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileNode {
     pub mode: u32,
     pub uid: u32,
@@ -95,7 +97,7 @@ pub struct FileNode {
     pub sparse: Option<Vec<FileExtent>>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExtendedAttribute {
     pub name: Vec<u8>,
     /// The value remains in the tar, protected with the material's bytes.
@@ -104,7 +106,7 @@ pub struct ExtendedAttribute {
     pub hash: [u8; 32],
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileExtent {
     pub offset: u64,
     pub length: u64,

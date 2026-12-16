@@ -6,7 +6,7 @@ use sinex_commands::Status;
 use sqlx::Connection;
 use std::sync::Arc;
 
-mod events;
+pub(crate) mod events;
 mod lifecycle;
 mod reads;
 mod replay;

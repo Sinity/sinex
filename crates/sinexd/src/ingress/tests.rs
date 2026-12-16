@@ -137,7 +137,11 @@ impl Harness {
         let socket = crate::api::router(
             self.api.clone(),
             self.requests.operations.clone(),
-            crate::api::Tokens::new(Some("reader".into()), Some("agent".into()), None),
+            crate::api::Tokens::new(
+                Some("reader".into()),
+                Some("agent".into()),
+                Some("operator".into()),
+            ),
             watch::channel(0).1,
             watch::channel(()).1,
         );
@@ -2544,21 +2548,21 @@ async fn a_rewrite_sent_as_chunks_stores_only_the_changed_chunks(db: devkit::pg:
         .await;
     assert_eq!(reading.admitted().len(), 1, "{reading:?}");
     let fetched = h
-        .requests
-        .fetch_material("replica", &sinex_protocol::FetchMaterial::new(id))
+        .operation::<sinex_protocol::reads::MaterialPage>(
+            "replica",
+            "material_bytes",
+            sinex_protocol::FetchMaterial::new(id),
+        )
         .await;
-    let sinex_protocol::FetchMaterialReply::Material {
-        material,
-        bytes,
-        next_offset,
-        ..
-    } = fetched
-    else {
-        panic!("chunked material must be readable: {fetched:?}");
-    };
+    let page = fetched
+        .value()
+        .unwrap_or_else(|| panic!("chunked material must be readable: {fetched:?}"));
+    let material = page.descriptor.as_ref().expect("producer metadata");
+    let next_offset = page.next_offset;
+    let bytes = &page.bytes;
     assert_eq!(material.id, id);
     assert_eq!(next_offset, None);
-    assert_eq!(bytes, second);
+    assert_eq!(bytes.as_slice(), second);
     assert_eq!(
         h.blobs
             .read(

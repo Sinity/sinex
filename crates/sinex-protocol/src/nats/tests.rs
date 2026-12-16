@@ -32,7 +32,6 @@ fn producer_permissions_name_only_its_own_subjects() {
             "sinex.recorded.phone",
             "sinex.materials.phone",
             "sinex.request.phone",
-            "sinex.fetch_material.phone",
             "sinex.confirmed_consumer.phone",
             "_INBOX.phone.>",
             "sinex.ingress.phone",
@@ -386,7 +385,7 @@ fn fetch_reply_is_a_page_or_a_refusal() {
         .is_err()
     );
     assert!(
-        serde_json::from_value::<FetchMaterialReply>(
+        serde_json::from_value::<crate::reads::MaterialPage>(
             serde_json::json!({"reply":"material","extents":[]})
         )
         .is_err()

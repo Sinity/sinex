@@ -145,7 +145,6 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("recorded."))
             .or_else(|| rest.strip_prefix("materials."))
             .or_else(|| rest.strip_prefix("request."))
-            .or_else(|| rest.strip_prefix("fetch_material."))
             .or_else(|| rest.strip_prefix("confirmed_consumer."))?;
         valid_producer(producer).then_some(producer)
     }
@@ -155,13 +154,6 @@ impl Subjects {
     }
     pub fn request_all(&self) -> String {
         format!("{}.request.*", self.root)
-    }
-
-    pub fn fetch_material(&self, producer: &str) -> String {
-        format!("{}.fetch_material.{producer}", self.root)
-    }
-    pub fn fetch_material_all(&self) -> String {
-        format!("{}.fetch_material.*", self.root)
     }
 
     pub fn backup(&self, producer: &str) -> String {
@@ -185,7 +177,6 @@ impl Subjects {
             self.recorded(producer),
             self.materials(producer),
             self.request(producer),
-            self.fetch_material(producer),
             self.confirmed_consumer(producer),
             format!("{}.>", self.inbox_prefix(producer)),
         ];
@@ -473,7 +464,7 @@ pub struct ProducerFailure {
 
 /// A material an outside producer read: what it was read from and its bytes,
 /// named by their BLAKE3 hash.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct MaterialFrame {
     pub source: SourceRef,
     pub id: MaterialId,
@@ -499,7 +490,7 @@ pub struct MaterialFrame {
 
 /// One content-defined chunk of a material: `blake3:<hex>` of its bytes and
 /// their length.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MaterialChunk {
     pub blob: String,
     pub length: u64,
@@ -692,17 +683,6 @@ impl FetchMaterial {
             byte_budget: 1024 * 1024,
         }
     }
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum FetchMaterialReply {
-    Material {
-        material: Box<MaterialFrame>,
-        offset: u64,
-        bytes: Vec<u8>,
-        next_offset: Option<u64>,
-    },
-    Refused(FetchRefusal),
 }
 /// A broadcast is only a wakeup hint. Progress requires the complete, checked
 /// acknowledgment.

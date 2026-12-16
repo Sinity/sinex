@@ -1,6 +1,6 @@
 use super::*;
 use sinex_model::{Class, KindDeclaration, KindRef};
-use sinex_protocol::{FetchMaterial, FetchMaterialReply, FetchRefusalKind};
+use sinex_protocol::{FetchMaterial, reads::MaterialPage};
 
 fn grant(family: &str, publisher: bool) -> crate::ingress::fetch::Grants {
     crate::ingress::fetch::Grants {
@@ -212,18 +212,10 @@ async fn two_authenticated_hosts_share_family_definitions_and_preserve_raw_copie
         .is_some()
     );
     let request = FetchMaterial::new(a);
-    let reply = rpc(
-        &h.client,
-        h.subjects.fetch_material("reader"),
-        serde_json::to_vec(&request).unwrap(),
-    )
-    .await
-    .unwrap();
-    let reply: FetchMaterialReply = serde_json::from_slice(&reply.payload).unwrap();
-    assert!(
-        matches!(reply, FetchMaterialReply::Material { .. }),
-        "the material's family comes from the stored write provenance, not the writer's read grants"
-    );
+    let reply = h
+        .operation::<MaterialPage>("reader", "material_bytes", request)
+        .await;
+    assert!(reply.value().is_some(), "{reply:?}");
 }
 #[devkit::test]
 async fn refused_frames_record_only_owned_in_range_coordinates_once(db: devkit::pg::TestDatabase) {
@@ -392,16 +384,13 @@ async fn historical_material_family_is_unknown_until_explicitly_mapped(
     .execute(&mut conn)
     .await
     .unwrap();
-    let reply = rpc(
-        &h.client,
-        h.subjects.fetch_material("host-a"),
-        serde_json::to_vec(&FetchMaterial::new(id)).unwrap(),
-    )
-    .await
-    .unwrap();
-    let reply: FetchMaterialReply = serde_json::from_slice(&reply.payload).unwrap();
+    let reply = h
+        .operation::<MaterialPage>("host-a", "material_bytes", FetchMaterial::new(id))
+        .await;
     assert!(
-        matches!(&reply, FetchMaterialReply::Refused(refusal) if refusal.kind == FetchRefusalKind::Unavailable),
+        reply
+            .failure()
+            .is_some_and(|failure| failure.kind == command_surface::FailureKind::NotRunning),
         "{reply:?}"
     );
     assert!(

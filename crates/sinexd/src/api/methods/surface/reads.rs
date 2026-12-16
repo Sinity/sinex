@@ -204,7 +204,7 @@ impl Operation for MaterialBytes {
         context: RequestContext,
     ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
         Box::pin(async move {
-            let caller = match caller(&context, "material bytes") {
+            let scope = match events::Scope::authenticated(&context) {
                 Ok(caller) => caller,
                 Err(error) => return SurfaceAnswer::error(error.failure()),
             };
@@ -222,28 +222,28 @@ impl Operation for MaterialBytes {
                 .min(sinex_protocol::FetchMaterial::new(request.material).byte_budget);
             answered(&context, &arguments, async move {
                 use sinex_protocol::FetchRefusalKind as Kind;
-                let mut conn = api.acquire(&caller).await?;
+                let mut conn = crate::request_deadline::acquire(&api.reads).await?;
+                sinex_store::query::set_grants(&mut conn, &scope.classes()).await?;
                 let mut tx = conn.begin().await?;
                 sinex_store::query::read_one_snapshot(&mut tx).await?;
-                let (_, page) = crate::material_access::read::page(
-                    &mut tx,
-                    &api.blobs,
-                    &request,
-                    |_, class| {
-                        class == sinex_model::Class::Open
-                            || caller
-                                .grants
-                                .split(',')
-                                .any(|grant| grant == sinex_store::privacy::class_name(class))
-                    },
-                )
-                .await
-                .map_err(|failure| match failure.kind {
-                    Kind::Invalid => Error::bad_value(failure.reason),
-                    Kind::Missing => Error::not_found(failure.reason),
-                    Kind::Denied | Kind::Locked => Error::refused(failure.reason),
-                    Kind::Unavailable => Error::internal(failure.reason),
-                })?;
+                let page =
+                    crate::material_access::read::page(&mut tx, &api.blobs, &request, &scope)
+                        .await
+                        .map_err(|failure| match failure.kind {
+                            Kind::Invalid => Error::bad_value(failure.reason),
+                            Kind::Missing => Error::not_found(failure.reason),
+                            Kind::Denied => Error::refused(failure.reason),
+                            Kind::Locked => Error::from(
+                                command_surface::Failure::new(
+                                    command_surface::FailureKind::Refused,
+                                    failure.reason,
+                                )
+                                .with_code("material_locked"),
+                            ),
+                            Kind::Unavailable => {
+                                Error::new(command_surface::FailureKind::NotRunning, failure.reason)
+                            }
+                        })?;
                 tx.commit().await?;
                 Ok((page, None))
             })

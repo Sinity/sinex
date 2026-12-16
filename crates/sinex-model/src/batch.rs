@@ -232,7 +232,7 @@ pub struct ReaderMemory {
 }
 
 /// The thing observed: a file path, a database, an API collection, a socket.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(schemars::JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputRef {
     pub kind: String,
     pub locator: String,

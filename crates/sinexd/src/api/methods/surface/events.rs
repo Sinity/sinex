@@ -12,13 +12,13 @@ use std::collections::BTreeMap;
 
 type ReadResult<T> = Result<T, sinex_protocol::FetchRefusal>;
 
-enum Scope {
+pub(crate) enum Scope {
     Producer(Grants),
     Client(Caller),
 }
 
 impl Scope {
-    fn authenticated(context: &RequestContext) -> Result<Self> {
+    pub(crate) fn authenticated(context: &RequestContext) -> Result<Self> {
         if let Some(producer) = context.caller().identity::<Producer>() {
             return producer
                 .requests
@@ -35,14 +35,14 @@ impl Scope {
             .ok_or_else(|| Error::refused("an authenticated reader is required"))
     }
 
-    fn kind(&self, name: &str) -> bool {
+    pub(crate) fn kind(&self, name: &str) -> bool {
         match self {
             Self::Producer(grant) => grant.kind(name),
             Self::Client(_) => true,
         }
     }
 
-    fn class(&self, class: Class) -> bool {
+    pub(crate) fn class(&self, class: Class) -> bool {
         match self {
             Self::Producer(grant) => grant.class(class),
             Self::Client(caller) => {
@@ -55,7 +55,7 @@ impl Scope {
         }
     }
 
-    fn classes(&self) -> String {
+    pub(crate) fn classes(&self) -> String {
         match self {
             Self::Producer(grant) => grant
                 .classes

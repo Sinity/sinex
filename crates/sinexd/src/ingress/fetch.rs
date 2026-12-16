@@ -3,8 +3,7 @@ use super::*;
 use crate::{Error, Result};
 use serde::Deserialize;
 use sinex_model::Class;
-use sinex_protocol::{FetchMaterial, FetchMaterialReply, FetchRefusalKind};
-use sqlx::Connection;
+use sinex_protocol::FetchRefusalKind;
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -21,10 +20,6 @@ pub(crate) struct Grants {
 }
 pub(crate) type ProducerGrants = BTreeMap<String, Grants>;
 impl Grants {
-    pub(crate) fn allows(&self, kind: &str, class: Class) -> bool {
-        self.kind(kind) && self.class(class)
-    }
-
     pub(crate) fn consumer_scope(
         &self,
         producer: &str,
@@ -148,102 +143,47 @@ impl Requests {
             .filter(|grant| !grant.kind_prefixes.is_empty() && !grant.classes.is_empty())
             .ok_or_else(denied)
     }
+}
 
-    pub(super) async fn fetch_material(
+impl Grants {
+    pub(crate) async fn material_source(
         &self,
-        producer: &str,
-        request: &FetchMaterial,
-    ) -> FetchMaterialReply {
-        let result: ReadResult<_> = async {
-            let grant = self.grants(producer)?;
-            let mut connection = self.reads.acquire().await.map_err(unavailable)?;
-            let mut conn = connection.begin().await.map_err(unavailable)?;
-            sinex_store::query::read_one_snapshot(&mut conn)
-                .await
-                .map_err(unavailable)?;
-            let origin =
-                sinex_store::producer_reads::material_origin(&mut conn, request.material.0)
-                    .await
-                    .map_err(unavailable)?
-                    .ok_or_else(missing)?;
-            let (Some(_family), Some(prefixes)) = (origin.family, origin.write_kind_prefixes)
-            else {
-                return Err(unavailable(
-                    "the family that wrote the historical material is unknown",
-                ));
-            };
-            let material_scope = Grants {
-                indexed_catalog: None,
-                public_context: false,
-                write: None,
-                kind_prefixes: prefixes,
-                classes: vec![],
-            };
-            if !grant.intersects(&material_scope) {
-                return Err(denied());
-            }
-            let classes = grant
-                .classes
-                .iter()
-                .map(|class| {
-                    serde_json::to_value(class)
-                        .unwrap()
-                        .as_str()
-                        .unwrap()
-                        .to_owned()
-                })
-                .collect::<Vec<_>>()
-                .join(",");
-            sinex_store::query::set_grants(&mut conn, &classes)
-                .await
-                .map_err(unavailable)?;
-            let (material, page) = crate::material_access::read::page(
-                &mut conn,
-                &self.blobs,
-                request,
-                |kind, class| grant.allows(kind, class),
-            )
-            .await?;
-            let source = sinex_model::SourceRef {
-                name: origin
-                    .source_name
-                    .ok_or_else(|| unavailable("material source is unknown"))?,
-                version: u32::try_from(
-                    origin
-                        .source_version
-                        .ok_or_else(|| unavailable("material source version is unknown"))?,
-                )
-                .map_err(unavailable)?,
-            };
-            let input = sinex_store::producer_reads::material_input(&mut conn, request.material.0)
-                .await
-                .map_err(unavailable)?
-                .ok_or_else(missing)?;
-            Ok(FetchMaterialReply::Material {
-                material: Box::new(MaterialFrame {
-                    source,
-                    id: material.id,
-                    input,
-                    blob: material.blob,
-                    length: material.length,
-                    chunks: Vec::new(),
-                    parser: material.parser,
-                    parser_version: material.parser_version,
-                    part_index: material.part_index,
-                    previous_part: material.previous_part,
-                    manifest: material.manifest,
-                }),
-                offset: page.offset,
-                bytes: page.bytes,
-                next_offset: page.next_offset,
-            })
+        conn: &mut sqlx::PgConnection,
+        id: sinex_model::MaterialId,
+    ) -> ReadResult<sinex_model::SourceRef> {
+        let origin = sinex_store::producer_reads::material_origin(conn, id.0)
+            .await
+            .map_err(unavailable)?
+            .ok_or_else(missing)?;
+        let (Some(_family), Some(prefixes)) = (origin.family, origin.write_kind_prefixes) else {
+            return Err(unavailable(
+                "the family that wrote the historical material is unknown",
+            ));
+        };
+        let material_scope = Grants {
+            indexed_catalog: None,
+            public_context: false,
+            write: None,
+            kind_prefixes: prefixes,
+            classes: vec![],
+        };
+        if !self.intersects(&material_scope) {
+            return Err(denied());
         }
-        .await;
-        result.unwrap_or_else(FetchMaterialReply::Refused)
+        let source = sinex_model::SourceRef {
+            name: origin
+                .source_name
+                .ok_or_else(|| unavailable("material source is unknown"))?,
+            version: u32::try_from(
+                origin
+                    .source_version
+                    .ok_or_else(|| unavailable("material source version is unknown"))?,
+            )
+            .map_err(unavailable)?,
+        };
+        Ok(source)
     }
 }
 
-/// A tombstoned event's skeleton, under the same kind and class grants as its
-/// live reading had.
 #[cfg(test)]
 mod tests;

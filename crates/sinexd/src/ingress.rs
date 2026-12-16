@@ -1273,7 +1273,6 @@ enum ResponseBody {
     Operation(command_surface::Answer<Value>),
     Welcome(ProducerWelcome),
     Consumer(sinex_protocol::ConfirmedConsumerReply),
-    Material(sinex_protocol::FetchMaterialReply),
     Recorded(sinex_protocol::RecordedPage),
     Materials(sinex_protocol::MaterialsPage),
     Error { refusal: String },
@@ -1515,18 +1514,6 @@ impl Requests {
                     }),
                 ),
             }
-        } else if subject == self.subjects.fetch_material(&producer) {
-            match serde_json::from_slice::<sinex_protocol::FetchMaterial>(payload) {
-                Ok(request) => {
-                    ResponseBody::Material(self.fetch_material(&producer, &request).await)
-                }
-                Err(error) => ResponseBody::Material(sinex_protocol::FetchMaterialReply::Refused(
-                    sinex_protocol::FetchRefusal {
-                        kind: sinex_protocol::FetchRefusalKind::Invalid,
-                        reason: error.to_string(),
-                    },
-                )),
-            }
         } else if subject == self.subjects.recorded(&producer) {
             match serde_json::from_slice::<RecordedQuery>(payload) {
                 Ok(query) => match self.recorded(&producer, &query).await {
@@ -1698,7 +1685,6 @@ async fn serve(
         subscribe(requests.subjects.confirmed_consumer_all()).await?,
         subscribe(requests.subjects.recorded_all()).await?,
         subscribe(requests.subjects.materials_all()).await?,
-        subscribe(requests.subjects.fetch_material_all()).await?,
     ]);
     broker_processed(&client).await?;
     // The API socket becomes available only after the broker has processed
