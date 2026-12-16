@@ -33,6 +33,10 @@ pub(crate) use sql::SqlCursors;
 /// The daemon's read side and its handle on the writer.
 #[derive(Clone)]
 pub(crate) struct Api {
+    pub changes: Option<(
+        tokio::sync::watch::Receiver<u64>,
+        tokio::sync::watch::Receiver<()>,
+    )>,
     pub reads: PgPool,
     pub writer: Option<WriterHandle>,
     pub backup_copy: std::sync::Arc<tokio::sync::Mutex<()>>,

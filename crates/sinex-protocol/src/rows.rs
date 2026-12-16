@@ -135,6 +135,24 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
+            if read.wait.is_some() || read.hold.is_some() || read.until_empty {
+                if read.wait.is_none()
+                    || self.steps.len() != 1
+                    || self.selection.is_none()
+                    || self.accepted.is_some()
+                    || self.page_size.is_some()
+                    || self.total
+                    || self.windows.is_some()
+                    || read.at.is_some()
+                    || read.view != ReadView::Full
+                    || (read.hold.is_some() && read.until_empty)
+                {
+                    return Err(Failure::new(
+                        FailureKind::BadRequest,
+                        "wait needs a single query read, with either hold or until_empty",
+                    ));
+                }
+            }
             if read.view != ReadView::Trace
                 && (read.page_size.is_some()
                     || read.cursor.is_some()
@@ -245,6 +263,12 @@ pub enum ReadView {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Read {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub until_empty: bool,
     #[serde(default)]
     pub view: ReadView,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -297,6 +321,7 @@ pub enum StepOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "reply", rename_all = "snake_case")]
 pub enum StepReply {
+    Wait(Box<signals::WaitEnd>),
     Explain {
         plan: Box<sinex_model::query_reply::Explanation>,
         would_write: bool,
@@ -326,6 +351,10 @@ pub struct TimelinePoint {
 }
 
 impl RowsReply {
+    pub fn wait_timed_out(&self) -> bool {
+        self.steps.iter().any(|step|matches!(&step.outcome,StepOutcome::Done{reply:StepReply::Wait(end)} if matches!(end.as_ref(),signals::WaitEnd::Timeout{..})))
+    }
+
     /// A failed step keeps prior results, while clients still report failure.
     pub fn failure(&self) -> Option<&Failure> {
         self.steps.iter().find_map(|step| match &step.outcome {

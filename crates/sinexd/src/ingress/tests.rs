@@ -302,6 +302,7 @@ impl Harness {
             .unwrap();
         let (stop, stopped) = watch::channel(false);
         let api = crate::api::Api {
+            changes: None,
             backup_copy: Default::default(),
             backup_producers: None,
             derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),

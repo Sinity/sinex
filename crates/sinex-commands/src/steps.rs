@@ -34,6 +34,21 @@ pub fn steps() -> &'static StepDeclarations {
                         ArgumentForm::Named,
                         "full content, provenance trace or timeline by source",
                     ),
+                    ArgumentSpec::new(
+                        "wait",
+                        ArgumentForm::Named,
+                        "wait up to this duration for matching rows",
+                    ),
+                    ArgumentSpec::new(
+                        "hold",
+                        ArgumentForm::Named,
+                        "require a continuous match for this duration",
+                    ),
+                    ArgumentSpec::new(
+                        "until_empty",
+                        ArgumentForm::Flag,
+                        "wait for a complete empty answer",
+                    ),
                     ArgumentSpec::new("direction", ArgumentForm::Named, "trace up, down or both"),
                     ArgumentSpec::new(
                         "depth",

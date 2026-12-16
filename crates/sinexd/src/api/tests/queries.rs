@@ -655,3 +655,27 @@ async fn moment_note_retry_preserves_original_context_and_committed_identity(
 }
 
 mod saved_resolution;
+
+#[devkit::test]
+async fn query_wait_returns_when_rule_matches(db: devkit::pg::TestDatabase) {
+    let w = world(db).await;
+    let mut request = rows_request("events where uniqueincoming", None, None);
+    request["arguments"]["steps"] = json!([{"verb":"read","wait":"10s","hold":"50ms"}]);
+    let waiting = surface::rows_as(&w, READ, request.clone());
+    let insertion = async {
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        admit(&w, &["uniqueincoming"], 0).await
+    };
+    let ((status, answer), _) = tokio::join!(waiting, insertion);
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let reply = &answer["value"]["steps"][0]["outcome"]["reply"]["reply"];
+    assert_eq!(reply["end"], "fired", "{answer}");
+    assert_eq!(reply["fired"]["basis"].as_array().unwrap().len(), 1);
+    request["arguments"]["selection"] = json!("events where absentword");
+    request["arguments"]["steps"] = json!([{"verb":"read","wait":"2s","until_empty":true}]);
+    let (_, empty) = surface::rows_as(&w, READ, request).await;
+    assert_eq!(
+        empty["value"]["steps"][0]["outcome"]["reply"]["reply"]["end"], "empty",
+        "{empty}"
+    );
+}
