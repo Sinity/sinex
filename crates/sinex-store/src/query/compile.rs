@@ -939,7 +939,8 @@ impl<'c> Compiler<'c> {
         let current_health = self.current_source_health();
         let sql = fields::from(table, current_health);
         let mut from = if table == Table::Sources && current_health {
-            let (before, after) = sql
+            let health = super::source_views::current(self.ctx);
+            let (before, after) = health
                 .split_once("{now}")
                 .expect("source health needs a clock");
             let mut from = SqlFragment::text(Self::template(base, before));

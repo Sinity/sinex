@@ -197,7 +197,7 @@ pub(super) async fn explain_absences(
         reason: Option<String>,
         outside: bool,
     }
-    let source = super::source_views::CURRENT
+    let source = super::source_views::current(ctx)
         .replace("{t}", "s")
         .replace("{now}", "$1::text");
     let sql = format!("SELECT name, state, reason,
