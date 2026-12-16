@@ -7,7 +7,7 @@
 //! text, Markdown, HTML, Word (`.docx`) and OpenDocument (`.odt`) files are
 //! read here, a Word or OpenDocument file in pieces rather than decompressed
 //! whole into memory. The format comes from the bytes and, for text, the
-//! file's extension. Document observations without text carry a reason.
+//! file's extension. Document readings without text carry a reason.
 //!
 //! It lives here rather than in `sinex-derivations` because it runs a local
 //! tool. Without the PDF reader, PDFs are counted as failed inputs and read
@@ -218,14 +218,7 @@ impl DocumentText {
             &document.media_type,
             &document.path,
         );
-        if matches!(
-            media,
-            "text/csv"
-                | "text/tab-separated-values"
-                | "application/json"
-                | "application/x-ndjson"
-                | "application/jsonl"
-        ) {
+        if sinex_sources::sources::library::is_structured(media) {
             return no_text(NoTextReason::StructuredData);
         }
         if !extract::reads_bytes(media, &document.path) {

@@ -524,7 +524,7 @@ pub struct DocumentText {
     pub modified_at: Option<Timestamp>,
 }
 
-/// Why a document observation yielded no searchable text. A failed read
+/// Why a document reading yielded no searchable text. A failed read
 /// remains a derivation failure and can be retried.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[event(version = 1, type = "document.no_text", key = ["record"], replace = newer,
