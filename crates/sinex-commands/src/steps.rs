@@ -34,6 +34,12 @@ pub fn steps() -> &'static StepDeclarations {
                         ArgumentForm::Named,
                         "full content or provenance trace",
                     ),
+                    ArgumentSpec::new("direction", ArgumentForm::Named, "trace up, down or both"),
+                    ArgumentSpec::new(
+                        "depth",
+                        ArgumentForm::Named,
+                        "maximum links from the trace root",
+                    ),
                     ArgumentSpec::new("page_size", ArgumentForm::Named, "rows in a trace page"),
                     ArgumentSpec::new("cursor", ArgumentForm::Named, "continue a trace page"),
                     ArgumentSpec::new("at", ArgumentForm::Named, "exact accepted commit position"),

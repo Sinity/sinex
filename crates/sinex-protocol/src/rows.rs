@@ -217,6 +217,10 @@ pub enum ReadView {
 pub struct Read {
     #[serde(default)]
     pub view: ReadView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<sinex_model::query_reply::TraceDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u64>,
     /// Number of rows in a trace page; its continuation reaches the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u64>,

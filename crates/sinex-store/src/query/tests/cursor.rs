@@ -210,6 +210,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
             cursor: first.page.cursor.clone(),
         },
         first.resolved.commit_seq,
+        Default::default(),
     )
     .await
     .unwrap();

@@ -664,3 +664,55 @@ async fn historical_walk_excludes_a_later_child_and_keeps_prior_archive_state(
             .any(|row| row["id"] == early_id.0.to_string() && row["state"] == "archived")
     );
 }
+
+#[devkit::test]
+async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDatabase) {
+    use sinex_model::query_reply::{Trace, TraceDirection};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let root = source(Class::Open);
+    let parent = root.id;
+    insert(&mut conn, root).await;
+    let pivot = derived(&[parent], "pivot");
+    let id = pivot.id;
+    insert(&mut conn, pivot).await;
+    let child = derived(&[id], "child");
+    let below = child.id;
+    insert(&mut conn, child).await;
+    insert(&mut conn, derived(&[below], "grandchild")).await;
+    let cut = crate::query::current_seq(&mut conn).await.unwrap();
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let trace = Trace {
+        direction: TraceDirection::Both,
+        depth: Some(1),
+    };
+    let mut page = Page {
+        size: Some(1),
+        ..Default::default()
+    };
+    let mut rows = Vec::new();
+    loop {
+        let reply = crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, trace)
+            .await
+            .unwrap();
+        assert_eq!(reply.total, 3);
+        assert_eq!(reply.rows.len(), 1);
+        rows.extend(reply.rows);
+        page.cursor = reply.page.cursor;
+        if page.cursor.is_none() {
+            break;
+        }
+        assert!(
+            crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, Trace::default())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        depths(&rows),
+        BTreeMap::from([(id.0, 0), (parent.0, 1), (below.0, 1)])
+    );
+    for (node, direction) in [(parent, "up"), (id, "root"), (below, "down")] {
+        let row = rows.iter().find(|row| row["id"] == json!(node)).unwrap();
+        assert_eq!(row["direction"], direction);
+    }
+}

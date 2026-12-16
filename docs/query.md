@@ -403,8 +403,11 @@ condition. What each identity means is in [events](events.md#citations); the for
     status, record accounting, and a continuation over its events;
   - a run: producer and version, lifetime, progress, failures, refusals, events;
   - an operation: author, via, scope, outcome and affected references.
-- **`REF read --view trace [--down]`** walks provenance up to the stored byte range, or
-  down to descendants. Each event appears once and distinct branches are kept;
+- **`REF read --view trace [--direction up|down|both] [--depth N]`** follows
+  parents by default. Down follows children. Both follows the two branches
+  from the same root without crossing into siblings. The root has depth zero.
+  Each event appears once at its shortest depth and keeps its direction.
+  A continuation keeps the original depth and direction. Distinct branches are kept;
   unavailable, withheld, archived and tombstoned links are named; continuation reaches
   any depth. Raw byte output is terminal-only and remains subject to output rules.
 - **`related REF` (a query relation)** lists events sharing a key such as a URL, path, commit or thread with

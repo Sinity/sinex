@@ -93,3 +93,19 @@ pub struct QueryPageInfo {
     /// `None` on the last page.
     pub cursor: Option<String>,
 }
+
+/// Follow ancestors, descendants or both branches from one reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceDirection {
+    #[default]
+    Up,
+    Down,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trace {
+    pub direction: TraceDirection,
+    pub depth: Option<u64>,
+}

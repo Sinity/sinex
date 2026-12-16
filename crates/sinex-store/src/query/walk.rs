@@ -2,7 +2,10 @@
 //! are fixed queries, checked at compile time.
 use crate::{Error, Result};
 use serde_json::{Value as Json, json};
-use sinex_model::{Event, EventId};
+use sinex_model::{
+    Event, EventId,
+    query_reply::{Trace, TraceDirection},
+};
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -236,43 +239,98 @@ pub(crate) async fn walk_at(
     position: i64,
     head: i64,
 ) -> Result<Vec<Json>> {
+    let nodes = nodes(conn, walk, reference, position, head, None).await?;
+    details(conn, walk, nodes, position).await
+}
+
+/// Resolve the graph before fetching any payloads. The read position and
+/// grants protect immutable event data. Include missing material and event
+/// identities in the continuation so losing either invalidates the walk.
+pub(super) async fn nodes(
+    conn: &mut PgConnection,
+    walk: Walk,
+    reference: &Reference,
+    position: i64,
+    head: i64,
+    trace: Option<(Trace, bool)>,
+) -> Result<Vec<Json>> {
     let historical = position < head;
     if historical && !matches!(reference, Reference::Event(_)) {
         return Err(Error::Invalid(
             "historical provenance needs an exact event reference".into(),
         ));
     }
-    let id = resolve(conn, reference).await?;
-    walk_event_at(conn, walk, id, position, head).await
-}
-
-pub(super) async fn walk_event_at(
-    conn: &mut PgConnection,
-    walk: Walk,
-    id: Uuid,
-    position: i64,
-    head: i64,
-) -> Result<Vec<Json>> {
-    let historical = position < head;
+    let id = match (reference, trace) {
+        (Reference::Event(id), Some((_, true))) => *id,
+        _ => resolve(conn, reference).await?,
+    };
     if historical && before_position(conn, &[id], position).await?.is_empty() {
         return Err(Error::NotFound(
             "the event was not present at this read position".into(),
         ));
     }
-    let depths = lineage(conn, id, walk, historical.then_some(position)).await?;
-    let selected: Vec<Json> = depths
+    let options = trace.map(|(options, _)| options).unwrap_or_default();
+    let cut = historical.then_some(position);
+    let mut seen = BTreeMap::new();
+    let directions: &[Walk] = match (walk, options.direction) {
+        (Walk::Trace, TraceDirection::Both) => &[Walk::Trace, Walk::Descendants],
+        (Walk::Trace, TraceDirection::Down) => &[Walk::Descendants],
+        _ => std::slice::from_ref(&walk),
+    };
+    if matches!(walk, Walk::Trace) {
+        seen.insert(id, (0, "root"));
+    }
+    for &direction in directions {
+        let label = if matches!(direction, Walk::Descendants) {
+            "down"
+        } else {
+            "up"
+        };
+        for (node, depth) in lineage(conn, id, direction, cut, options.depth).await? {
+            match seen.entry(node) {
+                Entry::Vacant(entry) => {
+                    entry.insert((depth, label));
+                }
+                Entry::Occupied(mut entry) if depth < entry.get().0 => {
+                    entry.insert((depth, label));
+                }
+                Entry::Occupied(mut entry) if depth > 0 && depth == entry.get().0 => {
+                    entry.insert((depth, "both"));
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    let selected = seen
         .into_iter()
-        .map(|(id, depth)| json!({"id":id,"depth":depth}))
+        .map(|(id, (depth, direction))| json!({"id":id,"depth":depth,"direction":direction}))
         .collect();
+    Ok(sqlx::query_scalar!(r#"SELECT jsonb_build_object(
+           'id', f.id, 'depth', f.depth, 'direction', f.direction,
+           'when', coalesce(e.ts_orig,t.ts_orig), 'reading',e.id, 'removed',t.event_id,'material',m.id) AS "node!"
+           FROM jsonb_to_recordset($1::jsonb) AS f(id uuid,depth numeric,direction text)
+           LEFT JOIN LATERAL (SELECT id,ts_orig,material_id FROM core.events WHERE id=f.id OFFSET 0) e ON true
+           LEFT JOIN LATERAL (SELECT event_id,ts_orig FROM core.event_tombstones WHERE event_id=f.id OFFSET 0) t ON true
+           LEFT JOIN LATERAL (SELECT id FROM raw.materials WHERE id=e.material_id OFFSET 0) m ON true
+           ORDER BY f.depth, CASE WHEN $2 THEN coalesce(e.ts_orig,t.ts_orig) END NULLS LAST, f.id"#,
+        Json::Array(selected), !matches!(walk,Walk::Trace)).fetch_all(conn).await?)
+}
+
+pub(super) async fn details(
+    conn: &mut PgConnection,
+    walk: Walk,
+    selected: Vec<Json>,
+    position: i64,
+) -> Result<Vec<Json>> {
     // The visible view owns payload masking. Edges and tombstone skeletons
     // keep identity after a tombstone, without reconstructing cleared content.
     // Compressed event estimates can otherwise turn a small selected set into
     // whole-history joins. Keep each event and its details keyed by that set.
     let rows = sqlx::query_scalar!(
         r#"WITH selected AS (
-             SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, depth numeric))
+             SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, depth numeric, direction text))
            SELECT jsonb_build_object(
-             'depth', f.depth, 'id', f.id,
+             'depth', f.depth, 'id', f.id, 'direction',f.direction,
              'event_type', coalesce(e.event_type,t.event_type),
              'kind_version', e.kind_version, 'validation', e.validation,
              'source', coalesce(e.source,t.source), 'when', coalesce(e.ts_orig,t.ts_orig),
@@ -341,11 +399,12 @@ async fn lineage(
     root: Uuid,
     direction: Walk,
     position: Option<i64>,
+    limit: Option<u64>,
 ) -> Result<BTreeMap<Uuid, u64>> {
     let mut visited = BTreeMap::from([(root, 0_u64)]);
     let mut next_nodes = vec![root];
     let mut depth = 0_u64;
-    while !next_nodes.is_empty() {
+    while !next_nodes.is_empty() && limit.is_none_or(|max| depth < max) {
         let mut adjacent = match direction {
             Walk::Descendants => sqlx::query_scalar!(
                 r#"SELECT DISTINCT c.child AS "child!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_children_of(f.id) c ORDER BY 1"#,
