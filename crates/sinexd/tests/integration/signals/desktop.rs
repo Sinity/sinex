@@ -112,8 +112,7 @@ async fn an_unanswered_notification_stays_unknown_and_never_holds_admission() {
     std::fs::create_dir(root.join("tokens")).unwrap();
     std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
     desktop(root, &bus);
-    let mut process = start(&database, &store, root, &nats);
-    ready(&mut process, &socket).await;
+    let process = start(&database, &store, root, &nats).await;
     let mut conn = PgConnection::connect(&database).await.unwrap();
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
     let mut rule = rule("desktop-guard", "notice");
@@ -219,8 +218,7 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
     std::fs::create_dir(root.join("tokens")).unwrap();
     std::fs::write(root.join("tokens/operator.token"), TOKEN).unwrap();
     desktop(root, &bus);
-    let mut process = start(&database, &store, root, &nats);
-    ready(&mut process, &socket).await;
+    let process = start(&database, &store, root, &nats).await;
     let mut conn = PgConnection::connect(&database).await.unwrap();
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
     let mut watched = rule("held-group", "notice");
@@ -294,8 +292,7 @@ async fn a_missing_server_is_retried_once_when_it_appears() {
         "server appearance retries the original delivery"
     );
     process.stop().await;
-    let mut process = start(&database, &store, root, &nats);
-    ready(&mut process, &socket).await;
+    let process = start(&database, &store, root, &nats).await;
     moment_note(&socket, "synthetic unrelated input");
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints WHERE (state->>'observed_seq')::bigint >= (SELECT max(commit_seq) FROM core.events WHERE event_type='operator.mark')", 1).await;
     assert_eq!(

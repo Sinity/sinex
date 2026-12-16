@@ -71,7 +71,7 @@ Background workers therefore cannot block test clones by connecting to the
 template. Disposable PostgreSQL clusters and NATS servers are owned by the
 test run and reaped on every exit path.
 
-### Scenarios through a running daemon
+### Integration tests through a running daemon
 
 Use [the integration fixture](../crates/sinexd/tests/integration/support/daemon.rs)
 for behavior that crosses the daemon boundary. `Daemon::new(&[])` selects no
@@ -83,7 +83,7 @@ clone and broker subjects.
 The fixture listens for the same service-manager notifications as the host.
 A startup failure includes the last reported phase and child log. Use the
 confirmed stream to wait for an event, then check the public selection or
-trace with the intended credential. For producer scenarios use the
+trace with the intended credential. For producer tests use the
 [producer helper](../crates/sinexd/tests/integration/support/producer.rs)
 to spool bytes, submit over JetStream and retrieve recorded replies. A
 broker publish acknowledgment alone does not prove admission.
@@ -92,11 +92,23 @@ Keep the startup database login inside the fixture. For a checkpoint or
 pending key with no public query, `inspect().await` connects as
 `sinex_inspector`, with SELECT on the required relations in the clone.
 Use the lower-level harness for lock injection, crashes and independent
-SQL expectations. Dropping the fixture reaps the child and removes its
+SQL expectations. The signal, deadline, document and restart tests need
+custom launches for their broker configuration, write locks or service
+arguments. They wait for the same readiness notification. The process-group
+shutdown test also observes signal handling directly.
+
+Keep transaction-level ingress tests for stored acknowledgments under
+faults, broker authorization, streaming and replay boundaries. Reader
+tests still cover interruptions inside a batch and failed checkpoints.
+Runner tests that control scheduling, recomputation, failure or ordering
+exercise those interfaces directly. Exercise admission and public reads
+through the running daemon when those internal controls are unnecessary.
+
+Dropping the fixture reaps the child and removes its
 streams and temporary files. Devkit owns the database clone and retains
 failed test databases under its normal diagnostic policy.
 
-Run the scenarios with the default nextest profile. Include `sinexctl`
+Run the integration tests with the default nextest profile. Include `sinexctl`
 when selecting the CLI and MCP cases.
 
 ```sh

@@ -82,14 +82,14 @@ fn attempts(channel: &str, result: &str) -> String {
         "SELECT count(*) FROM core.events o JOIN core.events d ON d.event_type='signal.delivery' AND d.payload->>'delivery_id'=o.payload->>'delivery_id' WHERE o.event_type='signal.outcome' AND o.payload->'outcome'->>'outcome'='attempt' AND o.payload->'outcome'->'result'->>'outcome'='{result}' AND d.payload->'delivery'->'fired'->>'channel'='{channel}'"
     )
 }
-fn start(
+async fn start(
     database: &str,
     store: &Path,
     root: &Path,
     nats: &devkit::nats::TestNats,
 ) -> daemon::Process {
     let binary = Path::new(env!("CARGO_BIN_EXE_sinexd"));
-    daemon::Process::start(
+    daemon::Process::start_daemon(
         daemon::run(
             binary,
             database,
@@ -112,14 +112,7 @@ fn start(
         .arg(root.join("api.sock")),
         root.join("daemon.log"),
     )
-}
-async fn ready(process: &mut daemon::Process, socket: &Path) {
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !socket.exists() {
-        process.running();
-        assert!(Instant::now() < deadline, "{}", process.log());
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    .await
 }
 /// A daemon whose only committers are the deliverer and the requests a test
 /// makes, with a quiet host policy.
@@ -146,8 +139,7 @@ async fn quiet_daemon(
         serde_json::to_vec(&config).unwrap(),
     )
     .unwrap();
-    let mut process = start(database, &store, root, nats);
-    ready(&mut process, &socket).await;
+    let process = start(database, &store, root, nats).await;
     let mut conn = PgConnection::connect(database).await.unwrap();
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
     (process, socket, conn)
@@ -265,8 +257,7 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
         serde_json::to_vec(&config).unwrap(),
     )
     .unwrap();
-    let mut process = start(&database, &store, root, &nats);
-    ready(&mut process, &socket).await;
+    let mut process = start(&database, &store, root, &nats).await;
     let mut conn = PgConnection::connect(&database).await.unwrap();
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
     let mut invalid = rule("unconfigured", "action");
@@ -316,8 +307,7 @@ async fn real_daemon_checkpoints_precede_effects_and_unknown_actions_survive_res
         root.join("daemon-before-restart.log"),
     )
     .unwrap();
-    let mut process = start(&database, &store, root, &nats);
-    ready(&mut process, &socket).await;
+    let process = start(&database, &store, root, &nats).await;
     // The second, genuinely unseen occurrence executes; the unknown first
     // attempt remains terminal instead of being retried on process restart.
     wait_scalar(&mut conn, &attempts("action", "delivered"), 1).await;

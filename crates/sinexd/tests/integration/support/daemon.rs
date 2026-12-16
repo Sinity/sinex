@@ -19,6 +19,14 @@ impl Process {
         Self { child, log }
     }
 
+    /// Specialized tests own their database and command line. Wait for the
+    /// same service readiness as the full fixture before returning control.
+    pub(crate) async fn start_daemon(command: &mut Command, log: PathBuf) -> Self {
+        let mut startup = Started::new(command, log);
+        startup.wait_for(None).await.unwrap();
+        startup.process
+    }
+
     pub(crate) fn id(&self) -> u32 {
         self.child.id()
     }
@@ -248,7 +256,7 @@ pub(crate) fn sources(path: &Path, allowed: &[&str]) {
     std::fs::write(path, serde_json::to_vec(&source_config(allowed)).unwrap()).unwrap();
 }
 
-pub(crate) fn daemon(
+pub(crate) async fn daemon(
     binary: &Path,
     database: &str,
     store: &Path,
@@ -259,7 +267,7 @@ pub(crate) fn daemon(
     std::fs::create_dir_all(&tokens).unwrap();
     let config = root.join("sources.json");
     sources(&config, &["sinex.telemetry"]);
-    Process::start(
+    Process::start_daemon(
         run(
             binary,
             database,
@@ -282,6 +290,7 @@ pub(crate) fn daemon(
         .arg(root.join("api.sock")),
         root.join("daemon.log"),
     )
+    .await
 }
 
 pub(crate) const READ: &str = "fixture-read-token";
@@ -310,9 +319,63 @@ struct Started {
     notifications: tokio::net::UnixDatagram,
 }
 
+impl Started {
+    fn new(command: &mut Command, log: PathBuf) -> Self {
+        let notify = log.with_extension("notify");
+        if notify.exists() {
+            std::fs::remove_file(&notify).unwrap();
+        }
+        let notifications = tokio::net::UnixDatagram::bind(&notify).unwrap();
+        Self {
+            process: Process::start(command.env("NOTIFY_SOCKET", notify), log),
+            progress: Progress::default(),
+            notifications,
+        }
+    }
+
+    /// Wait on the daemon's service notifications and its exit together.
+    /// A stalled start reports the last STATUS it sent before the timeout.
+    pub(crate) async fn wait_for(&mut self, phase: Option<&str>) -> Result<&Progress, NotReady> {
+        let mut buffer = [0; 4096];
+        let outcome = {
+            let exited = self.process.exited();
+            tokio::pin!(exited);
+            let wait = async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        received = self.notifications.recv(&mut buffer) => {
+                            for line in std::str::from_utf8(&buffer[..received.unwrap()]).unwrap().lines() {
+                                match line.split_once('=') {
+                                    Some(("STATUS", name)) => self.progress.phase = Some(name.to_owned()),
+                                    Some(("READY", "1")) => self.progress.ready = true,
+                                    _ => {}
+                                }
+                            }
+                            if self.progress.ready || (phase.is_some() && self.progress.phase.as_deref() == phase) {
+                                return true;
+                            }
+                        }
+                        _ = &mut exited => return false,
+                    }
+                }
+            };
+            tokio::time::timeout(HANG, wait).await
+        };
+        if matches!(outcome, Ok(true)) {
+            return Ok(&self.progress);
+        }
+        Err(NotReady {
+            phase: self.progress.phase.clone(),
+            status: self.process.child.try_wait().unwrap(),
+            log: self.process.log(),
+        })
+    }
+}
+
 /// One real `sinexd run` with a cloned schema database, a NATS subject root
 /// of its own, its tokens, sources configuration and store, all reaped with
-/// the fixture. Scenarios use the daemon's public surfaces: the API socket
+/// the fixture. Integration tests use the daemon's public surfaces: the API socket
 /// with scoped tokens, producer subjects, the confirmed stream, and a
 /// read-only inspection connection where a fact has no public query.
 pub(crate) struct Daemon {
@@ -420,11 +483,6 @@ impl Daemon {
             serde_json::to_vec(&self.config).unwrap(),
         )
         .unwrap();
-        let notify = root.join("notify.sock");
-        if notify.exists() {
-            std::fs::remove_file(&notify).unwrap();
-        }
-        let socket = tokio::net::UnixDatagram::bind(&notify).unwrap();
         let mut command = run(
             Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &self.database.url(None),
@@ -449,8 +507,7 @@ impl Daemon {
             .arg("--sources")
             .arg(root.join("sources.json"))
             .arg("--socket")
-            .arg(self.socket())
-            .env("NOTIFY_SOCKET", &notify);
+            .arg(self.socket());
         if let Some(grants) = &self.grants {
             std::fs::write(
                 root.join("grants.json"),
@@ -461,52 +518,15 @@ impl Daemon {
                 .arg("--producer-grants")
                 .arg(root.join("grants.json"));
         }
-        let log = root.join("daemon.log");
-        self.started = Some(Started {
-            process: Process::start(&mut command, log),
-            progress: Progress::default(),
-            notifications: socket,
-        });
+        self.started = Some(Started::new(&mut command, root.join("daemon.log")));
     }
 
-    /// Wait on the daemon's service notifications and its exit together.
-    /// A stalled start reports the last STATUS it sent before the timeout.
     pub(crate) async fn wait_for(&mut self, phase: Option<&str>) -> Result<&Progress, NotReady> {
-        let started = self.started.as_mut().expect("the daemon is running");
-        let mut buffer = [0; 4096];
-        let outcome = {
-            let exited = started.process.exited();
-            tokio::pin!(exited);
-            let wait = async {
-                loop {
-                    tokio::select! {
-                        biased;
-                        received = started.notifications.recv(&mut buffer) => {
-                            for line in std::str::from_utf8(&buffer[..received.unwrap()]).unwrap().lines() {
-                                match line.split_once('=') {
-                                    Some(("STATUS", name)) => started.progress.phase = Some(name.to_owned()),
-                                    Some(("READY", "1")) => started.progress.ready = true,
-                                    _ => {}
-                                }
-                            }
-                            if started.progress.ready || (phase.is_some() && started.progress.phase.as_deref() == phase) {
-                                return true;
-                            }
-                        }
-                        _ = &mut exited => return false,
-                    }
-                }
-            };
-            tokio::time::timeout(HANG, wait).await
-        };
-        if matches!(outcome, Ok(true)) {
-            return Ok(&started.progress);
-        }
-        Err(NotReady {
-            phase: started.progress.phase.clone(),
-            status: started.process.child.try_wait().unwrap(),
-            log: started.process.log(),
-        })
+        self.started
+            .as_mut()
+            .expect("the daemon is running")
+            .wait_for(phase)
+            .await
     }
 
     fn started(&self) -> &Started {
@@ -543,7 +563,15 @@ impl Daemon {
             "/v1",
             &serde_json::to_vec(&request).unwrap(),
         );
-        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+        (
+            status,
+            serde_json::from_slice(&body).unwrap_or_else(|e| {
+                panic!(
+                    "HTTP {status}: invalid reply: {e}: {}",
+                    String::from_utf8_lossy(&body)
+                )
+            }),
+        )
     }
 
     /// A typed rows read as the bearer of `token`.

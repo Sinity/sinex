@@ -38,7 +38,7 @@ async fn daemon_samples_admission_and_failures_through_public_commands() {
     assert_eq!(events["total"], 1, "{events}");
     let failures = query(binary, &database, &store, "failures");
     assert_eq!(failures["total"], 1, "{failures}");
-    let mut daemon = daemon(binary, &database, &store, dir.path(), &nats);
+    let mut daemon = daemon(binary, &database, &store, dir.path(), &nats).await;
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut conn = PgConnection::connect(&database).await.unwrap();
     loop {

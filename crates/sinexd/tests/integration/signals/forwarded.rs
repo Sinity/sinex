@@ -147,7 +147,7 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         serde_json::to_vec(&grants).unwrap(),
     )
     .unwrap();
-    let mut process = daemon::Process::start(
+    let process = daemon::Process::start_daemon(
         daemon::run(
             Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &database,
@@ -173,8 +173,8 @@ async fn forwarded_reports_share_the_host_budget_and_current_ones_wait_for_progr
         .arg("--socket")
         .arg(&socket),
         root.join("daemon.log"),
-    );
-    ready(&mut process, &socket).await;
+    )
+    .await;
     let mut conn = PgConnection::connect(&database).await.unwrap();
     wait_scalar(&mut conn, "SELECT count(*) FROM core.signal_checkpoints", 1).await;
     let polylogue = sinex_source_core::nats::connect(

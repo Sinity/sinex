@@ -6,7 +6,6 @@ use crate::support::daemon;
 use serde_json::{Value, json};
 use sqlx::Connection;
 use std::io::Write;
-use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -193,7 +192,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
     let sources = root.join("sources.json");
     daemon::sources(&sources, &[]);
     let socket = root.join("api.sock");
-    let mut process = daemon::Process::start(
+    let process = daemon::Process::start_daemon(
         daemon::run(
             Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &db.url(None),
@@ -219,13 +218,8 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
         .arg("--socket")
         .arg(&socket),
         root.join("daemon.log"),
-    );
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while UnixStream::connect(&socket).is_err() {
-        process.running();
-        assert!(Instant::now() < deadline, "{}", process.log());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    )
+    .await;
     call(&socket, json!({"method":"library-add","path":library}));
     let mut committed = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
     let mut originals = Vec::new();
@@ -378,7 +372,7 @@ async fn captured_documents_are_searchable() {
     )
     .unwrap();
     let socket = root.join("api.sock");
-    let mut process = daemon::Process::start(
+    let mut process = daemon::Process::start_daemon(
         daemon::run(
             Path::new(env!("CARGO_BIN_EXE_sinexd")),
             &db.url(None),
@@ -404,13 +398,9 @@ async fn captured_documents_are_searchable() {
         .arg("--socket")
         .arg(&socket),
         root.join("daemon.log"),
-    );
+    )
+    .await;
     let deadline = Instant::now() + Duration::from_secs(30);
-    while UnixStream::connect(&socket).is_err() {
-        process.running();
-        assert!(Instant::now() < deadline, "{}", process.log());
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
     // Documents written once the daemon follows the empty root are new
     // activity; ones already there when it was found would wait for
     // acceptance.

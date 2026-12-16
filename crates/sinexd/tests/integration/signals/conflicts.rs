@@ -397,8 +397,7 @@ async fn held_threshold(archive_second: bool) {
     }
     process.stop().await;
     presence(&mut conn, ::signals::Presence::Present).await;
-    let mut process = start(&database, &root.join("store"), root, &nats);
-    ready(&mut process, &socket).await;
+    let process = start(&database, &root.join("store"), root, &nats).await;
     if archive_second {
         wait_scalar(&mut conn, WITHDRAWN, 1).await;
         wait_scalar(
