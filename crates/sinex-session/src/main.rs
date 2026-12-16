@@ -357,6 +357,7 @@ fn capture_source(
     binding.settings.class = configured.class;
     binding.settings.zone = configured.zone;
     live::capture_once(
+        live::CaptureMode::Standalone,
         format.capture.expect("live formats capture"),
         &binding,
         &context,

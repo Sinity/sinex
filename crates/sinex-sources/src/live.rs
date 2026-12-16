@@ -168,9 +168,15 @@ fn check_spool(path: &Path) -> std::io::Result<()> {
     probe.sync_data()
 }
 
+pub enum CaptureMode {
+    Standalone,
+    Supervised,
+}
+
 /// Both standalone capture and supervised producers must leave an interruption
 /// in the spool. The first successful write after restart closes its gap.
 pub fn capture_once(
+    mode: CaptureMode,
     capture: sinex_source_core::discovery::Capture,
     binding: &Binding,
     context: &DiscoveryContext,
@@ -182,6 +188,7 @@ pub fn capture_once(
         return result;
     }
     let (outage, reason) = match &result {
+        Ok(_) if matches!(mode, CaptureMode::Standalone) => return result,
         Ok(_) => (live_stream::Outage::Disconnected, "source ended"),
         Err(reason) => (live_stream::Outage::CaptureFailed, reason.as_str()),
     };
@@ -239,7 +246,13 @@ fn start(
             let mut delay = Duration::from_secs(1);
             while !thread_stop.stopped() {
                 let started = Instant::now();
-                let error = match capture_once(capture, &b, &context, &thread_stop) {
+                let error = match capture_once(
+                    CaptureMode::Supervised,
+                    capture,
+                    &b,
+                    &context,
+                    &thread_stop,
+                ) {
                     _ if thread_stop.stopped() => return,
                     Ok(_) => "source ended".to_owned(),
                     Err(error) => error,

@@ -92,6 +92,7 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     collector().collect().unwrap();
     let (_, binding) = crate::live::binding("linux-resources", &spool, "host", json!({})).unwrap();
     let failure = crate::live::capture_once(
+        crate::live::CaptureMode::Standalone,
         |_, _, _| Err("fixture read failure".into()),
         &binding,
         &sinex_source_core::discovery::DiscoveryContext::default(),
