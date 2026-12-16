@@ -88,6 +88,15 @@ struct Fixture {
     parts: Vec<(u64, &'static str)>,
 }
 
+fn markdown(text: &'static str) -> Fixture {
+    Fixture {
+        name: "notes.md",
+        format: "markdown",
+        bytes: text.as_bytes().to_vec(),
+        parts: vec![(0, text)],
+    }
+}
+
 fn fixtures() -> Vec<Fixture> {
     vec![
         Fixture { name:"pages.pdf",format:"pdf",bytes:pdf(),parts:vec![(1,"amberpdfpageone"),(2,"cobaltpdfpagetwo")] },
@@ -102,7 +111,7 @@ fn fixtures() -> Vec<Fixture> {
             ("content.xml",r#"<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"><office:body><office:text><text:p>violetodt &amp; river</text:p></office:text></office:body></office:document-content>"#),
         ]),parts:vec![(0,"violetodt & river")] },
         Fixture { name:"page.html",format:"html",bytes:b"<!doctype html><html><head><title>Neutral title</title></head><body><p>silverhtml &amp; tree</p><script>hiddenhtmlscript</script></body></html>".to_vec(),parts:vec![(0,"silverhtml & tree")] },
-        Fixture { name:"notes.md",format:"markdown",bytes:b"# Neutral notes\n\nbronzenotes first revision\n".to_vec(),parts:vec![(0,"# Neutral notes\n\nbronzenotes first revision")] },
+        markdown("# Neutral notes\n\nbronzenotes first revision\n"),
     ]
 }
 
@@ -284,12 +293,7 @@ async fn documents_are_searchable_with_exact_ranges_across_replay_and_revision()
         }
     }
     std::fs::create_dir(&library).unwrap();
-    let revised = Fixture {
-        name: "notes.md",
-        format: "markdown",
-        bytes: b"# Neutral notes\n\ngoldennotes second revision\n".to_vec(),
-        parts: vec![(0, "# Neutral notes\n\ngoldennotes second revision")],
-    };
+    let revised = markdown("# Neutral notes\n\ngoldennotes second revision\n");
     std::fs::write(library.join(revised.name), &revised.bytes).unwrap();
     call(&socket, json!({"method":"library-add","path":library}));
     let rows = wait_rows(&socket, "goldennotes", 1).await;
