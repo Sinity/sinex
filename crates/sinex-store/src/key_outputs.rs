@@ -76,25 +76,57 @@ pub(crate) async fn leave_outputs(
     .await?)
 }
 
-/// Only the daemon can consume its dirty keys. Producer-written outputs
-/// are restored by identity or replaced by their authenticated producer.
+struct Membership {
+    event_id: Uuid,
+    derivation: String,
+    key: Value,
+    selected: Option<bool>,
+    outside: bool,
+}
+
+async fn memberships(conn: &mut PgConnection, ids: &[Uuid]) -> Result<Vec<Membership>> {
+    Ok(sqlx::query_as!(
+        Membership,
+        r#"SELECT o.event_id, o.derivation, o.key, o.selected,
+          EXISTS (SELECT 1 FROM core.events e WHERE e.id = o.event_id
+                  AND e.producer_identity IS NOT NULL) AS "outside!"
+          FROM derivation.outputs o WHERE o.event_id = ANY($1)"#,
+        ids
+    )
+    .fetch_all(conn)
+    .await?)
+}
+
+/// A selected outside result can return as it was even if another key
+/// withdrew its membership. Unknown historical selection is insufficient.
+pub(crate) async fn held(
+    conn: &mut PgConnection,
+    ids: &[Uuid],
+) -> Result<std::collections::HashSet<Uuid>> {
+    let mut held = std::collections::HashSet::new();
+    let mut returning = std::collections::HashSet::new();
+    for row in memberships(conn, ids).await? {
+        held.insert(row.event_id);
+        if row.outside && row.selected == Some(true) {
+            returning.insert(row.event_id);
+        }
+    }
+    held.retain(|id| !returning.contains(id));
+    Ok(held)
+}
+
+/// Only the daemon can consume its dirty keys.
 pub(crate) async fn recomputable(
     conn: &mut PgConnection,
     ids: &[Uuid],
     keys: &dyn crate::DirtyKeys,
 ) -> Result<Vec<(String, Value)>> {
-    let rows = sqlx::query!(
-        "SELECT DISTINCT o.derivation, o.key FROM derivation.outputs o
-         WHERE o.event_id = ANY($1) AND o.selected IS NOT FALSE
-           AND NOT EXISTS (SELECT 1 FROM core.events e
-                           WHERE e.id = o.event_id AND e.producer_identity IS NOT NULL)",
-        ids
-    )
-    .fetch_all(conn)
-    .await?;
-    Ok(rows
+    let mut seen = std::collections::HashSet::new();
+    Ok(memberships(conn, ids)
+        .await?
         .into_iter()
-        .filter(|row| keys.computes(&row.derivation))
+        .filter(|row| !row.outside && row.selected != Some(false) && keys.computes(&row.derivation))
         .map(|row| (row.derivation, row.key))
+        .filter(|pair| seen.insert(pair.clone()))
         .collect())
 }

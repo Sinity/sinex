@@ -1189,20 +1189,14 @@ async fn plan_restore(
              ARRAY(SELECT parent FROM core.event_parents_of(m.id)) AS "parents!",
              ARRAY(SELECT p.parent FROM core.event_parents_of(m.id) p
                    JOIN audit.archived a ON a.event_id = p.parent
-                   WHERE a.operation_id = m.operation) AS "same_move!",
-             EXISTS (SELECT 1 FROM derivation.outputs o WHERE o.event_id = m.id
-               AND (o.selected IS NOT TRUE OR NOT EXISTS (
-                 SELECT 1 FROM core.events e WHERE e.id = m.id
-                   AND e.producer_identity IS NOT NULL AND e.producer_family IS NOT NULL
-               ))) AS "held!"
+                   WHERE a.operation_id = m.operation) AS "same_move!"
            FROM (SELECT DISTINCT ON (id) id, operation FROM chain ORDER BY id) m"#,
         roots
     )
     .fetch_all(&mut *conn)
     .await?;
-    // Only an explicitly selected outside result can return as it was.
-    // A withdrawn or historical membership cannot prove current ownership.
-    let mut held: HashSet<Uuid> = rows.iter().filter(|r| r.held).map(|r| r.id).collect();
+    let ids = rows.iter().map(|r| r.id).collect::<Vec<_>>();
+    let mut held = crate::key_outputs::held(conn, &ids).await?;
     loop {
         let before = held.len();
         for r in &rows {
@@ -1214,7 +1208,7 @@ async fn plan_restore(
             break;
         }
     }
-    let chain: HashSet<Uuid> = rows.iter().map(|r| r.id).collect();
+    let chain: HashSet<Uuid> = ids.into_iter().collect();
     let mut waiting: HashSet<Uuid> = HashSet::new();
     if whole_operation {
         for r in &rows {
