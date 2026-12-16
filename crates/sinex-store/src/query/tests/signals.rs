@@ -729,6 +729,7 @@ async fn rule_over_notifications_ignores_signal_origin_events(db: devkit::pg::Te
         .enumerate()
     {
         let payload = NotificationShown {
+            bus_message: None,
             captured_by: CaptureProgram::Sinex,
             received_at: Timestamp::from_unix_secs(BASE + index as i64).unwrap(),
             app: "fixture".into(), summary: "Notice".into(), body: "Details".into(),

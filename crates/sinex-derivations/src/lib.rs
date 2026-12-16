@@ -23,6 +23,7 @@ use sinex_model::{Event, EventId, Timestamp};
 pub mod activity;
 pub mod activitywatch;
 pub mod attribution;
+pub mod bus;
 pub mod calendar;
 pub mod conversation;
 pub mod derived_event;
@@ -510,8 +511,11 @@ pub fn per_event() -> Vec<Box<dyn AnyPerEvent>> {
 
 /// Pure per-event derivations using the declared rules.
 pub fn per_event_with(configuration: &Configuration) -> Result<Vec<Box<dyn AnyPerEvent>>, String> {
-    let mut all: Vec<Box<dyn AnyPerEvent>> =
-        vec![Box::new(embedding::Embeddings), Box::new(library::Hints)];
+    let mut all: Vec<Box<dyn AnyPerEvent>> = vec![
+        Box::new(bus::DesktopBus),
+        Box::new(embedding::Embeddings),
+        Box::new(library::Hints),
+    ];
     if !configuration.tags.is_empty() {
         all.push(Box::new(tags::TagApplier::new(configuration.tags.clone())?));
     }

@@ -1,12 +1,10 @@
 [
   {
-    "record_offset": 0,
     "events": [
       {
         "type": "notification.shown",
         "ts": "2023-11-14T22:13:20Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "captured_by": "sinex",
@@ -22,19 +20,18 @@
             "urgency": 1
           },
           "expire_timeout_ms": 5000,
-          "sender": ":1.9"
+          "sender": ":1.9",
+          "bus_message": "fixture:1"
         }
       }
     ]
   },
   {
-    "record_offset": 350,
     "events": [
       {
         "type": "notification.shown",
         "ts": "2023-11-14T22:14:20Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "captured_by": "sinex",
@@ -50,7 +47,8 @@
             "urgency": 1
           },
           "expire_timeout_ms": 5000,
-          "sender": ":1.9"
+          "sender": ":1.9",
+          "bus_message": "fixture:2"
         }
       }
     ]

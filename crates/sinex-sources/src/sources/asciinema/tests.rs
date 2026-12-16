@@ -7,6 +7,7 @@ fn run(lines: &[&str]) -> Vec<CastEvent> {
     let manifest =
         sinex_model::Manifest::from_json(json!({"path": "/a/2026/10/04/sess-1/session.cast"}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -203,6 +204,7 @@ fn following_an_existing_cast_does_not_need_the_excluded_header() {
         "path": "/synthetic/session-a/session.cast", "file_offset": 1024
     }));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

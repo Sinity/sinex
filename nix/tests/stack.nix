@@ -45,8 +45,7 @@ self: {
       };
       # This headless fixture exercises only file-watch session capture.
       # Its login bus still makes these unrelated session sources available.
-      exclude."desktop.notifications".reason = "The stack fixture tests file changes, not desktop notifications.";
-      exclude."media.mpris".reason = "The stack fixture tests file changes, not media players.";
+      exclude."machine.dbus".reason = "The stack fixture tests file changes only.";
       exclude."session.integrations".reason = "The stack fixture tests file changes, not editor and terminal integrations.";
       readAnyFile = true;
       discovery.environment.ZSH_HISTFILE = "/home/alice/.zsh_history";

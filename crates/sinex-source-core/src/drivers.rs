@@ -19,7 +19,9 @@ pub mod export_archive;
 pub mod held;
 pub mod live_stream;
 pub mod media;
+pub mod pcapng;
 pub mod producer;
+pub mod segments;
 pub mod spool_health;
 #[cfg(feature = "sqlite")]
 pub mod sqlite_rows;

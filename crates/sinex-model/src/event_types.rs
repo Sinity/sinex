@@ -10,6 +10,7 @@ pub mod account;
 pub mod activity;
 pub mod analysis;
 pub mod browser;
+pub mod bus;
 pub mod capture;
 pub mod code;
 pub mod communication;
@@ -187,6 +188,9 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<library::FilenameHints>(),
     info::<imported_text::TranscriptCue>(),
     info::<imported_text::OcrText>(),
+    info::<bus::BusMessage>(),
+    info::<bus::BusBootstrap>(),
+    info::<bus::NotificationReply>(),
     info::<capture::Gap>(),
     info::<forecast::Issued>(),
     info::<forecast::Resolved>(),

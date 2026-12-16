@@ -833,7 +833,7 @@ in
           ${pkgs.coreutils}/bin/mkdir -p -- ${escapeShellArg cfg.session.stateDir}
           ${pkgs.coreutils}/bin/chmod 0700 -- ${escapeShellArg cfg.session.stateDir}
         '';
-        # busctl, wl-paste, grim, pw-record and ffmpeg run as capture children.
+        # busctl sends desktop warnings. The other children capture clipboard and media.
         path = with pkgs; [ systemd wl-clipboard grim pipewire ffmpeg-headless ];
         script = ''
           exec ${cfg.package}/bin/sinex-session run \

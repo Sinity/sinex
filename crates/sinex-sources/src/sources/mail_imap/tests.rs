@@ -650,6 +650,7 @@ fn a_renumbering_with_nothing_new_records_one_gap_and_keeps_stored_mail() {
         .parse(
             &&bytes[..end],
             &sinex_source_core::RecordContext {
+                location: None,
                 manifest: &reset.manifest,
                 member: Some(member),
             },
@@ -844,6 +845,7 @@ fn a_flag_change_reads_the_message_again_and_an_unchanged_poll_reads_nothing() {
         .parse(
             &&bytes[..second.records[0].1],
             &sinex_source_core::RecordContext {
+                location: None,
                 manifest: &second.manifest,
                 member: Some(&member(&second, 0)),
             },
@@ -965,6 +967,7 @@ fn uid_coordinates_distinguish_equal_messages_and_survive_retries() {
             .iter()
             .map(|(start, end)| {
                 let context = sinex_source_core::RecordContext {
+                    location: None,
                     manifest: &material.manifest,
                     member: material.manifest.member_at(*start),
                 };

@@ -274,7 +274,7 @@ fn session_captures_available_streams_without_selection_flags() {
     );
     let bin = root.path().join("bin");
     std::fs::create_dir(&bin).unwrap();
-    for name in ["wl-paste", "busctl", "grim", "pw-record"] {
+    for name in ["wl-paste", "grim", "pw-record"] {
         let path = bin.join(name);
         std::fs::write(&path, b"#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -290,8 +290,7 @@ fn session_captures_available_streams_without_selection_flags() {
     for suffix in [
         "clipboard#clipboard",
         "primary#primary",
-        "notifications",
-        "players",
+        "dbus",
         "integrations",
         "screen#screen",
         "audio#audio",

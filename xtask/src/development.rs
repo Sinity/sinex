@@ -28,7 +28,7 @@ pub struct Development {
     #[arg(long)]
     pub sources: Option<PathBuf>,
     /// Explicit session captures. Nothing is captured when omitted.
-    #[arg(long, value_parser = ["hyprland", "notifications", "players", "clipboard", "integrations", "file-watch"])]
+    #[arg(long, value_parser = ["hyprland", "dbus", "clipboard", "integrations", "file-watch"])]
     pub session_source: Vec<String>,
     /// Stop after a bounded observation, useful for smoke runs.
     #[arg(long)]

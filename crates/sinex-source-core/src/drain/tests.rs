@@ -482,6 +482,61 @@ fn an_export_tar_member_can_hold_several_records() {
 }
 
 #[devkit::test]
+fn parser_carry_cites_the_record_location_used_by_the_drain() {
+    use std::io::Write;
+    struct Remember;
+    impl Parser for Remember {
+        type Record<'a> = serde_json::Map<String, Value>;
+        type Carry = Option<RecordLocation>;
+        type Payload = CommandImported;
+        fn parse(
+            &self,
+            _: &Self::Record<'_>,
+            _: &Self::Carry,
+            context: &RecordContext<'_>,
+        ) -> Result<(Vec<Self::Payload>, Self::Carry), RecordError> {
+            Ok((vec![], context.location))
+        }
+    }
+    let raw = b"prefix{} {}";
+    let mut file = tempfile::tempfile().unwrap();
+    file.write_all(raw).unwrap();
+    for bytes in [RecordBytes::Slice(raw), RecordBytes::File(&file)] {
+        let material = MaterialId::new();
+        let chunks = drain(
+            &Remember,
+            DrainInput {
+                source: "synthetic",
+                class: Class::Open,
+                material,
+                bytes,
+                records: &[(6, 8), (9, 11)],
+                carry: Value::Null,
+                reading_order: &|_| ReadingOrder(100),
+                limits: Limits {
+                    max_bytes: 2,
+                    ..Limits::default()
+                },
+                manifest: RecordContext::none().manifest,
+            },
+        )
+        .unwrap();
+        assert_eq!(chunks.len(), 2);
+        for (chunk, record_offset) in chunks.iter().zip([6, 9]) {
+            let expected = RecordLocation {
+                material,
+                record_offset,
+            };
+            assert_eq!(chunk.carry, serde_json::json!(expected));
+            let [RecordOutcome::Events { location, .. }] = chunk.outcomes.as_slice() else {
+                panic!("expected one record");
+            };
+            assert_eq!(*location, Some(expected));
+        }
+    }
+}
+
+#[devkit::test]
 fn owned_json_records_decode_from_bounded_ranges_with_the_same_hash() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Object<const VOLATILE: bool>;

@@ -21,6 +21,7 @@ fn read(format: Format, text: &[u8], carry: &Carry) -> Result<(Vec<OcrText>, Car
         &text.as_slice(),
         carry,
         &RecordContext {
+            location: None,
             manifest: &manifest,
             member: None,
         },

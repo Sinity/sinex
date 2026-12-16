@@ -145,7 +145,12 @@ const SHELLS: &[&str] = &[
     "terminal.fish-history",
 ];
 const WINDOWS: &[&str] = &["desktop.hyprland", "desktop.activitywatch"];
-const MUSIC: &[&str] = &["media.spotify-history", "media.mpris", "desktop.media"];
+const MUSIC: &[&str] = &[
+    "media.spotify-history",
+    "machine.dbus",
+    "media.mpris",
+    "desktop.media",
+];
 const WEB: &[&str] = &[
     "browser.chromium-visits",
     "browser.takeout-chrome-history",

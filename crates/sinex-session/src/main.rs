@@ -1,5 +1,5 @@
 //! `sinex-session`: live sources that need the operator's graphical session
-//! (the Hyprland socket, notifications and MPRIS on the session D-Bus, the
+//! (the Hyprland socket, the session bus, the
 //! clipboard, the editor and terminal integration socket, file changes,
 //! screen stills and PipeWire audio). An outside producer of `sinexd` over the
 //! NATS ingress; files the operator's programs keep (shell histories,
@@ -136,7 +136,7 @@ struct ReportCommand {
 
 #[derive(clap::Args)]
 struct Live {
-    /// The live format (`hyprland`, `notifications`, `players`,
+    /// The live format (`hyprland`, `dbus`,
     /// `clipboard`, `producers`, `media`, `file-watch`, `journald`).
     format: String,
     #[arg(long)]

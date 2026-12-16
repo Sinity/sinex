@@ -164,9 +164,21 @@ pub struct DrainInput<'a> {
     pub manifest: &'a Manifest,
 }
 
+impl DrainInput<'_> {
+    fn location(&self, start: usize) -> RecordLocation {
+        RecordLocation {
+            material: self.material,
+            record_offset: start as u64,
+        }
+    }
+}
+
 /// What a parser may know about where its record came from.
 #[derive(Clone, Copy, Debug)]
 pub struct RecordContext<'a> {
+    /// The same material and byte offset used for the record's outcomes.
+    /// A parser may retain this in carry to cite an earlier record.
+    pub location: Option<RecordLocation>,
     pub manifest: &'a Manifest,
     /// The manifest's member containing this record, if the material is made
     /// of members.
@@ -179,6 +191,7 @@ impl RecordContext<'static> {
     /// A record read outside any material (a test, a live line).
     pub fn none() -> Self {
         Self {
+            location: None,
             manifest: &NO_MANIFEST,
             member: None,
         }
@@ -317,6 +330,7 @@ impl<'a, P: Parser> Drainer<'a, P> {
         decode: impl FnOnce() -> Result<(P::Record<'r>, blake3::Hash), RecordError>,
     ) -> Result<Parsed<P>, RecordError> {
         let context = RecordContext {
+            location: Some(self.input.location(start)),
             manifest: &self.manifest,
             member: self.manifest.member_at(start),
         };
@@ -391,10 +405,7 @@ impl<'a, P: Parser> Drainer<'a, P> {
         start: usize,
     ) -> RecordOutcome {
         let input = &self.input;
-        let location = RecordLocation {
-            material: input.material,
-            record_offset: start as u64,
-        };
+        let location = input.location(start);
         match parsed {
             Ok(Parsed {
                 payloads,
@@ -603,10 +614,7 @@ impl<P: Parser> Iterator for Drainer<'_, P> {
                     && let Some(gap) =
                         crate::drivers::live_stream::spooled_gap(&raw, self.input.source)
                 {
-                    let location = RecordLocation {
-                        material: self.input.material,
-                        record_offset: start as u64,
-                    };
+                    let location = self.input.location(start);
                     let outcome = match gap.and_then(|gap| {
                         gap.build(
                             self.input.source,

@@ -244,6 +244,7 @@ fn maildir_coordinates_distinguish_equal_messages_and_survive_flag_changes() {
             "members": [{"path": path, "stream_offset": 0, "length": raw.len()}],
         }));
         let context = RecordContext {
+            location: None,
             manifest: &manifest,
             member: manifest.member_at(0),
         };
@@ -317,6 +318,7 @@ fn raw_byte_maildir_names_keep_identity_across_flag_changes() {
             .parse(
                 &raw,
                 &RecordContext {
+                    location: None,
                     manifest: &manifest,
                     member: manifest.member_at(0),
                 },

@@ -1,12 +1,10 @@
 [
   {
-    "record_offset": 0,
     "events": [
       {
         "type": "notification.shown",
         "ts": "2023-11-14T22:13:20Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "captured_by": "sinex",
@@ -25,19 +23,18 @@
             "urgency": 1
           },
           "expire_timeout_ms": -1,
-          "sender": ":1.9"
+          "sender": ":1.9",
+          "bus_message": "fixture:1"
         }
       }
     ]
   },
   {
-    "record_offset": 361,
     "events": [
       {
         "type": "notification.shown",
         "ts": "2023-11-14T22:13:21Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "captured_by": "sinex",
@@ -56,41 +53,40 @@
             "urgency": 1
           },
           "expire_timeout_ms": -1,
-          "sender": ":1.9"
+          "sender": ":1.9",
+          "bus_message": "fixture:2"
         }
       }
     ]
   },
   {
-    "record_offset": 729,
     "events": [
       {
         "type": "notification.action",
         "ts": "2023-11-14T22:13:22Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "received_at": "2023-11-14T22:13:22Z",
           "notification_id": 12,
-          "action": "default"
+          "action": "default",
+          "bus_message": "fixture:3"
         }
       }
     ]
   },
   {
-    "record_offset": 883,
     "events": [
       {
         "type": "notification.closed",
         "ts": "2023-11-14T22:13:23Z",
         "time": "Captured",
-        "key": null,
         "state": "Present",
         "payload": {
           "received_at": "2023-11-14T22:13:23Z",
           "notification_id": 12,
-          "reason": "dismissed"
+          "reason": "dismissed",
+          "bus_message": "fixture:4"
         }
       }
     ]

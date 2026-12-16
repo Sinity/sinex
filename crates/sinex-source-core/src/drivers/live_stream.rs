@@ -83,7 +83,7 @@ fn store_unable(spool: &Path, unable: &Unable) -> std::io::Result<()> {
 
 /// The mark a previous capture process left in `spool`. A mark cut short by
 /// a crash says nothing usable and counts as none.
-fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
+pub(super) fn stored_unable(spool: &Path) -> std::io::Result<Option<Unable>> {
     match std::fs::read(spool.join(UNABLE_FILE)) {
         Ok(bytes) => Ok(serde_json::from_slice(&bytes).ok()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -193,11 +193,15 @@ fn segment_path(dir: &Path, index: u64) -> PathBuf {
 
 /// Segment indexes present in `dir`, ascending.
 pub fn segments(dir: &Path) -> std::io::Result<Vec<u64>> {
+    indexes(dir, SEGMENT_SUFFIX)
+}
+
+pub(super) fn indexes(dir: &Path, suffix: &str) -> std::io::Result<Vec<u64>> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
-        if let Some(stem) = name.strip_suffix(SEGMENT_SUFFIX)
+        if let Some(stem) = name.strip_suffix(suffix)
             && let Ok(index) = stem.parse::<u64>()
         {
             out.push(index);

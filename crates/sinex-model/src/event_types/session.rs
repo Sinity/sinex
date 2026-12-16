@@ -16,10 +16,53 @@ pub enum CaptureProgram {
     Sinnix,
 }
 
+/// The hints that hold an image as raw pixels: `image-data`, and the two
+/// names earlier versions of the notification specification gave it.
+const IMAGE_HINTS: [&str; 3] = ["image-data", "image_data", "icon_data"];
+
+/// Replace each raw image hint, `(width, height, rowstride, has_alpha,
+/// bits_per_sample, channels, pixel bytes)`, by its description and the
+/// number of pixel bytes. A megabyte of pixels written as a JSON array of
+/// numbers is not something a reading's payload should hold: the stored
+/// record keeps them, at the reading's location. A hint of another shape is
+/// left as sent.
+pub fn describe_image_hints(hints: &mut Map<String, Value>) {
+    for name in IMAGE_HINTS {
+        let Some(Value::Array(image)) = hints.get(name) else {
+            continue;
+        };
+        let [
+            width,
+            height,
+            rowstride,
+            has_alpha,
+            bits_per_sample,
+            channels,
+            Value::Array(pixels),
+        ] = image.as_slice()
+        else {
+            continue;
+        };
+        let described = serde_json::json!({
+            "width": width,
+            "height": height,
+            "rowstride": rowstride,
+            "has_alpha": has_alpha,
+            "bits_per_sample": bits_per_sample,
+            "channels": channels,
+            "pixel_bytes": pixels.len(),
+        });
+        hints.insert(name.into(), described);
+    }
+}
+
 /// A desktop notification was asked for (`org.freedesktop.Notifications.Notify`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "notification.shown", key = location, replace = repeat, time = received_at, quality = captured)]
+#[event(version = 3, type = "notification.shown", key = location, key_when_nonempty(field = bus_message, fields = ["bus_message"]), replace = repeat, time = received_at, quality = captured)]
 pub struct NotificationShown {
+    /// Capture UUID and sequence of the originating bus packet, when derived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_message: Option<String>,
     pub captured_by: CaptureProgram,
     pub received_at: Timestamp,
     /// The application name the sender gave.
@@ -27,8 +70,8 @@ pub struct NotificationShown {
     pub summary: String,
     pub body: String,
     pub icon: Option<String>,
-    /// The id the server gave it, from its reply to the call; `None` when
-    /// no reply was seen.
+    /// A server ID supplied by the source. For bus captures the reply is
+    /// a separate `notification.reply` reading citing its own packet.
     #[serde(default)]
     pub notification_id: Option<u32>,
     /// The notification this one replaces, when the sender gave one.
@@ -50,8 +93,11 @@ pub struct NotificationShown {
 
 /// A notification closed (`NotificationClosed`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "notification.closed", key = location, replace = repeat, time = received_at, quality = captured)]
+#[event(version = 3, type = "notification.closed", key = location, key_when_nonempty(field = bus_message, fields = ["bus_message"]), replace = repeat, time = received_at, quality = captured)]
 pub struct NotificationClosed {
+    /// Capture UUID and sequence of the originating bus packet, when derived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_message: Option<String>,
     pub received_at: Timestamp,
     pub notification_id: u32,
     /// `expired`, `dismissed`, `closed` (by the sender) or `undefined`.
@@ -60,8 +106,11 @@ pub struct NotificationClosed {
 
 /// The operator picked one of a notification's actions (`ActionInvoked`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "notification.action", key = location, replace = repeat, time = received_at, quality = captured)]
+#[event(version = 3, type = "notification.action", key = location, key_when_nonempty(field = bus_message, fields = ["bus_message"]), replace = repeat, time = received_at, quality = captured)]
 pub struct NotificationAction {
+    /// Capture UUID and sequence of the originating bus packet, when derived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_message: Option<String>,
     pub received_at: Timestamp,
     pub notification_id: u32,
     pub action: String,
@@ -113,8 +162,11 @@ pub struct FocusedWindow {
 /// A media player's state changed (MPRIS `PropertiesChanged`), or was read
 /// when capture started.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "player.changed", key = location, replace = repeat, time = received_at, quality = captured)]
+#[event(version = 3, type = "player.changed", key = location, key_when_nonempty(field = bus_message, fields = ["bus_message"]), replace = repeat, time = received_at, quality = captured)]
 pub struct PlayerChanged {
+    /// Capture UUID and sequence of the originating bus packet, when derived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bus_message: Option<String>,
     pub captured_by: CaptureProgram,
     pub received_at: Timestamp,
     /// The player's well-known name (`org.mpris.MediaPlayer2.spotify`) when

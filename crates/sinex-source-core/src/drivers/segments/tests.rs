@@ -1,0 +1,194 @@
+use super::*;
+use crate::drivers::NewMaterial;
+use std::time::Duration;
+
+fn header(capture: &str) -> Vec<u8> {
+    let mut bytes = pcapng::section(&json!({"capture_uuid":capture}).to_string()).unwrap();
+    bytes.extend(pcapng::interface(pcapng::LINKTYPE_DBUS, "{}").unwrap());
+    bytes
+}
+
+fn reader(path: &Path) -> Segments {
+    Segments::new(
+        path.to_owned(),
+        InputRef {
+            host: "test".into(),
+            kind: "socket".into(),
+            locator: "synthetic".into(),
+        },
+    )
+}
+
+fn body(material: &NewMaterial) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    material
+        .record_bytes()
+        .reader(0, material.records.last().unwrap().1)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    bytes
+}
+
+fn admitted(material: &NewMaterial) -> Value {
+    (material.cursor_at)(material.records.last().unwrap().1).unwrap()
+}
+
+#[devkit::test]
+fn rotation_preserves_capture_and_acknowledgment_releases_only_unpinned_predecessors() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let rotation = Rotation {
+        max_bytes: 1,
+        max_age: Duration::from_secs(3600),
+    };
+    let mut writer = SegmentWriter::open(root, rotation, header("a"), false).unwrap();
+    let a = pcapng::packet(0, 1, 1, &[42; 200], "{}").unwrap();
+    let b = pcapng::packet(0, 2, 2, &[24; 200], "{}").unwrap();
+    writer.append(1, &a).unwrap();
+    assert_eq!(writer.synced_sequence(), None);
+    writer.append(2, &b).unwrap();
+    assert_eq!(writer.synced_sequence(), Some(1));
+    writer.sync().unwrap();
+    assert_eq!(writer.synced_sequence(), Some(2));
+    writer.close().unwrap();
+    assert_eq!(segments(root).unwrap(), [0, 1]);
+    assert!(root.join(marker(1)).exists());
+    let mut reader = reader(root);
+    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    assert!(reader.has_more());
+    assert_eq!(body(&first), [header("a"), a].concat());
+    let cursor = admitted(&first);
+    assert_eq!(reader.committed(&cursor).unwrap(), 0);
+    let second = reader.poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(second.previous_part, Some(first.id));
+    assert_eq!(second.part_index, 1);
+    assert_eq!(body(&second), [header("a"), b].concat());
+    let mut cursor = admitted(&second);
+    cursor["keep_files"] = json!([root.join(name(0)).as_os_str().as_bytes()]);
+    assert_eq!(reader.committed(&cursor).unwrap(), 0);
+    cursor["keep_files"] = json!([]);
+    assert_eq!(reader.committed(&cursor).unwrap(), 1);
+    assert!(!root.join(marker(0)).exists());
+    assert_eq!(segments(root).unwrap(), [1]);
+}
+
+#[devkit::test]
+fn active_tail_waits_and_interruption_preserves_every_byte_before_reconnect() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut writer = SegmentWriter::open(root, Rotation::default(), header("a"), false).unwrap();
+    let packet = pcapng::packet(0, 1, 1, b"payload", "{}").unwrap();
+    writer.append(1, &packet).unwrap();
+    let tail = &packet[..11];
+    writer.file.write_all(tail).unwrap();
+    let mut reader = reader(root);
+    let first = reader.poll(&Value::Null).unwrap().material.unwrap();
+    assert_eq!(body(&first), [header("a"), packet.clone()].concat());
+    let cursor = admitted(&first);
+    assert!(reader.poll(&cursor).unwrap().material.is_none());
+    assert_eq!(
+        spool_health::Spool::Pcapng
+            .backlog(root, &cursor)
+            .unwrap()
+            .bytes,
+        tail.len() as u64
+    );
+    drop(writer);
+    let next = SegmentWriter::open(root, Rotation::default(), header("b"), false).unwrap();
+    let partial = reader.poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(body(&partial), tail);
+    assert!(pcapng::decode(&body(&partial), true).is_err());
+    assert_eq!(partial.previous_part, Some(first.id));
+    let restarted = reader.poll(&admitted(&partial)).unwrap().material.unwrap();
+    assert_eq!(restarted.previous_part, None);
+    assert_eq!(restarted.part_index, 0);
+    assert_eq!(restarted.manifest.detail("section")["capture_uuid"], "b");
+    next.close().unwrap();
+}
+
+#[devkit::test]
+fn partial_acknowledgment_resumes_at_exact_range_before_later_appends() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut writer = SegmentWriter::open(root, Rotation::default(), header("a"), false).unwrap();
+    let packet = pcapng::packet(0, 1, 1, b"payload", "{}").unwrap();
+    writer.append(1, &packet).unwrap();
+    let first = reader(root).poll(&Value::Null).unwrap().material.unwrap();
+    let cursor = (first.cursor_at)(header("a").len()).unwrap();
+    let resumed = reader(root).poll(&cursor).unwrap().material.unwrap();
+    assert_eq!(resumed.previous_part, Some(first.id));
+    assert_eq!(
+        resumed.manifest.previous_through,
+        Some(header("a").len() as u64)
+    );
+    assert_eq!(resumed.manifest.file_offset, Some(header("a").len() as u64));
+    assert_eq!(body(&resumed), packet);
+    let second = pcapng::packet(0, 2, 2, b"more", "{}").unwrap();
+    writer.append(2, &second).unwrap();
+    writer.close().unwrap();
+    let newest = reader(root)
+        .poll(&admitted(&resumed))
+        .unwrap()
+        .material
+        .unwrap();
+    assert_eq!(body(&newest), second);
+    assert_eq!(newest.part_index, 2);
+}
+
+#[devkit::test]
+fn recovery_clears_the_outage_only_after_its_statistics_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let mut writer = SegmentWriter::open(root, Rotation::default(), header("a"), false).unwrap();
+    let at = Timestamp::now();
+    live_stream::mark_unable(root, at, live_stream::Outage::Disconnected, "offline").unwrap();
+    assert!(
+        writer
+            .resume_gap(at, |_| Err(io::Error::other("encode")), "stream")
+            .is_err()
+    );
+    assert!(live_stream::stored_unable(root).unwrap().is_some());
+    writer
+        .resume_gap(
+            at,
+            |gap| {
+                assert_eq!(gap.reason, "disconnected");
+                assert_eq!(gap.start, Some(at));
+                pcapng::statistics(0, 1, &json!({"gap":gap}).to_string()).map_err(io::Error::other)
+            },
+            "stream",
+        )
+        .unwrap();
+    assert!(live_stream::stored_unable(root).unwrap().is_none());
+    let material = reader(root).poll(&Value::Null).unwrap().material.unwrap();
+    let (start, end) = *material.records.last().unwrap();
+    assert!(matches!(
+        pcapng::decode(&body(&material)[start..end], true).unwrap(),
+        Some((pcapng::Block::Statistics { .. }, _))
+    ));
+    writer.close().unwrap();
+}
+
+#[devkit::test]
+fn spool_ownership_and_creation_modes_are_explicit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("spool");
+    for (daemon, directory, file) in [(true, 0o2750, 0o640), (false, 0o700, 0o600)] {
+        let path = root.join(directory.to_string());
+        let writer = SegmentWriter::open(&path, Rotation::default(), header("a"), daemon).unwrap();
+        assert!(SegmentWriter::open(&path, Rotation::default(), header("b"), daemon).is_err());
+        assert_eq!(
+            path.metadata().unwrap().permissions().mode() & 0o7777,
+            directory
+        );
+        assert_eq!(
+            path.join(name(0)).metadata().unwrap().permissions().mode() & 0o7777,
+            file
+        );
+        writer.close().unwrap();
+    }
+    let alias = dir.path().join("alias");
+    std::os::unix::fs::symlink(root, &alias).unwrap();
+    assert!(SegmentWriter::open(alias, Rotation::default(), header("a"), true).is_err());
+}

@@ -329,6 +329,7 @@ fn world() -> Vec<Event> {
         ));
         out.push(captured(
             &PlayerChanged {
+                bus_message: None,
                 captured_by: sinex_model::event_types::session::CaptureProgram::Sinex,
                 position_us: None,
                 heartbeat: false,
@@ -348,6 +349,7 @@ fn world() -> Vec<Event> {
         ));
         out.push(captured(
             &NotificationShown {
+                bus_message: None,
                 captured_by: sinex_model::event_types::session::CaptureProgram::Sinex,
                 notification_id: None,
                 extra: Default::default(),

@@ -80,7 +80,7 @@ pub(super) fn events(envelope: &Envelope) -> Result<Vec<LakeEvent>, RecordError>
                 && let Some(Value::Object(hints)) = payload.get_mut("hints")
             {
                 // An image sent as raw pixels: the stored record keeps them.
-                crate::sources::notifications::describe_image_hints(hints);
+                sinex_model::event_types::session::describe_image_hints(hints);
             }
             vec![LakeEvent::Observation(LakeObservation {
                 observed_at: at,

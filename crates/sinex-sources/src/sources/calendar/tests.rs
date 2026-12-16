@@ -8,6 +8,7 @@ fn read(ics: &str) -> CalendarEvent {
     let manifest =
         sinex_model::Manifest::from_json(json!({"path": "Takeout/Calendar/me@example.org.ics"}));
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -251,6 +252,7 @@ fn day_durations_keep_the_clock_time_and_hour_durations_the_elapsed_time() {
 fn read_file(path: &str, ics: &str) -> Vec<Result<CalendarEvent, String>> {
     let manifest = sinex_model::Manifest::from_json(json!({ "path": path }));
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -403,6 +405,7 @@ fn a_calendar_is_carried_per_file() {
             &header,
             &Carry::default(),
             &RecordContext {
+                location: None,
                 manifest: &a,
                 member: None,
             },
@@ -415,6 +418,7 @@ fn a_calendar_is_carried_per_file() {
             &plain,
             &carry,
             &RecordContext {
+                location: None,
                 manifest: &b,
                 member: None,
             },

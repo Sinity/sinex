@@ -6,6 +6,7 @@ fn type_line_header_and_rows() {
         json!({"path": "com.samsung.health.hrv.20260807162074.csv"}),
     );
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
@@ -66,6 +67,7 @@ fn attachment_bins_become_one_record_each() {
     )
     .unwrap();
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&member),
     };
@@ -88,6 +90,7 @@ fn attachment_bins_become_one_record_each() {
     )
     .unwrap();
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: Some(&member),
     };
@@ -129,6 +132,7 @@ fn a_daily_row_starts_at_local_midnight_of_its_day_time() {
         json!({"path": "com.samsung.shealth.step_daily_trend.20300101000000.csv"}),
     );
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };

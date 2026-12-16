@@ -149,6 +149,7 @@ fn rows_with_the_same_identity_are_counted_not_merged() {
     let manifest =
         sinex_model::Manifest::from_json(json!({"path": "Streaming_History_Audio_2024.json"}));
     let ctx = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
