@@ -364,6 +364,7 @@ pub fn verbs_help() -> String {
         .map(|verb| verb.signature())
         .collect();
     text.push(format!("read --view {}", views.join("|")));
+    text.push("read --to DIR".into());
     text.join(", ")
 }
 

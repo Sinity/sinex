@@ -27,8 +27,10 @@ mcp-relaunch.workspace = true
 jiff.workspace = true
 uuid.workspace = true
 
-[dev-dependencies]
+rustix = { version = "1", features = ["fs"] }
 tempfile = "3"
+
+[dev-dependencies]
 devkit.workspace = true
 
 [lints]

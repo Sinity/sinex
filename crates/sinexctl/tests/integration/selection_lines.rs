@@ -396,3 +396,96 @@ fn version_names_revision() {
         format!("sinexctl {} {revision}", env!("CARGO_PKG_VERSION"))
     );
 }
+
+#[devkit::test]
+fn read_to_dir_publishes_only_complete_pages_and_never_replaces_a_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    for (existing, failed) in [(false, false), (false, true), (true, false)] {
+        let parent = tempfile::tempdir().unwrap();
+        let target = parent.path().join("answer");
+        if existing {
+            std::fs::create_dir(&target).unwrap();
+        }
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let observed = target.clone();
+        let server = std::thread::spawn(move || {
+            for index in 0..2 {
+                let (mut socket, _) = listener.accept().unwrap();
+                let (_, call) = request(&mut socket);
+                assert!(call["arguments"]["steps"][0].get("to").is_none());
+                assert_eq!(call["arguments"]["selection"], "events");
+                if index == 1 {
+                    assert_eq!(call["cursor"], "second");
+                    assert_eq!(observed.exists(), existing);
+                    if failed {
+                        reply(
+                            &mut socket,
+                            &json!({"outcome":"error","error":{"kind":"bad_request","message":"page refused"}}),
+                        );
+                        return;
+                    }
+                }
+                let mut body = answer();
+                body["value"]["references"] = json!([format!("sinex:ev/{index}")]);
+                body["value"]["population"] = json!({
+                    "query":"events","table":"events","read_as":"events",
+                    "resolved":{"zone":"UTC","day_start":"04:00","now":"2026-01-01T12:00:00Z","commit_seq":7},
+                    "columns":["id"],"rows":[{"id":index}],"total":2,
+                    "page":{"size":1,"cursor":if index==0 {Some("second")}else{None}}
+                });
+                body["value"]["steps"] = json!([{"verb":"read","outcome":{"status":"done","reply":{"kind":"records","reply":[{"id":index}]}}}]);
+                if index == 0 {
+                    body["next"] = json!([{"label":"next","request":{"operation":"rows","request_id":"r2","cursor":"second","arguments":{"selection":"events","steps":[{"verb":"read"}]}}}]);
+                }
+                reply(&mut socket, &body);
+            }
+        });
+        let output = cli(&endpoint)
+            .args(["events", "read", "--to"])
+            .arg(&target)
+            .output()
+            .unwrap();
+        server.join().unwrap();
+        assert_eq!(
+            output.status.success(),
+            !failed && !existing,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_dir(parent.path()).unwrap().count(),
+            usize::from(!failed)
+        );
+        if existing {
+            assert_eq!(std::fs::read_dir(target).unwrap().count(), 0);
+        } else if !failed {
+            assert_eq!(
+                std::fs::metadata(&target).unwrap().permissions().mode() & 0o077,
+                0
+            );
+            let manifest: Value =
+                serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap())
+                    .unwrap();
+            assert_eq!(manifest["replay"]["arguments"]["selection"], "events");
+            assert_eq!(manifest["pages"][1]["references"][0], "sinex:ev/1");
+            assert_eq!(manifest["pages"][0]["resolved"]["commit_seq"], 7);
+            for page in manifest["pages"].as_array().unwrap() {
+                assert!(target.join(page["file"].as_str().unwrap()).is_file());
+                assert_eq!(page["left_out"], json!([]));
+            }
+        }
+    }
+}
+
+#[devkit::test]
+fn output_directory_is_local_and_cannot_replay_a_write() {
+    for words in [
+        vec!["events", "read", "--to", "answer", "archive"],
+        vec!["events", "read", "--follow", "--to", "answer"],
+    ] {
+        let result = cli("http://127.0.0.1:1").args(words).output().unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("--to"));
+    }
+}
