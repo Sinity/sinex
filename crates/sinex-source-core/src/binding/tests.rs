@@ -146,7 +146,13 @@ fn a_walk_follows_a_directory_link_once_and_a_link_back_up_does_not_loop() {
             root.path().join("linked/linked.txt")
         ]
     );
-    let without = files_without_links(root.path(), true, any);
+    let without = walk(
+        root.path(),
+        true,
+        any,
+        &crate::input::InputAccess::within(vec![root.path().to_owned()]),
+    )
+    .unwrap();
     assert_eq!(
         without,
         vec![

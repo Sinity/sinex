@@ -19,6 +19,7 @@ pub(super) struct Captured {
 
 /// The outer error belongs to the archive; the inner error belongs to the file.
 pub(super) fn capture(
+    access: &crate::input::InputAccess,
     path: &Path,
     relative: &Path,
     output: &mut Archive,
@@ -26,7 +27,7 @@ pub(super) fn capture(
     changed: i128,
     locate: Option<fn(&[u8]) -> Option<&'static str>>,
 ) -> Result<Result<Option<Captured>, String>, DriverError> {
-    let mut input = match File::open(path) {
+    let mut input = match access.open(path) {
         Ok(file) => file,
         Err(error) => return Ok(Err(error.to_string())),
     };
@@ -275,11 +276,12 @@ pub(super) fn rewind(output: &mut Archive, at: usize) -> Result<(), DriverError>
 /// A current observation for an older-format cache with no known change time.
 /// Neither the file nor its observed baseline is accepted if it changed while read.
 pub(super) fn observe_hash(
+    access: &crate::input::InputAccess,
     path: &Path,
     size: u64,
     changed: i128,
 ) -> std::io::Result<Option<[u8; 32]>> {
-    let mut input = File::open(path)?;
+    let mut input = access.open(path)?;
     let before = input.metadata()?;
     if !before.is_file() || before.len() != size || change_time(&before) != changed {
         return Ok(None);

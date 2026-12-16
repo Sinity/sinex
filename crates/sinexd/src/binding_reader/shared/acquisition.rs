@@ -21,10 +21,11 @@ pub(super) async fn store_original(
         .unwrap_or((Value::Null, Value::Null));
     let id = MaterialId::new();
     let next = cursor.clone();
+    let inputs = binding.inputs.clone();
     let path = acquisition.path.clone();
     let expected = acquisition.facts.clone();
     let check = Arc::new(move || {
-        let now = drivers::file_facts(&path)?;
+        let now = inputs.facts(&path)?;
         if drivers::same_file(&expected, &now) {
             Ok(())
         } else {
@@ -33,7 +34,7 @@ pub(super) async fn store_original(
             ))
         }
     });
-    let file = std::fs::File::open(&acquisition.path)?;
+    let file = binding.inputs.open(&acquisition.path)?;
     let acquired = drivers::Acquired {
         memory: None,
         input: InputRef {

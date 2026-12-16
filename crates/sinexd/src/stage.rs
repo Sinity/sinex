@@ -26,6 +26,7 @@ use sinex_model::stage::{
 use sinex_model::{
     Accounting, Class, InputRef, Manifest, MaterialId, ObservationFacts, OperationId, RunId,
 };
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::{Binding, Settings, Source, drivers};
 use sinex_sources::sources;
 use sinex_sources::stage::{Item, StagePlan};
@@ -160,21 +161,19 @@ pub(crate) fn within_roots<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
     roots: &[PathBuf],
 ) -> Result<()> {
+    let access = InputAccess::within(roots.to_vec());
     for path in paths {
-        if !roots
-            .iter()
-            .any(|root| beneath(root, path, rustix::fs::OFlags::PATH).is_some())
-        {
-            return Err(outside(path, roots));
-        }
+        access
+            .metadata(path)
+            .map_err(|cause| outside(path, roots, cause))?;
     }
     Ok(())
 }
 
-fn outside(path: &Path, roots: &[PathBuf]) -> Error {
-    let listed: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+fn outside(path: &Path, roots: &[PathBuf], cause: std::io::Error) -> Error {
+    let listed: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
     Error::bad_request(format!(
-        "{} is outside the places an agent may stage from, or reaches them through a symbolic link; staging it needs the operator. An agent may stage under: {}",
+        "{} is outside the places an agent may stage from, or reaches them through a symbolic link ({cause}). An agent may stage under: {}",
         path.display(),
         if listed.is_empty() {
             "nothing on this host".to_owned()
@@ -184,48 +183,10 @@ fn outside(path: &Path, roots: &[PathBuf]) -> Error {
     ))
 }
 
-/// `path` opened for reading under one of `roots`, with the same rules as
-/// [`within_roots`], so the bytes read are those of the file that was checked.
 pub(crate) fn open_within(path: &Path, roots: &[PathBuf]) -> Result<InputFile> {
-    roots
-        .iter()
-        .find_map(|root| beneath(root, path, rustix::fs::OFlags::RDONLY))
-        .map(InputFile::from)
-        .ok_or_else(|| outside(path, roots))
-}
-
-/// `path` opened with `flags`, when it is `root` or reached from the
-/// directory `root` without passing a symbolic link anywhere.
-fn beneath(root: &Path, path: &Path, flags: rustix::fs::OFlags) -> Option<std::os::fd::OwnedFd> {
-    use rustix::fs::{CWD, Mode, OFlags, ResolveFlags};
-    let relative = path.strip_prefix(root).ok()?;
-    if relative
-        .components()
-        .any(|c| !matches!(c, std::path::Component::Normal(_)))
-    {
-        return None;
-    }
-    let no_links = ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_MAGICLINKS;
-    if relative.as_os_str().is_empty() {
-        return rustix::fs::openat2(CWD, root, flags | OFlags::CLOEXEC, Mode::empty(), no_links)
-            .ok();
-    }
-    let directory = rustix::fs::openat2(
-        CWD,
-        root,
-        OFlags::PATH | OFlags::DIRECTORY | OFlags::CLOEXEC,
-        Mode::empty(),
-        no_links,
-    )
-    .ok()?;
-    rustix::fs::openat2(
-        &directory,
-        relative,
-        flags | OFlags::CLOEXEC,
-        Mode::empty(),
-        no_links | ResolveFlags::BENEATH,
-    )
-    .ok()
+    InputAccess::within(roots.to_vec())
+        .open(path)
+        .map_err(|cause| outside(path, roots, cause))
 }
 
 /// Every path an agent's planned stage reads: each staged file and each
@@ -296,8 +257,13 @@ impl Request {
                 )));
             }
         }
-        sinex_sources::stage::plan(sources::formats(), &self.items, &self.settings(), None)
-            .map_err(Error::bad_request)
+        sinex_sources::stage::plan(
+            sources::formats(),
+            &self.items,
+            &self.settings(),
+            &InputAccess::Local,
+        )
+        .map_err(Error::bad_request)
     }
 
     /// The plan an agent may run: every named path, and every path the plan
@@ -326,7 +292,7 @@ impl Request {
             sources::formats(),
             &self.items,
             &self.settings(),
-            Some(&|path| within_roots([path], roots).map_err(|_| String::new())),
+            &InputAccess::within(roots.to_vec()),
         )
         .map_err(|_| refused())?;
         within_roots(planned_paths(&plan), roots).map_err(|_| refused())?;
@@ -562,7 +528,14 @@ impl Staging<'_> {
                 }
                 let mut readers = Vec::new();
                 for (format, binding) in planned {
-                    match crate::binding_reader::BindingReader::new(format, binding.clone()) {
+                    let inputs = self.confine.as_ref().map_or(InputAccess::Local, |roots| {
+                        InputAccess::within(roots.clone())
+                    });
+                    match crate::binding_reader::BindingReader::reading_from(
+                        format,
+                        binding.clone(),
+                        inputs,
+                    ) {
                         Ok(mut reader) => {
                             reader.batch_events = request.batch_events;
                             reader.committed = Some(Committed {

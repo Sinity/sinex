@@ -244,6 +244,15 @@ impl StoredMaterial {
 /// material only partly admitted when the process stopped is not resumed: the
 /// reader reads on from the committed cursor.
 pub trait Reader: Send {
+    /// A reader must explicitly carry the stage permission to each file it opens.
+    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        match access {
+            crate::input::InputAccess::Local => Ok(()),
+            crate::input::InputAccess::Within(_) => {
+                Err("reader does not support confined inputs".into())
+            }
+        }
+    }
     /// Metadata used to skip an unchanged, fully consumed append input.
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
         None
@@ -413,47 +422,50 @@ pub fn any(_: &Path) -> bool {
 /// location; each directory is entered once, by device and inode, so a link
 /// back up the tree does not loop.
 pub fn files(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
-    walk(path, recursive, keep, true)
+    walk(path, recursive, keep, &crate::input::InputAccess::Local).unwrap_or_else(|error| {
+        eprintln!("cannot list inputs under {}: {error}", path.display());
+        Vec::new()
+    })
 }
 
-/// [`files`] without following any link to a directory: what a walk for an
-/// agent's stage reads, so a link cannot take it outside the place named.
-pub fn files_without_links(path: &Path, recursive: bool, keep: fn(&Path) -> bool) -> Vec<PathBuf> {
-    walk(path, recursive, keep, false)
-}
-
-fn walk(path: &Path, recursive: bool, keep: fn(&Path) -> bool, follow: bool) -> Vec<PathBuf> {
+/// Enumerate logical names through the same authority used to inspect them.
+/// Links found in a confined walk are returned for an explicit refusal.
+pub fn walk(
+    path: &Path,
+    recursive: bool,
+    keep: fn(&Path) -> bool,
+    access: &crate::input::InputAccess,
+) -> std::io::Result<Vec<PathBuf>> {
     use std::os::unix::fs::MetadataExt;
-    if path.is_file() {
-        return vec![path.to_path_buf()];
+    if access.metadata(path)?.is_file() {
+        return Ok(vec![path.to_owned()]);
     }
     let mut out = Vec::new();
     let mut visited = std::collections::HashSet::new();
     let mut dirs = vec![path.to_path_buf()];
     while let Some(dir) = dirs.pop() {
-        match std::fs::metadata(&dir) {
-            Ok(meta) if visited.insert((meta.dev(), meta.ino())) => {}
-            Ok(_) => continue,
-            Err(_) => {}
+        let meta = access.metadata(&dir)?;
+        if !visited.insert((meta.dev(), meta.ino())) {
+            continue;
         }
-        for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
-            let p = entry.path();
-            let is_dir = if follow {
-                p.is_dir()
-            } else {
-                entry.file_type().is_ok_and(|kind| kind.is_dir())
+        for entry in access.entries(&dir)? {
+            let entry = entry?;
+            let name = dir.join(entry.file_name());
+            let directory = match access {
+                crate::input::InputAccess::Local => name.is_dir(),
+                crate::input::InputAccess::Within(_) => entry.file_type()?.is_dir(),
             };
-            if is_dir {
+            if directory {
                 if recursive {
-                    dirs.push(p);
+                    dirs.push(name);
                 }
-            } else if keep(&p) {
-                out.push(p);
+            } else if keep(&name) {
+                out.push(name);
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// A driver polled independently of other bindings.
@@ -471,6 +483,7 @@ pub fn shared(driver: crate::drivers::export_archive::ExportArchive) -> Reading 
 /// rewrite is aligned rather than read again. The newest material is held
 /// until all of it is admitted, so a failed admission retries the same bytes.
 pub struct Appended {
+    access: crate::input::InputAccess,
     held: Option<crate::drivers::held::HeldMaterial>,
     driver: AppendFile,
     state: AppendState,
@@ -483,6 +496,7 @@ pub struct Appended {
 
 pub fn appended(driver: AppendFile) -> Reading {
     Reading::Polled(Box::new(Appended {
+        access: crate::input::InputAccess::Local,
         held: None,
         driver,
         state: AppendState::default(),
@@ -492,8 +506,16 @@ pub fn appended(driver: AppendFile) -> Reading {
 }
 
 impl Reader for Appended {
+    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.access = access;
+        Ok(())
+    }
     fn append_file_facts(&self) -> Option<sinex_model::ObservationFacts> {
-        crate::drivers::file_facts(&self.driver.path).ok()
+        // Failed lookups invalidate the skip hint. The poll reports the reason.
+        self.access
+            .open(&self.driver.path)
+            .and_then(|file| crate::drivers::file_facts_of(&file))
+            .ok()
     }
 
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
@@ -537,7 +559,7 @@ impl Reader for Appended {
     }
 
     fn follow_from(&mut self) -> Result<Option<Value>, DriverError> {
-        self.driver.follow_from().map(Some)
+        self.driver.follow(&self.access).map(Some)
     }
 
     fn poll(&mut self, cursor: &Value) -> Result<Acquired, DriverError> {
@@ -545,7 +567,7 @@ impl Reader for Appended {
         if let Some(held) = &self.held {
             return held.acquired(cursor);
         }
-        let acquired = self.driver.poll(cursor, &mut self.state)?;
+        let acquired = self.driver.acquire(cursor, &mut self.state, &self.access)?;
         if acquired.material.is_none() {
             return Ok(acquired);
         }
@@ -646,6 +668,10 @@ pub fn walked_excluding(driver: DirSnapshot, excluded: Vec<PathBuf>) -> Reading 
 }
 
 impl Reader for Walked {
+    fn set_inputs(&mut self, access: crate::input::InputAccess) -> Result<(), String> {
+        self.state.access = access;
+        Ok(())
+    }
     fn history_from(&self, cursor: &Value) -> Option<sinex_model::MaterialId> {
         crate::drivers::cursor_material(cursor).map(|(material, _)| material)
     }
