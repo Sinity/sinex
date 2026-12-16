@@ -3,21 +3,27 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// A child process whose exit is observed through its pidfd, never by
+/// polling, and which is killed and reaped when dropped.
 pub(crate) struct Process {
     child: Child,
+    exit: std::os::fd::OwnedFd,
     log: PathBuf,
 }
 
 impl Process {
     pub(crate) fn start(command: &mut Command, log: PathBuf) -> Self {
-        Self {
-            child: command
-                .stdout(Stdio::null())
-                .stderr(std::fs::File::create(&log).unwrap())
-                .spawn()
-                .unwrap(),
-            log,
-        }
+        let child = command
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap())
+            .spawn()
+            .unwrap();
+        let exit = rustix::process::pidfd_open(
+            rustix::process::Pid::from_child(&child),
+            rustix::process::PidfdFlags::empty(),
+        )
+        .unwrap();
+        Self { child, exit, log }
     }
 
     pub(crate) fn id(&self) -> u32 {
@@ -36,33 +42,38 @@ impl Process {
         std::fs::read_to_string(&self.log).unwrap()
     }
 
+    /// Resolves when the process has exited, leaving it to be reaped.
+    async fn exited(&self) {
+        let exit = tokio::io::unix::AsyncFd::with_interest(
+            self.exit.try_clone().unwrap(),
+            tokio::io::Interest::READABLE,
+        )
+        .unwrap();
+        drop(exit.readable().await.unwrap());
+    }
+
+    /// The exit status, once [`Self::exited`] has resolved.
+    fn status(&mut self) -> std::process::ExitStatus {
+        self.child.wait().unwrap()
+    }
+
+    /// SIGTERM, then the daemon's own ten-second stop bound for a clean exit.
     pub(crate) async fn stop(mut self) {
         let started = Instant::now();
+        self.terminate();
+        let exited = tokio::time::timeout(Duration::from_secs(10), self.exited()).await;
+        assert!(exited.is_ok(), "process did not stop: {}", self.log());
+        eprintln!("SIGTERM to exit: {:?}", started.elapsed());
+        let status = self.status();
         assert!(
-            Command::new("kill")
-                .args(["-TERM", &self.child.id().to_string()])
-                .status()
-                .unwrap()
-                .success()
+            status.success(),
+            "process stopped unsuccessfully: {}",
+            self.log()
         );
-        let deadline = started + Duration::from_secs(10);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                eprintln!("SIGTERM to reaped exit: {:?}", started.elapsed());
-                assert!(
-                    status.success(),
-                    "process stopped unsuccessfully: {}",
-                    self.log()
-                );
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "process did not stop: {}",
-                self.log()
-            );
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+    }
+
+    fn terminate(&self) {
+        rustix::process::pidfd_send_signal(&self.exit, rustix::process::Signal::TERM).unwrap();
     }
 }
 
@@ -143,15 +154,18 @@ pub(crate) fn query(binary: &Path, database: &str, store: &Path, text: &str) -> 
         .clone()
 }
 
-/// One POST of `body` to `route` on the daemon's API socket as the bearer
-/// of `token`: the response body, after checking it answered 200.
-fn post(socket: &Path, token: &str, route: &str, body: &[u8]) -> Vec<u8> {
+/// One POST of `body` to `route` on the daemon's API socket, as the bearer
+/// of `token` when given: the status code and response body.
+fn exchange(socket: &Path, token: Option<&str>, route: &str, body: &[u8]) -> (u16, Vec<u8>) {
     use std::io::{Read, Write};
     let mut stream = std::os::unix::net::UnixStream::connect(socket).unwrap();
     stream
         .set_read_timeout(Some(Duration::from_secs(30)))
         .unwrap();
-    write!(stream, "POST {route} HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+    let authorization = token
+        .map(|token| format!("Authorization: Bearer {token}\r\n"))
+        .unwrap_or_default();
+    write!(stream, "POST {route} HTTP/1.1\r\nHost: localhost\r\n{authorization}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
     stream.write_all(body).unwrap();
     let mut response = Vec::new();
     stream.read_to_end(&mut response).unwrap();
@@ -160,8 +174,20 @@ fn post(socket: &Path, token: &str, route: &str, body: &[u8]) -> Vec<u8> {
         .position(|bytes| bytes == b"\r\n\r\n")
         .unwrap();
     let headers = std::str::from_utf8(&response[..split]).unwrap();
-    assert!(headers.starts_with("HTTP/1.1 200"), "{headers}");
-    response.split_off(split + 4)
+    let status = headers
+        .split(' ')
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .unwrap_or_else(|| panic!("{headers}"));
+    (status, response.split_off(split + 4))
+}
+
+/// One POST of `body` to `route` as the bearer of `token`: the response body,
+/// after checking it answered 200.
+fn post(socket: &Path, token: &str, route: &str, body: &[u8]) -> Vec<u8> {
+    let (status, body) = exchange(socket, Some(token), route, body);
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    body
 }
 
 /// The population a typed rows read of `selection` selects through the
@@ -213,7 +239,7 @@ pub(crate) fn derivations() -> serde_json::Map<String, Value> {
         .collect()
 }
 
-pub(crate) fn sources(path: &Path, allowed: &[&str]) {
+fn source_config(allowed: &[&str]) -> Value {
     let excluded: serde_json::Map<String, Value> = sinex_sources::sources::specs()
         .iter()
         .filter(|spec| !allowed.contains(&spec.name))
@@ -224,12 +250,11 @@ pub(crate) fn sources(path: &Path, allowed: &[&str]) {
             )
         })
         .collect();
-    std::fs::write(
-        path,
-        serde_json::to_vec(&serde_json::json!({"exclude": excluded, "derivations": derivations()}))
-            .unwrap(),
-    )
-    .unwrap();
+    serde_json::json!({"exclude": excluded, "derivations": derivations()})
+}
+
+pub(crate) fn sources(path: &Path, allowed: &[&str]) {
+    std::fs::write(path, serde_json::to_vec(&source_config(allowed)).unwrap()).unwrap();
 }
 
 pub(crate) fn daemon(
@@ -266,4 +291,403 @@ pub(crate) fn daemon(
         .arg(root.join("api.sock")),
         root.join("daemon.log"),
     )
+}
+
+pub(crate) const READ: &str = "fixture-read-token";
+pub(crate) const AGENT: &str = "fixture-agent-token";
+pub(crate) const OPERATOR: &str = "fixture-operator-token";
+
+/// How far a started daemon got: its last announced startup phase, and
+/// whether it announced readiness.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Progress {
+    pub(crate) phase: Option<String>,
+    pub(crate) ready: bool,
+}
+
+/// Why a daemon did not become ready.
+#[derive(Debug)]
+pub(crate) struct NotReady {
+    pub(crate) phase: Option<String>,
+    pub(crate) status: Option<std::process::ExitStatus>,
+    pub(crate) log: String,
+}
+
+struct Started {
+    process: Process,
+    progress: Progress,
+    notifications: tokio::net::UnixDatagram,
+}
+
+/// One real `sinexd run` with a cloned schema database, a NATS subject root
+/// of its own, its tokens, sources configuration and store, all reaped with
+/// the fixture. Scenarios use the daemon's public surfaces: the API socket
+/// with scoped tokens, producer subjects, the confirmed stream, and a
+/// read-only inspection connection where a fact has no public query.
+pub(crate) struct Daemon {
+    database: devkit::pg::TestDatabase,
+    pub(crate) nats: devkit::nats::TestNats,
+    dir: tempfile::TempDir,
+    /// The sources configuration written before each start.
+    pub(crate) config: Value,
+    /// Producer grants, written before each start when present.
+    pub(crate) grants: Option<Value>,
+    /// Further `sinexd run` arguments.
+    pub(crate) args: Vec<std::ffi::OsString>,
+    /// A broker other than the fixture's own.
+    pub(crate) nats_url: Option<String>,
+    started: Option<Started>,
+}
+
+/// Startup does not take this long unless it stalled; the report names the
+/// phase it stalled in.
+const HANG: Duration = Duration::from_secs(60);
+
+impl Daemon {
+    /// A daemon configuration reading only the `allowed` sources, with the
+    /// deployment's derivation defaults.
+    pub(crate) fn new(allowed: &[&str]) -> Self {
+        let database = devkit::pg::test_database().unwrap();
+        let nats = devkit::nats::test_nats().unwrap();
+        // Short: the API and notification socket paths must fit `sun_path`.
+        let dir = tempfile::Builder::new().prefix("sxd").tempdir().unwrap();
+        let tokens = dir.path().join("tokens");
+        std::fs::create_dir(&tokens).unwrap();
+        for (file, token) in [
+            ("read.token", READ),
+            ("agent.token", AGENT),
+            ("operator.token", OPERATOR),
+        ] {
+            std::fs::write(tokens.join(file), token).unwrap();
+        }
+        let config = source_config(allowed);
+        Self {
+            database,
+            nats,
+            dir,
+            config,
+            grants: None,
+            args: Vec::new(),
+            nats_url: None,
+            started: None,
+        }
+    }
+
+    pub(crate) fn root(&self) -> &Path {
+        self.dir.path()
+    }
+
+    pub(crate) fn store(&self) -> PathBuf {
+        self.root().join("store")
+    }
+
+    pub(crate) fn socket(&self) -> PathBuf {
+        self.root().join("api.sock")
+    }
+
+    /// Inspect the clone's lifetime without handing out its owner's credentials.
+    pub(crate) async fn database_identity(
+        &self,
+    ) -> (sqlx::PgConnection, sqlx::postgres::types::Oid) {
+        use sqlx::Connection;
+        let options = self
+            .database
+            .url(Some("sinex_inspector"))
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .unwrap()
+            .database("postgres");
+        let mut server = sqlx::PgConnection::connect_with(&options).await.unwrap();
+        let oid = sqlx::query_scalar("SELECT oid FROM pg_database WHERE datname = $1")
+            .bind(&self.database.name)
+            .fetch_one(&mut server)
+            .await
+            .unwrap();
+        (server, oid)
+    }
+
+    pub(crate) fn staging_root(&mut self) -> PathBuf {
+        let path = std::fs::canonicalize(self.root()).unwrap().join("inputs");
+        std::fs::create_dir(&path).unwrap();
+        self.config["staging_roots"] = serde_json::json!([path]);
+        path
+    }
+
+    /// Start the daemon and wait until it announces readiness.
+    pub(crate) async fn start(&mut self) {
+        self.spawn();
+        if let Err(not_ready) = self.wait_for(None).await {
+            panic!("daemon did not become ready: {not_ready:?}");
+        }
+    }
+
+    /// Start the daemon without waiting for it.
+    pub(crate) fn spawn(&mut self) {
+        assert!(self.started.is_none(), "the daemon is already running");
+        let root = self.root().to_owned();
+        std::fs::write(
+            root.join("sources.json"),
+            serde_json::to_vec(&self.config).unwrap(),
+        )
+        .unwrap();
+        let notify = root.join("notify.sock");
+        if notify.exists() {
+            std::fs::remove_file(&notify).unwrap();
+        }
+        let socket = tokio::net::UnixDatagram::bind(&notify).unwrap();
+        let mut command = run(
+            Path::new(env!("CARGO_BIN_EXE_sinexd")),
+            &self.database.url(None),
+            &self.store(),
+            &[
+                "run",
+                "--nats",
+                self.nats_url.as_deref().unwrap_or(self.nats.url()),
+                "--subject-root",
+                self.nats.prefix(),
+                "--host",
+                "fixture",
+                "--zone",
+                "UTC",
+            ],
+        );
+        command
+            .args(&self.args)
+            .env("XDG_CACHE_HOME", root.join("cache"))
+            .arg("--tokens")
+            .arg(root.join("tokens"))
+            .arg("--sources")
+            .arg(root.join("sources.json"))
+            .arg("--socket")
+            .arg(self.socket())
+            .env("NOTIFY_SOCKET", &notify);
+        if let Some(grants) = &self.grants {
+            std::fs::write(
+                root.join("grants.json"),
+                serde_json::to_vec(grants).unwrap(),
+            )
+            .unwrap();
+            command
+                .arg("--producer-grants")
+                .arg(root.join("grants.json"));
+        }
+        let log = root.join("daemon.log");
+        self.started = Some(Started {
+            process: Process::start(&mut command, log),
+            progress: Progress::default(),
+            notifications: socket,
+        });
+    }
+
+    /// Wait on the daemon's service notifications and its exit together.
+    /// A stalled start reports the last STATUS it sent before the timeout.
+    pub(crate) async fn wait_for(&mut self, phase: Option<&str>) -> Result<&Progress, NotReady> {
+        let started = self.started.as_mut().expect("the daemon is running");
+        let mut buffer = [0; 4096];
+        let outcome = {
+            let exited = started.process.exited();
+            tokio::pin!(exited);
+            let wait = async {
+                loop {
+                    tokio::select! {
+                        biased;
+                        received = started.notifications.recv(&mut buffer) => {
+                            for line in std::str::from_utf8(&buffer[..received.unwrap()]).unwrap().lines() {
+                                match line.split_once('=') {
+                                    Some(("STATUS", name)) => started.progress.phase = Some(name.to_owned()),
+                                    Some(("READY", "1")) => started.progress.ready = true,
+                                    _ => {}
+                                }
+                            }
+                            if started.progress.ready || (phase.is_some() && started.progress.phase.as_deref() == phase) {
+                                return true;
+                            }
+                        }
+                        () = &mut exited => return false,
+                    }
+                }
+            };
+            tokio::time::timeout(HANG, wait).await
+        };
+        if matches!(outcome, Ok(true)) {
+            return Ok(&started.progress);
+        }
+        Err(NotReady {
+            phase: started.progress.phase.clone(),
+            status: started.process.child.try_wait().unwrap(),
+            log: started.process.log(),
+        })
+    }
+
+    fn started(&self) -> &Started {
+        self.started.as_ref().expect("the daemon is running")
+    }
+
+    pub(crate) fn log(&self) -> String {
+        self.started().process.log()
+    }
+
+    /// Stop the daemon with SIGTERM within its stop bound; it can be started
+    /// again over the same database, store and subjects.
+    pub(crate) async fn stop(&mut self) {
+        let started = self.started.take().expect("the daemon is running");
+        started.process.stop().await;
+    }
+
+    /// The answer to a typed request as the bearer of `token`, or a panic
+    /// naming its failure.
+    pub(crate) fn call(&self, token: &str, request: Value) -> Value {
+        call(&self.socket(), token, request)
+    }
+
+    /// The HTTP status and reply of one request, refusals included.
+    pub(crate) fn reply(&self, token: Option<&str>, mut request: Value) -> (u16, Value) {
+        request
+            .as_object_mut()
+            .unwrap()
+            .entry("deadline")
+            .or_insert(Value::Null);
+        let (status, body) = exchange(
+            &self.socket(),
+            token,
+            "/v1",
+            &serde_json::to_vec(&request).unwrap(),
+        );
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    /// A typed rows read as the bearer of `token`.
+    pub(crate) fn rows(&self, token: &str, selection: &str) -> Value {
+        rows(&self.socket(), token, selection, 1000)
+    }
+
+    /// A selection line, including its continuation and any refusal.
+    pub(crate) fn line(&self, token: &str, request: Value) -> Value {
+        let (_, body) = exchange(
+            &self.socket(),
+            Some(token),
+            "/v1/rows",
+            &serde_json::to_vec(&request).unwrap(),
+        );
+        serde_json::from_slice(&body).unwrap()
+    }
+
+    /// Committed changes on the confirmed stream, from its first message.
+    pub(crate) async fn confirmed(&self) -> Confirmed {
+        let client = async_nats::connect(self.nats.url()).await.unwrap();
+        let subjects = sinex_protocol::Subjects::new(self.nats.prefix().to_owned());
+        let stream = async_nats::jetstream::new(client)
+            .get_stream(subjects.confirmed_stream())
+            .await
+            .unwrap();
+        let consumer = stream
+            .create_consumer(async_nats::jetstream::consumer::pull::Config {
+                ack_policy: async_nats::jetstream::consumer::AckPolicy::None,
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        Confirmed {
+            messages: consumer.messages().await.unwrap(),
+        }
+    }
+
+    /// Only the relations needed for inspection in this disposable clone.
+    pub(crate) async fn inspect(&self) -> sqlx::PgConnection {
+        self.database
+            .sql(
+                "GRANT USAGE ON SCHEMA core, raw, derivation, audit TO sinex_inspector;
+                 GRANT SELECT ON core.events, core.counters, raw.positions, raw.materials,
+                    derivation.dirty, audit.archived TO sinex_inspector;",
+            )
+            .unwrap();
+        use sqlx::Connection;
+        sqlx::PgConnection::connect(&self.database.url(Some("sinex_inspector")))
+            .await
+            .unwrap()
+    }
+}
+
+impl Drop for Daemon {
+    fn drop(&mut self) {
+        if let Some(started) = self.started.take() {
+            drop(started.process);
+        }
+        // The broker outlives the test; the streams under this subject root
+        // are the fixture's.
+        let (url, prefix) = (self.nats.url().to_owned(), self.nats.prefix().to_owned());
+        let cleanup = std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(delete_streams(&url, &prefix))
+        })
+        .join()
+        .unwrap();
+        if let Err(error) = cleanup {
+            if std::thread::panicking() {
+                eprintln!("fixture cleanup: {error}");
+            } else {
+                panic!("fixture cleanup: {error}");
+            }
+        }
+    }
+}
+
+/// Delete every stream named under `prefix`.
+async fn delete_streams(url: &str, prefix: &str) -> Result<(), String> {
+    use futures::TryStreamExt;
+    let client = async_nats::connect(url).await.map_err(|e| e.to_string())?;
+    let js = async_nats::jetstream::new(client);
+    let named = format!("{}_", prefix.to_ascii_uppercase());
+    // Collect before deleting so pagination cannot skip a stream.
+    let names: Vec<String> = js
+        .stream_names()
+        .try_collect()
+        .await
+        .map_err(|e| e.to_string())?;
+    for name in names.into_iter().filter(|name| name.starts_with(&named)) {
+        js.delete_stream(&name).await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The confirmed stream as a consumer reads it.
+pub(crate) struct Confirmed {
+    messages: async_nats::jetstream::consumer::pull::Stream,
+}
+
+impl Confirmed {
+    /// The next committed change, after waiting for its publication.
+    pub(crate) async fn next(&mut self) -> sinex_protocol::Confirmed {
+        use futures::StreamExt;
+        let message = tokio::time::timeout(HANG, self.messages.next())
+            .await
+            .expect("a committed change is published")
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice(&message.payload).unwrap()
+    }
+
+    /// The first committed event of `event_type` not yet read.
+    pub(crate) async fn event(&mut self, event_type: &str) -> sinex_protocol::EventReference {
+        loop {
+            if let sinex_protocol::Confirmed::Event(event) = self.next().await
+                && event.event_type == event_type
+            {
+                return event;
+            }
+        }
+    }
+
+    /// Read until every change through `position` has been delivered.
+    pub(crate) async fn through(&mut self, position: i64) {
+        loop {
+            if let sinex_protocol::Confirmed::PositionComplete { commit_seq } = self.next().await
+                && commit_seq >= position
+            {
+                return;
+            }
+        }
+    }
 }

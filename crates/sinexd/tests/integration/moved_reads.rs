@@ -8,16 +8,13 @@
 //!   writes nothing again, and an MCP call without one gets a stable identity;
 //! - a ready continuation repeats only the read, and the printed CLI form
 //!   runs verbatim with the original connection, deadline and arguments.
-use crate::support::daemon::{self, Process};
+use crate::support::daemon::{Daemon, OPERATOR, READ};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::fs::FileTypeExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-const READ: &str = "moved-reads-read-token";
-const OPERATOR: &str = "moved-reads-operator-token";
 /// 2026-09-14T08:00:00Z, the first synthetic command.
 const FIRST: i64 = 1_789_372_800;
 /// The staged commands' window. Derivations add readings asynchronously,
@@ -27,11 +24,8 @@ const WINDOW: &str =
 const RELATIVE: &str = "last 36500d where event_type = command.imported";
 
 struct World {
-    process: Process,
-    root: tempfile::TempDir,
+    daemon: Daemon,
     cli: PathBuf,
-    _db: devkit::pg::TestDatabase,
-    _nats: devkit::nats::TestNats,
 }
 
 impl World {
@@ -42,38 +36,9 @@ impl World {
             cli.is_file(),
             "select -p sinexd -p sinexctl to build both clients"
         );
-        let db = devkit::pg::test_database().expect("run through xtask test");
-        let nats = devkit::nats::test_nats().expect("run through xtask test");
-        let root = tempfile::tempdir().unwrap();
-        let tokens = root.path().join("tokens");
-        std::fs::create_dir(&tokens).unwrap();
-        std::fs::write(tokens.join("read.token"), READ).unwrap();
-        std::fs::write(tokens.join("operator.token"), OPERATOR).unwrap();
-        let mut process = daemon::daemon(
-            &binary,
-            &db.url(None),
-            &root.path().join("store"),
-            root.path(),
-            &nats,
-        );
-        let limit = Instant::now() + Duration::from_secs(30);
-        while !root
-            .path()
-            .join("api.sock")
-            .metadata()
-            .is_ok_and(|metadata| metadata.file_type().is_socket())
-        {
-            process.running();
-            assert!(Instant::now() < limit, "{}", process.log());
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        let world = Self {
-            process,
-            root,
-            cli,
-            _db: db,
-            _nats: nats,
-        };
+        let mut daemon = Daemon::new(&["sinex.telemetry"]);
+        daemon.start().await;
+        let world = Self { daemon, cli };
         world.stage(
             "history",
             &[
@@ -86,24 +51,23 @@ impl World {
     }
 
     fn socket(&self) -> PathBuf {
-        self.root.path().join("api.sock")
+        self.daemon.socket()
     }
 
     fn token(&self, token: &str) -> PathBuf {
         let name = if token == READ { "read" } else { "operator" };
-        self.root.path().join(format!("tokens/{name}.token"))
+        self.daemon.root().join(format!("tokens/{name}.token"))
     }
 
     /// Stage zsh history lines, each `seconds` after [`FIRST`].
     fn stage(&self, name: &str, lines: &[(i64, &str)]) {
-        let history = self.root.path().join(name);
+        let history = self.daemon.root().join(name);
         let text: String = lines
             .iter()
             .map(|(seconds, command)| format!(": {}:0;{command}\n", FIRST + seconds))
             .collect();
         std::fs::write(&history, text).unwrap();
-        let staged = daemon::call(
-            &self.socket(),
+        let staged = self.daemon.call(
             OPERATOR,
             json!({"method":"stage","path":[history],"parser":["zsh"],"follow":true}),
         );
@@ -131,7 +95,7 @@ impl World {
         assert!(
             output.status.code().is_some_and(|code| code <= 1),
             "{args:?}: {output:?}: {}",
-            self.process.log()
+            self.daemon.log()
         );
         serde_json::from_slice(&output.stdout)
             .unwrap_or_else(|error| panic!("{args:?}: {error}: {output:?}"))

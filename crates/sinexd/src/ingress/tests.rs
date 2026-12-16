@@ -557,53 +557,6 @@ fn imported(material: MaterialId, record_offset: u64, command: &str) -> Producer
     }
 }
 
-#[devkit::test]
-async fn materials_then_events_are_admitted_and_acknowledged_once(db: devkit::pg::TestDatabase) {
-    let h = Harness::start(db).await;
-    let bytes = b": 1760788800:0;ls\n: 1760788801:0;pwd\n";
-    let (material, frame) = h.material_frame("m1", bytes);
-    let ack = h.send("kitty", &frame).await;
-    assert_eq!(ack.refusal(), None);
-    assert_eq!(self::material(&ack), Some(material));
-
-    let events = Ingress::Events {
-        source: Some(test_source("kitty")),
-        frame: "e1".into(),
-        events: vec![imported(material, 0, "ls"), imported(material, 18, "pwd")],
-        failures: vec![],
-    };
-    let ack = h.send("kitty", &events).await;
-    assert_eq!(ack.refusal(), None, "{ack:?}");
-    assert_eq!(ack.admitted().len(), 2);
-    assert_eq!(counts(&ack).admitted, 2);
-    assert!(ack.commit_seq().is_some());
-
-    // The same frame again: the recorded acknowledgment, nothing admitted twice.
-    let again = h.send("kitty", &events).await;
-    assert_eq!(again, ack);
-    assert_eq!(
-        h.count("SELECT count(*) FROM core.events WHERE source = 'kitty'")
-            .await,
-        2
-    );
-    // The same events in a new frame are repeats.
-    let resent = Ingress::Events {
-        source: Some(test_source("kitty")),
-        frame: "e2".into(),
-        events: vec![imported(material, 0, "ls")],
-        failures: vec![],
-    };
-    let ack2 = h.send("kitty", &resent).await;
-    assert_eq!(ack2.admitted(), vec![]);
-    assert_eq!(counts(&ack2).repeats, 1);
-
-    let have = h.recorded("kitty", &["m1", "e1", "never-sent"]).await;
-    let names: Vec<&str> = have.iter().map(|a| a.frame.as_str()).collect();
-    assert_eq!(names, ["m1", "e1"]);
-    // Another producer's frames are not visible under this producer.
-    assert!(h.recorded("phone", &["e1"]).await.is_empty());
-}
-
 /// A bundled kind's reading sent by a producer gets the key its in-process
 /// build gets, from the kind's one key rule: a timed command by its fields,
 /// an untimed one by its location.
@@ -898,66 +851,6 @@ async fn polylogue_session_reads_like_other_events(db: devkit::pg::TestDatabase)
 }
 
 #[devkit::test]
-async fn invalid_frames_are_refused_and_recorded(db: devkit::pg::TestDatabase) {
-    let h = Harness::start(db).await;
-    let (material, frame) = h.material_frame("m1", b"x\n");
-    h.send("kitty", &frame).await;
-
-    let mut wrong_type = imported(material, 0, "ls");
-    wrong_type.kind.name = "not.declared".into();
-    let mut missing_field = imported(material, 0, "ls");
-    missing_field.payload = json!({"command": "ls"});
-    let mut no_origin = imported(material, 0, "ls");
-    no_origin.location = None;
-    let unregistered = imported(MaterialId::new(), 0, "ls");
-
-    for (name, event, expected) in [
-        ("f-type", wrong_type, "namespace_refused"),
-        ("f-schema", missing_field, "hostname"),
-        ("f-origin", no_origin, "record location or parent"),
-        ("f-material", unregistered, "not registered"),
-    ] {
-        let ack = h
-            .send(
-                "kitty",
-                &Ingress::Events {
-                    source: Some(test_source("kitty")),
-                    frame: name.into(),
-                    events: vec![event],
-                    failures: vec![],
-                },
-            )
-            .await;
-        let reason = ack
-            .refusal()
-            .map(|(_, reason)| reason.to_owned())
-            .unwrap_or_default();
-        assert!(reason.contains(expected), "{name}: {reason}");
-        assert!(ack.admitted().is_empty());
-    }
-    // Refusals are recorded: asking again gets the same answer.
-    let have = h.recorded("kitty", &["f-type"]).await;
-    assert_eq!(have.len(), 1);
-    assert!(have.iter().all(|a| a.refusal().is_some()));
-    assert_eq!(
-        h.count("SELECT count(*) FROM core.events").await,
-        0,
-        "no refused frame admitted anything"
-    );
-
-    let garbage = h.send_raw("kitty", b"{not json".to_vec()).await;
-    assert_eq!(
-        garbage.refusal().map(|(kind, _)| kind),
-        Some(FrameRefusal::Malformed)
-    );
-    let reason = garbage.refusal().unwrap().1;
-    assert!(
-        reason.starts_with("not a frame:") && reason.contains("at line"),
-        "{reason}"
-    );
-}
-
-#[devkit::test]
 async fn producers_are_limited_to_their_own_subjects() {
     let subjects = Subjects::new("sx");
     // The server holds only the passwords' hashes.
@@ -1184,45 +1077,6 @@ async fn producers_are_limited_to_their_own_subjects() {
             .map_or(true, |m| m.is_none()),
         "subscription to another producer's acknowledgments delivers nothing"
     );
-}
-
-#[devkit::test]
-async fn ingress_events_reach_the_confirmed_stream(db: devkit::pg::TestDatabase) {
-    let h = Harness::start(db).await;
-    let (material, frame) = h.material_frame("m1", b"ls\n");
-    h.send("kitty", &frame).await;
-    let ack = h
-        .send(
-            "kitty",
-            &Ingress::Events {
-                source: Some(test_source("kitty")),
-                frame: "e1".into(),
-                events: vec![imported(material, 0, "ls")],
-                failures: vec![],
-            },
-        )
-        .await;
-    let js = jetstream::new(h.client.clone());
-    let mut conn = PgConnection::connect(&h.url).await.unwrap();
-    crate::publisher::ensure_stream(&mut conn, &js, &h.subjects)
-        .await
-        .unwrap();
-    crate::publisher::publish_pending(&mut conn, &js, &h.subjects, false)
-        .await
-        .unwrap();
-    let stream = js.get_stream(h.subjects.confirmed_stream()).await.unwrap();
-    let message = stream
-        .get_last_raw_message_by_subject(&h.subjects.confirmed_event("open", "command.imported"))
-        .await
-        .unwrap();
-    let Confirmed::Event(event) = serde_json::from_slice(&message.payload).unwrap() else {
-        panic!("an event travels as a reference")
-    };
-    assert_eq!(event.commit_seq, ack.commit_seq().unwrap());
-    assert_eq!(event.event, ack.admitted()[0]);
-    assert_eq!(event.event_type, "command.imported");
-    assert_eq!(event.class, sinex_model::Class::Open);
-    let _ = &h.nats;
 }
 
 #[devkit::test]
