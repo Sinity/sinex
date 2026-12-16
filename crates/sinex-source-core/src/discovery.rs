@@ -64,6 +64,9 @@ impl CaptureStream {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct DiscoverySpec {
+    /// The exclusion to use only when the deployment has made no choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_exclusion: Option<&'static str>,
     pub captured_by: CapturedBy,
     pub locations: &'static [Location],
     pub capabilities: &'static [&'static str],
@@ -73,6 +76,7 @@ pub struct DiscoverySpec {
 
 impl DiscoverySpec {
     pub const DEFAULT: Self = Self {
+        default_exclusion: None,
         captured_by: CapturedBy::System,
         locations: &[],
         capabilities: &[],

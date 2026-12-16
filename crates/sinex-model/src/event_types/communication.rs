@@ -121,6 +121,7 @@ impl crate::EventPayload for MailMessage {
                 otherwise: Box::new(fallback),
             };
             crate::KindDeclaration {
+                recall_class: None,
                 kind: crate::KindRef {
                     name: Self::EVENT_TYPE.into(),
                     version: Self::VERSION,

@@ -18,25 +18,6 @@ pub(crate) struct ReaderContext {
 }
 
 impl ReaderContext {
-    #[cfg(test)]
-    pub(crate) async fn open(
-        database: &str,
-        store: &Path,
-        time_settings: sinex_model::time_settings::TimeSettings,
-    ) -> Result<Self> {
-        let keyed: Vec<_> = crate::analysis::keyed()
-            .into_iter()
-            .map(Arc::from)
-            .collect();
-        Self::open_with_keys(
-            database,
-            store,
-            Registered::new(&keyed, time_settings),
-            false,
-        )
-        .await
-    }
-
     /// Open the reader and its writer; with `report_timings` the writer prints
     /// each admission batch's timings for `cargo xtask bench`.
     pub(crate) async fn open_with_keys(

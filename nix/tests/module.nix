@@ -163,6 +163,14 @@ let
     (fails { services.sinex.session.clipboard = true; })
     (fails { services.sinex.session.enable = true; })
     (fails { services.sinex.journald.enable = true; })
+    (fails { services.sinex.producerGroup = "sinex-agents"; })
+    (fails { services.sinex.captureNode = {
+      enable = true;
+      group = "sinex";
+      store = "/capture";
+      nats = "fixture:4222";
+      passwordFile = "/run/fixture-capture";
+    }; })
     (fails { services.sinex.captureNode.journald = true; })
     (!(evaluate { services.sinex.exclude."machine.journald".reason = "fixture"; }).systemd.services ? sinex-capture-journald)
     # Startup never upgrades; the upgrade is its own unit that nothing starts.

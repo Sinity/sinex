@@ -11,7 +11,7 @@ async fn follow_position_waits_for_search_read_model(db: devkit::pg::TestDatabas
 
     let mut indexer = PgConnection::connect(&url).await.unwrap();
     let mut tx = indexer.begin().await.unwrap();
-    let page = crate::commit_log::after(&mut tx, 0, 100, i64::MAX)
+    let page = crate::commit_log::tests::after(&mut tx, 0, 100, i64::MAX)
         .await
         .unwrap();
     crate::read_models::apply_search_text(&mut tx, &page.events)

@@ -338,7 +338,8 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
         .execute(&mut conn)
         .await
         .unwrap();
-    crate::lifecycle::move_events(&mut conn, Act::Archive, vec![child_id], &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, vec![child_id], &NoDerivations)
+        .await;
     let archived = current_walk(&mut conn, Walk::Trace, &reference)
         .await
         .unwrap();
@@ -347,9 +348,13 @@ async fn traces_name_masked_archived_missing_and_tombstoned_links(db: devkit::pg
     assert_eq!(archived[1]["parents"], json!(parents));
     assert!(archived[2..].iter().all(|row| row["state"] == "live"));
     // The kept skeleton and edges outlive tombstoned readings.
-    let tombstoned =
-        crate::lifecycle::move_events(&mut conn, Act::Tombstone, vec![child_id], &NoDerivations)
-            .await;
+    let tombstoned = crate::lifecycle::tests::move_events(
+        &mut conn,
+        Act::Tombstone,
+        vec![child_id],
+        &NoDerivations,
+    )
+    .await;
     assert!(
         matches!(tombstoned, crate::lifecycle::Ended::Ok { .. }),
         "{tombstoned:?}"
@@ -614,16 +619,20 @@ async fn historical_walk_excludes_a_later_child_and_keeps_prior_archive_state(
     let late = derived(&[root_id], "after-selection");
     let late_id = late.id;
     insert(&mut conn, late).await;
-    let moved =
-        crate::lifecycle::move_events(&mut conn, Act::Archive, vec![early_id], &NoDerivations)
-            .await;
+    let moved = crate::lifecycle::tests::move_events(
+        &mut conn,
+        Act::Archive,
+        vec![early_id],
+        &NoDerivations,
+    )
+    .await;
     assert!(
         matches!(moved, crate::lifecycle::Ended::Ok { .. }),
         "{moved:?}"
     );
     let context = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
     let text = format!("descendants sinex:ev/{}", root_id.0);
-    let past = crate::query::read_at(&mut conn, &text, &context, &Page::default(), cut)
+    let past = crate::query::tests::read_at(&mut conn, &text, &context, &Page::default(), cut)
         .await
         .unwrap();
     assert_eq!(past.resolved.commit_seq, cut);
@@ -663,4 +672,100 @@ async fn historical_walk_excludes_a_later_child_and_keeps_prior_archive_state(
             .iter()
             .any(|row| row["id"] == early_id.0.to_string() && row["state"] == "archived")
     );
+}
+
+#[devkit::test]
+async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDatabase) {
+    use sinex_model::query_reply::{Trace, TraceDirection};
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let root = source(Class::Open);
+    let parent = root.id;
+    insert(&mut conn, root).await;
+    let pivot = derived(&[parent], "pivot");
+    let id = pivot.id;
+    insert(&mut conn, pivot).await;
+    let child = derived(&[id], "child");
+    let below = child.id;
+    insert(&mut conn, child).await;
+    insert(&mut conn, derived(&[below], "grandchild")).await;
+    let cut = crate::query::current_seq(&mut conn).await.unwrap();
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    let trace = Trace {
+        direction: TraceDirection::Both,
+        depth: Some(1),
+    };
+    let mut page = Page {
+        size: Some(1),
+        ..Default::default()
+    };
+    let mut rows = Vec::new();
+    loop {
+        let reply = crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, trace)
+            .await
+            .unwrap();
+        assert_eq!(reply.total, 3);
+        assert_eq!(reply.rows.len(), 1);
+        rows.extend(reply.rows);
+        page.cursor = reply.page.cursor;
+        if page.cursor.is_none() {
+            break;
+        }
+        assert!(
+            crate::query::trace_at(&mut conn, id.0, &ctx, &page, cut, Trace::default())
+                .await
+                .is_err()
+        );
+    }
+    assert_eq!(
+        depths(&rows),
+        BTreeMap::from([(id.0, 0), (parent.0, 1), (below.0, 1)])
+    );
+    for (node, direction) in [(parent, "up"), (id, "root"), (below, "down")] {
+        let row = rows.iter().find(|row| row["id"] == json!(node)).unwrap();
+        assert_eq!(row["direction"], direction);
+    }
+}
+
+#[devkit::test]
+async fn trace_reads_wide_detail_only_for_chosen_nodes(db: devkit::pg::TestDatabase) {
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let root = source(Class::Open);
+    let root_id = root.id;
+    insert(&mut conn, root).await;
+    let mut branches = Vec::new();
+    for side in ["left", "right"] {
+        let branch = derived(&[root_id], &side.repeat(16384));
+        branches.push(branch.id);
+        insert(&mut conn, branch).await;
+    }
+    let join = derived(&branches, "join");
+    let id = join.id;
+    insert(&mut conn, join).await;
+    // Preserve the visible projection. Fail if the executor asks for a
+    // payload outside this first page, even if the client never sees it.
+    sqlx::raw_sql(&format!(
+        r#"
+        ALTER VIEW core.visible_events RENAME TO fixture_visible;
+        CREATE FUNCTION core.page_payload(id uuid, body jsonb) RETURNS jsonb
+        LANGUAGE plpgsql STABLE AS $$
+        BEGIN
+          IF id <> '{}'::uuid THEN RAISE EXCEPTION 'off-page payload %', id; END IF;
+          RETURN body;
+        END $$;
+        CREATE VIEW core.visible_events AS
+            SELECT id,ts_orig,material_id,record_offset,output_index,event_type,
+                   kind_version,validation,source,class,run_id,
+                   core.page_payload(id,payload) AS payload
+            FROM core.fixture_visible;
+    "#,
+        id.0
+    ))
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    let first = page(&mut conn, &format!("trace {}", id.0), 1, None).await;
+    assert_eq!(first.total, 4);
+    assert_eq!(first.rows.len(), 1);
+    assert_eq!(first.rows[0]["id"], json!(id));
+    assert!(first.page.cursor.is_some());
 }

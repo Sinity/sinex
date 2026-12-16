@@ -1,4 +1,4 @@
-use super::super::observed;
+use super::super::tests::observed;
 use super::*;
 
 fn run(x: &[f64]) -> serde_json::Value {

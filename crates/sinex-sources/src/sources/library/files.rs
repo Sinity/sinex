@@ -58,6 +58,19 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+const STRUCTURED: &[(&str, &str)] = &[
+    ("json", "application/json"),
+    ("jsonl", "application/x-ndjson"),
+    ("ndjson", "application/x-ndjson"),
+    ("csv", "text/csv"),
+    ("tsv", "text/tab-separated-values"),
+];
+
+/// Tables and serialized records have their own readers.
+pub fn is_structured(media_type: &str) -> bool {
+    media_type == "application/jsonl" || STRUCTURED.iter().any(|(_, media)| *media == media_type)
+}
+
 /// Refine generic UTF-8 text by its declared structured-data extension.
 /// This also classifies older library copies captured as `text/plain`.
 /// A binary signature keeps precedence over the filename.
@@ -71,18 +84,13 @@ pub fn media_type_for_path<'a>(media_type: &'a str, path: &str) -> &'a str {
         .unwrap_or(path)
         .rsplit_once('.')
         .map(|(_, extension)| extension);
-    match extension {
-        Some(extension) if extension.eq_ignore_ascii_case("json") => "application/json",
-        Some(extension)
-            if extension.eq_ignore_ascii_case("jsonl")
-                || extension.eq_ignore_ascii_case("ndjson") =>
-        {
-            "application/x-ndjson"
-        }
-        Some(extension) if extension.eq_ignore_ascii_case("csv") => "text/csv",
-        Some(extension) if extension.eq_ignore_ascii_case("tsv") => "text/tab-separated-values",
-        _ => media_type,
-    }
+    extension
+        .and_then(|ext| {
+            STRUCTURED
+                .iter()
+                .find(|(suffix, _)| ext.eq_ignore_ascii_case(suffix))
+        })
+        .map_or(media_type, |(_, media)| *media)
 }
 
 pub(super) use crate::media_type::sniff;

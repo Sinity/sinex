@@ -189,5 +189,27 @@ pub async fn recent(
     Ok(samples.into_iter().map(|sample| sample.0).collect())
 }
 
+/// Only committed samples from this host may trigger its disk warnings.
+pub async fn filesystems(
+    conn: &mut PgConnection,
+    host: &str,
+    window: Duration,
+    seq: i64,
+) -> Result<Vec<(sinex_model::EventId, Sample)>> {
+    use sinex_model::EventPayload;
+    Ok(sqlx::query_file!(
+        "src/telemetry/filesystems.sql",
+        Sample::EVENT_TYPE,
+        host,
+        window.as_secs_f64(),
+        seq
+    )
+    .fetch_all(conn)
+    .await?
+    .into_iter()
+    .map(|r| (sinex_model::EventId(r.id), r.sample.0))
+    .collect())
+}
+
 #[cfg(test)]
 mod tests;

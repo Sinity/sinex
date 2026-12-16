@@ -807,38 +807,6 @@ fn fail(
     failures.push(format!("{} ({source}): {error}", file.path.display()));
 }
 
-/// Stage `request` with this process's own writer and wait for the end, as
-/// `sinexd admin stage` does, for tests that stage in process.
-#[cfg(test)]
-pub(crate) async fn local(
-    database: &str,
-    store: &std::path::Path,
-    request: Request,
-    time_settings: sinex_model::time_settings::TimeSettings,
-) -> Result<Report> {
-    let mut ctx =
-        crate::reader_context::ReaderContext::open(database, store, time_settings).await?;
-    let planned = request.clone();
-    let plan = tokio::task::spawn_blocking(move || planned.plan()).await??;
-    let (begun, _) = tokio::sync::oneshot::channel();
-    let (_running, stop) = watch::channel(false);
-    let outcome = Staging {
-        confine: None,
-        read_conn: &mut ctx.read_conn,
-        blobs: &ctx.blobs,
-        writer: &ctx.writer,
-        access: Access {
-            recipient: ctx.writer.class_recipient.as_deref(),
-            unlock: None,
-        },
-        stop,
-    }
-    .run(OperationId::new(), "operator", &request, plan, begun)
-    .await;
-    ctx.close().await?;
-    outcome
-}
-
 /// Totals for one binding or source while it is read: the accounting plus
 /// what the pipeline spent.
 #[derive(Default)]
@@ -1155,4 +1123,4 @@ impl Totals {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

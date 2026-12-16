@@ -106,3 +106,56 @@ async fn transformed_interval_end_placeholders_remain_unknown_without_cast_failu
         )
     );
 }
+
+#[devkit::test]
+async fn recall_sql_applies_every_catalog_class_and_promotion(db: devkit::pg::TestDatabase) {
+    use sinex_model::event_types::ALL;
+    use sqlx::Connection;
+    let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
+    let mut names = Vec::new();
+    let mut payloads = Vec::new();
+    let mut expected = Vec::new();
+    for kind in ALL {
+        names.push(kind.event_type);
+        payloads.push(serde_json::json!({}));
+        expected.push(sinex_model::DbCheck::as_db(&kind.recall_class));
+        for rule in kind.incidents {
+            for value in rule.values {
+                names.push(kind.event_type);
+                payloads.push(serde_json::json!({(rule.field): value}));
+                expected.push("incident");
+            }
+        }
+    }
+    let outside = sinex_model::KindDeclaration::schemaless(
+        sinex_model::KindRef {
+            name: "example.synthetic".into(),
+            version: 1,
+        },
+        "example".into(),
+        Some(sinex_model::event_types::RecallClass::State),
+    );
+    sinex_schema::kinds::register(&mut conn, "example", &[outside])
+        .await
+        .unwrap();
+    names.push("example.synthetic");
+    payloads.push(serde_json::json!({"priority": 0}));
+    expected.push("state");
+    let sql = format!(
+        "SELECT {} FROM unnest($1::text[], $2::jsonb[]) WITH ORDINALITY AS e(event_type,payload,n) ORDER BY n",
+        field(FieldId::Event(EventField::RecallClass))
+            .unwrap()
+            .replace("{t}.kind_version", "1")
+            .replace("{t}", "e")
+    );
+    let actual: Vec<String> = sqlx::query_scalar(&sql)
+        .bind(&names)
+        .bind(&payloads)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(actual.len(), expected.len());
+    for (i, class) in actual.iter().enumerate() {
+        assert_eq!(class, expected[i], "{} {}", names[i], payloads[i]);
+    }
+}

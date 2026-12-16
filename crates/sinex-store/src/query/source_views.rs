@@ -6,8 +6,33 @@ use sinex_model::{
 };
 use std::sync::LazyLock;
 
-pub(super) static CURRENT: LazyLock<String> =
-    LazyLock::new(|| CURRENT_SQL.replace("{coverage_kind}", SourceCoverage::EVENT_TYPE));
+pub(super) static CURRENT: LazyLock<String> = LazyLock::new(|| {
+    CURRENT_SQL.replace(
+        "{coverage_version}",
+        &format!(
+            "(SELECT max(version) FROM registry.event_types WHERE name = '{}')",
+            SourceCoverage::EVENT_TYPE
+        ),
+    )
+});
+
+/// Reuse the declarations of this read, including a continued read's pinned
+/// versions. Standalone health reads resolve the version in their statement.
+pub(super) fn current(ctx: &sinex_query::Context) -> std::borrow::Cow<'static, str> {
+    match ctx.catalog.as_ref().and_then(|catalog| {
+        catalog
+            .declarations
+            .iter()
+            .filter(|(kind, _)| kind.name == SourceCoverage::EVENT_TYPE)
+            .map(|(kind, _)| kind.version)
+            .max()
+    }) {
+        Some(version) => CURRENT_SQL
+            .replace("{coverage_version}", &version.to_string())
+            .into(),
+        None => std::borrow::Cow::Borrowed(&CURRENT),
+    }
+}
 
 pub(super) async fn next_change(
     conn: &mut sqlx::PgConnection,
@@ -67,7 +92,7 @@ const CURRENT_SQL: &str = r#"(
     LEFT JOIN core.source_counts sc ON sc.source = s.name
     CROSS JOIN (SELECT {now}::timestamptz AS evaluated_at) clock
     CROSS JOIN (
-      SELECT max(version) AS version FROM registry.event_types WHERE name = '{coverage_kind}'
+      SELECT {coverage_version} AS version
     ) coverage_kind
     LEFT JOIN LATERAL (
       SELECT count(boundary.commit_seq) AS readings, count(failed.commit_seq) > 0 AS missing,

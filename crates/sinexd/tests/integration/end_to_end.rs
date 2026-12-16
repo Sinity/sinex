@@ -1852,6 +1852,7 @@ async fn schema_upgrade_requires_the_writer_claim_and_preserves_kind_declaration
             version: 9,
         },
         "fixture".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     sinex_schema::kinds::register(&mut connection, "fixture", &[declaration])
         .await
