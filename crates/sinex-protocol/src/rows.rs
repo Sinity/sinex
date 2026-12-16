@@ -111,10 +111,15 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.view == ReadView::Full && (read.page_size.is_some() || read.cursor.is_some()) {
+            if read.view == ReadView::Full
+                && (read.page_size.is_some()
+                    || read.cursor.is_some()
+                    || read.direction.is_some()
+                    || read.depth.is_some())
+            {
                 return Err(Failure::new(
                     FailureKind::BadRequest,
-                    "read page_size and cursor belong to the trace view; a full read continues its population page",
+                    "read page_size, cursor, direction and depth require the trace view",
                 ));
             }
         }
@@ -217,6 +222,10 @@ pub enum ReadView {
 pub struct Read {
     #[serde(default)]
     pub view: ReadView,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<sinex_model::query_reply::TraceDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub depth: Option<u64>,
     /// Number of rows in a trace page; its continuation reaches the rest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u64>,
@@ -278,5 +287,106 @@ impl RowsReply {
             StepOutcome::Failed { error } | StepOutcome::StoppedEarly { error, .. } => Some(error),
             StepOutcome::Done { .. } | StepOutcome::NotRun => None,
         })
+    }
+}
+
+/// Show each reading once under its first nearer neighbour on this page.
+/// All parent references remain visible, including edges across pages.
+fn trace_tree(rows: &[serde_json::Value]) -> Result<String, serde_json::Error> {
+    use sinex_model::query_reply::TraceLink;
+    #[derive(Deserialize)]
+    struct Link<'a> {
+        id: &'a str,
+        direction: TraceLink,
+        depth: u64,
+    }
+    let links = rows
+        .iter()
+        .map(Link::deserialize)
+        .collect::<Result<Vec<_>, _>>()?;
+    use std::collections::HashMap;
+    use std::fmt::Write;
+    let mut children = vec![Vec::new(); rows.len()];
+    let mut linked = vec![false; rows.len()];
+    let index: HashMap<_, _> = links
+        .iter()
+        .enumerate()
+        .map(|(i, link)| (link.id, i))
+        .collect();
+    for (child, row) in rows.iter().enumerate() {
+        for parent in row["parents"].as_array().into_iter().flatten() {
+            let Some(&parent) = parent.as_str().and_then(|id| index.get(id)) else {
+                continue;
+            };
+            let (near, far) = if child < parent {
+                (child, parent)
+            } else {
+                (parent, child)
+            };
+            if !linked[far] && links[near].depth.checked_add(1) == Some(links[far].depth) {
+                children[near].push(far);
+                linked[far] = true;
+            }
+        }
+    }
+    let mut pending: Vec<_> = (0..rows.len())
+        .rev()
+        .filter(|i| !linked[*i])
+        .map(|i| (i, 0_usize))
+        .collect();
+    let mut text = String::new();
+    while let Some((i, level)) = pending.pop() {
+        let row = &rows[i];
+        let arrow = match links[i].direction {
+            TraceLink::Up => "↑",
+            TraceLink::Down => "↓",
+            TraceLink::Both => "↕",
+            TraceLink::Root => "root",
+        };
+        let id = links[i].id;
+        writeln!(
+            text,
+            "{}{arrow} {id} {} {} depth {} parents {}",
+            "  ".repeat(level),
+            row["event_type"],
+            row["state"],
+            row["depth"],
+            row["parents"]
+        )
+        .expect("writing to a string");
+        pending.extend(children[i].iter().rev().map(|&child| (child, level + 1)));
+    }
+    Ok(text)
+}
+
+impl RowsReply {
+    pub fn trace_text(&self) -> Result<Option<String>, serde_json::Error> {
+        let [
+            StepReport {
+                outcome:
+                    StepOutcome::Done {
+                        reply: StepReply::Trace(pages),
+                    },
+                ..
+            },
+        ] = self.steps.as_slice()
+        else {
+            return Ok(None);
+        };
+        if pages.is_empty() {
+            return Ok(None);
+        }
+        let mut text = String::new();
+        for page in pages {
+            text.push_str(&format!(
+                "{} at position {} ({} of {})\n",
+                page.query,
+                page.resolved.commit_seq,
+                page.rows.len(),
+                page.total
+            ));
+            text.push_str(&trace_tree(&page.rows)?);
+        }
+        Ok(Some(text))
     }
 }

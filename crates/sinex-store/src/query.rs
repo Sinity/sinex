@@ -33,7 +33,7 @@ use compile::calendar::compile as compile_query;
 pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
+use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead, Trace};
 use sinex_query::{
     AsOf, Context, Expr, FieldRef, Operand, Plan, ReadDependencies, Source, Stage, Table, read_as,
 };
@@ -245,11 +245,13 @@ pub async fn trace_at(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     run_inner(
         conn,
         ReadInput::Trace {
             event,
+            options,
             resolved: false,
         },
         None,
@@ -272,12 +274,14 @@ pub async fn trace_resolved(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     let mut tx = snapshot.begin().await?;
     let result = run_in_snapshot(
         &mut tx,
         ReadInput::Trace {
             event,
+            options,
             resolved: true,
         },
         None,
@@ -373,7 +377,11 @@ pub async fn run_operation(
 #[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
-    Trace { event: uuid::Uuid, resolved: bool },
+    Trace {
+        event: uuid::Uuid,
+        resolved: bool,
+        options: Trace,
+    },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -449,7 +457,7 @@ async fn run_in_snapshot(
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
         }
-        ReadInput::Trace { event, .. } => {
+        ReadInput::Trace { event, options, .. } => {
             use sinex_model::query_definition::{Direction, Operation, Template};
             let reference = format!("sinex:ev/{event}");
             let text = format!("trace {reference}");
@@ -461,6 +469,11 @@ async fn run_in_snapshot(
                     reference,
                 }),
             })?;
+            let identity = if options == Trace::default() {
+                identity
+            } else {
+                serde_json::json!([identity, options])
+            };
             (None, identity, std::borrow::Cow::Owned(text))
         }
     };
@@ -636,21 +649,16 @@ async fn run_in_snapshot(
     let mut selected_class = sinex_model::Class::Open;
     let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
-            let rows = match read_input {
+            let options = match read_input {
                 ReadInput::Trace {
-                    event,
-                    resolved: true,
-                } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
-                _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
+                    options, resolved, ..
+                } => Some((options, resolved)),
+                ReadInput::Text(_) => None,
             };
+            let rows = walk::nodes(tx, *walk, reference, read.seq, current, options).await?;
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
             read.validate(tx).await?;
             let total = rows.len() as i64;
-            let columns = rows
-                .first()
-                .and_then(Json::as_object)
-                .map(|o| o.keys().cloned().collect())
-                .unwrap_or_default();
             let reading = read_as(query, &read.ctx.zone);
             use continuation::{Direction, Position, compare_positions};
             let position = |row: &Json| Position {
@@ -693,6 +701,12 @@ async fn run_in_snapshot(
                     vec!["numeric".into(), "timestamp with time zone".into()],
                 )
             });
+            let chosen = walk::details(tx, *walk, chosen, read.seq).await?;
+            let columns = chosen
+                .first()
+                .and_then(Json::as_object)
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
             let event_ids = chosen
                 .iter()
                 .map(|row| {
