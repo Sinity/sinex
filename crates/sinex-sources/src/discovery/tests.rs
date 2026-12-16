@@ -886,10 +886,28 @@ fn machine_sampling_requires_an_explicit_choice_on_a_capture_node() {
             .any(|(_, b)| b.source == "machine.resources")
     };
     assert!(!selected(&context));
-    context
-        .sources
-        .entry("machine.resources".into())
-        .or_default()
-        .options = json!({"enabled":true});
+    let source = "machine.resources";
+    let excluded = status(&context)
+        .unwrap()
+        .into_iter()
+        .find(|input| input.source == source)
+        .unwrap();
+    assert_eq!(excluded.availability, Availability::Excluded);
+    assert!(excluded.reason.is_some_and(|reason| !reason.is_empty()));
+    context.exclude.insert(source.into(), None);
     assert!(selected(&context));
+    context.exclude.insert(
+        source.into(),
+        Some(Exclusion {
+            reason: "operator choice".into(),
+        }),
+    );
+    assert!(!selected(&context));
+    assert!(
+        status(&context)
+            .unwrap()
+            .iter()
+            .any(|input| input.source == source
+                && input.reason.as_deref() == Some("operator choice"))
+    );
 }

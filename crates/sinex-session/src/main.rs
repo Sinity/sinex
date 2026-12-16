@@ -356,7 +356,12 @@ fn capture_source(
     )?;
     binding.settings.class = configured.class;
     binding.settings.zone = configured.zone;
-    (format.capture.expect("live formats capture"))(&binding, &context, stop)
+    live::capture_once(
+        format.capture.expect("live formats capture"),
+        &binding,
+        &context,
+        stop,
+    )
 }
 
 /// The rendered configuration a producer runs with, resolved once at start:
@@ -372,7 +377,9 @@ fn resolved(
         .map(sinex_sources::discovery::Configuration::load)
         .transpose()?
         .unwrap_or_default();
-    Ok(configuration.resolve(host, spool, environment, watch))
+    let mut context = configuration.resolve(host, spool, environment, watch);
+    sinex_sources::discovery::apply_exclusions(&mut context.exclude);
+    Ok(context)
 }
 
 fn requested(

@@ -3,11 +3,9 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sinex_model::event_types::telemetry::ResourceSampled;
+use sinex_model::event_types::telemetry::ResourceCounter;
 use sinex_model::{Class, InputRef, Timestamp};
-use sinex_source_core::discovery::{
-    CaptureOption, CaptureStream, CaptureValue, CapturedBy, DiscoverySpec, Location,
-};
+use sinex_source_core::discovery::{CaptureStream, CapturedBy, DiscoverySpec, Location};
 use sinex_source_core::drivers::live_stream::{self, LiveStream, Rotation, SpoolWriter};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
@@ -23,7 +21,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(1),
     purpose: "kernel resource counters by boot, process, control group and device",
     parser: "linux-resources",
-    event_types: &["resource.sampled", "capture.gap"],
+    event_types: &["resource.counter", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
     ..SourceSpec::of_class(Class::Guarded)
 };
@@ -41,12 +39,6 @@ struct Sample {
 impl Sample {
     fn values(&self) -> Result<Map<String, Value>, RecordError> {
         let mut values = Map::new();
-        values.insert("path".into(), json!(self.path));
-        values.insert("boot_ns".into(), json!(self.boot_ns));
-        values.insert("ticks_per_second".into(), json!(self.ticks_per_second));
-        if let Some(inode) = self.inode {
-            values.insert("inode".into(), json!(inode));
-        }
         let data = match &self.data {
             Ok(data) => STANDARD
                 .decode(data)
@@ -153,21 +145,23 @@ pub struct Resources {
 }
 impl StatelessParser for Resources {
     type Record<'a> = Map<String, Value>;
-    type Payload = ResourceSampled;
+    type Payload = ResourceCounter;
     fn parse(
         &self,
         record: &Map<String, Value>,
         _: &sinex_source_core::RecordContext<'_>,
-    ) -> Result<Vec<ResourceSampled>, RecordError> {
+    ) -> Result<Vec<ResourceCounter>, RecordError> {
         let (received, bytes) = live_stream::received(record).map_err(RecordError::new)?;
         let sample: Sample = serde_json::from_slice(&bytes).record("invalid resource sample")?;
-        Ok(vec![ResourceSampled {
+        Ok(vec![ResourceCounter {
             values: sample.values()?,
-            table: format!("linux:{}:{}", sample.boot_id, sample.path),
-            row_id: sample.boot_ns,
-            observed_at: Some(received),
-            host: Some(self.host.clone()),
-            boot_id: Some(sample.boot_id),
+            path: sample.path,
+            boot_ns: sample.boot_ns,
+            observed_at: received,
+            host: self.host.clone(),
+            boot_id: sample.boot_id,
+            ticks_per_second: sample.ticks_per_second,
+            inode: sample.inode,
         }])
     }
 }
@@ -324,23 +318,19 @@ super::input_format! {
     specs: [SPEC],
     parser: |b| Stateless(Resources { host: b.settings.host.clone() }),
     discovery: DiscoverySpec {
+        default_exclusion: Some("Process and control group sampling requires an explicit selection"),
         captured_by: CapturedBy::System,
         locations: &[Location::new("spool", "resources")],
         streams: &[CaptureStream {
             spool: "resources",
-            options: &[CaptureOption { name: "enabled", value: CaptureValue::Boolean(false) }],
+            options: &[],
             capabilities: &[],
         }],
         ..DiscoverySpec::DEFAULT
     },
     plan: single,
     reader: polled(driver),
-    capture: |b, _context, stop| capture(&b.input, stop).map_err(|error| {
-        match live_stream::mark_unable(&b.input, Timestamp::now(), live_stream::Outage::CaptureFailed, &error.to_string()) {
-            Ok(()) => error.to_string(),
-            Err(mark) => format!("{error}; cannot record resource capture interruption: {mark}"),
-        }
-    }),
+    capture: |b, _context, stop| capture(&b.input, stop).map_err(|e|e.to_string()),
 } }
 
 #[cfg(test)]

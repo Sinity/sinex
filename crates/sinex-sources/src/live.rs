@@ -168,6 +168,38 @@ fn check_spool(path: &Path) -> std::io::Result<()> {
     probe.sync_data()
 }
 
+/// Both standalone capture and supervised producers must leave an interruption
+/// in the spool. The first successful write after restart closes its gap.
+pub fn capture_once(
+    capture: sinex_source_core::discovery::Capture,
+    binding: &Binding,
+    context: &DiscoveryContext,
+    stop: &CaptureStop,
+) -> Result<u64, String> {
+    use sinex_source_core::drivers::live_stream;
+    let result = capture(binding, context, stop);
+    if stop.stopped() {
+        return result;
+    }
+    let (outage, reason) = match &result {
+        Ok(_) => (live_stream::Outage::Disconnected, "source ended"),
+        Err(reason) => (live_stream::Outage::CaptureFailed, reason.as_str()),
+    };
+    live_stream::mark_unable(
+        &binding.input,
+        sinex_model::Timestamp::now(),
+        outage,
+        reason,
+    )
+    .map_err(|error| {
+        format!(
+            "{}: {reason}; cannot record capture interruption: {error}",
+            binding.name
+        )
+    })?;
+    result
+}
+
 /// Start capture independently of publishing, retrying source failures.
 fn start(
     k: &'static InputFormat,
@@ -207,29 +239,20 @@ fn start(
             let mut delay = Duration::from_secs(1);
             while !thread_stop.stopped() {
                 let started = Instant::now();
-                use sinex_source_core::drivers::live_stream;
-                let (outage, error) = match capture(&b, &context, &thread_stop) {
+                let error = match capture_once(capture, &b, &context, &thread_stop) {
                     _ if thread_stop.stopped() => return,
-                    Ok(_) => (live_stream::Outage::Disconnected, "source ended".to_owned()),
-                    Err(error) => (live_stream::Outage::CaptureFailed, error),
+                    Ok(_) => "source ended".to_owned(),
+                    Err(error) => error,
                 };
-                // Until a capture delivers again, the stream records nothing:
-                // its spool's next line follows a gap from now.
-                if let Err(mark) = live_stream::mark_unable(
-                    &b.input,
-                    sinex_model::Timestamp::now(),
-                    outage,
-                    &error,
-                ) {
-                    eprintln!(
-                        "{} capture: cannot record that it is unable to run: {mark}",
-                        b.name
-                    );
-                }
                 // An unwritable spool is unrecoverable here. Source socket
                 // and child failures can instead be retried within capture.
                 if let Err(error) = check_spool(&b.input) {
-                    let _ = failed.send(format!("{} spool: {error}", b.name));
+                    if let Err(send_error) = failed.send(format!("{} spool: {error}", b.name)) {
+                        eprintln!(
+                            "{}: cannot report spool failure after shutdown: {}",
+                            b.name, send_error.0
+                        );
+                    }
                     return;
                 }
                 if last_failure.as_ref() != Some(&error) {

@@ -557,6 +557,7 @@
         "reading_stack.changed",
         "recipe.answer",
         "reference.about",
+        "resource.counter",
         "resource.sampled",
         "rhythm.deviation",
         "router_log.line",
@@ -975,6 +976,7 @@
             "capabilities": [],
             "captured_by": "system",
             "credentials": [],
+            "default_exclusion": "Process and control group sampling requires an explicit selection",
             "locations": [
               {
                 "path": "resources",
@@ -984,12 +986,7 @@
             "streams": [
               {
                 "capabilities": [],
-                "options": [
-                  {
-                    "name": "enabled",
-                    "value": false
-                  }
-                ],
+                "options": [],
                 "spool": "resources"
               }
             ]
@@ -998,7 +995,7 @@
         }
       ],
       "eventTypes": [
-        "resource.sampled",
+        "resource.counter",
         "capture.gap"
       ],
       "expect": {

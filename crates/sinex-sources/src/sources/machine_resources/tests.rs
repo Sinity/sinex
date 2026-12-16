@@ -1,7 +1,7 @@
 use super::*;
 use sinex_source_core::RecordContext;
 
-fn parse(path: &str, body: &[u8], boot_ns: i64) -> ResourceSampled {
+fn parse(path: &str, body: &[u8], boot_ns: i64) -> ResourceCounter {
     let sample = Sample {
         boot_id: "boot".into(),
         boot_ns,
@@ -36,17 +36,17 @@ fn pid_reuse_even_within_one_second_keeps_start_ticks_and_raw_cpu() {
     assert_eq!(second.values["start_ticks"], 1202);
     assert_eq!(first.values["user_ticks"], 300);
     assert_eq!(second.values["user_ticks"], 1);
-    assert_ne!(first.row_id, second.row_id);
+    assert_ne!(first.boot_ns, second.boot_ns);
     assert_eq!(first, read(1201, 300, 15500000000));
 }
 
 #[test]
-fn counter_reset_and_unavailable_sensor_are_not_zero_deltas() {
+fn counter_decrease_is_preserved_and_an_unavailable_sensor_has_no_value() {
     let before = parse("sys/fs/cgroup/group/cpu.stat", b"usage_usec 918\n", 1);
     let after = parse("sys/fs/cgroup/group/cpu.stat", b"usage_usec 2\n", 2);
     assert_eq!(before.values["usage_usec"], 918);
     assert_eq!(after.values["usage_usec"], 2);
-    assert_eq!(after.values["inode"], 31);
+    assert_eq!(after.inode, Some(31));
     let missing = Sample {
         boot_id: "boot".into(),
         boot_ns: 3,
@@ -90,13 +90,15 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     )
     .unwrap();
     collector().collect().unwrap();
-    live_stream::mark_unable(
-        &spool,
-        Timestamp::now(),
-        live_stream::Outage::Disconnected,
-        "fixture",
+    let (_, binding) = crate::live::binding("linux-resources", &spool, "host", json!({})).unwrap();
+    let failure = crate::live::capture_once(
+        |_, _, _| Err("fixture read failure".into()),
+        &binding,
+        &sinex_source_core::discovery::DiscoveryContext::default(),
+        &sinex_source_core::capture::CaptureStop::new(None),
     )
-    .unwrap();
+    .unwrap_err();
+    assert_eq!(failure, "fixture read failure");
     collector().collect().unwrap();
     let mut rows = Vec::new();
     let mut gaps = 0;
@@ -106,7 +108,7 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
         let data = fs::read_to_string(spool.join(format!("{index:012}.ndjson"))).unwrap();
         for line in data.lines() {
             if let Some(gap) = live_stream::spooled_gap(line.as_bytes(), SPEC.name) {
-                assert_eq!(gap.unwrap().reason, "disconnected");
+                assert_eq!(gap.unwrap().reason, "capture_failed");
                 gaps += 1;
             } else {
                 let record = serde_json::from_str(line).unwrap();
@@ -126,7 +128,7 @@ fn restart_keeps_raw_records_and_reports_a_known_interruption() {
     assert_eq!(rows.len(), 6);
     assert_eq!(rows[0].values["cpu_ticks"], json!([1, 2, 3, 4]));
     assert_eq!(rows[2].values["sectors_written"], 5);
-    assert_ne!(rows[0].row_id, rows[3].row_id);
+    assert_ne!(rows[0].boot_ns, rows[3].boot_ns);
 }
 
 #[test]
@@ -169,11 +171,11 @@ fn unavailable_subtrees_and_non_unicode_group_names_leave_other_scopes_readable(
         .collect::<Vec<_>>();
     assert!(
         rows.iter()
-            .any(|row| row.table.ends_with("x%FF/cpu.stat") && row.values["usage_usec"] == 23)
+            .any(|row| row.path.ends_with("x%FF/cpu.stat") && row.values["usage_usec"] == 23)
     );
     assert!(
         rows.iter()
-            .any(|row| row.table.ends_with("sys/block") && row.values.contains_key("unavailable"))
+            .any(|row| row.path.ends_with("sys/block") && row.values.contains_key("unavailable"))
     );
     assert_eq!(rows.last().unwrap().values["millidegrees_celsius"], 55000);
 }

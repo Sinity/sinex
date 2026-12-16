@@ -311,6 +311,7 @@ async fn serve(
     if o.sources.is_some() {
         sources.validate_derivations(&built_names)?;
     }
+    sinex_sources::discovery::apply_exclusions(&mut sources.exclude);
     let exclusions = sources
         .exclude
         .iter()
