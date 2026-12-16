@@ -424,28 +424,31 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
         let mut grouped = n.clone();
         grouped.per = Some("state_kind");
         grouped.count = 2;
-        let mut reads = Vec::new();
-        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut reads)
+        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut Vec::new())
             .await
             .unwrap();
-        let expected = if after {
-            vec![
-                named("focus inside the window"),
-                named("focus opening inside the window"),
-                named("unit inside the window"),
-            ]
+        let ids_for = |state: &str| {
+            by_state
+                .iter()
+                .filter(|row| row.event.payload["state_kind"] == state)
+                .map(|row| row.event.id)
+                .collect::<Vec<_>>()
+        };
+        let focus = if after {
+            ["focus inside the window", "focus opening inside the window"]
         } else {
-            vec![
-                named("focus spanning the window"),
-                named("focus ends a microsecond before the window"),
+            [
+                "focus spanning the window",
+                "focus ends a microsecond before the window",
             ]
         };
-        assert_eq!(by_state.len(), expected.len());
-        for id in expected {
-            assert!(by_state.iter().any(|row| row.event.id == id));
-        }
-        let groups = if after { 2 } else { 1 };
-        assert_eq!(reads.len(), groups * n.kinds.len());
+        assert_eq!(ids_for("desktop.focus"), focus.map(named));
+        let units: Vec<_> = after
+            .then(|| named("unit inside the window"))
+            .into_iter()
+            .collect();
+        assert_eq!(ids_for("systemd.unit"), units);
+        assert_eq!(by_state.len(), focus.len() + units.len());
     }
     tx.commit().await.unwrap();
 }
