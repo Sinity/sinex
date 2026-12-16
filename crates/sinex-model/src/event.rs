@@ -6,7 +6,19 @@ use serde_json::Value;
 
 /// Where in a material the record an event came from starts. Stable when the
 /// material is read again, so it is the identity of a keyless record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct RecordLocation {
     pub material: MaterialId,
     /// Byte offset of the record's first byte within the material.

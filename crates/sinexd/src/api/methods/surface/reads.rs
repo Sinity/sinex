@@ -4,7 +4,7 @@ use sinex_protocol::reads::{Complete, Coverage, CoverageReply, Discover, Kinds, 
 
 /// Run `read` under the request's accepted read deadline and attach the
 /// data notice; a returned cursor becomes the ready request for the next page.
-async fn answered<T: Send + 'static, F>(
+pub(super) async fn answered<T: Send + 'static, F>(
     context: &RequestContext,
     arguments: &Value,
     read: F,
@@ -246,6 +246,48 @@ impl Operation for MaterialBytes {
                 })?;
                 tx.commit().await?;
                 Ok((page, None))
+            })
+            .await
+        })
+    }
+}
+
+pub(super) struct PublicContext(pub Api);
+impl Operation for PublicContext {
+    type Request = sinex_protocol::PublicContextRequest;
+    type Response = sinex_protocol::PublicContext;
+
+    fn execute(
+        &self,
+        sinex_protocol::PublicContextRequest {}: Self::Request,
+        context: RequestContext,
+    ) -> OperationFuture<'_, SurfaceAnswer<Self::Response>> {
+        Box::pin(async move {
+            let api = self.0.clone();
+            if let Some(producer) = context.caller().identity::<crate::ingress::Producer>() {
+                if !producer
+                    .requests
+                    .read_grants
+                    .get(&producer.name)
+                    .is_some_and(|grant| grant.public_context)
+                {
+                    return SurfaceAnswer::error(
+                        Error::refused("public context is not granted to this producer").failure(),
+                    );
+                }
+            } else if let Err(error) = caller(&context, "public_context") {
+                return SurfaceAnswer::error(error.failure());
+            }
+            answered(&context, &context.request().arguments, async move {
+                let provider = api.public_context()?;
+                let mut conn = api.reads.acquire().await?;
+                let mut tx = conn.begin().await?;
+                sinex_store::query::read_one_snapshot(&mut tx).await?;
+                let policy = provider
+                    .snapshot(&mut tx, sinex_model::Timestamp::now())
+                    .await?;
+                tx.commit().await?;
+                Ok((policy, None))
             })
             .await
         })

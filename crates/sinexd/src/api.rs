@@ -195,11 +195,11 @@ fn credential(
 
 pub(crate) fn router(
     api: Api,
+    operations: Arc<command_surface::OperationTable>,
     tokens: Tokens,
     commits: watch::Receiver<u64>,
     read_models: watch::Receiver<()>,
 ) -> Router {
-    let operations = Arc::new(methods::surface::table(api.clone()));
     let mut router = Router::new().route("/v1", post(call));
     for route in declared_routes() {
         router = router.route(route, post(surface_call));
@@ -811,6 +811,7 @@ fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
 pub(crate) async fn serve(
     config: Config,
     api: Api,
+    operations: Arc<command_surface::OperationTable>,
     commits: watch::Receiver<u64>,
     read_models: watch::Receiver<()>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
@@ -821,7 +822,7 @@ pub(crate) async fn serve(
         stop: stopped.clone(),
         ..api
     };
-    let app = router(api, config.tokens, commits, read_models);
+    let app = router(api, operations, config.tokens, commits, read_models);
     if let Some(parent) = config.socket.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::file(parent, e))?;
     }

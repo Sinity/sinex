@@ -14,7 +14,7 @@ fn subjects_and_streams_follow_the_root() {
     assert_eq!(t.producer_of("t123x9f.ingress.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.recorded.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.materials.kitty"), Some("kitty"));
-    assert_eq!(t.producer_of("t123x9f.lifecycle.kitty"), Some("kitty"));
+    assert_eq!(t.producer_of("t123x9f.request.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.ingress.Kitty"), None);
     assert_eq!(t.producer_of("other.ingress.kitty"), None);
     assert_eq!(t.producer_of("t123x9f.ack.kitty"), None);
@@ -32,13 +32,11 @@ fn producer_permissions_name_only_its_own_subjects() {
             "sinex.recorded.phone",
             "sinex.materials.phone",
             "sinex.replay_scope.phone",
-            "sinex.public_context.phone",
-            "sinex.fetch_events.phone",
+            "sinex.request.phone",
             "sinex.fetch_material.phone",
             "sinex.confirmed_consumer.phone",
             "_INBOX.phone.>",
             "sinex.ingress.phone",
-            "sinex.lifecycle.phone",
         ]
     );
     assert_eq!(
@@ -337,21 +335,19 @@ fn ack_shapes_round_trip() {
 fn event_read_distinguishes_admitted_ids_from_execution_uuid() {
     let ids = serde_json::json!({"events":[EventId::new()]});
     let lookup = serde_json::json!({"execution":uuid::Uuid::now_v7(), "as_of":7});
+    assert!(serde_json::from_value::<FetchEvents>(ids.clone()).is_ok());
     assert!(matches!(
-        serde_json::from_value::<EventRead>(ids.clone()).unwrap(),
-        EventRead::ById(_)
-    ));
-    assert!(matches!(
-        serde_json::from_value::<EventRead>(lookup.clone()).unwrap(),
-        EventRead::Execution(ExecutionLookup {
+        serde_json::from_value::<ExecutionLookup>(lookup.clone()).unwrap(),
+        ExecutionLookup {
             as_of: Some(7),
             include_contents: false,
             ..
-        })
+        }
     ));
     let mut mixed = lookup;
     mixed["events"] = ids["events"].clone();
-    assert!(serde_json::from_value::<EventRead>(mixed).is_err());
+    assert!(serde_json::from_value::<ExecutionLookup>(mixed.clone()).is_err());
+    assert!(serde_json::from_value::<FetchEvents>(mixed).is_err());
 }
 
 /// A fetched page item is one of an event, an erasure or a refusal naming
@@ -359,36 +355,36 @@ fn event_read_distinguishes_admitted_ids_from_execution_uuid() {
 #[devkit::test]
 fn fetch_reply_is_a_page_or_a_refusal() {
     let event = EventId::new();
-    let page = FetchEventsReply::Events {
-        events: vec![
-            FetchedEvent::Erased(ErasedEvent {
-                event,
-                commit_seq: 5,
-                original_commit_seq: 2,
-            }),
-            FetchedEvent::Refused {
-                event,
-                refusal: FetchRefusal {
-                    kind: FetchRefusalKind::Missing,
-                    reason: "gone".into(),
-                },
+    let page = command_surface::Answer::ok(vec![
+        FetchedEvent::Erased(ErasedEvent {
+            event,
+            commit_seq: 5,
+            original_commit_seq: 2,
+        }),
+        FetchedEvent::Refused {
+            event,
+            refusal: FetchRefusal {
+                kind: FetchRefusalKind::Missing,
+                reason: "gone".into(),
             },
-        ],
-    };
-    let refused = FetchEventsReply::Refused(FetchRefusal {
-        kind: FetchRefusalKind::Denied,
-        reason: "no grant".into(),
-    });
+        },
+    ]);
+    let refused = command_surface::Answer::error(command_surface::Failure::new(
+        command_surface::FailureKind::Refused,
+        "no grant",
+    ));
     for reply in [page, refused] {
         let json = serde_json::to_value(&reply).unwrap();
         assert_eq!(
-            serde_json::from_value::<FetchEventsReply>(json).unwrap(),
+            serde_json::from_value::<command_surface::Answer<Vec<FetchedEvent>>>(json).unwrap(),
             reply
         );
     }
     assert!(
-        serde_json::from_value::<FetchEventsReply>(serde_json::json!({"erased":null,"event":null}))
-            .is_err()
+        serde_json::from_value::<command_surface::Answer<Vec<FetchedEvent>>>(
+            serde_json::json!({"erased":null,"event":null})
+        )
+        .is_err()
     );
     assert!(
         serde_json::from_value::<FetchMaterialReply>(

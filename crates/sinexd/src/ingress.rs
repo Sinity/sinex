@@ -21,8 +21,8 @@
 //! The producer is the one its subject names; per-producer credentials limit
 //! each producer to its own subjects. `<root>.recorded.<producer>` answers which
 //! frames Sinex recorded, `<root>.materials.<producer>` pages through the
-//! materials the producer registered, and `<root>.lifecycle.<producer>` takes
-//! a lifecycle request (archive, restore, undo) with the producer as actor.
+//! materials the producer registered, and `<root>.request.<producer>` routes
+//! client operations under the authenticated producer identity.
 use crate::{Error, Result};
 mod bytes;
 mod confirmed_consumer;
@@ -43,8 +43,8 @@ use sinex_model::{
     ReadingOrder, RecordOutcome, RevisionChange, RunId, SourceProgress, Timestamp,
 };
 use sinex_protocol::{
-    Acknowledgment, FrameResult, Ingress, Lifecycle, MaterialFrame, Materials, ProducerEvent,
-    ProducerFailure, ProducerHello, ProducerMaterial, ProducerWelcome, RecordedQuery, Subjects,
+    Acknowledgment, FrameResult, Ingress, MaterialFrame, Materials, ProducerEvent, ProducerFailure,
+    ProducerHello, ProducerMaterial, ProducerWelcome, RecordedQuery, Subjects,
 };
 use sinex_store::commit_log::{self, FrameResult as StoredResult, StoredFrame};
 use sinex_store::{Blobs, runs};
@@ -102,7 +102,6 @@ pub(crate) async fn ensure_stream(
 
 /// What the ingress needs from the daemon.
 pub(crate) struct Ingest {
-    pub public_context: Option<crate::public_context::Provider>,
     pub transport_client: Option<async_nats::Client>,
     pub grants: std::sync::Arc<fetch::ProducerGrants>,
     pub subjects: Subjects,
@@ -129,7 +128,6 @@ impl Ingest {
         grants: std::sync::Arc<fetch::ProducerGrants>,
     ) -> Result<Self> {
         Ok(Self {
-            public_context: None,
             transport_client: None,
             grants,
             subjects,
@@ -1260,12 +1258,11 @@ const REQUESTS_AT_ONCE: usize = 4;
 /// consumer from reading its stream.
 #[derive(Clone)]
 pub(crate) struct Requests {
+    pub operations: std::sync::Arc<command_surface::OperationTable>,
     pub client: async_nats::Client,
-    pub public_context: crate::public_context::Provider,
     pub consumer_admin: std::sync::Arc<tokio::sync::Mutex<()>>,
     pub read_grants: std::sync::Arc<fetch::ProducerGrants>,
     pub subjects: Subjects,
-    pub writer: WriterHandle,
     pub reads: sqlx::PgPool,
     pub blobs: Blobs,
 }
@@ -1273,39 +1270,55 @@ pub(crate) struct Requests {
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum ResponseBody {
-    Context(sinex_protocol::PublicContext),
+    Operation(command_surface::Answer<Value>),
     Welcome(ProducerWelcome),
     Consumer(sinex_protocol::ConfirmedConsumerReply),
-    Events(sinex_protocol::FetchEventsReply),
-    Execution(sinex_protocol::nats::ExecutionLookupReply),
     Material(sinex_protocol::FetchMaterialReply),
     Recorded(sinex_protocol::RecordedPage),
     Materials(sinex_protocol::MaterialsPage),
     Replay(sinex_protocol::ReplayReply),
-    Lifecycle(sinex_protocol::Reply),
     Error { refusal: String },
 }
 
+pub(crate) struct Producer {
+    pub name: String,
+    pub requests: Requests,
+}
+
 impl Requests {
-    /// The host's current day, quiet hours and interrupt budget, read at one
-    /// database snapshot.
-    pub(super) async fn public_context(&self) -> sinex_protocol::PublicContext {
-        let result: Result<_> = async {
-            use sqlx::Connection;
-            let mut conn = self.reads.acquire().await?;
-            let mut tx = conn.begin().await?;
-            sinex_store::query::read_one_snapshot(&mut tx).await?;
-            let context = self
-                .public_context
-                .snapshot(&mut tx, Timestamp::now())
-                .await?;
-            tx.commit().await?;
-            Ok(context)
+    async fn dispatch(&self, producer: String, payload: &[u8]) -> command_surface::Answer<Value> {
+        use command_surface::{Access, Answer, Caller, CancellationToken, RunnableRequest, Via};
+        let request: RunnableRequest = match serde_json::from_slice(payload) {
+            Ok(request) => request,
+            Err(error) => return Answer::error(Error::bad_request(error.to_string()).failure()),
+        };
+        // Subject permissions authenticate the producer. A host operation must
+        // opt in before dispatch, even when it requires only read access.
+        if !sinex_commands::accepts_producer(&request.operation) {
+            return Answer::error(Error::refused("operation unavailable to producers").failure());
         }
-        .await;
-        result.unwrap_or_else(|reason| sinex_protocol::PublicContext::Unavailable {
-            reason: reason.to_string(),
-        })
+        let access = if self
+            .read_grants
+            .get(&producer)
+            .is_some_and(|grant| grant.write.is_some())
+        {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        let identity = Producer {
+            name: producer.clone(),
+            requests: self.clone(),
+        };
+        let caller =
+            Caller::authenticated(format!("producer:{producer}"), identity).with_access(access);
+        crate::request_deadline::with_cleanup(self.operations.call_as(
+            request,
+            Via::Daemon,
+            caller,
+            CancellationToken::new(),
+        ))
+        .await
     }
 
     async fn connect(&self, producer: &str, hello: &ProducerHello) -> Result<ProducerWelcome> {
@@ -1468,93 +1481,12 @@ impl Requests {
             .collect()
     }
 
-    /// Answer a lifecycle request as the same CLI request is answered, with
-    /// the producer as the actor. Tombstoning is reserved to the operator, as
-    /// on the API. A producer moves only what it produced, and sees and moves
-    /// only the classes its credential grants: its read classes and the
-    /// classes it may write, never sealed. The operation runs in its own task,
-    /// so a requester that stops waiting for the reply does not abandon it
-    /// between batches.
-    async fn lifecycle(&self, producer: &str, request: Lifecycle) -> sinex_protocol::Reply {
-        let write = match write_access::write(&self.read_grants, producer) {
-            Ok(write) => write,
-            Err(error) => return sinex_protocol::Reply::failed(error),
-        };
-        if request.act == sinex_model::lifecycle::Act::Tombstone && !request.compare {
-            return sinex_protocol::Reply::failed(Error::refused(
-                "tombstoning is reserved to the operator; a producer may compare it",
-            ));
-        }
-        let mut classes: Vec<sinex_model::Class> = write.classes.clone();
-        if let Some(grant) = self.read_grants.get(producer) {
-            classes.extend(grant.classes.iter().copied());
-        }
-        let mut grants: Vec<String> = classes
-            .into_iter()
-            .filter(|class| !matches!(class, sinex_model::Class::Open | sinex_model::Class::Sealed))
-            .map(|class| {
-                serde_json::to_value(class)
-                    .expect("classes serialize")
-                    .as_str()
-                    .expect("class string")
-                    .to_owned()
-            })
-            .collect();
-        grants.sort();
-        grants.dedup();
-        let grants = grants.join(",");
-        let (requests, producer) = (self.clone(), producer.to_owned());
-        let task = tokio::spawn(async move {
-            let actor = format!("producer:{producer}");
-            let mut conn = requests.reads.acquire().await?;
-            sinex_store::query::set_grants(&mut conn, &grants).await?;
-            let op = sinex_store::lifecycle::begin(&mut conn, request.act, &actor, request.scope)
-                .await?;
-            sinex_store::lifecycle::check_scope_owner(
-                &mut conn,
-                &op.scope,
-                op.start_seq,
-                &producer,
-            )
-            .await?;
-            sinex_store::lifecycle::check_scope_grants(&mut conn, &op.scope, op.start_seq).await?;
-            if request.compare {
-                crate::lifecycle::preview_granted(&mut conn, &op).await
-            } else {
-                crate::lifecycle::retry(&mut conn, &requests.writer, &op, &grants).await
-            }
-        });
-        match task.await {
-            Ok(Ok(answer)) => answer.reply(),
-            Ok(Err(error)) => sinex_protocol::Reply::failed(error),
-            Err(error) => sinex_protocol::Reply::failed(Error::internal(format!(
-                "lifecycle request task: {error}"
-            ))),
-        }
-    }
-
     /// The reply to one request on `subject`, or `None` when it names no
     /// producer.
     async fn answer(&self, subject: &str, payload: &[u8]) -> Option<ResponseBody> {
         let producer = self.subjects.producer_of(subject)?.to_owned();
-        let response = if subject == self.subjects.public_context(&producer) {
-            let response = if !self
-                .read_grants
-                .get(&producer)
-                .is_some_and(|grant| grant.public_context)
-            {
-                sinex_protocol::PublicContext::Refused {
-                    reason: "public_context_not_authorized".into(),
-                }
-            } else {
-                match serde_json::from_slice::<sinex_protocol::PublicContextRequest>(payload) {
-                    Err(error) => sinex_protocol::PublicContext::Refused {
-                        reason: error.to_string(),
-                    },
-                    Ok(sinex_protocol::PublicContextRequest {}) => self.public_context().await,
-                }
-            };
-            ResponseBody::Context(response)
+        let response = if subject == self.subjects.request(&producer) {
+            ResponseBody::Operation(self.dispatch(producer, payload).await)
         } else if subject == self.subjects.connect(&producer) {
             match serde_json::from_slice::<ProducerHello>(payload) {
                 Ok(hello) => {
@@ -1579,22 +1511,6 @@ impl Requests {
                         reason: error.to_string(),
                     }),
                 ),
-            }
-        } else if subject == self.subjects.fetch_events(&producer) {
-            use sinex_protocol::nats::EventRead;
-            match serde_json::from_slice::<EventRead>(payload) {
-                Ok(EventRead::ById(request)) => {
-                    ResponseBody::Events(self.fetch_events(&producer, &request).await)
-                }
-                Ok(EventRead::Execution(request)) => {
-                    ResponseBody::Execution(self.fetch_execution(&producer, request).await)
-                }
-                Err(error) => ResponseBody::Events(sinex_protocol::FetchEventsReply::Refused(
-                    sinex_protocol::FetchRefusal {
-                        kind: sinex_protocol::FetchRefusalKind::Invalid,
-                        reason: error.to_string(),
-                    },
-                )),
             }
         } else if subject == self.subjects.fetch_material(&producer) {
             match serde_json::from_slice::<sinex_protocol::FetchMaterial>(payload) {
@@ -1675,12 +1591,7 @@ impl Requests {
                 },
             }
         } else {
-            match serde_json::from_slice::<Lifecycle>(payload) {
-                Ok(request) => ResponseBody::Lifecycle(self.lifecycle(&producer, request).await),
-                Err(error) => ResponseBody::Error {
-                    refusal: error.to_string(),
-                },
-            }
+            return None;
         };
         Some(response)
     }
@@ -1695,7 +1606,6 @@ pub(crate) async fn run(
     mut stop: watch::Receiver<bool>,
     ready: tokio::sync::oneshot::Sender<()>,
 ) -> Result<()> {
-    ingest.public_context = Some(requests.public_context.clone());
     ingest.transport_client = Some(client.clone());
     let stopped = async move {
         while stop.changed().await.is_ok() {
@@ -1818,13 +1728,11 @@ async fn serve(
     };
     let mut incoming = futures::stream::select_all([
         subscribe(requests.subjects.connect_all()).await?,
-        subscribe(requests.subjects.public_context_all()).await?,
+        subscribe(requests.subjects.request_all()).await?,
         subscribe(requests.subjects.confirmed_consumer_all()).await?,
         subscribe(requests.subjects.recorded_all()).await?,
         subscribe(requests.subjects.materials_all()).await?,
-        subscribe(requests.subjects.lifecycle_all()).await?,
         subscribe(requests.subjects.replay_scope_all()).await?,
-        subscribe(requests.subjects.fetch_events_all()).await?,
         subscribe(requests.subjects.fetch_material_all()).await?,
     ]);
     broker_processed(&client).await?;

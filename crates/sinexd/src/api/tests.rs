@@ -249,7 +249,13 @@ async fn world_with_api(
     let tokens = Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into()));
     World {
         _db: db,
-        app: router(api, tokens, rx, read_models),
+        app: router(
+            api.clone(),
+            Arc::new(operation_table(api)),
+            tokens,
+            rx,
+            read_models,
+        ),
         commits,
         _stop: stop,
         read_model_task: Some(read_model_task),

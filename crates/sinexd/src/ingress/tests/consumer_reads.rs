@@ -1,24 +1,18 @@
 use super::*;
 use sinex_protocol::{
-    ConfirmedConsumer, ConfirmedConsumerReply, DeliveredCompletion, FetchEvents, FetchEventsReply,
-    FetchRefusal, FetchRefusalKind, FetchedEvent,
+    ConfirmedConsumer, ConfirmedConsumerReply, DeliveredCompletion, FetchEvents, FetchRefusal,
+    FetchRefusalKind, FetchedEvent,
 };
 
 /// Fetch a page of events as `producer`.
 async fn fetch_page(h: &Harness, producer: &str, events: Vec<EventId>) -> Vec<FetchedEvent> {
-    let reply: FetchEventsReply = sinex_transport::replies::request_json(
-        &h.client,
-        h.subjects.fetch_events(producer),
-        producer,
-        &FetchEvents { events },
-        Duration::from_secs(20),
-    )
-    .await
-    .unwrap();
-    match reply {
-        FetchEventsReply::Events { events } => events,
-        FetchEventsReply::Refused(refusal) => panic!("page refused: {refusal:?}"),
-    }
+    let reply = h
+        .operation::<Vec<FetchedEvent>>(producer, "event_page", FetchEvents { events })
+        .await;
+    reply
+        .value()
+        .unwrap_or_else(|| panic!("page refused: {reply:?}"))
+        .clone()
 }
 
 async fn provision(
