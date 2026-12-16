@@ -65,8 +65,9 @@ pub struct FileChanged {
 /// environment, from the recording's header. The recording's place is its
 /// identity.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "terminal.session", key = location, replace = repeat, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "terminal.session", key = ["recording"], replace = repeat, time = started_at, quality = intrinsic)]
 pub struct TerminalSession {
+    pub host: Option<String>,
     pub recording: String,
     pub session: String,
     pub started_at: Option<Timestamp>,
@@ -83,6 +84,7 @@ pub struct TerminalSession {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
 #[event(version = 4, type = "terminal.output", key = ["recording", "sequence"], replace = repeat, time = started_at, quality = intrinsic)]
 pub struct TerminalOutput {
+    pub host: Option<String>,
     pub recording: String,
     pub session: String,
     pub sequence: u64,

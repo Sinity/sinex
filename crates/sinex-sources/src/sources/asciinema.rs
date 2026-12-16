@@ -141,6 +141,7 @@ fn header(line: &str, context: &RecordContext<'_>) -> Result<(Vec<CastEvent>, Ca
     let recording = recording_id(context, line, 0);
     Ok((
         vec![CastEvent::Session(TerminalSession {
+            host: context.manifest.details.str("host").map(str::to_owned),
             recording: recording.clone(),
             session: session.clone(),
             started_at,
@@ -230,6 +231,7 @@ fn event(
         .transpose()?;
     Ok((
         vec![CastEvent::Output(TerminalOutput {
+            host: context.manifest.details.str("host").map(str::to_owned),
             recording: next.recording.clone(),
             session: next.session.clone(),
             sequence: next.sequence,

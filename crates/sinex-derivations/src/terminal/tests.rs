@@ -22,6 +22,7 @@ fn reading(payload: &impl EventPayload) -> Event {
 
 fn frame(sequence: u64, code: &str, data: &str) -> Event {
     reading(&TerminalOutput {
+        host: Some("box".into()),
         recording: "cast".into(),
         session: "shell".into(),
         sequence,
@@ -36,6 +37,7 @@ fn frame(sequence: u64, code: &str, data: &str) -> Event {
 #[devkit::test]
 fn cast_order_and_exact_row_parents_survive_unknown_time() {
     let header = reading(&TerminalSession {
+        host: Some("box".into()),
         recording: "cast".into(),
         session: "shell".into(),
         started_at: None,

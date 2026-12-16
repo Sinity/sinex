@@ -1251,6 +1251,8 @@ mod selected_provenance;
 
 mod removed;
 
+mod terminal;
+
 mod tokens;
 
 mod embedding;

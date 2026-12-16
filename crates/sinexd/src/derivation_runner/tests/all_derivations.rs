@@ -91,6 +91,7 @@ fn world() -> Vec<Event> {
     };
     out.push(captured(
         &sinex_model::event_types::machine::TerminalSession {
+            host: Some("box".into()),
             recording: "cast-a".into(),
             session: "shell-a".into(),
             started_at: Some(at(0)),
@@ -104,6 +105,7 @@ fn world() -> Vec<Event> {
     ));
     out.push(captured(
         &sinex_model::event_types::machine::TerminalOutput {
+            host: Some("box".into()),
             recording: "cast-a".into(),
             session: "shell-a".into(),
             sequence: 1,
