@@ -30,7 +30,7 @@ pub(crate) struct Line {
     stdin: Stdin,
     whole_sql: bool,
     /// `read --follow`: stream the selection's new rows instead of reading a page.
-    follow: bool,
+    follow: Option<super::client::FollowOptions>,
 }
 
 struct Rules;
@@ -240,7 +240,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             request: parsed.request,
             options: std::mem::take(options),
             stdin: Stdin::Unused,
-            follow: false,
+            follow: None,
         }));
     }
     if command >= args.len()
@@ -294,7 +294,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             request,
             options: std::mem::take(options),
             whole_sql: false,
-            follow: false,
+            follow: None,
             stdin: if stdin_request {
                 Stdin::Request
             } else {
@@ -336,6 +336,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         index += 1;
     }
     let mut follow = false;
+    let mut stream = super::client::FollowOptions::default();
     while index < args.len() {
         if option(args, &mut index, &mut request, options)? {
             index += 1;
@@ -353,8 +354,28 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
                     rows.explain = true;
                     return Ok(true);
                 }
-                if verb == "read" && args[*index] == "--follow" {
-                    follow = true;
+                if verb == "read" {
+                    match args[*index].as_str() {
+                        "--follow" => follow = true,
+                        "--until-idle" => stream.until_idle = true,
+                        word if word == "--after" || word.starts_with("--after=") => {
+                            if stream.after.is_some() {
+                                return Err(bad("read accepts one --after position"));
+                            }
+                            let raw = match word.strip_prefix("--after=") {
+                                Some(raw) => raw.to_owned(),
+                                None => value(args, index)?,
+                            };
+                            let position = raw.parse::<i64>().map_err(|error| {
+                                bad(format!("invalid --after position: {error}"))
+                            })?;
+                            if position < 0 {
+                                return Err(bad("--after requires a nonnegative position"));
+                            }
+                            stream.after = Some(position);
+                        }
+                        _ => return option(args, index, &mut request, options),
+                    }
                     return Ok(true);
                 }
                 option(args, index, &mut request, options)
@@ -379,6 +400,9 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     if stdin == Stdin::References {
         rows.references = Some(Vec::new());
     }
+    if !follow && (stream.after.is_some() || stream.until_idle) {
+        return Err(bad("--after and --until-idle require read --follow"));
+    }
     if follow
         && (rows.explain
             || rows.selection.is_none()
@@ -396,7 +420,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         options: std::mem::take(options),
         stdin,
         whole_sql: false,
-        follow,
+        follow: follow.then_some(stream),
     }))
 }
 
@@ -461,12 +485,12 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         Ok(client) => client,
         Err(error) => return failure(&error, line.options.json),
     };
-    if line.follow {
+    if let Some(stream) = line.follow {
         let selection = line.request.arguments["selection"]
             .as_str()
             .expect("a followed line has a selection")
             .to_owned();
-        return follow(&client, &selection, line.options.json).await;
+        return follow(&client, &selection, line.options.json, stream).await;
     }
     if line.whole_sql {
         return super::sql::whole(&client, line.request, line.options.json).await;
@@ -553,35 +577,33 @@ fn print_answer<T: serde::Serialize>(
 }
 
 /// `read --follow`: each new matching row, once, in commit order.
-async fn follow(client: &super::Client, query: &str, json: bool) -> std::process::ExitCode {
+async fn follow(
+    client: &super::Client,
+    query: &str,
+    json: bool,
+    stream: super::client::FollowOptions,
+) -> std::process::ExitCode {
     let local = super::output::Local::new(None);
     if !json {
         super::output::emit("# times in UTC\n");
     }
     let result = client
-        .follow(query, |event, data| {
-            match event {
-                "notice" => eprintln!("# {data}"),
-                "error" => eprintln!("sinexctl: {data}"),
-                _ if json => super::output::emit(&format!("{data}\n")),
-                _ => {
-                    if let Ok(row) = serde_json::from_str::<Value>(data) {
-                        let columns: Vec<String> = row
-                            .as_object()
-                            .map(|object| object.keys().cloned().collect())
-                            .unwrap_or_default();
-                        let table = super::output::table(&columns, &[row], &local);
-                        super::output::emit(
-                            &table
-                                .lines()
-                                .nth(1)
-                                .map(|line| format!("{line}\n"))
-                                .unwrap_or_default(),
-                        );
-                    }
-                }
+        .follow(query, stream, |change, position, row| {
+            if json {
+                super::output::emit(&format!(
+                    "{}\n",
+                    serde_json::json!({"change":change,"position":position,"row":row})
+                ));
+            } else {
+                let columns = row
+                    .as_object()
+                    .expect("validated follow row")
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let table = super::output::table(&columns, &[row], &local);
+                super::output::emit(&format!("# {change} at {position}\n{table}\n"));
             }
-            true
         })
         .await;
     match result {

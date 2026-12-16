@@ -282,7 +282,7 @@ fn replaced_command_words_are_not_aliases() {
 #[devkit::test]
 fn read_follow_streams_one_query_and_nothing_else() {
     let line = rows(&["events where source = synthetic", "read", "--follow"]);
-    assert!(line.follow);
+    assert!(line.follow.is_some());
     assert_eq!(
         line.request.arguments["selection"],
         "events where source = synthetic"
@@ -354,4 +354,26 @@ fn explain_applies_to_the_whole_line_and_never_starts_a_feed() {
         assert_eq!(line.request.arguments["steps"][0]["verb"], "archive");
     }
     assert!(parse(&words(&["events", "read", "--follow", "--explain"])).is_err());
+}
+
+#[devkit::test]
+fn follow_resume_options_require_a_stream_and_a_nonnegative_position() {
+    let line = rows(&[
+        "events",
+        "read",
+        "--follow",
+        "--after",
+        "17",
+        "--until-idle",
+    ]);
+    let options = line.follow.unwrap();
+    assert_eq!(options.after, Some(17));
+    assert!(options.until_idle);
+    for args in [
+        vec!["events", "read", "--after", "1"],
+        vec!["events", "read", "--follow", "--after=-1"],
+        vec!["events", "read", "--until-idle"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
 }
