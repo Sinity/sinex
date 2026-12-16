@@ -124,7 +124,7 @@ pub(super) fn text(format: Format, bytes: &[u8]) -> Result<(Option<String>, Stri
                         .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_owned()))
                 })
                 .flatten();
-            Ok((title, text.trim().to_owned()))
+            Ok((title, text))
         }
         Format::Html => {
             let html = std::str::from_utf8(bytes)

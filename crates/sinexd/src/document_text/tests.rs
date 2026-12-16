@@ -71,7 +71,7 @@ fn markup_becomes_plain_text() {
     let (title, md) = text(Format::Markdown, "# Plan\n\nSteps.\n".as_bytes()).unwrap();
     assert_eq!(
         (title.as_deref(), md.as_str()),
-        (Some("Plan"), "# Plan\n\nSteps.")
+        (Some("Plan"), "# Plan\n\nSteps.\n")
     );
     assert!(text(Format::Text, b"\xff\xfe").is_err());
 }
@@ -440,11 +440,21 @@ fn structured_formats_are_excluded_before_fetch_even_when_previously_plain_text(
 }
 
 #[devkit::test]
+fn plain_text_byte_ranges_start_at_the_original_indentation() {
+    let original = "   λ\r\n\t\\u2603  \n";
+    for format in [Format::Text, Format::Markdown] {
+        let (_, body) = text(format, original.as_bytes()).unwrap();
+        assert_eq!(body.as_bytes(), original.as_bytes());
+        assert_eq!(&body.as_bytes()[3..5], "λ".as_bytes());
+    }
+}
+
+#[devkit::test]
 fn document_text_drops_nul() {
     let original = b"  A\0B\nC  ";
     assert_eq!(
         text(Format::Text, original).unwrap(),
-        (None, "AB\nC".into())
+        (None, "  AB\nC  ".into())
     );
     assert_eq!(
         text(Format::Markdown, b"# A\0B\nC\0D").unwrap(),
@@ -558,7 +568,7 @@ fn a_captured_document_is_read_from_its_member() {
     assert_eq!(text.path, "/documents/notes/plan.md");
     assert_eq!(text.format, "markdown");
     assert_eq!(text.content, "blake3:00");
-    assert_eq!(text.text, "# Plan\n\nSteps.");
+    assert_eq!(text.text, "# Plan\n\nSteps.\n");
     assert!(text.record.contains("document.captured"));
     assert_eq!(out[0].class, sinex_model::Class::Guarded);
     assert_eq!(
