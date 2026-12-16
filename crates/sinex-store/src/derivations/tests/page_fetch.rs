@@ -331,6 +331,44 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
     assert_eq!(identities(&page[0].1.inputs), identities(&rows));
     let visits: i64 = sqlx::query_scalar(
         "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
-    ).bind(chunk).fetch_one(&mut *tx).await.unwrap();
+    ).bind(&chunk).fetch_one(&mut *tx).await.unwrap();
     assert_eq!(visits, 3, "one direct read, one position, one payload");
+
+    // In each direction the answer is the first entry in the populated
+    // chunk. A sort over the matching half of its history visits thousands.
+    for after in [false, true] {
+        let edge = if after {
+            Bounds::window(Timestamp(start.0 - time::Duration::SECOND), start)
+        } else {
+            Bounds::window(
+                Timestamp(start.0 + time::Duration::SECOND),
+                Timestamp(start.0 + 2 * time::Duration::SECOND),
+            )
+        }
+        .unwrap();
+        for per in [None, Some("label")] {
+            let request = Neighbour {
+                kinds: vec![
+                    Kind::all(LogEntry::EVENT_TYPE),
+                    Kind::all("state.interval"),
+                    Kind::all("work.act"),
+                ],
+                per,
+                count: 1,
+                lifetime: None,
+            };
+            let result = nearest(&mut tx, edge, &request, after, &rows, &mut Vec::new())
+                .await
+                .unwrap();
+            assert_eq!(identities(&result), identities(&rows));
+        }
+    }
+    let total: i64 = sqlx::query_scalar(
+        "SELECT seq_tup_read + idx_tup_fetch FROM pg_stat_xact_user_tables WHERE relid=$1::regclass",
+    )
+    .bind(chunk)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(total - visits, 4, "one row per direction and grouping mode");
 }
