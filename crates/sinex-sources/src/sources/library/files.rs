@@ -15,8 +15,11 @@ pub struct Digests {
 
 /// Hash a file once with all three digests, streaming it.
 pub fn digest(path: &Path) -> std::io::Result<Digests> {
+    digest_file(path, &mut std::fs::File::open(path)?)
+}
+
+pub(super) fn digest_file(path: &Path, file: &mut std::fs::File) -> std::io::Result<Digests> {
     use md5::Digest as _;
-    let mut file = std::fs::File::open(path)?;
     let mut b3 = blake3::Hasher::new();
     let mut sha = sha2::Sha256::new();
     let mut md = md5::Md5::new();
@@ -55,6 +58,19 @@ fn hex(bytes: &[u8]) -> String {
     s
 }
 
+const STRUCTURED: &[(&str, &str)] = &[
+    ("json", "application/json"),
+    ("jsonl", "application/x-ndjson"),
+    ("ndjson", "application/x-ndjson"),
+    ("csv", "text/csv"),
+    ("tsv", "text/tab-separated-values"),
+];
+
+/// Tables and serialized records have their own readers.
+pub fn is_structured(media_type: &str) -> bool {
+    media_type == "application/jsonl" || STRUCTURED.iter().any(|(_, media)| *media == media_type)
+}
+
 /// Refine generic UTF-8 text by its declared structured-data extension.
 /// This also classifies older library copies captured as `text/plain`.
 /// A binary signature keeps precedence over the filename.
@@ -68,18 +84,13 @@ pub fn media_type_for_path<'a>(media_type: &'a str, path: &str) -> &'a str {
         .unwrap_or(path)
         .rsplit_once('.')
         .map(|(_, extension)| extension);
-    match extension {
-        Some(extension) if extension.eq_ignore_ascii_case("json") => "application/json",
-        Some(extension)
-            if extension.eq_ignore_ascii_case("jsonl")
-                || extension.eq_ignore_ascii_case("ndjson") =>
-        {
-            "application/x-ndjson"
-        }
-        Some(extension) if extension.eq_ignore_ascii_case("csv") => "text/csv",
-        Some(extension) if extension.eq_ignore_ascii_case("tsv") => "text/tab-separated-values",
-        _ => media_type,
-    }
+    extension
+        .and_then(|ext| {
+            STRUCTURED
+                .iter()
+                .find(|(suffix, _)| ext.eq_ignore_ascii_case(suffix))
+        })
+        .map_or(media_type, |(_, media)| *media)
 }
 
 pub(super) use crate::media_type::sniff;
@@ -150,24 +161,54 @@ pub fn dimensions(head: &[u8], media_type: &str) -> (Option<u32>, Option<u32>, O
 }
 
 /// Width, height and duration from `ffprobe`, when it is installed.
-pub(super) fn ffprobe(path: &Path) -> Option<(Option<u32>, Option<u32>, Option<u64>)> {
-    let out = std::process::Command::new("ffprobe")
-        .args([
-            "-v",
-            "error",
-            "-print_format",
-            "json",
-            "-show_entries",
-            "format=duration:stream=width,height",
-        ])
-        .arg(path)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !out.status.success() {
-        return None;
+pub(super) fn ffprobe(
+    path: &Path,
+    confined: Option<std::fs::File>,
+) -> Option<(Option<u32>, Option<u32>, Option<u64>)> {
+    let mut command = std::process::Command::new("ffprobe");
+    command.args([
+        "-v",
+        "error",
+        "-print_format",
+        "json",
+        "-show_entries",
+        "format=duration:stream=width,height",
+    ]);
+    if let Some(mut file) = confined {
+        // Probe the same seekable file we hashed. A playlist must not
+        // authorize additional files or network requests.
+        use std::io::Seek;
+        if let Err(error) = file.rewind() {
+            eprintln!(
+                "cannot rewind {} for media metadata: {error}",
+                path.display()
+            );
+            return None;
+        }
+        command
+            .args(["-protocol_whitelist", "fd", "-fd", "0", "fd:"])
+            .stdin(file);
+    } else {
+        command.arg(path).stdin(std::process::Stdio::null());
     }
-    let v: Value = serde_json::from_slice(&out.stdout).ok()?;
+    let out = match command.output() {
+        Ok(out) if out.status.success() => out,
+        Ok(out) => {
+            eprintln!("ffprobe failed for {}: {}", path.display(), out.status);
+            return None;
+        }
+        Err(error) => {
+            eprintln!("cannot run ffprobe for {}: {error}", path.display());
+            return None;
+        }
+    };
+    let v: Value = match serde_json::from_slice(&out.stdout) {
+        Ok(value) => value,
+        Err(error) => {
+            eprintln!("invalid ffprobe response for {}: {error}", path.display());
+            return None;
+        }
+    };
     let stream = v
         .array("streams")
         .and_then(|s| s.iter().find(|s| s.get("width").is_some()));

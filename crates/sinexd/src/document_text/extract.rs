@@ -68,12 +68,13 @@ pub(super) fn format(media_type: &str, path: &str, bytes: &[u8]) -> Result<Optio
             }
             "application/vnd.oasis.opendocument.text" => Some(Format::Odt),
             "application/zip" => {
-                let Ok(mut archive) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else {
-                    return Ok(None);
-                };
-                if archive.by_name("word/document.xml").is_ok() {
+                let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+                    .map_err(|e| Error::bad_value(format!("cannot read document archive: {e}")))?;
+                // Identify members from the directory. Opening a member may
+                // fail even when present, which must reach the text reader.
+                if archive.file_names().any(|name| name == "word/document.xml") {
                     Some(Format::Docx)
-                } else if archive.by_name("content.xml").is_ok() {
+                } else if archive.file_names().any(|name| name == "content.xml") {
                     match archive.by_name("mimetype") {
                         Ok(member) => {
                             // Only a member as long as the expected value can
@@ -89,7 +90,12 @@ pub(super) fn format(media_type: &str, path: &str, bytes: &[u8]) -> Result<Optio
                                 })?;
                             (value.trim_ascii() == ODT_MIMETYPE.as_bytes()).then_some(Format::Odt)
                         }
-                        Err(_) => None,
+                        Err(zip::result::ZipError::FileNotFound) => None,
+                        Err(e) => {
+                            return Err(Error::bad_value(format!(
+                                "the document's mimetype member cannot be opened: {e}"
+                            )));
+                        }
                     }
                 } else {
                     None
@@ -118,7 +124,7 @@ pub(super) fn text(format: Format, bytes: &[u8]) -> Result<(Option<String>, Stri
                         .find_map(|l| l.strip_prefix("# ").map(|t| t.trim().to_owned()))
                 })
                 .flatten();
-            Ok((title, text.trim().to_owned()))
+            Ok((title, text))
         }
         Format::Html => {
             let html = std::str::from_utf8(bytes)

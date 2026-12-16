@@ -26,6 +26,7 @@ super::input_format! {
         specs: [SPEC],
         parser: |_b| parser::BusParser,
         discovery: DiscoverySpec {
+            default_exclusion: Some("Recording all session bus traffic requires an explicit selection"),
             captured_by: CapturedBy::Session,
             capabilities: &["session_bus"],
             streams: &[CaptureStream { spool: "dbus", options: &[], capabilities: &[] }],

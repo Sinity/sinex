@@ -17,10 +17,26 @@ fn a_first_line_structure_reads_only_the_first_line() {
     std::fs::write(&empty, "").unwrap();
 
     let structure = Structure::FirstLine(extended_history);
-    assert!(structure.matches_file(&matching).unwrap());
-    assert!(!structure.matches_file(&later).unwrap());
-    assert!(structure.matches_file(&unterminated).unwrap());
-    assert!(!structure.matches_file(&empty).unwrap());
+    assert!(
+        structure
+            .matches_file(&mut FileProbe::new(&matching, &InputAccess::Local))
+            .unwrap()
+    );
+    assert!(
+        !structure
+            .matches_file(&mut FileProbe::new(&later, &InputAccess::Local))
+            .unwrap()
+    );
+    assert!(
+        structure
+            .matches_file(&mut FileProbe::new(&unterminated, &InputAccess::Local))
+            .unwrap()
+    );
+    assert!(
+        !structure
+            .matches_file(&mut FileProbe::new(&empty, &InputAccess::Local))
+            .unwrap()
+    );
 }
 
 #[devkit::test]
@@ -33,7 +49,7 @@ fn a_first_line_longer_than_the_detection_window_matches_nothing() {
     std::fs::write(&long, bytes).unwrap();
     assert!(
         !Structure::FirstLine(extended_history)
-            .matches_file(&long)
+            .matches_file(&mut FileProbe::new(&long, &InputAccess::Local))
             .unwrap()
     );
 }
@@ -45,7 +61,11 @@ fn an_archive_layout_matches_members_and_never_a_whole_file() {
     std::fs::write(&file, "Takeout/\n").unwrap();
     let layout = Structure::ArchiveLayout(|member| member.starts_with("Takeout/"));
     assert!(layout.is_archive_layout());
-    assert!(!layout.matches_file(&file).unwrap());
+    assert!(
+        !layout
+            .matches_file(&mut FileProbe::new(&file, &InputAccess::Local))
+            .unwrap()
+    );
     assert!(layout.matches_member("Takeout/Keep/note.json"));
     assert!(!layout.matches_member("Other/Keep/note.json"));
     assert!(!Structure::FirstLine(extended_history).matches_member("Takeout/x"));
@@ -55,7 +75,10 @@ fn an_archive_layout_matches_members_and_never_a_whole_file() {
 fn a_missing_file_is_an_error_not_a_mismatch() {
     let dir = tempfile::tempdir().unwrap();
     let error = Structure::FirstLine(extended_history)
-        .matches_file(&dir.path().join("absent"))
+        .matches_file(&mut FileProbe::new(
+            &dir.path().join("absent"),
+            &InputAccess::Local,
+        ))
         .unwrap_err();
     assert!(error.contains("absent"), "{error}");
 }

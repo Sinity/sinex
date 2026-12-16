@@ -282,6 +282,14 @@ fn session_captures_available_streams_without_selection_flags() {
     context
         .environment
         .insert("PATH".into(), bin.display().to_string());
+    assert!(
+        !captures(&context, CapturedBy::Session)
+            .unwrap()
+            .bindings
+            .iter()
+            .any(|(_, binding)| binding.source == "machine.dbus")
+    );
+    context.exclude.insert("machine.dbus".into(), None);
     let selected = captures(&context, CapturedBy::Session).unwrap().bindings;
     let names: Vec<_> = selected
         .iter()
@@ -871,4 +879,42 @@ fn declared_chromium_roots_bind_each_profile_once_and_an_unlistable_roster_is_un
             "{reason}"
         );
     }
+}
+
+#[devkit::test]
+fn machine_sampling_requires_an_explicit_choice_on_a_capture_node() {
+    let root = tempfile::tempdir().unwrap();
+    let mut context = context(root.path());
+    let selected = |context: &DiscoveryContext| {
+        captures(context, CapturedBy::System)
+            .unwrap()
+            .bindings
+            .into_iter()
+            .any(|(_, b)| b.source == "machine.resources")
+    };
+    assert!(!selected(&context));
+    let source = "machine.resources";
+    let excluded = status(&context)
+        .unwrap()
+        .into_iter()
+        .find(|input| input.source == source)
+        .unwrap();
+    assert_eq!(excluded.availability, Availability::Excluded);
+    assert!(excluded.reason.is_some_and(|reason| !reason.is_empty()));
+    context.exclude.insert(source.into(), None);
+    assert!(selected(&context));
+    context.exclude.insert(
+        source.into(),
+        Some(Exclusion {
+            reason: "operator choice".into(),
+        }),
+    );
+    assert!(!selected(&context));
+    assert!(
+        status(&context)
+            .unwrap()
+            .iter()
+            .any(|input| input.source == source
+                && input.reason.as_deref() == Some("operator choice"))
+    );
 }

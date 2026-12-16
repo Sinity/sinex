@@ -8,7 +8,11 @@ use crate::Result;
 impl Api {
     /// The recall compiler's question for a recall line: a saved recall
     /// question as itself, otherwise `recall` around the selection.
-    fn recall_question(&self, selection: Option<&str>, cwd: Option<&str>) -> Result<String> {
+    pub(super) fn recall_question(
+        &self,
+        selection: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Result<String> {
         let selection = selection.map(str::trim);
         if let Some(saved) =
             selection.filter(|text| query::saved::is_invocation(text, &self.context()))

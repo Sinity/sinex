@@ -126,6 +126,9 @@ impl Planner<'_> {
             let argument = aggregate.argument.as_ref();
             let (ty, kind) = match aggregate.function {
                 AggFn::Count | AggFn::CountDistinct => (FieldType::Integer, FieldKind::Integer),
+                AggFn::Avg if argument.is_some_and(|a| a.kind() == FieldKind::Duration) => {
+                    (FieldType::Number, FieldKind::Duration)
+                }
                 AggFn::Avg => (FieldType::Number, FieldKind::Number),
                 _ => {
                     let argument =
@@ -155,9 +158,6 @@ impl Planner<'_> {
             .typing
             .query(path)
             .ok_or_else(|| QueryError::new("bound query scope is missing"))?;
-        if !input.attach.is_empty() {
-            return Err(QueryError::not_built(0, "attached relations are not built"));
-        }
         let syntax::Source::Unit {
             unit, condition, ..
         } = &input.source
@@ -472,6 +472,71 @@ impl Planner<'_> {
         }
         let ranked = filter.as_ref().is_some_and(|expression| !expression.positive_words().is_empty())
             || stages.iter().any(|stage| matches!(stage, Stage::Where(expression) if !expression.positive_words().is_empty()));
+        for attachment in &input.attach {
+            use syntax::Window;
+            let at = attachment.span.start;
+            if !source.table().has_event_identity()
+                || stages.iter().any(|stage| matches!(stage, Stage::Group(_)))
+            {
+                return Err(QueryError::at(at, "a child relation needs a parent event"));
+            }
+            let mut window = None;
+            let mut transforms = Vec::new();
+            for item in &attachment.windows {
+                let next = match item {
+                    Window::First(n) => ChildWindow::First(*n),
+                    Window::Last(n) => ChildWindow::Last(*n),
+                    Window::Where(condition) => {
+                        transforms.push(syntax::Transform {
+                            span: condition.span,
+                            kind: T::Where {
+                                condition: condition.clone(),
+                            },
+                        });
+                        continue;
+                    }
+                };
+                if window.replace(next).is_some() {
+                    return Err(QueryError::at(at, "choose one child window"));
+                }
+            }
+            transforms.push(syntax::Transform {
+                span: attachment.span,
+                kind: T::Fields {
+                    columns: attachment
+                        .fields
+                        .iter()
+                        .cloned()
+                        .map(syntax::Column::field)
+                        .collect(),
+                },
+            });
+            let child = super::bind_syntax(
+                &syntax::Query {
+                    source: syntax::Source::Unit {
+                        unit: attachment.unit.clone(),
+                        implicit: false,
+                        condition: None,
+                    },
+                    attach: vec![],
+                    transforms,
+                },
+                self.ctx,
+                None,
+                self.validating,
+            )?;
+            if !child.source.table().has_event_identity() {
+                return Err(QueryError::at(
+                    at,
+                    "the attached relation must name event readings",
+                ));
+            }
+            stages.push(Stage::Attach {
+                name: attachment.unit.clone(),
+                child: Box::new(child),
+                window,
+            });
+        }
         let mut query = Plan {
             source,
             filter,

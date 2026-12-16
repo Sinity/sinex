@@ -2,7 +2,10 @@
 //! are fixed queries, checked at compile time.
 use crate::{Error, Result};
 use serde_json::{Value as Json, json};
-use sinex_model::{Event, EventId};
+use sinex_model::{
+    Event, EventId,
+    query_reply::{Trace, TraceDirection, TraceLink},
+};
 use sinex_query::{Reference, Stage, Walk};
 use sqlx::PgConnection;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -236,43 +239,98 @@ pub(crate) async fn walk_at(
     position: i64,
     head: i64,
 ) -> Result<Vec<Json>> {
+    let nodes = nodes(conn, walk, reference, position, head, None).await?;
+    details(conn, walk, nodes, position).await
+}
+
+/// Resolve the graph before fetching any payloads. The read position and
+/// grants protect immutable event data. Include missing material and event
+/// identities in the continuation so losing either invalidates the walk.
+pub(super) async fn nodes(
+    conn: &mut PgConnection,
+    walk: Walk,
+    reference: &Reference,
+    position: i64,
+    head: i64,
+    trace: Option<(Trace, bool)>,
+) -> Result<Vec<Json>> {
     let historical = position < head;
     if historical && !matches!(reference, Reference::Event(_)) {
         return Err(Error::Invalid(
             "historical provenance needs an exact event reference".into(),
         ));
     }
-    let id = resolve(conn, reference).await?;
-    walk_event_at(conn, walk, id, position, head).await
-}
-
-pub(super) async fn walk_event_at(
-    conn: &mut PgConnection,
-    walk: Walk,
-    id: Uuid,
-    position: i64,
-    head: i64,
-) -> Result<Vec<Json>> {
-    let historical = position < head;
+    let id = match (reference, trace) {
+        (Reference::Event(id), Some((_, true))) => *id,
+        _ => resolve(conn, reference).await?,
+    };
     if historical && before_position(conn, &[id], position).await?.is_empty() {
         return Err(Error::NotFound(
             "the event was not present at this read position".into(),
         ));
     }
-    let depths = lineage(conn, id, walk, historical.then_some(position)).await?;
-    let selected: Vec<Json> = depths
+    let options = trace.map(|(options, _)| options).unwrap_or_default();
+    let cut = historical.then_some(position);
+    let mut seen = BTreeMap::new();
+    let directions: &[Walk] = match (walk, options.direction) {
+        (Walk::Trace, TraceDirection::Both) => &[Walk::Trace, Walk::Descendants],
+        (Walk::Trace, TraceDirection::Down) => &[Walk::Descendants],
+        _ => std::slice::from_ref(&walk),
+    };
+    if matches!(walk, Walk::Trace) {
+        seen.insert(id, (0, TraceLink::Root));
+    }
+    for &direction in directions {
+        let label = if matches!(direction, Walk::Descendants) {
+            TraceLink::Down
+        } else {
+            TraceLink::Up
+        };
+        for (node, depth) in lineage(conn, id, direction, cut, options.depth).await? {
+            match seen.entry(node) {
+                Entry::Vacant(entry) => {
+                    entry.insert((depth, label));
+                }
+                Entry::Occupied(mut entry) if depth < entry.get().0 => {
+                    entry.insert((depth, label));
+                }
+                Entry::Occupied(mut entry) if depth > 0 && depth == entry.get().0 => {
+                    entry.insert((depth, TraceLink::Both));
+                }
+                Entry::Occupied(_) => {}
+            }
+        }
+    }
+    let selected = seen
         .into_iter()
-        .map(|(id, depth)| json!({"id":id,"depth":depth}))
+        .map(|(id, (depth, direction))| json!({"id":id,"depth":depth,"direction":direction}))
         .collect();
+    Ok(sqlx::query_scalar!(r#"SELECT jsonb_build_object(
+           'id', f.id, 'depth', f.depth, 'direction', f.direction,
+           'when', coalesce(e.ts_orig,t.ts_orig), 'reading',e.id, 'removed',t.event_id,'material',m.id) AS "node!"
+           FROM jsonb_to_recordset($1::jsonb) AS f(id uuid,depth numeric,direction text)
+           LEFT JOIN LATERAL (SELECT id,ts_orig,material_id FROM core.events WHERE id=f.id OFFSET 0) e ON true
+           LEFT JOIN LATERAL (SELECT event_id,ts_orig FROM core.event_tombstones WHERE event_id=f.id OFFSET 0) t ON true
+           LEFT JOIN LATERAL (SELECT id FROM raw.materials WHERE id=e.material_id OFFSET 0) m ON true
+           ORDER BY f.depth, CASE WHEN $2 THEN coalesce(e.ts_orig,t.ts_orig) END NULLS LAST, f.id"#,
+        Json::Array(selected), !matches!(walk,Walk::Trace)).fetch_all(conn).await?)
+}
+
+pub(super) async fn details(
+    conn: &mut PgConnection,
+    walk: Walk,
+    selected: Vec<Json>,
+    position: i64,
+) -> Result<Vec<Json>> {
     // The visible view owns payload masking. Edges and tombstone skeletons
     // keep identity after a tombstone, without reconstructing cleared content.
     // Compressed event estimates can otherwise turn a small selected set into
     // whole-history joins. Keep each event and its details keyed by that set.
     let rows = sqlx::query_scalar!(
         r#"WITH selected AS (
-             SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, depth numeric))
+             SELECT * FROM jsonb_to_recordset($1::jsonb) AS r(id uuid, depth numeric, direction text))
            SELECT jsonb_build_object(
-             'depth', f.depth, 'id', f.id,
+             'depth', f.depth, 'id', f.id, 'direction',f.direction,
              'event_type', coalesce(e.event_type,t.event_type),
              'kind_version', e.kind_version, 'validation', e.validation,
              'source', coalesce(e.source,t.source), 'when', coalesce(e.ts_orig,t.ts_orig),
@@ -341,11 +399,12 @@ async fn lineage(
     root: Uuid,
     direction: Walk,
     position: Option<i64>,
+    limit: Option<u64>,
 ) -> Result<BTreeMap<Uuid, u64>> {
     let mut visited = BTreeMap::from([(root, 0_u64)]);
     let mut next_nodes = vec![root];
     let mut depth = 0_u64;
-    while !next_nodes.is_empty() {
+    while !next_nodes.is_empty() && limit.is_none_or(|max| depth < max) {
         let mut adjacent = match direction {
             Walk::Descendants => sqlx::query_scalar!(
                 r#"SELECT DISTINCT c.child AS "child!" FROM unnest($1::uuid[]) f(id) CROSS JOIN LATERAL core.event_children_of(f.id) c ORDER BY 1"#,
@@ -415,46 +474,85 @@ pub(crate) async fn recall_summary(
     inclusive_end: bool,
     rows: &sinex_query::Plan,
     ctx: &sinex_query::Context,
-) -> Result<Json> {
+) -> Result<(Json, std::collections::BTreeSet<String>)> {
     let selector = recall_rows(rows);
     let compiled = super::compile::calendar::compile_native(conn, ctx, seq, &selector).await?;
     let source = compiled.output_column("source")?;
     let when = compiled.output_column("when")?;
     let id = compiled.output_column("id")?;
-    // The record maximum uses the same (known time, time, ID) order as
-    // latest-row selection, and only converts the winning record to JSON.
+    let kind = compiled.output_column("event_type")?;
+    let payload = compiled.output_column("payload")?;
+    let version = compiled.output_column("kind_version")?;
+    let class = super::fields::recall_class(
+        &format!("q.{kind}"),
+        &format!("q.{version}"),
+        &format!("q.{payload}"),
+    );
+    // Rank only IDs and times. Expand the selected IDs with the normal
+    // privacy-aware projection, never the payloads of the whole window.
     let mut account = super::SqlFragment::text(format!(
-        "SELECT jsonb_build_object(
-           'summary', jsonb_build_object('source', q.source, 'events', q.events, 'first', q.first, 'last', q.last),
-           'latest', q.latest
-         ) FROM (
-           SELECT q.{source} AS source, count(*) AS events, min(q.{when}) AS first,
-                  max(q.{when}) AS last, (to_jsonb(max(ROW(q.{when} IS NOT NULL, q.{when}, q.{id}))) ->> 'f3') AS latest
+        "WITH selected AS (
+           SELECT q.{source} AS source, q.{when} AS at_time, q.{id} AS id, {class} AS category
            FROM ("
     ));
-    account
-        .append(compiled.answer.clone())
-        .push(format!(") q GROUP BY q.{source}) q ORDER BY q.source"));
+    account.append(compiled.answer.clone()).push(
+        ") q), ranked AS (
+           SELECT *, row_number() OVER w AS n,
+                  count(*) OVER (w ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS total
+           FROM selected WINDOW w AS (PARTITION BY source, category ORDER BY at_time, id)
+         )
+         SELECT jsonb_build_object(
+           'summary', jsonb_build_object('source', source, 'events', count(*), 'first', min(at_time), 'last', max(at_time)),
+           'latest', to_jsonb(max(ROW(at_time IS NOT NULL, at_time, id))) ->> 'f3',
+           'recall_class', category, 'source_total', grouping(category) = 1,
+           'sample', jsonb_agg(id ORDER BY n) FILTER (WHERE category IN ('state','act','incident')
+                AND (total <= 9 OR mod((n-1)*8, nullif(total-1,0)) < 8))
+         ) FROM ranked GROUP BY GROUPING SETS ((source, (category = 'presentation')), (source, category))
+           HAVING grouping(category) = 0 OR NOT bool_and(category = 'presentation')
+           ORDER BY category NULLS FIRST, source"
+    );
     let (sql, values) = account.render();
     let accounts: Vec<Json> = super::sql::bind_scalar(sqlx::query_scalar(&sql), values)
         .fetch_all(&mut *conn)
         .await?;
-    let (by_source, latest_ids): (Vec<Json>, Vec<Option<Uuid>>) = accounts
-        .into_iter()
-        .map(|mut row| {
-            (
-                row["summary"].take(),
-                row["latest"].as_str().and_then(|id| id.parse().ok()),
-            )
-        })
-        .unzip();
-    let ids = super::compile::text_array(
-        &latest_ids
-            .iter()
-            .flatten()
-            .map(Uuid::to_string)
-            .collect::<Vec<_>>(),
-    );
+    let mut classes = Vec::new();
+    let mut by_source = Vec::new();
+    let mut latest_ids = Vec::new();
+    let mut wanted = std::collections::BTreeSet::new();
+    let mut present_sources = std::collections::BTreeSet::new();
+    for mut row in accounts {
+        let mut summary = row["summary"].take();
+        present_sources.insert(
+            serde_json::from_value::<String>(summary["source"].clone())
+                .map_err(|e| Error::Invalid(e.to_string()))?,
+        );
+        if row["source_total"] == true {
+            let id = row["latest"]
+                .as_str()
+                .and_then(|id| id.parse::<Uuid>().ok());
+            wanted.extend(id);
+            latest_ids.push(id);
+            by_source.push(summary);
+        } else {
+            if row["recall_class"].is_null() {
+                return Err(Error::Invalid(
+                    "a historical kind has no declared recall class".into(),
+                ));
+            }
+            summary["recall_class"] = row["recall_class"].take();
+            let sample = row["sample"].take();
+            wanted.extend(
+                sample
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str()?.parse::<Uuid>().ok()),
+            );
+            summary["sample"] = sample;
+            classes.push(summary);
+        }
+    }
+    let ids = super::compile::text_array(&wanted.iter().map(Uuid::to_string).collect::<Vec<_>>());
     let mut latest;
     if !selector.ranked
         && selector
@@ -508,6 +606,33 @@ pub(crate) async fn recall_summary(
                 Some((id, row["row"].take()))
             })
             .collect();
+    for entry in &mut classes {
+        if let Some(sample) = entry["sample"].as_array_mut() {
+            for value in sample {
+                let id = value.as_str().and_then(|v| v.parse::<Uuid>().ok());
+                *value = id
+                    .and_then(|id| latest_rows.get(&id))
+                    .cloned()
+                    .ok_or_else(|| {
+                        Error::Invalid("a recall sample disappeared from its selection".into())
+                    })?;
+            }
+        } else {
+            entry["sample"] = json!([]);
+        }
+        let source = &entry["source"];
+        let class = &entry["recall_class"];
+        let window = if inclusive_end && from == to {
+            format!("(when = {from} OR overlaps {from})")
+        } else if inclusive_end {
+            format!("((when >= {from} AND when <= {to}) OR overlaps {from} .. {to})")
+        } else {
+            format!("((when >= {from} AND when < {to}) OR overlaps {from} .. {to})")
+        };
+        entry["query"] = json!(format!(
+            "events where source = {source} AND recall_class = {class} AND {window} | as of seq {seq}"
+        ));
+    }
     let latest_by_source: Vec<Json> = latest_ids
         .iter()
         .map(|id| {
@@ -567,14 +692,18 @@ pub(crate) async fn recall_summary(
     )
     .fetch_all(&mut *conn)
     .await?;
-    Ok(json!({
-        "from": from.to_string(),
-        "to": to.to_string(),
-        "inclusive_end": inclusive_end,
-        "by_source": by_source,
-        "latest_by_source": latest_by_source,
-        "no_data": no_data,
-    }))
+    Ok((
+        json!({
+            "from": from.to_string(),
+            "to": to.to_string(),
+            "inclusive_end": inclusive_end,
+            "classes": classes,
+            "by_source": by_source,
+            "latest_by_source": latest_by_source,
+            "no_data": no_data,
+        }),
+        present_sources,
+    ))
 }
 
 /// A time citation names the current spanning output, independent of its ID.

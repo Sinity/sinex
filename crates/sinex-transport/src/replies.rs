@@ -1,6 +1,6 @@
 //! One bounded serialization on an authenticated reply inbox. Retries belong to the original request.
+use crate::chunks;
 use async_nats::{Client, Subscriber};
-use base64::Engine;
 use futures::StreamExt;
 use serde::{Serialize, de::DeserializeOwned};
 use sinex_protocol::replies::{FlowAck, ReplyFrame};
@@ -39,14 +39,27 @@ fn stream_id(inbox: &str) -> String {
 fn frame_bytes(frame: &ReplyFrame) -> Result<Vec<u8>, ReplyError> {
     serde_json::to_vec(frame).map_err(|error| ReplyError::Json(error.to_string()))
 }
+pub(crate) fn encode(
+    mut frame: ReplyFrame,
+) -> Result<(Option<async_nats::HeaderMap>, Vec<u8>), ReplyError> {
+    match &mut frame {
+        ReplyFrame::Data { data, .. } => {
+            let payload = std::mem::take(data);
+            Ok((Some(chunks::headers(&frame).map_err(transport)?), payload))
+        }
+        _ => Ok((None, frame_bytes(&frame)?)),
+    }
+}
 fn budget(client: &Client, stream: &str) -> Result<usize, ReplyError> {
-    let overhead = frame_bytes(&ReplyFrame::Data {
-        stream: stream.into(),
-        sequence: u64::MAX,
-        offset: u64::MAX,
-        data: String::new(),
-    })?
-    .len();
+    let overhead = chunks::size(
+        &chunks::headers(&ReplyFrame::Data {
+            stream: stream.into(),
+            sequence: u64::MAX,
+            offset: u64::MAX,
+            data: vec![],
+        })
+        .map_err(transport)?,
+    );
     let minimum = frame_bytes(&ReplyFrame::End {
         stream: stream.into(),
         sequence: u64::MAX,
@@ -60,7 +73,7 @@ fn budget(client: &Client, stream: &str) -> Result<usize, ReplyError> {
             "server message budget cannot hold the reply integrity marker",
         ));
     }
-    let bytes = available.saturating_sub(overhead) / 4 * 3;
+    let bytes = available.saturating_sub(overhead);
     if bytes == 0 {
         return Err(protocol(
             "server message budget cannot hold a reply transfer unit",
@@ -244,8 +257,9 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
             total: 0,
         };
         if serde_json::to_writer(&mut writer, &value).is_err() || writer.finish().is_err() {
-            let _ = send.blocking_send(Serialized::Failed);
+            send.blocking_send(Serialized::Failed).map_err(transport)?;
         }
+        Ok::<_, ReplyError>(())
     });
     let result = async {
         let (mut sequence, mut offset) = (0u64, 0u64);
@@ -257,14 +271,15 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
             let end = matches!(item, Serialized::End { .. });
             let frame = match item {
                 Serialized::Data(data) => {
+                    let length = data.len() as u64;
                     let frame = ReplyFrame::Data {
                         stream: stream.clone(),
                         sequence,
                         offset,
-                        data: base64::engine::general_purpose::STANDARD.encode(&data),
+                        data,
                     };
                     offset = offset
-                        .checked_add(data.len() as u64)
+                        .checked_add(length)
                         .ok_or_else(|| protocol("reply offset overflow"))?;
                     frame
                 }
@@ -275,7 +290,7 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
                     hash,
                 },
                 Serialized::Failed => {
-                    let _ = client
+                    client
                         .publish_with_reply(
                             inbox.clone(),
                             flow_subject.clone(),
@@ -285,18 +300,35 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
                             })?
                             .into(),
                         )
-                        .await;
+                        .await
+                        .map_err(transport)?;
                     return Err(ReplyError::Json("serialization failed".into()));
                 }
             };
-            let encoded = frame_bytes(&frame)?;
-            if encoded.len() > client.server_info().max_payload {
+            let (headers, body) = encode(frame)?;
+            if headers.as_ref().map_or(0, chunks::size) + body.len()
+                > client.server_info().max_payload
+            {
                 return Err(protocol("reply frame exceeds current server budget"));
             }
-            client
-                .publish_with_reply(inbox.clone(), flow_subject.clone(), encoded.into())
-                .await
-                .map_err(transport)?;
+            match headers {
+                Some(headers) => {
+                    client
+                        .publish_with_reply_and_headers(
+                            inbox.clone(),
+                            flow_subject.clone(),
+                            headers,
+                            body.into(),
+                        )
+                        .await
+                }
+                None => {
+                    client
+                        .publish_with_reply(inbox.clone(), flow_subject.clone(), body.into())
+                        .await
+                }
+            }
+            .map_err(transport)?;
             flow(&mut acks, &stream, sequence, idle).await?;
             if end {
                 return Ok(());
@@ -308,8 +340,8 @@ async fn publish_with_acks<T: Serialize + Send + 'static>(
     }
     .await;
     drop(receive);
-    let _ = serializer.await;
-    result
+    let serialized = serializer.await.map_err(transport)?;
+    result.and(serialized)
 }
 struct ChunkReader {
     receive: mpsc::Receiver<Vec<u8>>,
@@ -403,8 +435,8 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
             if message.reply.as_deref() != Some(flow_subject.as_str()) {
                 return Err(protocol("reply flow inbox differs from this request"));
             }
-            let frame: ReplyFrame = serde_json::from_slice(&message.payload)
-                .map_err(|_| protocol("not a framed reply"))?;
+            let frame =
+                chunks::reply(message.headers.as_ref(), &message.payload).map_err(protocol)?;
             match frame {
                 ReplyFrame::Waiting { stream: found } => {
                     if found != stream || sequence != 0 || offset != 0 {
@@ -432,9 +464,6 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                     if found != stream || found_sequence != sequence || found_offset != offset {
                         return Err(protocol("reply stream, sequence or offset differs"));
                     }
-                    let data = base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .map_err(|_| protocol("invalid reply data encoding"))?;
                     if data.is_empty() {
                         return Err(protocol("empty reply data frame"));
                     }
@@ -506,7 +535,7 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
             Ok(value)
         }
         (result, decoded) => {
-            let _ = client
+            let cancel = client
                 .publish(
                     flow_subject,
                     serde_json::to_vec(&FlowAck::Cancel { stream })
@@ -514,7 +543,13 @@ pub(crate) async fn request_inbox<T: DeserializeOwned + Send + 'static>(
                         .into(),
                 )
                 .await;
-            let _ = client.flush().await;
+            let cancelled = match cancel {
+                Ok(()) => client.flush().await.map_err(transport),
+                Err(error) => Err(transport(error)),
+            };
+            if let Err(error) = cancelled {
+                eprintln!("could not cancel reply after transfer failure: {error}");
+            }
             Err(result
                 .err()
                 .or_else(|| decoded.err())

@@ -10,6 +10,7 @@ fn declaration(schema: Json) -> KindDeclaration {
             version: 9,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(schema);
     d

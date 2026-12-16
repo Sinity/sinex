@@ -194,9 +194,18 @@ and a continuation. Guidance and undo lines go to standard error; colour appears
 on a terminal and respects `NO_COLOR`. Unknown values say `unknown`, a count over
 incomplete coverage says `lower bound`, and an empty answer distinguishes no match
 from unobserved or withheld evidence. `read --to DIR` writes an atomic bundle with its
-question, read context, references, omissions and replay recipe; opening in an
+question, read context, references, omissions and replay recipe. The destination
+is a new private directory. Each page keeps its typed answer. `manifest.json`
+lists the page files and carries the original read request in `replay`. A failed
+continuation leaves the destination untouched. Opening in an
 application uses a declared opener at the exact part and records a view only when
 shown.
+
+On a listing or plain read, `--format citation` prints the selected event
+references one per line, with omissions and the continuation on standard error.
+A grouped row has no individual event citation. `--format schema` prints the
+declared JSON Schema of the answer without connecting. `--format json` returns
+the complete answer with its context.
 
 ### Completion, picker and references
 
@@ -212,8 +221,9 @@ REPL.
 ### Help
 
 `help` is a one-screen cheatsheet with runnable examples from available data, with help
-per verb, query, units and fields; `--explain` reports classification, scope and
-effects without running them. Every shipped example runs on the synthetic world, and
+per verb, query, units and fields; [`--explain`](query.md#explaining-a-selection) reports a
+selection’s classification, scope, compiled plan and proposed effects without
+running the line. Every shipped example runs on the synthetic world, and
 help and tool schemas list only what the build implements.
 
 ### Family with Polylogue
@@ -426,10 +436,17 @@ without a delivery rule, delivered to the open connection. It stores no new ques
 
 - A commit after the initial data notice is delivered once. Before reading a position,
   every read model the query uses must have taken it in.
-- Each message's SSE `id` is its commit position; a reconnect with `Last-Event-ID`
-  receives everything after it, including lifecycle changes. An unavailable position
-  is refused with a named gap, never restarted from now, and an incomplete read ends
-  the stream with an `error` event. Keepalives are not capture evidence.
+- `--after POSITION` sends `Last-Event-ID`. Resume strictly after the last
+  complete commit, including changes made during a disconnect. An event’s
+  SSE `id` is its commit position. A lifecycle change can affect many rows.
+  Use the position after its final page to resume. A disconnect midway can
+  replay the unfinished changes. Archive reports the matching identity and
+  restore returns the selected row. JSON lines carry `change`, `position` and `row`.
+- `--until-idle` stops when the reader reaches the head observed at connection
+  time, including the wait for required read models. A position ahead of
+  the head or erased history that prevents matching gives a named gap. An
+  incomplete read ends with an `error` event and a failing command. Keepalives
+  are not capture evidence.
 
 ## Latency budgets
 

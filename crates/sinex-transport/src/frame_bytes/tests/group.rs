@@ -20,16 +20,32 @@ fn mode(path: &Path) -> u32 {
     std::fs::metadata(path).unwrap().mode() & 0o7777
 }
 
+fn producer_store() -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let incoming = root.path().join("incoming");
+    let parents = incoming.join("producers");
+    std::fs::create_dir_all(&parents).unwrap();
+    for (path, mode) in [
+        (root.path(), 0o2750),
+        (&incoming, 0o2750),
+        (&parents, 0o2770),
+    ] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    root
+}
+
 #[devkit::test]
 fn configured_group_files_are_readable_without_writable_sender_inodes() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    let root = producer_store();
     write_all_frames(root.path(), "node");
     let path = file(root.path(), "node");
     assert_eq!(mode(&path), 0o640);
     assert_eq!(
         std::fs::metadata(path).unwrap().gid(),
-        std::fs::metadata(root.path()).unwrap().gid()
+        std::fs::metadata(root.path().join("incoming"))
+            .unwrap()
+            .gid()
     );
     assert_eq!(mode(&directory(root.path(), "node", "frame")), 0o2770);
 }
@@ -46,10 +62,8 @@ fn private_roots_keep_private_files_and_existing_directories_are_not_adopted() {
         mode(&directory(root.path(), "remote", "frame").join(&upload[7..])),
         0o600
     );
-    let shared = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    let shared = producer_store();
     let private = shared.path().join("incoming");
-    std::fs::create_dir(&private).unwrap();
     std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(matches!(
         write(
@@ -67,8 +81,7 @@ fn private_roots_keep_private_files_and_existing_directories_are_not_adopted() {
 
 #[devkit::test]
 fn existing_private_frame_files_are_refused_without_changing_their_bytes_or_modes() {
-    let root = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    let root = producer_store();
     write_all_frames(root.path(), "node");
     let path = file(root.path(), "node");
     let original = std::fs::read(&path).unwrap();
@@ -86,4 +99,22 @@ fn existing_private_frame_files_are_refused_without_changing_their_bytes_or_mode
     ));
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(mode(&path), 0o600);
+}
+
+#[devkit::test]
+fn a_group_writable_store_root_cannot_publish_frames() {
+    let root = producer_store();
+    std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
+    assert!(matches!(
+        write(
+            root.path(),
+            "node",
+            "frame",
+            &blob(),
+            BODY.len() as u64,
+            BODY
+        ),
+        Err(Error::Permissions(_))
+    ));
+    assert!(!directory(root.path(), "node", "frame").exists());
 }

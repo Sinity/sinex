@@ -10,6 +10,7 @@ fn hashes_ignore_object_order_at_every_level() {
             version: 9,
         },
         "test".into(),
+        Some(crate::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         serde_json::from_str(
@@ -62,6 +63,7 @@ fn first_present_time_refuses_a_malformed_selected_value() {
             version: 1,
         },
         "test".into(),
+        Some(crate::event_types::RecallClass::Act),
     );
     d.time_rule = Some(TimeRule::FirstPresent {
         fields: vec!["first".into(), "second".into()],
@@ -235,6 +237,7 @@ fn declared_payload_uses_the_shared_unstorable_character_check() {
             version: 1,
         },
         "test".into(),
+        Some(crate::event_types::RecallClass::Act),
     );
     assert!(
         matches!(declaration.evaluate(&json!({"nested":["plain","private\u{0}value"]}),Class::Open),Err(crate::BuildError::UnstorableCharacter{pointer}) if pointer=="/nested/1")
@@ -293,6 +296,7 @@ fn a_payload_cannot_pose_as_a_withheld_reading() {
             version: 1,
         },
         "test".into(),
+        Some(crate::event_types::RecallClass::Act),
     );
     assert!(d.evaluate(&json!({"value": "x"}), Class::Open).is_ok());
     let refused = d

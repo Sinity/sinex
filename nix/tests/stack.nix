@@ -4,7 +4,7 @@
 # directory, and an export staged through the running daemon.
 self: {
   name = "sinex-stack";
-  nodes.machine = { pkgs, ... }: {
+  nodes.machine = { lib, pkgs, ... }: {
     imports = [ self.nixosModules.default ];
     virtualisation = { memorySize = 3072; cores = 2; diskSize = 4096; };
     time.timeZone = "Etc/UTC";
@@ -12,6 +12,16 @@ self: {
     environment.etc."sinex-test/nats-session".text = "session-secret";
     environment.systemPackages = [ pkgs.curl (import ./nats-probe.nix pkgs) ];
     users.users.alice = { isNormalUser = true; linger = true; };
+    users.users.client = { isNormalUser = true; extraGroups = [ "sinex-agents" ]; };
+    # Exercise the module's standalone account on the token host. The
+    # topology VM runs the service itself against its own NATS grant.
+    services.sinex.captureNode = {
+      enable = true;
+      nats = "127.0.0.1:4222";
+      passwordFile = "/etc/sinex-test/nats-session";
+      store = "/var/lib/sinex/store";
+    };
+    systemd.services.sinex-capture.wantedBy = lib.mkForce [ ];
     # A mode makes NixOS copy the file instead of linking it to /etc/static:
     # staging refuses a path that reaches its root through a symbolic link.
     environment.etc."sinex-test/library_export.csv".mode = "0644";
@@ -73,6 +83,23 @@ self: {
     for parent in ["/home/alice/.local", "/home/alice/.local/state"]:
         owner = machine.succeed(f"stat -c %U {parent}").strip()
         assert owner == "alice", f"{parent} is owned by {owner}"
+
+    with subtest("only the incoming frame directory is producer-writable"):
+        store = "/var/lib/sinex/store"
+        tokens = "/var/lib/sinex/tokens"
+        for account in ["alice", "sinex-capture"]:
+            as_user = f"runuser -u {account} --"
+            machine.succeed(f"{as_user} mkdir {store}/incoming/producers/{account}")
+            machine.succeed(f"{as_user} rmdir {store}/incoming/producers/{account}")
+            for parent in [store, f"{store}/incoming"]:
+                machine.fail(f"{as_user} touch {parent}/forbidden")
+        machine.succeed("stat -c %G:%a /home/alice/.local/state/sinex-session/tmp | grep -qx sinex-producers:2700")
+        for level in ["read", "agent", "operator"]:
+            machine.fail(f"runuser -u sinex-capture -- test -r {tokens}/{level}.token")
+        machine.wait_until_succeeds(f"test -f {store}/segments/current.hb", timeout=120)
+        machine.fail(f"runuser -u sinex-capture -- test -r {store}/segments/current.hb")
+        machine.fail("runuser -u sinex-capture -- test -w /run/sinex/sinexd.sock")
+        machine.fail(f"runuser -u client -- test -w {store}/incoming/producers")
 
     with subtest("NATS passwords are only hashes in the server config and never in arguments"):
         machine.succeed("grep -q 'password: \"\\$2a\\$' /run/sinex-nats/nats.conf")
@@ -181,6 +208,13 @@ self: {
         except Exception:
             show_status_failure(machine, "su - alice -c 'sinexctl status'", "su - alice -c 'sinexctl --deadline 60000 status'")
             raise
+
+    with subtest("agent login and operator login exercise distinct grants"):
+        machine.succeed("su - client -c 'sinexctl status'")
+        machine.fail(f"runuser -u client -- test -r {tokens}/operator.token")
+        refusal = machine.fail("su - client -c 'sinexctl backup list' 2>&1")
+        assert "this token grants agent access; the request needs operator" in refusal, refusal
+        machine.succeed(f"su - alice -c 'sinexctl --token-file {tokens}/operator.token backup list'")
 
     with subtest("the staging grant does not include neighboring fixture files"):
         refusal = machine.fail("su - alice -c 'sinexctl stage --parser goodreads --follow /etc/sinex-test/nats-session' 2>&1")

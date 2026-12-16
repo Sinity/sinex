@@ -5,6 +5,7 @@ use super::append_file::{AppendFile, AppendState};
 use super::live_stream::{self, Rotation};
 use super::{Acquired, DriverError, pcapng, spool_health};
 use crate::binding::Reader;
+use crate::input::InputAccess;
 use rustix::fs::{CWD, Mode, OFlags, ResolveFlags, openat2};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 pub fn segments(dir: &Path) -> io::Result<Vec<u64>> {
-    live_stream::indexes(dir, ".pcapng")
+    live_stream::indexes(dir, ".pcapng", &InputAccess::Local)
 }
 
 fn next(index: u64) -> io::Result<u64> {
@@ -289,6 +290,7 @@ pub struct Segments {
     spool: PathBuf,
     input: InputRef,
     more: bool,
+    staged: Option<InputAccess>,
 }
 
 impl Segments {
@@ -297,6 +299,7 @@ impl Segments {
             spool,
             input,
             more: false,
+            staged: None,
         }
     }
 }
@@ -304,8 +307,8 @@ impl Segments {
 // A resumed part must retain its section facts without prepending synthetic
 // bytes: producer retries reconstruct the exact contiguous range from disk.
 // A damaged header remains a parser record, not an acquisition failure.
-fn section(path: &Path) -> io::Result<Value> {
-    let mut file = File::open(path)?;
+fn section(path: &Path, access: &InputAccess) -> io::Result<Value> {
+    let mut file = access.open(path)?;
     let mut bytes = Vec::new();
     (&mut file).take(8).read_to_end(&mut bytes)?;
     if let Ok(Some(length)) = pcapng::block_len(&bytes) {
@@ -318,6 +321,11 @@ fn section(path: &Path) -> io::Result<Value> {
 }
 
 impl Reader for Segments {
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.staged = Some(access);
+        Ok(())
+    }
+
     fn spool(&self) -> Option<spool_health::Spool> {
         Some(spool_health::Spool::Pcapng)
     }
@@ -334,14 +342,20 @@ impl Reader for Segments {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let present = match segments(&self.spool) {
+        let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        let present = match live_stream::indexes(&self.spool, ".pcapng", access) {
             Ok(indexes) => indexes,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(e) if self.staged.is_none() && e.kind() == io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(DriverError::file(&self.spool, e)),
         };
         for &segment in present.iter().filter(|&&s| s >= previous.segment) {
             let later = present.last().is_some_and(|&last| last > segment);
-            let closed = later || self.spool.join(marker(segment)).try_exists()?;
+            let closed = later
+                || match access.metadata(&self.spool.join(marker(segment))) {
+                    Ok(_) => true,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+                    Err(e) => return Err(e.into()),
+                };
             let path = self.spool.join(name(segment));
             let mut inner = if previous.segment == segment {
                 previous.inner.clone()
@@ -356,19 +370,15 @@ impl Reader for Segments {
             let file = AppendFile {
                 path: path.clone(),
                 host: self.input.host.clone(),
-                framer: crate::Framer::incremental(if closed {
-                    pcapng::frame
-                } else {
-                    pcapng::frame_active
-                }),
+                framer: crate::Framer::incremental(pcapng::frame_active),
             };
-            // A closed framer can only be used at true EOF. The writer
-            // bounds each segment except for a single oversized record.
-            let mut acquired = if closed {
-                file.poll_in_parts(&inner, &mut AppendState::default(), u64::MAX)?
+            let eof = if closed {
+                crate::Framer::incremental(pcapng::frame)
             } else {
-                file.poll(&inner, &mut AppendState::default())?
+                file.framer
             };
+            let mut acquired =
+                file.acquire_with_eof(&inner, &mut AppendState::default(), access, eof)?;
             acquired.input = self.input.clone();
             let Some(material) = acquired.material.as_mut() else {
                 if acquired.observation.unavailable.is_none() && later {
@@ -377,7 +387,7 @@ impl Reader for Segments {
                 acquired.cursor_without_material = cursor.clone();
                 return Ok(acquired);
             };
-            let metadata = section(&path)?;
+            let metadata = section(&path, access)?;
             let capture_uuid = metadata.str("capture_uuid").map(str::to_owned);
             let continuing = previous.material.is_some()
                 && (segment == previous.segment
@@ -419,7 +429,12 @@ impl Reader for Segments {
                 .expect("cursor serializes"))
             });
             acquired.revision = RevisionChange::Appended;
-            self.more = later;
+            self.more = later
+                || (closed
+                    && acquired.observation.size.is_some_and(|size| {
+                        offset.saturating_add(material.records.last().map_or(0, |r| r.1 as u64))
+                            < size
+                    }));
             return Ok(acquired);
         }
         Ok(Acquired {
@@ -437,6 +452,10 @@ impl Reader for Segments {
     }
 
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+        // Even an operator-granted stage reads originals it does not own.
+        if self.staged.is_some() {
+            return Ok(0);
+        }
         let Ok(state) = serde_json::from_value::<Cursor>(committed.clone()) else {
             return Ok(0);
         };

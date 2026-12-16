@@ -233,3 +233,46 @@ fn folders_named_alike_up_to_a_dot_keep_their_own_identity_and_messages() {
     assert_eq!(first_again, first);
     assert_ne!(new_stage, stage);
 }
+
+#[devkit::test]
+fn confined_conversion_reads_the_open_store_and_refuses_a_replaced_input() {
+    let root = tempfile::tempdir().unwrap();
+    let converter = converter(root.path(), false);
+    let script = std::fs::read_to_string(&converter).unwrap().replace(
+        "input=\"$3\"",
+        "input=\"$3\"\n[ \"$input\" != \"$(dirname \"$0\")/archive.pst\" ] || exit 24",
+    );
+    std::fs::write(&converter, script).unwrap();
+    let input = root.path().join("archive.pst");
+    let other = root.path().join("other.pst");
+    let original = message("original");
+    std::fs::write(&input, &original).unwrap();
+    std::fs::write(&other, message("other")).unwrap();
+    let settings = Settings {
+        inputs: InputAccess::within(vec![input.clone()]),
+        ..Default::default()
+    };
+    assert!(plan_with(&other, &settings, &converter).is_err());
+    let bindings = plan_with(&input, &settings, &converter).unwrap();
+    let Reading::Shared(mut reader) = reader_with(&bindings[0], &converter).unwrap() else {
+        panic!("shared reader");
+    };
+    assert_eq!(std::fs::read(reader.path()).unwrap(), original);
+    assert_eq!(reader.acquisition().unwrap().path, input);
+    std::fs::remove_file(&input).unwrap();
+    std::os::unix::fs::symlink(&other, &input).unwrap();
+    assert!(reader.refresh().is_err());
+    assert!(reader_with(&bindings[0], &converter).is_err());
+    assert_eq!(std::fs::read(reader.path()).unwrap(), original);
+}
+
+#[devkit::test]
+fn converted_folders_cannot_link_to_external_messages() {
+    let root = tempfile::tempdir().unwrap();
+    let output = root.path().join("converted");
+    std::fs::create_dir(&output).unwrap();
+    let external = root.path().join("external");
+    std::fs::write(&external, message("external")).unwrap();
+    std::os::unix::fs::symlink(&external, output.join("mbox")).unwrap();
+    assert!(collect(&output, &output, &mut Vec::new()).is_err());
+}

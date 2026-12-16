@@ -59,6 +59,18 @@
     {
       "history": "recompute",
       "inputs": [
+        "terminal.session",
+        "terminal.output"
+      ],
+      "kind": "keyed",
+      "name": "terminal.screen",
+      "outputs": [
+        "terminal.screen"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
         "window.row"
       ],
       "kind": "keyed",
@@ -415,6 +427,33 @@
     {
       "history": "recompute",
       "inputs": [
+        "lake.observed"
+      ],
+      "kind": "per-event",
+      "name": "accessibility.text",
+      "outputs": [
+        "accessibility.text"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
+        "bus.message",
+        "bus.bootstrap"
+      ],
+      "kind": "per-event",
+      "name": "bus.desktop",
+      "outputs": [
+        "notification.shown",
+        "notification.reply",
+        "notification.closed",
+        "notification.action",
+        "player.changed"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
         "embedding.supplied"
       ],
       "kind": "per-event",
@@ -437,6 +476,7 @@
     {
       "history": "recompute",
       "inputs": [
+        "accessibility.text",
         "account.row",
         "account.setting",
         "action.recorded",
@@ -463,6 +503,8 @@
         "browser.tab_active",
         "browser.url",
         "browser.visit",
+        "bus.bootstrap",
+        "bus.message",
         "calendar.event",
         "calendar.instance",
         "call.logged",
@@ -484,6 +526,7 @@
         "dhcp_lease.sampled",
         "display.sampled",
         "document.captured",
+        "document.no_text",
         "document.text",
         "domain.usage",
         "editor.reported",
@@ -539,6 +582,7 @@
         "notification.action",
         "notification.closed",
         "notification.received",
+        "notification.reply",
         "notification.shown",
         "ocr.text",
         "operator.mark",
@@ -557,6 +601,7 @@
         "reading_stack.changed",
         "recipe.answer",
         "reference.about",
+        "resource.counter",
         "resource.sampled",
         "rhythm.deviation",
         "router_log.line",
@@ -578,6 +623,7 @@
         "task.revised",
         "terminal.output",
         "terminal.reported",
+        "terminal.screen",
         "terminal.session",
         "text.embedding",
         "transaction.posted",
@@ -621,7 +667,8 @@
       "kind": "per-event",
       "name": "document.text",
       "outputs": [
-        "document.text"
+        "document.text",
+        "document.no_text"
       ]
     },
     {
@@ -962,6 +1009,49 @@
       "expiresAfterSeconds": null,
       "name": "machine.udev",
       "purpose": "which devices were attached when, peripheral and storage history",
+      "shapes": [
+        "live-stream"
+      ]
+    },
+    {
+      "class": "guarded",
+      "discovery": [
+        {
+          "capture": true,
+          "description": {
+            "capabilities": [],
+            "captured_by": "system",
+            "credentials": [],
+            "default_exclusion": "Process and control group sampling requires an explicit selection",
+            "locations": [
+              {
+                "path": "resources",
+                "root": "spool"
+              }
+            ],
+            "streams": [
+              {
+                "capabilities": [],
+                "options": [],
+                "spool": "resources"
+              }
+            ]
+          },
+          "format": "linux-resources"
+        }
+      ],
+      "eventTypes": [
+        "resource.counter",
+        "capture.gap"
+      ],
+      "expect": {
+        "everySeconds": null,
+        "kind": "continuous",
+        "silentAfterSeconds": 86400
+      },
+      "expiresAfterSeconds": null,
+      "name": "machine.resources",
+      "purpose": "kernel resource counters by boot, process, control group and device",
       "shapes": [
         "live-stream"
       ]
@@ -3498,34 +3588,11 @@
             "streams": []
           },
           "format": "sinnix-lake"
-        },
-        {
-          "capture": true,
-          "description": {
-            "capabilities": [
-              "session_bus",
-              "busctl"
-            ],
-            "captured_by": "session",
-            "credentials": [],
-            "locations": [],
-            "streams": [
-              {
-                "capabilities": [],
-                "options": [],
-                "spool": "notifications"
-              }
-            ]
-          },
-          "format": "notifications"
         }
       ],
       "eventTypes": [
         "lake.observed",
-        "capture.gap",
-        "notification.shown",
-        "notification.closed",
-        "notification.action"
+        "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
@@ -3536,8 +3603,7 @@
       "name": "desktop.notifications",
       "purpose": "recall, interruption analysis",
       "shapes": [
-        "append-file",
-        "live-stream"
+        "append-file"
       ]
     },
     {
@@ -3980,35 +4046,36 @@
           "capture": true,
           "description": {
             "capabilities": [
-              "session_bus",
-              "busctl"
+              "session_bus"
             ],
             "captured_by": "session",
             "credentials": [],
+            "default_exclusion": "Recording all session bus traffic requires an explicit selection",
             "locations": [],
             "streams": [
               {
                 "capabilities": [],
                 "options": [],
-                "spool": "players"
+                "spool": "dbus"
               }
             ]
           },
-          "format": "players"
+          "format": "dbus"
         }
       ],
       "eventTypes": [
-        "player.changed",
+        "bus.message",
+        "bus.bootstrap",
         "capture.gap"
       ],
       "expect": {
         "everySeconds": null,
         "kind": "continuous",
-        "silentAfterSeconds": 604800
+        "silentAfterSeconds": 172800
       },
       "expiresAfterSeconds": null,
-      "name": "media.mpris",
-      "purpose": "listening and watching history, attention",
+      "name": "machine.dbus",
+      "purpose": "local service activity and desktop interactions",
       "shapes": [
         "live-stream"
       ]

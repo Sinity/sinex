@@ -1,6 +1,6 @@
 //! Scans of a library root, its changed paths and completed walks.
-use super::SCAN;
-use super::files::{Digests, digest, dimensions, ffprobe};
+use super::files::{Digests, digest_file, dimensions, ffprobe};
+use super::{InputAccess, SCAN};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::documents::DocumentCaptured;
@@ -9,7 +9,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
 };
-use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial, file_facts, file_system_id};
+use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial};
 use sinex_source_core::registry::DeclaredSource;
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -280,6 +280,7 @@ type Pending = (String, u64, i128, Option<u64>, Option<u64>);
 /// scan parts after it, so it does not hash the whole library again.
 #[derive(Default)]
 pub struct ScanState {
+    inputs: InputAccess,
     pub files: HashMap<String, Known>,
     queue: VecDeque<Pending>,
     /// Paths missing from the current walk, with the file identity they had.
@@ -293,17 +294,11 @@ pub struct ScanState {
     walk_pending: bool,
     walk_changed: bool,
     completed: bool,
-    #[cfg(test)]
-    files_hashed: usize,
     /// Paths a restart has already decided from a newer part.
     remembered: std::collections::HashSet<String>,
 }
 
 impl ScanState {
-    #[cfg(test)]
-    pub(super) fn files_hashed(&self) -> usize {
-        self.files_hashed
-    }
     /// What the scan knows, as saved with the cursor.
     fn memory(&self) -> std::sync::Arc<[u8]> {
         let mut files: Vec<(&String, &Known)> = self.files.iter().collect();
@@ -407,10 +402,6 @@ pub struct LibraryReader {
 }
 
 impl LibraryReader {
-    #[cfg(test)]
-    pub(super) fn files_hashed(&self) -> usize {
-        self.state.files_hashed
-    }
     pub fn new(scan: LibraryScan) -> Self {
         Self {
             scan,
@@ -421,6 +412,11 @@ impl LibraryReader {
 }
 
 impl sinex_source_core::binding::Reader for LibraryReader {
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.state.inputs = access;
+        Ok(())
+    }
+
     fn history_from(&self, cursor: &Value) -> Option<MaterialId> {
         sinex_source_core::drivers::cursor_material(cursor).map(|(material, _)| material)
     }
@@ -556,14 +552,18 @@ impl LibraryScan {
             })
     }
 
-    fn prepare(&self, path: &Path) -> std::io::Result<Prepared> {
-        let mut digests = digest(path)?;
+    fn prepare(&self, path: &Path, inputs: &InputAccess) -> std::io::Result<Prepared> {
+        let mut file = inputs.open(path)?;
+        let mut digests = digest_file(path, &mut file)?;
         let (mut width, mut height, mut duration_ms) =
             dimensions(&digests.head, &digests.media_type);
         if self.probe
             && (digests.media_type.starts_with("video/")
                 || digests.media_type.starts_with("audio/"))
-            && let Some(probed) = ffprobe(path)
+            && let Some(probed) = ffprobe(
+                path,
+                matches!(inputs, InputAccess::Within(_)).then_some(file),
+            )
         {
             width = width.or(probed.0);
             height = height.or(probed.1);
@@ -586,12 +586,16 @@ impl LibraryScan {
         let mut systems = FileSystems::default();
         if let Some(only) = &self.only {
             let path = self.root.join(only);
-            match std::fs::symlink_metadata(&path) {
+            match state.inputs.symlink_metadata(&path) {
                 Ok(metadata) if !skipped(only) && metadata.is_file() => {
-                    found.insert(only.clone(), systems.identity(&path, &metadata));
+                    found.insert(
+                        only.clone(),
+                        systems.identity(&state.inputs, &path, &metadata),
+                    );
                 }
                 Ok(metadata) if metadata.is_dir() => {
                     let mut walk = Walk {
+                        inputs: &state.inputs,
                         root: &self.root,
                         found: &mut found,
                         unreadable: &mut unreadable,
@@ -607,6 +611,7 @@ impl LibraryScan {
             }
         } else {
             let mut walk = Walk {
+                inputs: &state.inputs,
                 root: &self.root,
                 found: &mut found,
                 unreadable: &mut unreadable,
@@ -648,7 +653,7 @@ impl LibraryScan {
         }
         for (path, (size, mtime, dev, ino)) in found {
             if self.metadata_only(&path) {
-                match file_facts(&self.root.join(&path)) {
+                match state.inputs.facts(&self.root.join(&path)) {
                     Ok(mut facts) => {
                         let changed = state
                             .files
@@ -698,12 +703,8 @@ impl LibraryScan {
             {
                 continue;
             }
-            match self.prepare(&self.root.join(path)) {
+            match self.prepare(&self.root.join(path), &state.inputs) {
                 Ok(prepared) => {
-                    #[cfg(test)]
-                    {
-                        state.files_hashed += 1;
-                    }
                     state.prepared.insert(path.clone(), prepared);
                 }
                 Err(error) => {
@@ -793,7 +794,15 @@ impl LibraryScan {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let mut facts = match file_facts(&self.root) {
+        // A file selected on its own need not grant access to its parent.
+        let selected = match (&state.inputs, &self.only) {
+            (InputAccess::Within(_), Some(only)) => Some(self.root.join(only)),
+            _ => None,
+        };
+        let mut facts = match state
+            .inputs
+            .facts(selected.as_deref().unwrap_or(&self.root))
+        {
             Ok(f) => f,
             Err(e) => {
                 // An inaccessible root never means deletion.
@@ -852,7 +861,7 @@ impl LibraryScan {
             }
             let before = state.files.get(&relative).cloned();
             if self.metadata_only(&relative) {
-                match file_facts(&full) {
+                match state.inputs.facts(&full) {
                     Ok(facts) => {
                         let item_key =
                             before
@@ -925,6 +934,7 @@ impl LibraryScan {
                 };
                 if self.keep_bytes && !known.stored {
                     owned_files.push(sinex_source_core::drivers::OwnedFile {
+                        inputs: state.inputs.clone(),
                         path: full,
                         blob: known.content.clone().expect("full copy has a digest"),
                     });
@@ -940,14 +950,8 @@ impl LibraryScan {
             }
             let prepared = match state.prepared.remove(&relative) {
                 Some(prepared) => prepared,
-                None => match self.prepare(&full) {
-                    Ok(prepared) => {
-                        #[cfg(test)]
-                        {
-                            state.files_hashed += 1;
-                        }
-                        prepared
-                    }
+                None => match self.prepare(&full, &state.inputs) {
+                    Ok(prepared) => prepared,
                     Err(error) => {
                         let reason = error.to_string();
                         if state.unreadable.get(&relative) != Some(&reason) {
@@ -1030,6 +1034,7 @@ impl LibraryScan {
             files_described += 1;
             if stored {
                 owned_files.push(sinex_source_core::drivers::OwnedFile {
+                    inputs: state.inputs.clone(),
                     path: full.clone(),
                     blob: content.clone(),
                 });
@@ -1244,6 +1249,7 @@ impl FileSystems {
     /// Size, mtime, file system and inode of a file.
     fn identity(
         &mut self,
+        inputs: &InputAccess,
         path: &Path,
         metadata: &std::fs::Metadata,
     ) -> (u64, i128, Option<u64>, Option<u64>) {
@@ -1253,10 +1259,15 @@ impl FileSystems {
         let st_dev = metadata.dev();
         let system = match self.0.get(&st_dev) {
             Some(system) => Some(*system),
-            None => rustix::fs::statvfs(path).ok().map(|vfs| {
-                let system = file_system_id(st_dev, vfs.f_fsid);
+            None => match inputs.facts(path) {
+                Ok(facts) => facts.device,
+                Err(error) => {
+                    eprintln!("cannot identify filesystem for {}: {error}", path.display());
+                    None
+                }
+            }
+            .inspect(|&system| {
                 self.0.insert(st_dev, system);
-                system
             }),
         };
         (metadata.len(), modified, system, Some(metadata.ino()))
@@ -1264,6 +1275,7 @@ impl FileSystems {
 }
 
 struct Walk<'a> {
+    inputs: &'a InputAccess,
     root: &'a Path,
     found: &'a mut Found,
     unreadable: &'a mut BTreeMap<String, String>,
@@ -1279,7 +1291,7 @@ impl Walk<'_> {
     }
 
     fn dir(&mut self, dir: &Path) {
-        let entries = match std::fs::read_dir(dir) {
+        let entries = match self.inputs.entries(dir) {
             Ok(entries) => entries,
             Err(error) => {
                 self.unreadable
@@ -1296,13 +1308,13 @@ impl Walk<'_> {
                     continue;
                 }
             };
-            let path = entry.path();
+            let path = dir.join(entry.file_name());
             let name = self.relative(&path);
             if skipped(&name) {
                 continue;
             }
             // Symlinks may point outside the root and are not followed.
-            let metadata = match std::fs::symlink_metadata(&path) {
+            let metadata = match self.inputs.symlink_metadata(&path) {
                 Ok(metadata) => metadata,
                 Err(error) => {
                     self.unreadable.insert(name, error.to_string());
@@ -1312,7 +1324,7 @@ impl Walk<'_> {
             if metadata.is_dir() {
                 self.dir(&path);
             } else if metadata.is_file() {
-                let identity = self.systems.identity(&path, &metadata);
+                let identity = self.systems.identity(self.inputs, &path, &metadata);
                 self.found.insert(name, identity);
             }
         }

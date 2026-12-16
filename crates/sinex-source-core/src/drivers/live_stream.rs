@@ -24,6 +24,7 @@
 use super::append_file::{AppendFile, AppendState, lines};
 use super::{Acquired, DriverError};
 use crate::binding::Reader;
+use crate::input::InputAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sinex_model::event_types::capture::Gap;
@@ -193,12 +194,12 @@ fn segment_path(dir: &Path, index: u64) -> PathBuf {
 
 /// Segment indexes present in `dir`, ascending.
 pub fn segments(dir: &Path) -> std::io::Result<Vec<u64>> {
-    indexes(dir, SEGMENT_SUFFIX)
+    indexes(dir, SEGMENT_SUFFIX, &InputAccess::Local)
 }
 
-pub(super) fn indexes(dir: &Path, suffix: &str) -> std::io::Result<Vec<u64>> {
+pub(super) fn indexes(dir: &Path, suffix: &str, access: &InputAccess) -> std::io::Result<Vec<u64>> {
     let mut out = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
+    for entry in access.entries(dir)? {
         let name = entry?.file_name();
         let name = name.to_string_lossy();
         if let Some(stem) = name.strip_suffix(suffix)
@@ -464,6 +465,7 @@ pub struct LiveStream {
     /// What is being captured, such as `{kind: "socket", locator:
     /// "hyprland:socket2"}`.
     pub input: InputRef,
+    staged: Option<InputAccess>,
     more: bool,
 }
 
@@ -472,6 +474,7 @@ impl LiveStream {
         Self {
             spool,
             input,
+            staged: None,
             more: false,
         }
     }
@@ -489,6 +492,11 @@ pub struct Cursor {
 }
 
 impl Reader for LiveStream {
+    fn stage_from(&mut self, access: InputAccess) -> Result<(), String> {
+        self.staged = Some(access);
+        Ok(())
+    }
+
     fn spool(&self) -> Option<super::spool_health::Spool> {
         Some(super::spool_health::Spool::Lines)
     }
@@ -501,10 +509,13 @@ impl Reader for LiveStream {
             serde_json::from_value(cursor.clone())
                 .map_err(|e| DriverError::Cursor(e.to_string()))?
         };
-        let present = match segments(&self.spool) {
+        let access = self.staged.as_ref().unwrap_or(&InputAccess::Local);
+        let present = match indexes(&self.spool, SEGMENT_SUFFIX, access) {
             Ok(present) => present,
             // Capture has not created its spool yet.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+            Err(e) if self.staged.is_none() && e.kind() == std::io::ErrorKind::NotFound => {
+                Vec::new()
+            }
             Err(e) => {
                 return Err(DriverError::Read(format!(
                     "spool {}: {e}",
@@ -537,7 +548,7 @@ impl Reader for LiveStream {
                 framer: crate::Framer::incremental(lines),
             };
             // A spool only grows, so there is no rewrite to align against.
-            let mut acquired = file.poll(&state.inner, &mut AppendState::default())?;
+            let mut acquired = file.acquire(&state.inner, &mut AppendState::default(), access)?;
             acquired.input = self.input.clone();
             if let Some(material) = &mut acquired.material {
                 let inner_part = material.part_index;
@@ -575,6 +586,12 @@ impl Reader for LiveStream {
                 self.more = present.last().is_some_and(|last| *last > state.segment);
                 return Ok(acquired);
             }
+            // An inaccessible staged segment is not an exhausted one. Keep
+            // its position even when another segment follows it.
+            if self.staged.is_some() && acquired.observation.unavailable.is_some() {
+                acquired.cursor_without_material = cursor.clone();
+                return Ok(acquired);
+            }
             // Nothing new here. If capture has moved on to a later segment,
             // this one is closed: continue with the next.
             let Some(next) = present.iter().copied().find(|s| *s > state.segment) else {
@@ -603,6 +620,10 @@ impl Reader for LiveStream {
     /// after the batch carrying `committed` is stored; the bytes are in the
     /// content store by then, so the spool copy is no longer needed.
     fn committed(&mut self, committed: &Value) -> Result<usize, DriverError> {
+        // Staged files are source evidence, not owned capture buffers.
+        if self.staged.is_some() {
+            return Ok(0);
+        }
         (|| -> std::io::Result<usize> {
             let Ok(state) = serde_json::from_value::<Cursor>(committed.clone()) else {
                 return Ok(0);

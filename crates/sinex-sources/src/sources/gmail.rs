@@ -317,12 +317,14 @@ input_format! { pub FORMAT = "gmail" {
     },
     discover: discover,
     plan: |input, settings| {
+        settings.inputs.require_local()?;
         let config = Config::load(input)?;
         let mut settings = settings.clone();
         settings.options = json!({"account": config.account, "include_spam_trash": true});
         Ok(binding::single(&SPEC, input, &settings))
     },
     reader: |binding| {
+        binding.settings.inputs.require_local()?;
         let config = Config::load(&binding.input)?;
         if binding.settings.option("account") != Some(&config.account) {
             return Err("Gmail account configuration changed; plan the binding again".into());

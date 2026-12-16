@@ -151,13 +151,18 @@ pub struct Position {
 }
 
 pub struct Export {
+    inputs: sinex_source_core::input::InputAccess,
     pub path: PathBuf,
     pub host: String,
 }
 
 impl Export {
     pub fn new(path: PathBuf, host: String) -> Self {
-        Self { path, host }
+        Self {
+            path,
+            host,
+            inputs: Default::default(),
+        }
     }
 }
 
@@ -167,6 +172,11 @@ fn invalid_export(path: &std::path::Path, reason: impl std::fmt::Display) -> Dri
 }
 
 impl Api for Export {
+    fn stage_from(&mut self, inputs: sinex_source_core::input::InputAccess) -> Result<(), String> {
+        self.inputs = inputs;
+        Ok(())
+    }
+
     fn input(&self) -> InputRef {
         InputRef {
             kind: "file".into(),
@@ -197,7 +207,9 @@ impl Api for Export {
                 i128::try_from(modified_ns).map_err(|error| invalid_export(&self.path, error))?,
             ))
         };
-        let mut file = std::fs::File::open(&self.path)
+        let mut file = self
+            .inputs
+            .open(&self.path)
             .map_err(|error| DriverError::file(&self.path, error))?;
         let metadata = file
             .metadata()

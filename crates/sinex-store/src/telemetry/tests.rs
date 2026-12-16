@@ -210,7 +210,7 @@ async fn recent_samples_keep_history_within_the_window(db: devkit::pg::TestDatab
     .unwrap();
     use sinex_model::lifecycle::Act;
     for act in [Act::Archive, Act::Restore] {
-        let ended = crate::lifecycle::move_events(
+        let ended = crate::lifecycle::tests::move_events(
             &mut conn,
             act,
             vec![sinex_model::EventId(id)],

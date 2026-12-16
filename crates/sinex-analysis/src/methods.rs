@@ -222,13 +222,4 @@ pub fn dense(input: &MethodInput, points: &[Point]) -> Result<Vec<f64>, NotEstim
 }
 
 #[cfg(test)]
-pub(crate) fn observed(units: &[f64]) -> Vec<Point> {
-    units
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| Point {
-            unit: format!("u{i}"),
-            cell: Cell::Observed { value: v },
-        })
-        .collect()
-}
+mod tests;

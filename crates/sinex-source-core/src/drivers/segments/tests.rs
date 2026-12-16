@@ -192,3 +192,36 @@ fn spool_ownership_and_creation_modes_are_explicit() {
     std::os::unix::fs::symlink(root, &alias).unwrap();
     assert!(SegmentWriter::open(alias, Rotation::default(), header("a"), true).is_err());
 }
+
+#[devkit::test]
+fn staged_pcapng_checks_each_read_and_never_owns_the_spool() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let spool = root.join("spool");
+    std::fs::create_dir(&spool).unwrap();
+    let outside = root.join("other");
+    std::fs::write(&outside, header("outside")).unwrap();
+    std::os::unix::fs::symlink(&outside, spool.join(name(0))).unwrap();
+    std::fs::write(spool.join(name(1)), header("b")).unwrap();
+    let mut staged = reader(&spool);
+    let grant = InputAccess::within(vec![spool.clone()]);
+    staged.stage_from(grant.clone()).unwrap();
+    let unavailable = staged.poll(&Value::Null).unwrap();
+    assert!(unavailable.observation.unavailable.is_some());
+    assert!(unavailable.material.is_none());
+    assert_eq!(unavailable.cursor_without_material, Value::Null);
+    std::fs::remove_file(spool.join(name(0))).unwrap();
+    std::fs::write(spool.join(name(0)), header("a")).unwrap();
+    let first = staged.poll(&Value::Null).unwrap().material.unwrap();
+    std::os::unix::fs::symlink(&outside, spool.join(marker(1))).unwrap();
+    assert!(staged.poll(&admitted(&first)).is_err());
+    std::fs::remove_file(spool.join(marker(1))).unwrap();
+    let second = staged.poll(&admitted(&first)).unwrap().material.unwrap();
+    let cursor = admitted(&second);
+    assert_eq!(staged.committed(&cursor).unwrap(), 0);
+    staged.stage_from(InputAccess::Local).unwrap();
+    assert_eq!(staged.committed(&cursor).unwrap(), 0);
+    assert_eq!(segments(&spool).unwrap(), [0, 1]);
+    staged.stage_from(InputAccess::within(Vec::new())).unwrap();
+    assert!(staged.poll(&cursor).is_err());
+}

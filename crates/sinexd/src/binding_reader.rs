@@ -35,10 +35,26 @@ pub(crate) struct BindingReader {
 }
 impl BindingReader {
     pub(crate) fn new(kind: &InputFormat, binding: Binding) -> Result<Self> {
+        Self::reading_from(kind, binding, None)
+    }
+
+    pub(crate) fn reading_from(
+        kind: &InputFormat,
+        mut binding: Binding,
+        stage: Option<sinex_source_core::input::InputAccess>,
+    ) -> Result<Self> {
+        if let Some(inputs) = &stage {
+            binding.settings.inputs = inputs.clone();
+        }
         let reader = kind
             .reader
             .ok_or_else(|| Error::internal(format!("{} is not read by a driver", kind.name)))?;
-        let reading = reader(&binding).map_err(Error::bad_value)?;
+        let mut reading = reader(&binding).map_err(Error::bad_value)?;
+        if let Some(inputs) = stage
+            && let sinex_source_core::Reading::Polled(reader) = &mut reading
+        {
+            reader.stage_from(inputs).map_err(Error::bad_request)?;
+        }
         Self::with_reading(kind, binding, reading)
     }
 
@@ -312,7 +328,14 @@ pub(crate) async fn read(
         if let Reading::Shared(pass) = &mut b.reading {
             let choice = async {
                 pass.refresh()?;
-                let facts = drivers::file_facts(pass.path())?;
+                // A converted pass reads its private output. The original
+                // acquisition is always opened under the binding's own roots.
+                let inputs = if pass.acquisition().is_some() {
+                    sinex_source_core::input::InputAccess::within(vec![pass.path().to_owned()])
+                } else {
+                    b.binding.settings.inputs.clone()
+                };
+                let facts = inputs.facts(pass.path())?;
                 let cursor = positions::load(conn, &b.binding.name)
                     .await?
                     .map(|(cursor, _)| cursor)
@@ -331,15 +354,16 @@ pub(crate) async fn read(
                     .settings
                     .export_order()
                     .map_err(Error::bad_value)?;
-                Ok::<_, Error>((resume, facts, class, export_order))
+                Ok::<_, Error>((resume, facts, class, export_order, inputs))
             }
             .await;
             match choice {
-                Ok((SharedReadStart::Read(stored), facts, class, export_order)) => {
+                Ok((SharedReadStart::Read(stored), facts, class, export_order, inputs)) => {
                     // Host and effective class are the acquisition/privacy context. File
                     // identity facts permit aliases without conflating configured input identities.
                     let compatible = passes.iter_mut().find(|g| {
-                        g.class == class
+                        g.inputs == inputs
+                            && g.class == class
                             && class != Class::Sealed
                             && drivers::same_file(&g.facts, &facts)
                             && g.host == b.binding.settings.host
@@ -350,6 +374,7 @@ pub(crate) async fn read(
                         group.stored = group.stored.take().or(stored);
                     } else {
                         passes.push(SharedFileRead {
+                            inputs,
                             indices: vec![index],
                             stored,
                             facts,

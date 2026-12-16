@@ -691,6 +691,7 @@ fn open_and_read_errors_belong_to_the_entry() {
     let mut bundle = tar::Archive::new(tempfile::tempfile().unwrap());
     assert!(
         tar::capture(
+            &crate::input::InputAccess::Local,
             &dir.path().join("missing"),
             Path::new("missing"),
             &mut bundle,
@@ -704,6 +705,7 @@ fn open_and_read_errors_belong_to_the_entry() {
     // On Unix a directory can be opened but cannot be read as file bytes.
     assert!(
         tar::capture(
+            &crate::input::InputAccess::Local,
             dir.path(),
             Path::new("directory"),
             &mut bundle,
@@ -743,7 +745,7 @@ fn poll_entries(
         cursor,
         state,
         previous,
-        file_facts(&d.root).unwrap(),
+        crate::drivers::file_facts(&d.root).unwrap(),
         entries,
     )
     .unwrap()
@@ -1014,5 +1016,18 @@ fn known(size: u64, changed_ns: i128, hash: [u8; 32]) -> FileFacts {
         hash,
         modified_ns: None,
         changed_ns: Some(changed_ns),
+    }
+}
+
+impl DirSnapshot {
+    fn poll_entries(
+        &self,
+        cursor: &Value,
+        state: &mut DirState,
+        previous: Cursor,
+        facts: ObservationFacts,
+        found: BTreeMap<PathBuf, EntryFacts>,
+    ) -> Result<Acquired, DriverError> {
+        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
     }
 }

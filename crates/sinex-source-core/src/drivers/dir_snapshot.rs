@@ -31,7 +31,7 @@
 //! older snapshot to recover removal locations, each part bounded by the
 //! cursor or the newer part's `previous_through`. History pages stop at the
 //! part holding saved memory unless older locations are still needed.
-use super::{Acquired, DriverError, NewMaterial, StoredBytes, file_facts};
+use super::{Acquired, DriverError, NewMaterial, StoredBytes};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::{
@@ -92,6 +92,7 @@ pub struct Cursor {
 /// What was already read, by relative path: size, change time, content hash.
 #[derive(Default)]
 pub struct DirState {
+    pub(crate) access: crate::input::InputAccess,
     files: FileMemory,
     checkpoint_pending: bool,
     saved_memory: bool,
@@ -151,7 +152,7 @@ impl DirSnapshot {
         if let Some(held) = &state.held {
             return held.material.acquired(cursor);
         }
-        let facts = match file_facts(&self.root) {
+        let facts = match state.access.facts(&self.root) {
             Ok(f) => f,
             Err(e) => {
                 return Ok(Acquired {
@@ -171,7 +172,10 @@ impl DirSnapshot {
         };
         // Sorted walk: a stable order makes materials and part cuts repeatable.
         let mut found = BTreeMap::new();
-        let boundary = std::fs::canonicalize(&self.root).unwrap_or_else(|_| self.root.clone());
+        let boundary = match &state.access {
+            crate::input::InputAccess::Local => crate::binding::resolved(&self.root),
+            crate::input::InputAccess::Within(_) => self.root.clone(),
+        };
         let excluded: Vec<_> = excluded
             .iter()
             .filter_map(|path| {
@@ -181,25 +185,19 @@ impl DirSnapshot {
                     .map(|relative| self.root.join(relative))
             })
             .collect();
-        walk(&self.root, &self.root, self.select, &mut found);
+        walk(
+            &state.access,
+            &self.root,
+            &self.root,
+            self.select,
+            &mut found,
+        );
         let excluded: Vec<_> = excluded
             .iter()
             .filter_map(|path| path.strip_prefix(&self.root).ok().map(Path::to_path_buf))
             .collect();
         found.retain(|path, _| !excluded.iter().any(|prefix| path.starts_with(prefix)));
         self.poll_entries_excluding(cursor, state, previous, facts, found, &excluded)
-    }
-
-    #[cfg(test)]
-    fn poll_entries(
-        &self,
-        cursor: &Value,
-        state: &mut DirState,
-        previous: Cursor,
-        facts: ObservationFacts,
-        found: BTreeMap<PathBuf, EntryFacts>,
-    ) -> Result<Acquired, DriverError> {
-        self.poll_entries_excluding(cursor, state, previous, facts, found, &[])
     }
 
     fn poll_entries_excluding(
@@ -289,7 +287,7 @@ impl DirSnapshot {
             {
                 observed_bytes =
                     observed_bytes.saturating_add(usize::try_from(*size).unwrap_or(usize::MAX));
-                match tar::observe_hash(&self.root.join(relative), *size, *changed) {
+                match tar::observe_hash(&state.access, &self.root.join(relative), *size, *changed) {
                     Ok(Some(hash)) if hash == known.hash => {
                         next_files.insert(
                             relative.clone(),
@@ -313,6 +311,7 @@ impl DirSnapshot {
             // Source failures leave this file's remembered facts unchanged, so
             // the next poll retries it. Bundle writes still fail the poll.
             let captured = tar::capture(
+                &state.access,
                 &self.root.join(relative),
                 relative,
                 &mut bundle,
@@ -617,12 +616,13 @@ fn same_file(before: &std::fs::Metadata, after: &std::fs::Metadata) -> bool {
 }
 
 fn walk(
+    access: &crate::input::InputAccess,
     root: &Path,
     dir: &Path,
     select: fn(&str) -> bool,
     found: &mut BTreeMap<PathBuf, EntryFacts>,
 ) {
-    let entries = match std::fs::read_dir(dir) {
+    let entries = match access.entries(dir) {
         Ok(entries) => entries,
         Err(error) => {
             found.insert(
@@ -643,7 +643,7 @@ fn walk(
                 continue;
             }
         };
-        let path = entry.path();
+        let path = dir.join(entry.file_name());
         let relative = path.strip_prefix(root).expect("within root").to_owned();
         let kind = match entry.file_type() {
             Ok(kind) => kind,
@@ -653,9 +653,10 @@ fn walk(
             }
         };
         if kind.is_dir() {
-            walk(root, &path, select, found);
+            walk(access, root, &path, select, found);
         } else if kind.is_file() && select(&paths::display(&relative)) {
-            let facts = std::fs::metadata(&path)
+            let facts = access
+                .metadata(&path)
                 .map(|facts| (facts.len(), tar::change_time(&facts)))
                 .map_err(|error| error.to_string());
             found.insert(relative, facts);

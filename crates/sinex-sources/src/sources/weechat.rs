@@ -150,7 +150,7 @@ super::input_format! {
     },
     discovery: DiscoverySpec::system(&[Location::new("data", "weechat/logs")]),
     plan: |input, settings| {
-        Ok(binding::per_file(
+        binding::per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,
@@ -159,7 +159,7 @@ super::input_format! {
                 p.extension()
                     .is_some_and(|e| e == "log" || e == "weechatlog")
             },
-        ))
+        )
     },
     reader: appended(driver),
 } }

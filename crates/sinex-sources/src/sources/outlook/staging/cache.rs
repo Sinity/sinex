@@ -24,8 +24,20 @@ struct Key {
     device: Option<u64>,
 }
 
-pub(super) fn get(input: &Path, converter: &Path) -> Result<Arc<Conversion>, String> {
-    let facts = sinex_source_core::drivers::file_facts(input).map_err(|error| error.to_string())?;
+pub(super) fn get(
+    input: &Path,
+    converter: &Path,
+    inputs: &InputAccess,
+) -> Result<Arc<Conversion>, String> {
+    let original = match inputs {
+        InputAccess::Local => None,
+        InputAccess::Within(_) => Some(inputs.open(input).map_err(|error| error.to_string())?),
+    };
+    let facts = match &original {
+        Some(file) => sinex_source_core::drivers::file_facts_of(file),
+        None => inputs.facts(input),
+    }
+    .map_err(|error| error.to_string())?;
     let version = Command::new(converter)
         .arg("-V")
         .output()
@@ -60,7 +72,7 @@ pub(super) fn get(input: &Path, converter: &Path) -> Result<Arc<Conversion>, Str
         return Ok(conversion);
     }
     let stage = scratch()?;
-    let files = convert(input, stage.path(), converter)?;
+    let files = convert(input, original, stage.path(), converter)?;
     let empty = if files.is_empty() {
         let path = stage.path().join("empty-conversion.mbox");
         std::fs::File::create(&path).map_err(|error| error.to_string())?;
@@ -68,7 +80,7 @@ pub(super) fn get(input: &Path, converter: &Path) -> Result<Arc<Conversion>, Str
     } else {
         None
     };
-    let after = sinex_source_core::drivers::file_facts(input).map_err(|error| error.to_string())?;
+    let after = inputs.facts(input).map_err(|error| error.to_string())?;
     if !same_revision(&facts, &after) {
         return Err("PST changed during conversion; retry an unchanged revision".into());
     }

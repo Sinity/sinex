@@ -14,6 +14,7 @@ self: {
     environment.etc."sinex-test/nats-daemon".text = "daemon-secret";
     environment.etc."sinex-test/restic-pass".text = "restic-pass";
     environment.systemPackages = [ self.packages.${pkgs.stdenv.hostPlatform.system}.restic pkgs.jq pkgs.poppler-utils pkgs.tesseract ];
+    users.users.client = { isNormalUser = true; extraGroups = [ "sinex-agents" ]; };
     systemd.services.sinexd.path = lib.mkBefore [
       (probe "pdftotext" pkgs.poppler-utils)
       (probe "tesseract" pkgs.tesseract)
@@ -81,6 +82,11 @@ self: {
         return machine.succeed(f"cd {root} && find . -type f | sort | xargs -r sha256sum").strip()
 
     wait_for_daemon()
+    with subtest("agent-only login with no operator session configured"):
+        machine.succeed("su - client -c 'sinexctl status'")
+        for level in ["read", "operator"]:
+            machine.fail(f"runuser -u client -- test -r /var/lib/sinex/tokens/{level}.token")
+
     with subtest("status uses the initialized derivation readers"):
         before_probes = machine.succeed("cat /var/lib/sinex/backend-probes.log")
         assert "pdftotext" in before_probes and "tesseract" in before_probes
@@ -178,13 +184,16 @@ self: {
         # the commit position the backup recorded for its boundary.
         restored_position = int(machine.succeed("sudo -u postgres psql -d sinex -tAc \"SELECT value FROM core.counters WHERE name='commit_seq'\"").strip())
         assert restored_position == manifest["boundary"]["commit_position"], (restored_position, manifest["boundary"])
+        # Compare the entire tree before the writer creates its local lock
+        # and owner record, then verify its recovery kept the exact prefix.
+        after_files = files("/var/lib/sinex/store")
+        assert after_files == before_files, f"restored segment bytes differ: {before_files!r} vs {after_files!r}"
         machine.succeed("systemctl start sinexd.service")
         wait_for_daemon()
 
     after = events()
-    after_files = files("/var/lib/sinex/store")
     assert after == before, f"restored events differ: {before} vs {after}"
-    assert after_files == before_files, f"restored segment bytes differ: {before_files!r} vs {after_files!r}"
+    machine.succeed("cmp /run/expected-store/segments/current.hb /var/lib/sinex/store/segments/current.hb")
 
     with subtest("stopping the backup stops its snapshot and keeps the run and hold"):
         machine.succeed("rm -f /run/release-backup-copy; touch /run/hold-backup-copy")

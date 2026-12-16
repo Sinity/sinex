@@ -704,7 +704,17 @@ impl Compiler<'_> {
 
     pub(super) fn words(&self, cols: &Cols, w: &Words) -> Result<SqlFragment> {
         let id = Self::id_of(cols)?;
-        if w.phrase || w.prefix {
+        if w.approximate() {
+            let mut out = SqlFragment::text(
+                "EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ",
+            );
+            out.append(id)
+                .push(" AND s.trigram AND s.text %> ")
+                .param(w.words.join(" "))
+                .push(")");
+            return Ok(out);
+        }
+        if w.phrase() || w.prefix() {
             let mut out = SqlFragment::text(
                 "(EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ",
             );
@@ -720,7 +730,7 @@ impl Compiler<'_> {
             };
             // PostgreSQL may divide a normalized word differently. Require
             // the prefix to start at the stored word boundary after the seek.
-            if w.prefix {
+            if w.prefix() {
                 out.push(" AND s.text ~ ")
                     .param(format!("(^| ){}", normalized_phrase()));
             }
@@ -729,7 +739,7 @@ impl Compiler<'_> {
             // against the same normalized words joined in their stored order.
             if w.words.len() > 1 {
                 let phrase = normalized_phrase();
-                let end = if w.prefix { "" } else { "( |$)" };
+                let end = if w.prefix() { "" } else { "( |$)" };
                 out.push(" OR EXISTS (SELECT 1 FROM core.visible_search_text s WHERE s.event_id = ")
                     .append(id)
                     .push(" GROUP BY s.event_id HAVING max(s.part) > 0 AND string_agg(s.text, ' ' ORDER BY s.part) ~ ")
@@ -756,7 +766,7 @@ impl Compiler<'_> {
 
     pub(super) fn word_query(w: &Words) -> SqlFragment {
         let mut out = SqlFragment::new();
-        if w.prefix {
+        if w.prefix() {
             let mut words = w.words.iter();
             if let Some(last) = words.next_back() {
                 for word in words {
@@ -770,7 +780,7 @@ impl Compiler<'_> {
                     .push(")");
             }
         } else {
-            out.push(if w.phrase {
+            out.push(if w.phrase() {
                 "phraseto_tsquery('simple', "
             } else {
                 "plainto_tsquery('simple', "

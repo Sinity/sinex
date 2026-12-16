@@ -33,15 +33,16 @@ use compile::calendar::compile as compile_query;
 pub use compile::calendar::initialize as initialize_calendar;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
-use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead};
+use sinex_model::query_reply::{QueryPage, QueryPageInfo, ResolvedRead, Trace};
 use sinex_query::{
     AsOf, Context, Expr, FieldRef, Operand, Plan, ReadDependencies, Source, Stage, Table, read_as,
 };
 use sql::SqlFragment;
 use sqlx::{Connection, PgConnection};
 
-use follow::FollowRange;
-pub use follow::{follow_position, followable, read_follow};
+pub use follow::{
+    FollowPage, FollowRange, follow_boundary, follow_position, followable, read_follow,
+};
 pub use walk::{read_events, read_live_event, resolve, resolve_events, show};
 
 /// Which page of an answer to return.
@@ -215,6 +216,148 @@ async fn current_catalog(
     }
 }
 
+fn check_recall(query: &Plan, text: &str, recall_only: bool) -> Result<()> {
+    if recall_only
+        && !matches!(
+            query.source,
+            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
+        )
+    {
+        return Err(Error::Invalid(format!(
+            "{text} is not a recall question; read it with sinexctl '{text}'"
+        )));
+    }
+    Ok(())
+}
+
+fn recall_events(query: &Plan, selection: &recall::Selection) -> Plan {
+    Plan {
+        source: Source::Table {
+            table: Table::Events,
+            alias: None,
+        },
+        filter: Some(Expr::And(
+            vec![selection.filter(), recall::input_filter()]
+                .into_iter()
+                .chain(query.filter.clone())
+                .collect(),
+        )),
+        stages: query.stages.clone(),
+        ranked: query.ranked,
+    }
+}
+
+/// Continuations retain their resolved position. Only execution may
+/// translate a timestamp by consulting persisted events.
+fn read_position(query: &Plan, initial: i64, head: i64, continuing: bool) -> Result<AsOf> {
+    let requested = if continuing {
+        None
+    } else {
+        query.stages.iter().rev().find_map(|stage| match stage {
+            Stage::AsOf(position) => Some(*position),
+            _ => None,
+        })
+    };
+    match requested.unwrap_or(AsOf::Seq(initial)) {
+        AsOf::Seq(seq) if !(0..=head).contains(&seq) => Err(Error::Invalid(
+            "as-of position is outside the known archive".into(),
+        )),
+        position => Ok(position),
+    }
+}
+
+/// The SQL is the parameterized relation, before ordering and paging. Do
+/// not evaluate event-dependent selectors or initialize calendar inputs.
+pub async fn explain(
+    conn: &mut PgConnection,
+    text: &str,
+    context: &Context,
+    recall_only: bool,
+    windows: Option<&[sinex_model::query_reply::QueryWindow]>,
+) -> Result<sinex_model::query_reply::Explanation> {
+    let mut tx = conn.begin().await?;
+    read_one_snapshot(&mut tx).await?;
+    let mut ctx = context.clone();
+    ctx.catalog = Some(current_catalog(&mut tx, &ctx).await?);
+    let (input, _) = continuation::query_input(text, &ctx)?;
+    let saved = matches!(
+        input.relation.source,
+        query_language::ast::Source::Saved { .. }
+    );
+    let query = saved::resolve(&mut tx, input).await?.bind(&ctx)?;
+    check_recall(&query, text, recall_only)?;
+    let head = current_seq(&mut tx).await?;
+    tx.commit().await?;
+    use sinex_model::query_reply::SelectionKind;
+    let classification = match &query.source {
+        _ if saved => SelectionKind::Saved,
+        Source::Walk { .. } => SelectionKind::Walk,
+        Source::Table { .. } if query.ranked => SelectionKind::Search,
+        Source::Table { .. } => SelectionKind::Query,
+        _ => SelectionKind::Recall,
+    };
+    let position = read_position(&query, head, head, false)?;
+    let mut lookup = None;
+    let mut bounds = query.coverage_scope().map(|scope| (scope.from, scope.to));
+    let events;
+    let mut executable = &query;
+    let relation = match &query.source {
+        Source::Table { table, alias } => alias.map_or_else(|| table.name(), |a| a.name),
+        Source::Recall { from, to } => {
+            bounds = Some((*from, *to));
+            events = recall_events(
+                &query,
+                &recall::Selection::Window {
+                    from: *from,
+                    to: *to,
+                    inclusive: false,
+                    session: None,
+                },
+            );
+            executable = &events;
+            "events"
+        }
+        Source::RecallLast { .. } => {
+            lookup = Some("select the latest visible session");
+            "events"
+        }
+        Source::RecallMark { .. } => {
+            lookup = Some("locate the visible mark");
+            "events"
+        }
+        Source::Walk { .. } => {
+            lookup = Some("resolve the starting reference and traverse provenance");
+            "events"
+        }
+    };
+    if matches!(position, AsOf::Time(_)) {
+        lookup = Some("resolve the historical position");
+    }
+    let (fields, statement) = if let (None, AsOf::Seq(seq)) = (lookup, position) {
+        let mut compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
+        if let Some(windows) = windows {
+            compiled.join_windows(windows)?;
+        }
+        (compiled.columns, Some(compiled.answer.render().0))
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(sinex_model::query_reply::Explanation {
+        zone: ctx.zone_name(),
+        day_start: ctx.day_start.to_string(),
+        now: ctx.now.to_string(),
+        from: bounds.map(|(from, _)| from.to_string()),
+        until: bounds.map(|(_, until)| until.to_string()),
+        relation: relation.to_owned(),
+        units: executable.units(&fields),
+        fields,
+        read_as: read_as(&query, &ctx.zone),
+        statement,
+        lookup: lookup.map(str::to_owned),
+        classification,
+    })
+}
+
 /// Bind the authored or structured question against this transaction's declarations.
 pub async fn run(
     conn: &mut PgConnection,
@@ -238,31 +381,6 @@ pub async fn run(
     .map(|selected| selected.answer)
 }
 
-/// Read at an already accepted position without rewriting a query's text or
-/// adding a relation stage to provenance walks. Continuations keep that position.
-#[cfg(test)]
-async fn read_at(
-    conn: &mut PgConnection,
-    text: &str,
-    ctx: &Context,
-    page: &Page,
-    position: i64,
-) -> Result<QueryPage> {
-    run_inner(
-        conn,
-        ReadInput::Text(text),
-        None,
-        ctx,
-        page,
-        false,
-        Some(position),
-        None,
-        None,
-    )
-    .await
-    .map(|selected| selected.answer)
-}
-
 /// Trace an accepted reading at its cut without reinterpreting a displayed citation.
 pub async fn trace_at(
     conn: &mut PgConnection,
@@ -270,11 +388,13 @@ pub async fn trace_at(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     run_inner(
         conn,
         ReadInput::Trace {
             event,
+            options,
             resolved: false,
         },
         None,
@@ -297,12 +417,14 @@ pub async fn trace_resolved(
     ctx: &Context,
     page: &Page,
     position: i64,
+    options: Trace,
 ) -> Result<QueryPage> {
     let mut tx = snapshot.begin().await?;
     let result = run_in_snapshot(
         &mut tx,
         ReadInput::Trace {
             event,
+            options,
             resolved: true,
         },
         None,
@@ -365,10 +487,14 @@ pub async fn read_page(
     text: &str,
     ctx: &Context,
     page: &Page,
+    windows: Option<&[sinex_model::query_reply::QueryWindow]>,
 ) -> Result<QueryRead> {
     let selected = run_inner(
         conn,
-        ReadInput::Text(text),
+        match windows {
+            Some(windows) => ReadInput::Windows(text, windows),
+            None => ReadInput::Text(text),
+        },
         None,
         ctx,
         page,
@@ -398,7 +524,12 @@ pub async fn run_operation(
 #[derive(Clone, Copy)]
 enum ReadInput<'a> {
     Text(&'a str),
-    Trace { event: uuid::Uuid, resolved: bool },
+    Trace {
+        event: uuid::Uuid,
+        resolved: bool,
+        options: Trace,
+    },
+    Windows(&'a str, &'a [sinex_model::query_reply::QueryWindow]),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -470,11 +601,19 @@ async fn run_in_snapshot(
     ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
     let (input, question_form, text) = match read_input {
+        ReadInput::Windows(text, windows) => {
+            let (input, identity) = continuation::query_input(text, &ctx)?;
+            (
+                Some(input),
+                serde_json::json!([identity, windows]),
+                std::borrow::Cow::Borrowed(text),
+            )
+        }
         ReadInput::Text(text) => {
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
         }
-        ReadInput::Trace { event, .. } => {
+        ReadInput::Trace { event, options, .. } => {
             use sinex_model::query_definition::{Direction, Operation, Template};
             let reference = format!("sinex:ev/{event}");
             let text = format!("trace {reference}");
@@ -486,6 +625,11 @@ async fn run_in_snapshot(
                     reference,
                 }),
             })?;
+            let identity = if options == Trace::default() {
+                identity
+            } else {
+                serde_json::json!([identity, options])
+            };
             (None, identity, std::borrow::Cow::Owned(text))
         }
     };
@@ -513,7 +657,7 @@ async fn run_in_snapshot(
         }
     }
     if let Some(range) = follow {
-        programmatic = Some(serde_json::json!([range.after, range.through]).to_string());
+        programmatic = Some(serde_json::json!(range).to_string());
     }
     // A supplied template at a retained position already belongs to the
     // accepted question, including expansions made when it was accepted.
@@ -541,7 +685,7 @@ async fn run_in_snapshot(
             stages: Vec::new(),
             ranked: false,
         },
-        ReadInput::Text(_) => match &resolved {
+        ReadInput::Text(_) | ReadInput::Windows(..) => match &resolved {
             Some(resolved) => resolved.bind(&ctx)?,
             None => {
                 sinex_query::template::bind(execution.expect("retained question template"), &ctx)?
@@ -552,15 +696,17 @@ async fn run_in_snapshot(
         range.apply(&mut bound)?;
     }
     let query = &bound;
-    if recall_only
-        && !matches!(
-            query.source,
-            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
-        )
+    check_recall(query, text, recall_only)?;
+    if matches!(read_input, ReadInput::Windows(..))
+        && (!matches!(query.source, Source::Table { .. })
+            || query
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, Stage::Group(_))))
     {
-        return Err(Error::Invalid(format!(
-            "{text} is not a recall question; read it with sinexctl '{text}'"
-        )));
+        return Err(Error::Invalid(
+            "windows needs an ungrouped table query".into(),
+        ));
     }
     let capture_selection = recall_only
         && query
@@ -602,23 +748,13 @@ async fn run_in_snapshot(
             "read cursor belongs to another position".into(),
         ));
     }
-    if page.cursor.is_none() {
-        for stage in &query.stages {
-            match stage {
-                Stage::AsOf(AsOf::Seq(s)) => seq = *s,
-                Stage::AsOf(AsOf::Time(t)) => seq = seq_at(tx, *t).await?,
-                _ => {}
-            }
-        }
-    }
+    seq = match read_position(query, seq, current, page.cursor.is_some())? {
+        AsOf::Seq(seq) => seq,
+        AsOf::Time(t) => seq_at(tx, t).await?,
+    };
     if position.is_some_and(|position| position != seq) {
         return Err(Error::Invalid(
             "query context differs from the accepted read position".into(),
-        ));
-    }
-    if seq < 0 || seq > current {
-        return Err(Error::Invalid(
-            "as-of position is outside the known archive".into(),
         ));
     }
     if matches!(query.source, Source::Walk { .. })
@@ -661,21 +797,16 @@ async fn run_in_snapshot(
     let mut selected_class = sinex_model::Class::Open;
     let (answer, event_ids) = match &query.source {
         Source::Walk { walk, reference } => {
-            let rows = match read_input {
+            let options = match read_input {
                 ReadInput::Trace {
-                    event,
-                    resolved: true,
-                } => walk::walk_event_at(tx, *walk, event, read.seq, current).await?,
-                _ => walk::walk_at(tx, *walk, reference, read.seq, current).await?,
+                    options, resolved, ..
+                } => Some((options, resolved)),
+                ReadInput::Text(_) | ReadInput::Windows(..) => None,
             };
+            let rows = walk::nodes(tx, *walk, reference, read.seq, current, options).await?;
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
             read.validate(tx).await?;
             let total = rows.len() as i64;
-            let columns = rows
-                .first()
-                .and_then(Json::as_object)
-                .map(|o| o.keys().cloned().collect())
-                .unwrap_or_default();
             let reading = read_as(query, &read.ctx.zone);
             use continuation::{Direction, Position, compare_positions};
             let position = |row: &Json| Position {
@@ -718,6 +849,12 @@ async fn run_in_snapshot(
                     vec!["numeric".into(), "timestamp with time zone".into()],
                 )
             });
+            let chosen = walk::details(tx, *walk, chosen, read.seq).await?;
+            let columns = chosen
+                .first()
+                .and_then(Json::as_object)
+                .map(|o| o.keys().cloned().collect())
+                .unwrap_or_default();
             let event_ids = chosen
                 .iter()
                 .map(|row| {
@@ -737,6 +874,9 @@ async fn run_in_snapshot(
                     read_as: reading,
                     resolved: read.resolved(),
                     columns,
+                    // Walks project identities, links, depth and reading data.
+                    // They expose no duration expressions.
+                    units: Default::default(),
                     total,
                     total_exact: true,
                     page: read.info(
@@ -758,6 +898,12 @@ async fn run_in_snapshot(
         Source::Table { .. } => {
             let executed = subjects.as_ref().unwrap_or(query);
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
+            if let Some(range) = follow {
+                range.restrict(&mut compiled);
+            }
+            if let ReadInput::Windows(_, windows) = read_input {
+                compiled.join_windows(windows)?;
+            }
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
             }
@@ -771,24 +917,24 @@ async fn run_in_snapshot(
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq, None).await?;
-            let as_events = Plan {
-                source: Source::Table {
-                    table: Table::Events,
-                    alias: None,
-                },
-                filter: Some(Expr::And(
-                    vec![selection.filter(), recall::input_filter()]
-                        .into_iter()
-                        .chain(query.filter.clone())
-                        .collect(),
-                )),
-                stages: query.stages.clone(),
-                ranked: query.ranked,
-            };
+            let as_events = recall_events(query, &selection);
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
-            let account = selection
-                .account(tx, read.seq, &as_events, &read.ctx)
+            // A bare window also counts presentation products, without
+            // admitting them as activity or provenance of the preview.
+            let bare =
+                query.filter.is_none() && query.stages.iter().all(|s| matches!(s, Stage::AsOf(_)));
+            let mut population_summary = as_events.clone();
+            if bare {
+                population_summary.filter = Some(selection.filter());
+            }
+            let (mut account, present) = selection
+                .account(tx, read.seq, &population_summary, &read.ctx)
                 .await?;
+            if !bare && let Some(entries) = account["classes"].as_array_mut() {
+                for entry in entries {
+                    entry.as_object_mut().expect("class entry").remove("query");
+                }
+            }
             if capture_selection {
                 let (context, parents, class) = selected::capture(
                     tx,
@@ -811,7 +957,38 @@ async fn run_in_snapshot(
                 selected_parents = parents;
                 selected_class = class;
             }
-            page_of(tx, compiled, table, text, query, read, Some(account)).await?
+            let seq = read.seq;
+            let ctx = read.ctx.clone();
+            let (mut answer, ids) =
+                page_of(tx, compiled, table, text, query, read, Some(account)).await?;
+            // Coverage hours and liveness describe the current snapshot.
+            // Never substitute today's evidence for a historical cut.
+            if let recall::Selection::Window {
+                from,
+                to,
+                inclusive,
+                ..
+            } = selection
+                && !query.has_as_of()
+                && seq == current_seq(tx).await?
+            {
+                let to = if inclusive {
+                    to.checked_add(jiff::SignedDuration::from_micros(1))
+                        .unwrap_or(to)
+                } else {
+                    to
+                };
+                let scope = sinex_query::CoverageScope {
+                    from,
+                    to,
+                    sources: None,
+                    kinds: None,
+                };
+                let mut coverage = crate::coverage::facet(tx, &scope, seq).await?;
+                recall::explain_absences(tx, &present, &mut coverage, seq, &ctx, &scope).await?;
+                answer.coverage = Some(coverage);
+            }
+            (answer, ids)
         }
     };
     Ok(selected::SelectedPage {
@@ -1254,6 +1431,7 @@ async fn page_of(
             query: text.into(),
             read_as: read_as(query, &read.ctx.zone),
             resolved: read.resolved(),
+            units: query.units(&compiled.columns),
             columns: compiled.columns,
             rows: selected
                 .into_iter()

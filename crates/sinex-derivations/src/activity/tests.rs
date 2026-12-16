@@ -11,7 +11,7 @@ fn at(seconds: i64) -> Timestamp {
     Timestamp::from_unix_secs(T + seconds).unwrap()
 }
 fn env() -> Env {
-    Env::at(
+    crate::work::tests::work_environment(
         at(100 * 86_400),
         sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
             .expect("fixture day setting"),

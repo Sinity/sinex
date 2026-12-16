@@ -68,9 +68,11 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
 pub fn query_help(program: &str) -> String {
     let mut text = format!(
         "A selection is one argument: plain words search, and UNIT where FILTER [| TRANSFORM]... reads a unit.\n\
+         Add --explain to show the clock, bounds, fields, plan and requested steps without running them.\n\
          Units include events, commands, shell-sessions, materials, runs, sources, gaps, shapes, archive and failures.\n\
          Filters: F:VALUE natural match, F = VALUE exact, F ^ PREFIX, since:7d, when in yesterday|last 7d|2026-08, F:known, F:unknown, (A | B), AND, OR, NOT.\n\
          Transforms: sort by F [desc], limit N, fields F, ..., group by F, agg FN(F) as NAME, count, fill, first N.\n\
+         On a listing or plain read, --format citation prints one event reference per line, --format schema describes the reply offline and --format json prints the complete answer.\n\
          Payload fields are payload.NAME; `{program} fields` lists the declared fields.\n\nExamples:\n"
     );
     for (selection, meaning) in QUERY_EXAMPLES {
@@ -363,6 +365,7 @@ pub fn verbs_help() -> String {
         .map(|verb| verb.signature())
         .collect();
     text.push(format!("read --view {}", views.join("|")));
+    text.push("read --to DIR".into());
     text.join(", ")
 }
 

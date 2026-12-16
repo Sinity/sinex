@@ -464,7 +464,7 @@ input_format! {
     ]),
     plan: |input, settings| {
         let settings = settings.clone().with_zone()?;
-        Ok(binding::files(input, true, |p| lane_of(p).is_some())
+        Ok(binding::files(input, true, |p| lane_of(p).is_some(),&settings.inputs)?
             .into_iter()
             .filter_map(|file| {
                 lane_of(&file)

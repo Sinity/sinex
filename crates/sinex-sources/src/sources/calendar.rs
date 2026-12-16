@@ -793,13 +793,13 @@ super::input_format! {
         Location::new("input", "takeout"),
     ]),
     plan: |input, settings| {
-        Ok(binding::per_file(
+        binding::per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,
             false,
             binding::any,
-        ))
+        )
     },
     reader: shared(driver),
 } }

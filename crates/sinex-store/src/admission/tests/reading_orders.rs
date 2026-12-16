@@ -130,7 +130,7 @@ async fn writer_order_survives_suppression_retry_and_tombstone(db: devkit::pg::T
         assert_eq!(admit_one(&mut writer, &assigned).await.repeats, 1);
     }
     for act in [Act::Archive, Act::Tombstone] {
-        let result = crate::lifecycle::move_events(
+        let result = crate::lifecycle::tests::move_events(
             &mut writer,
             act,
             first.admitted_ids.clone(),
@@ -167,9 +167,13 @@ async fn assignment_covers_a_second_key_with_archived_history(db: devkit::pg::Te
         ]),
     )
     .await;
-    let result =
-        crate::lifecycle::move_events(&mut writer, Act::Archive, old.admitted_ids, &NoDerivations)
-            .await;
+    let result = crate::lifecycle::tests::move_events(
+        &mut writer,
+        Act::Archive,
+        old.admitted_ids,
+        &NoDerivations,
+    )
+    .await;
     assert!(
         matches!(result, crate::lifecycle::Ended::Ok { .. }),
         "{result:?}"

@@ -109,7 +109,8 @@ async fn a_comparison_stays_selectable_while_its_inputs_change(db: devkit::pg::T
     validate(&mut writer, "synthetic", &selected).await.unwrap();
     admit(&mut writer, event(2)).await;
     for act in [Act::Archive, Act::Restore] {
-        let moved = crate::lifecycle::move_events(&mut writer, act, vec![first], &NoDerivations);
+        let moved =
+            crate::lifecycle::tests::move_events(&mut writer, act, vec![first], &NoDerivations);
         assert!(
             matches!(moved.await, crate::lifecycle::Ended::Ok { .. }),
             "{act:?}"
