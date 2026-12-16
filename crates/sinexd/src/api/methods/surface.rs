@@ -201,6 +201,36 @@ impl Api {
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
         request.validate()?;
+        // Stay ahead of request acceptance, population selection and recall rendering.
+        if request.explain {
+            if metadata.cursor().is_some() {
+                return Err(Error::bad_request("explain starts a new question"));
+            }
+            let recall = matches!(request.steps.as_slice(), [Step::Recall(_)]);
+            let text = match request.steps.as_slice() {
+                [Step::Recall(options)] => {
+                    self.recall_question(request.selection.as_deref(), options.cwd.as_deref())?
+                }
+                _ => request.selection.expect("validated query"),
+            };
+            let mut conn = self.acquire(caller).await?;
+            let plan = sinex_store::query::explain(&mut conn, &text, &self.context(), recall)
+                .await
+                .map_err(|error| Error::from(error).in_query(&text))?;
+            return Ok(SurfaceAnswer::ok(RowsReply {
+                population: None,
+                references: Vec::new(),
+                steps: vec![StepReport {
+                    verb: "explain".into(),
+                    outcome: StepOutcome::Done {
+                        reply: StepReply::Explain {
+                            plan: Box::new(plan),
+                            steps: request.steps,
+                        },
+                    },
+                }],
+            }));
+        }
         if let [Step::Recall(recall)] = request.steps.as_slice() {
             return self.recall_line(&request, recall, caller, metadata).await;
         }

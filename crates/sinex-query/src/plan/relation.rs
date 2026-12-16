@@ -126,6 +126,9 @@ impl Planner<'_> {
             let argument = aggregate.argument.as_ref();
             let (ty, kind) = match aggregate.function {
                 AggFn::Count | AggFn::CountDistinct => (FieldType::Integer, FieldKind::Integer),
+                AggFn::Avg if argument.is_some_and(|a| a.kind() == FieldKind::Duration) => {
+                    (FieldType::Number, FieldKind::Duration)
+                }
                 AggFn::Avg => (FieldType::Number, FieldKind::Number),
                 _ => {
                     let argument =

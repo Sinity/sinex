@@ -32,12 +32,33 @@ pub struct Field {
     pub ty: FieldType,
     /// How the field reads in a sentence: "exit code", "when it happened".
     pub phrase: &'static str,
+    duration: bool,
+}
+
+impl Field {
+    const fn seconds(mut self) -> Self {
+        self.duration = true;
+        self
+    }
+
+    pub fn kind(&self) -> query_language::catalog::FieldKind {
+        if self.duration {
+            query_language::catalog::FieldKind::Duration
+        } else {
+            super::syntax::field_kind(self.ty)
+        }
+    }
+}
+
+const fn seconds(name: &'static str, phrase: &'static str) -> Field {
+    f(name, FieldType::Number, phrase).seconds()
 }
 
 /// A field an alias promotes from the payload.
 const fn f(name: &'static str, ty: FieldType, phrase: &'static str) -> Field {
     Field {
         id: FieldId::Promoted,
+        duration: false,
         name,
         ty,
         phrase,
@@ -73,7 +94,7 @@ pub enum FieldId {
 /// table's field list, after the fields it inherits.
 macro_rules! table {
     ($array:ident, $enum:ident, $id:ident, [$($inherited:expr,)*] {
-        $($variant:ident = ($name:expr, $ty:expr, $phrase:expr),)*
+        $($variant:ident = ($name:expr, $ty:expr, $phrase:expr $(, $unit:ident)?),)*
     }) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum $enum {
@@ -81,7 +102,7 @@ macro_rules! table {
         }
         const $array: &[Field] = &[
             $($inherited,)*
-            $(Field { id: FieldId::$id($enum::$variant), name: $name, ty: $ty, phrase: $phrase },)*
+            $(Field { id: FieldId::$id($enum::$variant), name: $name, ty: $ty, phrase: $phrase, duration: false }$(.$unit())?,)*
         ];
     };
 }
@@ -123,7 +144,7 @@ macro_rules! event_fields {
 macro_rules! archive_table {
     ({ $($variant:ident = ($name:expr, $ty:expr, $phrase:expr),)* }) => {
         table!(ARCHIVE, ArchiveField, Archive, [
-            $(Field { id: FieldId::Event(EventField::$variant), name: $name, ty: $ty, phrase: $phrase },)*
+            $(Field { id: FieldId::Event(EventField::$variant), name: $name, ty: $ty, phrase: $phrase, duration: false },)*
         ] {
             Archived = ("archived", FieldType::Time, "time it left the live set"),
             Reason = ("reason", FieldType::Enum(ArchiveReason::VALUES), "archive reason"),
@@ -179,9 +200,9 @@ table!(SOURCES, SourceField, Source, [] {
     EventTypes = ("event_types", FieldType::Text, "event types"),
     Purpose = ("purpose", FieldType::Text, "purpose"),
     Expectation = ("expectation", FieldType::Enum(sinex_model::source::Expectation::NAMES), "when it should have something"),
-    SilentAfter = ("silent_after", FieldType::Integer, "seconds without a record after which a continuous source is suspicious"),
-    Every = ("every", FieldType::Integer, "seconds without a read after which a scheduled source is suspicious"),
-    ExpiresAfter = ("expires_after", FieldType::Integer, "seconds the provider keeps its own records"),
+    SilentAfter = ("silent_after", FieldType::Integer, "seconds without a record after which a continuous source is suspicious", seconds),
+    Every = ("every", FieldType::Integer, "seconds without a read after which a scheduled source is suspicious", seconds),
+    ExpiresAfter = ("expires_after", FieldType::Integer, "seconds the provider keeps its own records", seconds),
     Events = ("events", FieldType::Integer, "live events"),
     First = ("first", FieldType::Time, "oldest event time of any reading"),
     LastEvent = ("last_event", FieldType::Time, "newest event time of any reading"),
@@ -420,7 +441,7 @@ pub const ALIASES: &[Alias] = &[
             f("command", FieldType::Text, "command"),
             f("cwd", FieldType::Path, "working directory"),
             f("exit_code", FieldType::Integer, "exit code"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
             f("start", FieldType::Time, "start"),
             f("end", FieldType::Time, "end"),
             f("session", FieldType::Text, "shell session"),
@@ -447,7 +468,7 @@ pub const ALIASES: &[Alias] = &[
                 "matching strategy",
             ),
             f("candidates", FieldType::Integer, "candidates chosen among"),
-            f("distance", FieldType::Number, "time distance in seconds"),
+            seconds("distance", "time distance in seconds"),
             f("chosen", FieldType::Bool, "joined in a fused record"),
             f(
                 "decision",
@@ -478,7 +499,7 @@ pub const ALIASES: &[Alias] = &[
                 FieldType::Time,
                 "latest recorded command extent",
             ),
-            f("duration", FieldType::Number, "observed extent in seconds"),
+            seconds("duration", "observed extent in seconds"),
             f("day", FieldType::Text, "logical day"),
             f("commands", FieldType::Integer, "member commands"),
             f("failed", FieldType::Integer, "failed member commands"),
@@ -496,7 +517,7 @@ pub const ALIASES: &[Alias] = &[
         fields: &[
             f("start", FieldType::Time, "start"),
             f("end", FieldType::Time, "end"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
             f("state", FieldType::Text, "state"),
             f("subject", FieldType::Text, "subject"),
             f("open", FieldType::Bool, "still open"),
@@ -513,7 +534,7 @@ pub const ALIASES: &[Alias] = &[
         fields: &[
             f("start", FieldType::Time, "start"),
             f("end", FieldType::Time, "end"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
             f("state", FieldType::Text, "state"),
             f("subject", FieldType::Text, "subject"),
             f("open", FieldType::Bool, "still open"),
@@ -554,7 +575,7 @@ pub const ALIASES: &[Alias] = &[
             f("title", FieldType::Text, "window title"),
             f("start", FieldType::Time, "start"),
             f("end", FieldType::Time, "end"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
         ],
         spans: true,
         only: None,
@@ -590,7 +611,7 @@ pub const ALIASES: &[Alias] = &[
             f("player", FieldType::Text, "player"),
             f("start", FieldType::Time, "start"),
             f("end", FieldType::Time, "end"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
         ],
         spans: true,
         only: None,
@@ -633,7 +654,7 @@ pub const ALIASES: &[Alias] = &[
             f("size", FieldType::Integer, "size in bytes"),
             f("width", FieldType::Integer, "width"),
             f("height", FieldType::Integer, "height"),
-            f("duration", FieldType::Number, "duration in seconds"),
+            seconds("duration", "duration in seconds"),
             f("content", FieldType::Text, "content hash"),
             f("stored", FieldType::Bool, "bytes stored"),
         ],

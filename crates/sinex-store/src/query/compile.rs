@@ -511,6 +511,17 @@ impl<'c> Compiler<'c> {
         }
     }
 
+    /// Compile with the same calendar relations as execution, without
+    /// populating them from the rows of the question.
+    pub(super) fn describe(ctx: &'c Context, seq: i64, head: i64, plan: &Plan) -> Result<Compiled> {
+        let mut compiler = Self::new(ctx, seq);
+        compiler.at_head = seq == head;
+        if calendar::needs_calendar(plan) {
+            compiler.calendar = Some(calendar::setting(ctx));
+        }
+        compiler.compile(plan)
+    }
+
     pub(super) fn for_head(ctx: &'c Context, seq: i64) -> Self {
         Self {
             at_head: true,

@@ -342,3 +342,16 @@ fn closed_value_refused_by_parser() {
     let help = crate::cli().render_long_help().to_string();
     assert!(help.contains("read --view full|trace"), "{help}");
 }
+
+#[devkit::test]
+fn explain_applies_to_the_whole_line_and_never_starts_a_feed() {
+    for words in [
+        &["events", "archive", "--explain"],
+        &["--explain", "events", "archive"],
+    ] {
+        let line = rows(words);
+        assert_eq!(line.request.arguments["explain"], true);
+        assert_eq!(line.request.arguments["steps"][0]["verb"], "archive");
+    }
+    assert!(parse(&words(&["events", "read", "--follow", "--explain"])).is_err());
+}

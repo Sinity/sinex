@@ -633,6 +633,16 @@ async fn grouping_makes_rows_of_groups(db: devkit::pg::TestDatabase) {
     assert_eq!(a.rows.len(), 1);
     assert_eq!(a.rows[0]["day"], json!("2026-09-14"));
     assert_eq!(a.rows[0]["sum_duration"].as_f64(), Some(10.0));
+    assert_eq!(a.units["sum_duration"], "seconds");
+    let renamed = ask(
+        &mut conn,
+        "commands | fields duration as elapsed, exit_code as duration",
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&renamed.units).unwrap(),
+        json!({"elapsed":"seconds"})
+    );
     let a = ask(
         &mut conn,
         "events | group by source | count | sort by source",
@@ -1409,4 +1419,34 @@ async fn a_zero_writer_lock_wait_does_not_block(db: devkit::pg::TestDatabase) {
     .expect("a zero wait returned")
     .unwrap();
     assert!(!claimed);
+}
+
+#[devkit::test]
+async fn explain_binds_a_short_logical_day_without_opening_events(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    sqlx::query("ALTER VIEW core.visible_events RENAME TO unavailable_events")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let ctx = Context::new(
+        "2026-03-28T12:00:00Z".parse().unwrap(),
+        jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+        jiff::civil::Time::constant(4, 0, 0, 0),
+    );
+    let plan = explain(
+        &mut conn,
+        "events where when in today | fields id",
+        &ctx,
+        false,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.zone, "Europe/Warsaw");
+    assert_eq!(plan.day_start, "04:00:00");
+    assert_eq!(plan.from.as_deref(), Some("2026-03-28T03:00:00Z"));
+    assert_eq!(plan.until.as_deref(), Some("2026-03-29T02:00:00Z"));
+    assert_eq!(plan.fields, ["id"]);
+    assert!(plan.statement.unwrap().contains("visible_events"));
 }

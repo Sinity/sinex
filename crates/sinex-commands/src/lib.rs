@@ -68,6 +68,7 @@ pub const QUERY_EXAMPLES: &[(&str, &str)] = &[
 pub fn query_help(program: &str) -> String {
     let mut text = format!(
         "A selection is one argument: plain words search, and UNIT where FILTER [| TRANSFORM]... reads a unit.\n\
+         Add --explain to show the clock, bounds, fields, plan and requested steps without running them.\n\
          Units include events, commands, shell-sessions, materials, runs, sources, gaps, shapes, archive and failures.\n\
          Filters: F:VALUE natural match, F = VALUE exact, F ^ PREFIX, since:7d, when in yesterday|last 7d|2026-08, F:known, F:unknown, (A | B), AND, OR, NOT.\n\
          Transforms: sort by F [desc], limit N, fields F, ..., group by F, agg FN(F) as NAME, count, fill, first N.\n\

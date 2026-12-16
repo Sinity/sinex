@@ -215,6 +215,121 @@ async fn current_catalog(
     }
 }
 
+fn check_recall(query: &Plan, text: &str, recall_only: bool) -> Result<()> {
+    if recall_only
+        && !matches!(
+            query.source,
+            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
+        )
+    {
+        return Err(Error::Invalid(format!(
+            "{text} is not a recall question; read it with sinexctl '{text}'"
+        )));
+    }
+    Ok(())
+}
+
+fn recall_events(query: &Plan, selection: &recall::Selection) -> Plan {
+    Plan {
+        source: Source::Table {
+            table: Table::Events,
+            alias: None,
+        },
+        filter: Some(Expr::And(
+            vec![selection.filter(), recall::input_filter()]
+                .into_iter()
+                .chain(query.filter.clone())
+                .collect(),
+        )),
+        stages: query.stages.clone(),
+        ranked: query.ranked,
+    }
+}
+
+/// The SQL is the parameterized relation, before ordering and paging. Do
+/// not evaluate event-dependent selectors or initialize calendar inputs.
+pub async fn explain(
+    conn: &mut PgConnection,
+    text: &str,
+    context: &Context,
+    recall_only: bool,
+) -> Result<sinex_model::query_reply::Explanation> {
+    let mut tx = conn.begin().await?;
+    read_one_snapshot(&mut tx).await?;
+    let mut ctx = context.clone();
+    ctx.catalog = Some(current_catalog(&mut tx, &ctx).await?);
+    let (input, _) = continuation::query_input(text, &ctx)?;
+    let query = saved::resolve(&mut tx, input).await?.bind(&ctx)?;
+    check_recall(&query, text, recall_only)?;
+    let head = current_seq(&mut tx).await?;
+    tx.commit().await?;
+    let mut seq = head;
+    let mut deferred = None;
+    for stage in &query.stages {
+        match stage {
+            Stage::AsOf(AsOf::Seq(position)) => seq = *position,
+            Stage::AsOf(AsOf::Time(_)) => deferred = Some("resolve the historical position"),
+            _ => {}
+        }
+    }
+    if seq < 0 || seq > head {
+        return Err(Error::Invalid(
+            "as-of position is outside the known archive".into(),
+        ));
+    }
+    let mut bounds = query.coverage_scope().map(|scope| (scope.from, scope.to));
+    let events;
+    let mut executable = &query;
+    let relation = match &query.source {
+        Source::Table { table, alias } => alias.map_or_else(|| table.name(), |a| a.name),
+        Source::Recall { from, to } => {
+            bounds = Some((*from, *to));
+            events = recall_events(
+                &query,
+                &recall::Selection::Window {
+                    from: *from,
+                    to: *to,
+                    inclusive: false,
+                    session: None,
+                },
+            );
+            executable = &events;
+            "events"
+        }
+        Source::RecallLast { .. } => {
+            deferred = Some("select the latest visible session");
+            "events"
+        }
+        Source::RecallMark { .. } => {
+            deferred = Some("locate the visible mark");
+            "events"
+        }
+        Source::Walk { .. } => {
+            deferred = Some("resolve the starting reference and traverse provenance");
+            "events"
+        }
+    };
+    let (fields, statement) = if deferred.is_none() {
+        let compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
+        (compiled.columns, Some(compiled.answer.render().0))
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(sinex_model::query_reply::Explanation {
+        zone: ctx.zone_name(),
+        day_start: ctx.day_start.to_string(),
+        now: ctx.now.to_string(),
+        from: bounds.map(|(from, _)| from.to_string()),
+        until: bounds.map(|(_, until)| until.to_string()),
+        relation: relation.to_owned(),
+        units: executable.units(&fields),
+        fields,
+        read_as: read_as(&query, &ctx.zone),
+        statement,
+        deferred: deferred.map(str::to_owned),
+    })
+}
+
 /// Bind the authored or structured question against this transaction's declarations.
 pub async fn run(
     conn: &mut PgConnection,
@@ -552,16 +667,7 @@ async fn run_in_snapshot(
         range.apply(&mut bound)?;
     }
     let query = &bound;
-    if recall_only
-        && !matches!(
-            query.source,
-            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
-        )
-    {
-        return Err(Error::Invalid(format!(
-            "{text} is not a recall question; read it with sinexctl '{text}'"
-        )));
-    }
+    check_recall(query, text, recall_only)?;
     let capture_selection = recall_only
         && query
             .stages
@@ -737,6 +843,7 @@ async fn run_in_snapshot(
                     read_as: reading,
                     resolved: read.resolved(),
                     columns,
+                    units: Default::default(),
                     total,
                     total_exact: true,
                     page: read.info(
@@ -771,20 +878,7 @@ async fn run_in_snapshot(
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq, None).await?;
-            let as_events = Plan {
-                source: Source::Table {
-                    table: Table::Events,
-                    alias: None,
-                },
-                filter: Some(Expr::And(
-                    vec![selection.filter(), recall::input_filter()]
-                        .into_iter()
-                        .chain(query.filter.clone())
-                        .collect(),
-                )),
-                stages: query.stages.clone(),
-                ranked: query.ranked,
-            };
+            let as_events = recall_events(query, &selection);
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
             let account = selection
                 .account(tx, read.seq, &as_events, &read.ctx)
@@ -1254,6 +1348,7 @@ async fn page_of(
             query: text.into(),
             read_as: read_as(query, &read.ctx.zone),
             resolved: read.resolved(),
+            units: query.units(&compiled.columns),
             columns: compiled.columns,
             rows: selected
                 .into_iter()

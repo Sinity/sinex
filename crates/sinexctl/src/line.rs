@@ -147,6 +147,8 @@ fn listing(
             rows.page_size = Some(size);
         }
         "--cursor" => request.cursor = Some(argument()?),
+        "--explain" if inline.is_none() => rows.explain = true,
+        "--explain" => return Err(bad("--explain takes no value")),
         "--total" if inline.is_none() => rows.total = true,
         "--total" => return Err(bad("--total takes no value")),
         _ => return Ok(false),
@@ -347,6 +349,10 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             .split_step(args, index, |verb, args, index| {
                 // Streaming belongs to this process's connection, not to
                 // the typed read, so MCP and HTTP reads never carry it.
+                if args[*index] == "--explain" {
+                    rows.explain = true;
+                    return Ok(true);
+                }
                 if verb == "read" && args[*index] == "--follow" {
                     follow = true;
                     return Ok(true);
@@ -374,7 +380,8 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         rows.references = Some(Vec::new());
     }
     if follow
-        && (rows.selection.is_none()
+        && (rows.explain
+            || rows.selection.is_none()
             || rows.page_size.is_some()
             || request.cursor.is_some()
             || rows.steps != [Step::Read(Default::default())])
