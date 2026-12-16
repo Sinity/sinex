@@ -218,3 +218,75 @@ async fn a_later_read_never_fills_a_gap(db: devkit::pg::TestDatabase) {
     );
     assert_eq!(atuin.gaps, recorded);
 }
+
+/// `terminal.atuin` is a continuous source silent for at most two hours, and
+/// its producer delivered at 08:10, 09:50 and 11:40 on 2026-09-14.
+async fn live_atuin(conn: &mut PgConnection) {
+    sqlx::query(
+        "INSERT INTO registry.sources(name,shapes,version,event_types,purpose,expectation,silent_after)
+         VALUES ('terminal.atuin',ARRAY['live-stream'],1,ARRAY['command.executed'],'synthetic','continuous',interval '2 hours')",
+    )
+    .execute(&mut *conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO core.ingress_frames (producer, frame, outcome, received_at, source_name)
+         SELECT 'fixture', 'frame-' || n, '{}'::jsonb, at, 'terminal.atuin'
+         FROM unnest(ARRAY['2026-09-14T08:10:00Z','2026-09-14T09:50:00Z','2026-09-14T11:40:00Z']::timestamptz[])
+           WITH ORDINALITY AS d(at, n)",
+    )
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+const QUIET: &str =
+    "events where source = terminal.atuin AND when >= 2026-09-14 08:00 AND when < 2026-09-14 13:00";
+
+/// Hours a live source spent with nothing to capture are empty, not unknown;
+/// hours with no liveness evidence on both sides stay unknown, and a count
+/// over them is a lower bound.
+#[devkit::test]
+async fn a_quiet_hour_of_a_live_source_is_empty(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_commands(&mut admit, &[("ls", "/")]).await;
+    live_atuin(&mut conn).await;
+    catch_up(&mut conn).await;
+    let (_, facet) = facet_of(&mut conn, QUIET).await;
+    let atuin = &facet.sources[0];
+    // 08 captured; 09 and 10 empty; 11 live only until 11:40; 12 nothing.
+    assert_eq!(
+        (
+            atuin.hours,
+            atuin.captured_hours,
+            atuin.empty_hours,
+            atuin.gap_hours,
+            atuin.unknown_hours
+        ),
+        (5, 1, 2, 0, 2)
+    );
+    assert!((atuin.covered_fraction - 210.0 / 300.0).abs() < 1e-9);
+    assert!(facet.lower_bound);
+}
+
+/// A failed read between two deliveries is evidence the source was not
+/// capturing, so neither stretch around it is known live.
+#[devkit::test]
+async fn a_failed_read_breaks_the_live_stretch(db: devkit::pg::TestDatabase) {
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    live_atuin(&mut conn).await;
+    sqlx::query(
+        "INSERT INTO core.coverage_readings (event_id, source, kind_version, class, commit_seq, seen_at, ended_at, missing, reason, live)
+         VALUES (uuidv7(), 'terminal.atuin', 3, 'open', 1, '2026-09-14T10:30:00Z', '2026-09-14T10:30:00Z', true, 'database busy', true)",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    let (_, facet) = facet_of(&mut conn, QUIET).await;
+    let atuin = &facet.sources[0];
+    // Live only 08:10-09:50: no whole hour.
+    assert_eq!((atuin.empty_hours, atuin.unknown_hours), (0, 5));
+}

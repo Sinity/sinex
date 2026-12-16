@@ -31,19 +31,20 @@ pub struct QueryPage {
 
 /// The coverage of a timed answer, hour by UTC hour of event time. Each hour
 /// of a source is `captured` (Sinex holds a reading of the answer's kinds
-/// from it), else a recorded `gap`, else `complete` (inside an interval the
-/// source declared completely read), else `unknown`: an hour with nothing
-/// is never reported as zero events.
+/// from it), else a recorded `gap`, else `empty` (the source was live through
+/// the whole hour and had nothing to capture), else `unknown` (no evidence
+/// either way). An hour with nothing is never reported as zero events
+/// unless the source is known to have been live.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct CoverageFacet {
     pub from: String,
     pub to: String,
     /// The commit position through which the coverage read model has taken
     /// in readings. Below the answer's position, readings admitted since
-    /// leave their hours unknown here.
+    /// may be missing from the captured hours.
     pub through: i64,
-    /// A count over this span is only a lower bound: some source is not
-    /// known complete over all of it.
+    /// A count over this span is only a lower bound: some source was not
+    /// known live over all of it.
     pub lower_bound: bool,
     pub sources: Vec<SourceCoverageFacet>,
 }
@@ -54,11 +55,12 @@ pub struct SourceCoverageFacet {
     /// The UTC hours the span touches.
     pub hours: u64,
     pub captured_hours: u64,
+    pub empty_hours: u64,
     pub gap_hours: u64,
-    pub complete_hours: u64,
     pub unknown_hours: u64,
-    /// The share of the span inside intervals the source declared completely read.
-    pub complete_fraction: f64,
+    /// The share of the span the source is known to have been live for,
+    /// outside its recorded gaps.
+    pub covered_fraction: f64,
     /// The recorded capture gaps that overlap the span, with the bounds their
     /// streams knew (`None`: unknown) and their reasons.
     pub gaps: Vec<RecordedGap>,
