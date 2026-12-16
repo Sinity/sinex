@@ -379,6 +379,8 @@ async fn commands() -> Json<Value> {
 
 #[derive(Deserialize)]
 struct FollowParams {
+    #[serde(default)]
+    until_idle: bool,
     query: String,
     deadline: Option<String>,
 }
@@ -393,6 +395,27 @@ async fn follow(
     let granted = match authorize(&state, &headers, Access::Read) {
         Ok(g) => g,
         Err(r) => return r,
+    };
+    let after = match headers
+        .get("last-event-id")
+        .map(|header| {
+            let raw = header.to_str().map_err(|error| {
+                Error::bad_request(format!("invalid Last-Event-ID header: {error}"))
+            })?;
+            let position = raw.parse::<i64>().map_err(|error| {
+                Error::bad_request(format!("invalid Last-Event-ID position: {error}"))
+            })?;
+            if position < 0 {
+                return Err(Error::bad_request(
+                    "Last-Event-ID needs a nonnegative position",
+                ));
+            }
+            Ok(position)
+        })
+        .transpose()
+    {
+        Ok(position) => position,
+        Err(error) => return respond(Reply::failed(error)),
     };
     let deadline = match params
         .deadline
@@ -417,112 +440,200 @@ async fn follow(
     }
     let reads_needed = bound.read_dependencies(true);
     let (tx, rx) = mpsc::channel::<Result<Event, std::convert::Infallible>>(64);
-    let mut commits = state.commits.clone();
-    let mut read_models = state.read_models.clone();
-    let api = state.api.clone();
-    let text = params.query.clone();
+    let subscription = Subscription {
+        api: state.api,
+        caller,
+        text: params.query,
+        ctx,
+        duration,
+        tx,
+    };
     tokio::spawn(async move {
-        // `commits` counts committed batches; the commit position is read here.
-        let position = |api: Api| async move {
-            crate::request_deadline::run(duration, async move {
-                let mut conn = crate::request_deadline::acquire(&api.reads).await?;
-                Ok(sinex_store::query::current_seq(&mut conn).await?)
-            })
-            .await
-        };
-        // A failed position read ends the stream with its reason, as a failed
-        // page read does.
-        let error = |error: Error| Ok(Event::default().event("error").data(error.to_string()));
-        commits.borrow_and_update();
-        read_models.borrow_and_update();
-        let mut last = match position(api.clone()).await {
-            Ok(last) => last,
-            Err(failure) => {
-                let _ = tx.send(error(failure)).await;
-                return;
-            }
-        };
-        // A commit after the notice must stay beyond the initial cursor position.
-        if tx
-            .send(Ok(Event::default().event("notice").data(DATA_NOTICE)))
-            .await
-            .is_err()
-        {
-            return;
-        }
-        loop {
-            tokio::select! {
-                changed = commits.changed() => if changed.is_err() { return; },
-                changed = read_models.changed() => if changed.is_err() { return; },
-                _ = tx.closed() => return,
-            }
-            commits.borrow_and_update();
-            read_models.borrow_and_update();
-            let (reads, needed) = (api.reads.clone(), reads_needed.clone());
-            let now = match crate::request_deadline::run(duration, async move {
-                let mut conn = crate::request_deadline::acquire(&reads).await?;
-                Ok(sinex_store::query::follow_position(&mut conn, &needed).await?)
-            })
-            .await
-            {
-                Ok(now) => now,
-                Err(failure) => {
-                    let _ = tx.send(error(failure)).await;
-                    return;
-                }
-            };
-            if now <= last {
-                continue;
-            }
-            let mut page = Page {
-                total: false,
-                size: Some(1000),
-                cursor: None,
-            };
-            loop {
-                let (reader, caller, text, ctx, selected) = (
-                    api.clone(),
-                    caller.clone(),
-                    text.clone(),
-                    ctx.clone(),
-                    page.clone(),
-                );
-                let answer = match crate::request_deadline::run(duration, async move {
-                    let mut conn = reader.acquire(&caller).await?;
-                    Ok(sinex_store::query::read_follow(
-                        &mut conn, &text, &ctx, &selected, last, now,
-                    )
-                    .await?)
-                })
+        let result = subscription
+            .stream(
+                state.commits,
+                state.read_models,
+                reads_needed,
+                after,
+                params.until_idle,
+            )
+            .await;
+        if let Err(error) = result {
+            let data = serde_json::to_string(&error.failure()).expect("failure serializes");
+            if !subscription
+                .send(Event::default().event("error").data(data))
                 .await
-                {
-                    Ok(answer) => answer,
-                    Err(failure) => {
-                        let _ = tx.send(error(failure)).await;
-                        return;
-                    }
-                };
-                let rows = answer.rows;
-                for row in rows {
-                    if tx
-                        .send(Ok(Event::default().data(row.to_string())))
-                        .await
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-                match answer.page.cursor {
-                    Some(c) => page.cursor = Some(c),
-                    None => break,
-                }
+            {
+                eprintln!("follow client disconnected before receiving the error");
             }
-            last = now;
         }
     });
     Sse::new(ReceiverStream::new(rx))
         .keep_alive(KeepAlive::default())
         .into_response()
+}
+
+struct Subscription {
+    api: Api,
+    caller: methods::Caller,
+    text: String,
+    ctx: query::Context,
+    duration: Option<std::time::Duration>,
+    tx: mpsc::Sender<Result<Event, std::convert::Infallible>>,
+}
+
+impl Subscription {
+    /// The connection owns the subscription. A closed channel ends its work.
+    async fn send(&self, event: Event) -> bool {
+        self.tx.send(Ok(event)).await.is_ok()
+    }
+
+    async fn stream(
+        &self,
+        mut commits: watch::Receiver<u64>,
+        mut read_models: watch::Receiver<()>,
+        needed: query::ReadDependencies,
+        after: Option<i64>,
+        until_idle: bool,
+    ) -> Result<()> {
+        commits.borrow_and_update();
+        read_models.borrow_and_update();
+        let reads = self.api.reads.clone();
+        let start = crate::request_deadline::run(self.duration, async move {
+            let mut conn = crate::request_deadline::acquire(&reads).await?;
+            Ok(sinex_store::query::current_seq(&mut conn).await?)
+        })
+        .await?;
+        let mut last = after.unwrap_or(start);
+        if last > start {
+            return Err(Error::bad_request(format!(
+                "follow position gap: {last} is ahead of {start}"
+            )));
+        }
+        // Establish the cut before the notice. On reconnect, drain the
+        // unread prefix immediately even if there are no more commits.
+        if !self
+            .send(
+                Event::default()
+                    .event("notice")
+                    .id(last.to_string())
+                    .data(DATA_NOTICE),
+            )
+            .await
+        {
+            return Ok(());
+        }
+        let mut wait = last == start;
+        loop {
+            if until_idle && last >= start {
+                // The connection ends here whether or not its peer is still listening.
+                self.send(
+                    Event::default()
+                        .event("idle")
+                        .id(last.to_string())
+                        .data(last.to_string()),
+                )
+                .await;
+                return Ok(());
+            }
+            if wait {
+                tokio::select! {
+                    changed = commits.changed() => if changed.is_err() { return Err(Error::internal("commit notifications stopped")); },
+                    changed = read_models.changed() => if changed.is_err() { return Err(Error::internal("read model notifications stopped")); },
+                    _ = self.tx.closed() => return Ok(()),
+                }
+            }
+            wait = true;
+            commits.borrow_and_update();
+            read_models.borrow_and_update();
+            let (reads, dependencies) = (self.api.reads.clone(), needed.clone());
+            let now = crate::request_deadline::run(self.duration, async move {
+                let mut conn = crate::request_deadline::acquire(&reads).await?;
+                Ok(sinex_store::query::follow_position(&mut conn, &dependencies).await?)
+            })
+            .await?;
+            let now = if until_idle { now.min(start) } else { now };
+            while last < now {
+                let reader = self.api.clone();
+                let identity = self.caller.clone();
+                let boundary = crate::request_deadline::run(self.duration, async move {
+                    let mut conn = reader.acquire(&identity).await?;
+                    Ok(sinex_store::query::follow_boundary(&mut conn, last, now).await?)
+                })
+                .await?;
+                let through = boundary.unwrap_or(now);
+                let events = sinex_store::query::FollowRange::events(last, through);
+                if !self.deliver(events, None).await? {
+                    return Ok(());
+                }
+                // A lifecycle position can span multiple pages. Do not
+                // advance reconnects through it until both sides are sent.
+                if boundary.is_some()
+                    && (!self.deliver(events.movement(true), Some("archive")).await?
+                        || !self
+                            .deliver(events.movement(false), Some("restore"))
+                            .await?
+                        || !self
+                            .send(
+                                Event::default()
+                                    .event("checkpoint")
+                                    .id(through.to_string())
+                                    .data(through.to_string()),
+                            )
+                            .await)
+                {
+                    return Ok(());
+                }
+                last = through;
+            }
+        }
+    }
+
+    async fn deliver(
+        &self,
+        range: sinex_store::query::FollowRange,
+        movement: Option<&str>,
+    ) -> Result<bool> {
+        let mut page = Page {
+            total: false,
+            size: Some(1000),
+            cursor: None,
+        };
+        loop {
+            let (reader, caller, text, ctx, selected) = (
+                self.api.clone(),
+                self.caller.clone(),
+                self.text.clone(),
+                self.ctx.clone(),
+                page.clone(),
+            );
+            let answer = crate::request_deadline::run(self.duration, async move {
+                let mut conn = reader.acquire(&caller).await?;
+                Ok(
+                    sinex_store::query::read_follow(&mut conn, &text, &ctx, &selected, range)
+                        .await?,
+                )
+            })
+            .await?;
+            for (position, row) in answer.positions.into_iter().zip(answer.answer.rows) {
+                let event = match movement {
+                    None => Event::default()
+                        .id(position.to_string())
+                        .data(row.to_string()),
+                    Some(name) => Event::default()
+                        .event(name)
+                        .data(json!({"position":position,"row":row}).to_string()),
+                };
+                if !self.send(event).await {
+                    return Ok(false);
+                }
+            }
+            match answer.answer.page.cursor {
+                Some(c) => page.cursor = Some(c),
+                None => return Ok(true),
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]

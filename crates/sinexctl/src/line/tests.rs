@@ -282,7 +282,7 @@ fn replaced_command_words_are_not_aliases() {
 #[devkit::test]
 fn read_follow_streams_one_query_and_nothing_else() {
     let line = rows(&["events where source = synthetic", "read", "--follow"]);
-    assert!(line.follow);
+    assert!(line.follow.is_some());
     assert_eq!(
         line.request.arguments["selection"],
         "events where source = synthetic"
@@ -335,10 +335,76 @@ fn closed_value_refused_by_parser() {
         .err()
         .unwrap();
     assert_eq!(error.kind, FailureKind::BadRequest);
-    for choice in ["full", "trace"] {
+    for choice in ["full", "trace", "timeline"] {
         assert!(error.message.contains(choice), "{error:?}");
     }
     // Help lists the same choices the parser checks.
     let help = crate::cli().render_long_help().to_string();
-    assert!(help.contains("read --view full|trace"), "{help}");
+    assert!(help.contains("read --view full|trace|timeline"), "{help}");
+}
+
+#[devkit::test]
+fn time_options_build_one_selection_without_consulting_the_local_clock() {
+    let span = rows(&["--from", "yesterday", "--until=today", "read", "--at", "7"]);
+    assert_eq!(span.request.arguments["selection"], "yesterday..today");
+    assert_eq!(span.request.arguments["steps"][0]["at"], "7");
+    assert_eq!(
+        rows(&["--around", "14:05 ±2m", "recall"]).request.arguments["selection"],
+        "14:05 ±2m"
+    );
+    for args in [
+        vec!["--from", "today"],
+        vec!["--around", "today | count"],
+        vec!["--from", "now", "--until", "bad"],
+    ] {
+        assert!(parse(&words(&args)).is_err());
+    }
+}
+
+#[devkit::test]
+fn explain_applies_to_the_whole_line_and_never_starts_a_feed() {
+    for words in [
+        &["events", "archive", "--explain"],
+        &["--explain", "events", "archive"],
+    ] {
+        let line = rows(words);
+        assert_eq!(line.request.arguments["explain"], true);
+        assert_eq!(line.request.arguments["steps"][0]["verb"], "archive");
+    }
+    assert!(parse(&words(&["events", "read", "--follow", "--explain"])).is_err());
+}
+
+#[devkit::test]
+fn follow_resume_options_require_a_stream_and_a_nonnegative_position() {
+    let line = rows(&[
+        "events",
+        "read",
+        "--follow",
+        "--after",
+        "17",
+        "--until-idle",
+    ]);
+    let options = line.follow.unwrap();
+    assert_eq!(options.after, Some(17));
+    assert!(options.until_idle);
+    for args in [
+        vec!["events", "read", "--after", "1"],
+        vec!["events", "read", "--follow", "--after=-1"],
+        vec!["events", "read", "--until-idle"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
+}
+
+#[devkit::test]
+fn read_formats_cannot_hide_writes_or_streams() {
+    for args in [
+        vec!["events", "archive", "--format", "citation"],
+        vec!["events", "read", "--format", "schema", "--follow"],
+        vec!["events", "--json", "--format=citation"],
+        vec!["events", "--format=citation", "--json"],
+        vec!["events", "--format=other"],
+    ] {
+        assert!(parse(&words(&args)).is_err(), "{args:?}");
+    }
 }

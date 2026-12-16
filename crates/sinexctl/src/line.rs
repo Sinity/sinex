@@ -11,8 +11,15 @@ use serde_json::Value;
 use sinex_protocol::rows::{Rows, Step};
 use std::convert::Infallible;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadFormat {
+    Citation,
+    Schema,
+}
+
 #[derive(Default)]
 struct Options {
+    read_format: Option<ReadFormat>,
     endpoint: Option<String>,
     token_file: Option<String>,
     json: bool,
@@ -33,7 +40,7 @@ pub(crate) struct Line {
     stdin: Stdin,
     whole_sql: bool,
     /// `read --follow`: stream the selection's new rows instead of reading a page.
-    follow: bool,
+    follow: Option<super::client::FollowOptions>,
 }
 
 struct Rules;
@@ -105,6 +112,21 @@ fn option(
     match name {
         "--endpoint" => options.endpoint = Some(argument()?),
         "--token-file" => options.token_file = Some(argument()?),
+        "--format" => {
+            if options.read_format.is_some() || options.json {
+                return Err(bad("choose one output format"));
+            }
+            match argument()?.as_str() {
+                "citation" => options.read_format = Some(ReadFormat::Citation),
+                "schema" => options.read_format = Some(ReadFormat::Schema),
+                "json" => {
+                    options.json = true;
+                    request.format = Format::Json;
+                }
+                _ => return Err(bad("--format expects citation, schema or json")),
+            }
+        }
+        "--json" if options.read_format.is_some() => return Err(bad("choose one output format")),
         "--json" if inline.is_none() => {
             options.json = true;
             request.format = Format::Json;
@@ -150,6 +172,8 @@ fn listing(
             rows.page_size = Some(size);
         }
         "--cursor" => request.cursor = Some(argument()?),
+        "--explain" if inline.is_none() => rows.explain = true,
+        "--explain" => return Err(bad("--explain takes no value")),
         "--total" if inline.is_none() => rows.total = true,
         "--total" => return Err(bad("--total takes no value")),
         _ => return Ok(false),
@@ -173,7 +197,7 @@ fn command_start(args: &[String]) -> (usize, bool) {
             .map_or((args[index].as_str(), false), |(name, _)| (name, true));
         match name {
             "--endpoint" | "--token-file" | "--deadline" | "--request-id" | "--budget"
-            | "--cursor" => index += if inline { 1 } else { 2 },
+            | "--cursor" | "--format" => index += if inline { 1 } else { 2 },
             "--json" => {
                 json = true;
                 index += 1;
@@ -217,6 +241,43 @@ fn declared_command(args: &[String], start: usize) -> bool {
             })
 }
 
+fn time_options(args: &[String], mut index: usize) -> Result<Option<(String, usize)>, Failure> {
+    let mut from = None;
+    let mut until = None;
+    let mut around = None;
+    while index < args.len() {
+        let (name, inline) = args[index]
+            .split_once('=')
+            .map_or((args[index].as_str(), None), |(name, text)| {
+                (name, Some(text))
+            });
+        let target = match name {
+            "--from" => &mut from,
+            "--until" => &mut until,
+            "--around" => &mut around,
+            _ => break,
+        };
+        if target.is_some() {
+            return Err(bad(format!("use {name} once")));
+        }
+        *target = Some(match inline {
+            Some(text) => text.to_owned(),
+            None => value(args, &mut index)?,
+        });
+        index += 1;
+    }
+    let selection = match (from, until, around) {
+        (None, None, None) => return Ok(None),
+        (Some(start), Some(end), None) => format!("{start}..{end}"),
+        (None, None, Some(moment)) => moment,
+        _ => return Err(bad("use --from TIME --until TIME or --around TIME")),
+    };
+    if !sinex_model::query_definition::time_selection(&selection) {
+        return Err(bad("expected a complete time selection"));
+    }
+    Ok(Some((selection, index)))
+}
+
 fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, Failure> {
     // The original command parser still owns these commands and their flags.
     // In particular its --all means pagination, unlike selection-line --all.
@@ -241,7 +302,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             request: parsed.request,
             options: std::mem::take(options),
             stdin: Stdin::Unused,
-            follow: false,
+            follow: None,
         }));
     }
     if command >= args.len()
@@ -295,7 +356,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             request,
             options: std::mem::take(options),
             whole_sql: false,
-            follow: false,
+            follow: None,
             stdin: if stdin_request {
                 Stdin::Request
             } else {
@@ -303,6 +364,16 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             },
         }));
     }
+    let normalized;
+    let args = if let Some((selection, end)) = time_options(args, index)? {
+        normalized = std::iter::once(selection)
+            .chain(args[end..].iter().cloned())
+            .collect::<Vec<_>>();
+        index = 0;
+        normalized.as_slice()
+    } else {
+        args
+    };
     let literal = args[index] == "--";
     if literal {
         index += 1;
@@ -337,6 +408,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         index += 1;
     }
     let mut follow = false;
+    let mut stream = super::client::FollowOptions::default();
     while index < args.len() {
         if option(args, &mut index, &mut request, options)? {
             index += 1;
@@ -364,8 +436,32 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
                     options.directory = Some(path.into());
                     return Ok(true);
                 }
-                if verb == "read" && args[*index] == "--follow" {
-                    follow = true;
+                if args[*index] == "--explain" {
+                    rows.explain = true;
+                    return Ok(true);
+                }
+                if verb == "read" {
+                    match args[*index].as_str() {
+                        "--follow" => follow = true,
+                        "--until-idle" => stream.until_idle = true,
+                        word if word == "--after" || word.starts_with("--after=") => {
+                            if stream.after.is_some() {
+                                return Err(bad("read accepts one --after position"));
+                            }
+                            let raw = match word.strip_prefix("--after=") {
+                                Some(raw) => raw.to_owned(),
+                                None => value(args, index)?,
+                            };
+                            let position = raw.parse::<i64>().map_err(|error| {
+                                bad(format!("invalid --after position: {error}"))
+                            })?;
+                            if position < 0 {
+                                return Err(bad("--after requires a nonnegative position"));
+                            }
+                            stream.after = Some(position);
+                        }
+                        _ => return option(args, index, &mut request, options),
+                    }
                     return Ok(true);
                 }
                 option(args, index, &mut request, options)
@@ -390,12 +486,22 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     if stdin == Stdin::References {
         rows.references = Some(Vec::new());
     }
-    if options.directory.is_some() && (follow || !matches!(rows.steps.as_slice(), [Step::Read(_)]))
+    if !follow && (stream.after.is_some() || stream.until_idle) {
+        return Err(bad("--after and --until-idle require read --follow"));
+    }
+    if options.directory.is_some()
+        && (follow || rows.explain || !matches!(rows.steps.as_slice(), [Step::Read(_)]))
     {
         return Err(bad("--to needs one finite read and no other steps"));
     }
+    if options.read_format.is_some()
+        && (follow || options.directory.is_some() || !plain_read(&rows))
+    {
+        return Err(bad("citation and schema need a listing or a plain read"));
+    }
     if follow
-        && (rows.selection.is_none()
+        && (rows.explain
+            || rows.selection.is_none()
             || rows.page_size.is_some()
             || request.cursor.is_some()
             || rows.steps != [Step::Read(Default::default())])
@@ -410,16 +516,23 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         options: std::mem::take(options),
         stdin,
         whole_sql: false,
-        follow,
+        follow: follow.then_some(stream),
     }))
 }
 
+fn plain_read(rows: &Rows) -> bool {
+    !rows.explain && (rows.steps.is_empty() || rows.steps == [Step::Read(Default::default())])
+}
+
 /// Structured follow-ups retain every request option and never repeat writes.
-fn validate(request: &RunnableRequest) -> Result<(), Failure> {
+fn validate(request: &RunnableRequest, format: Option<ReadFormat>) -> Result<(), Failure> {
     if request.request_id.is_empty() {
         return Err(bad("request_id must not be empty"));
     }
     if request.operation != "rows" {
+        if format.is_some() {
+            return Err(bad("citation and schema need a listing or a plain read"));
+        }
         // The daemon checks the arguments against the same declaration.
         return match sinex_commands::declarations()
             .descriptions()
@@ -435,6 +548,9 @@ fn validate(request: &RunnableRequest) -> Result<(), Failure> {
     }
     let rows: Rows = serde_json::from_value(request.arguments.clone())
         .map_err(|error| bad(error.to_string()))?;
+    if format.is_some() && !plain_read(&rows) {
+        return Err(bad("citation and schema need a listing or a plain read"));
+    }
     rows.validate()
 }
 
@@ -460,12 +576,21 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
                     serde_json::to_value(references).expect("references serialize");
             }
         }
-        validate(&line.request)
+        validate(&line.request, line.options.read_format)
     }
     .await;
     line.options.json |= line.request.format == Format::Json;
     if let Err(error) = prepared {
         return failure(&error, line.options.json);
+    }
+    if line.options.read_format == Some(ReadFormat::Schema) {
+        let description = sinex_commands::declarations()
+            .descriptions()
+            .iter()
+            .find(|op| op.spec.name == line.request.operation)
+            .expect("validated operation");
+        super::print_json(&description.output_schema);
+        return std::process::ExitCode::SUCCESS;
     }
     let client = match super::client_options(
         line.options.endpoint.clone(),
@@ -475,12 +600,12 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         Ok(client) => client,
         Err(error) => return failure(&error, line.options.json),
     };
-    if line.follow {
+    if let Some(stream) = line.follow {
         let selection = line.request.arguments["selection"]
             .as_str()
             .expect("a followed line has a selection")
             .to_owned();
-        return follow(&client, &selection, line.options.json).await;
+        return follow(&client, &selection, line.options.json, stream).await;
     }
     if line.whole_sql {
         return super::sql::whole(&client, line.request, line.options.json).await;
@@ -514,6 +639,40 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         .value()
         .and_then(|rows| rows.failure())
         .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code());
+    if line.options.read_format == Some(ReadFormat::Citation) {
+        if let Some(error) = answer
+            .outcome
+            .failure()
+            .or_else(|| answer.value().and_then(|reply| reply.failure()))
+        {
+            return failure(error, false);
+        }
+        let reply = answer.value().expect("successful read");
+        if reply
+            .population
+            .as_ref()
+            .is_some_and(|page| page.rows.len() != reply.references.len())
+        {
+            return failure(&bad("these rows have no individual event citations"), false);
+        }
+        if let command_surface::Outcome::Degraded { missing, .. } = &answer.outcome {
+            eprintln!("incomplete answer: {}", missing.join(", "));
+        }
+        for note in &answer.envelope.notes {
+            eprintln!("{note}");
+        }
+        for omission in &answer.envelope.left_out {
+            eprintln!(
+                "omitted: {}",
+                serde_json::to_string(omission).expect("omission serializes")
+            );
+        }
+        for reference in &reply.references {
+            super::output::emit(&format!("{reference}\n"));
+        }
+        print_next(&line, &answer);
+        return std::process::ExitCode::from(exit);
+    }
     let tree = if line.options.json || exit != 0 {
         None
     } else {
@@ -551,60 +710,69 @@ fn print_answer<T: serde::Serialize>(
         super::print_json(&value);
     }
     if !line.options.json {
-        let mut program = "sinexctl".to_string();
-        for (flag, value) in [
-            ("--endpoint", line.options.endpoint.as_ref()),
-            ("--token-file", line.options.token_file.as_ref()),
-        ] {
-            if let Some(value) = value {
-                program.push_str(&format!(
-                    " {flag} {}",
-                    command_surface::quote_argument(value)
-                ));
-            }
-        }
-        for next in &answer.envelope.next {
-            let request = serde_json::to_string(&next.request).expect("request serializes");
-            let label = serde_json::to_string(&next.label).expect("label serializes");
-            super::output::emit(&format!(
-                "next: {label}: {program} --request {}\n",
-                command_surface::quote_argument(&request)
-            ));
-        }
+        print_next(line, answer);
     }
     std::process::ExitCode::from(exit)
 }
 
+fn print_next<T>(line: &Line, answer: &command_surface::Answer<T>) {
+    let mut program = "sinexctl".to_string();
+    for (flag, value) in [
+        ("--endpoint", line.options.endpoint.as_ref()),
+        ("--token-file", line.options.token_file.as_ref()),
+    ] {
+        if let Some(value) = value {
+            program.push_str(&format!(
+                " {flag} {}",
+                command_surface::quote_argument(value)
+            ));
+        }
+    }
+    for next in &answer.envelope.next {
+        let request = serde_json::to_string(&next.request).expect("request serializes");
+        let label = serde_json::to_string(&next.label).expect("label serializes");
+        let citation = line.options.read_format == Some(ReadFormat::Citation);
+        let format = if citation { " --format citation" } else { "" };
+        let next = format!(
+            "next: {label}: {program}{format} --request {}",
+            command_surface::quote_argument(&request)
+        );
+        if citation {
+            eprintln!("{next}");
+        } else {
+            super::output::emit(&format!("{next}\n"));
+        }
+    }
+}
+
 /// `read --follow`: each new matching row, once, in commit order.
-async fn follow(client: &super::Client, query: &str, json: bool) -> std::process::ExitCode {
+async fn follow(
+    client: &super::Client,
+    query: &str,
+    json: bool,
+    stream: super::client::FollowOptions,
+) -> std::process::ExitCode {
     let local = super::output::Local::new(None);
     if !json {
         super::output::emit("# times in UTC\n");
     }
     let result = client
-        .follow(query, |event, data| {
-            match event {
-                "notice" => eprintln!("# {data}"),
-                "error" => eprintln!("sinexctl: {data}"),
-                _ if json => super::output::emit(&format!("{data}\n")),
-                _ => {
-                    if let Ok(row) = serde_json::from_str::<Value>(data) {
-                        let columns: Vec<String> = row
-                            .as_object()
-                            .map(|object| object.keys().cloned().collect())
-                            .unwrap_or_default();
-                        let table = super::output::table(&columns, &[row], &local);
-                        super::output::emit(
-                            &table
-                                .lines()
-                                .nth(1)
-                                .map(|line| format!("{line}\n"))
-                                .unwrap_or_default(),
-                        );
-                    }
-                }
+        .follow(query, stream, |change, position, row| {
+            if json {
+                super::output::emit(&format!(
+                    "{}\n",
+                    serde_json::json!({"change":change,"position":position,"row":row})
+                ));
+            } else {
+                let columns = row
+                    .as_object()
+                    .expect("validated follow row")
+                    .keys()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let table = super::output::table(&columns, &[row], &local);
+                super::output::emit(&format!("# {change} at {position}\n{table}\n"));
             }
-            true
         })
         .await;
     match result {

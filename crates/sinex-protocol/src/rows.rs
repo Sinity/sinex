@@ -10,6 +10,9 @@ pub struct Rows {
     /// One query or source reference, as one argument.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection: Option<String>,
+    /// Return one match per enclosing window, in input order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub windows: Option<Vec<sinex_model::query_reply::QueryWindow>>,
     /// An ordered explicit population, instead of selection text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references: Option<Vec<String>>,
@@ -21,6 +24,9 @@ pub struct Rows {
     /// answer reports a lower bound rather than scanning the answer again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub total: bool,
+    /// Resolve the question and describe all steps without executing any of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
     /// Continue a read from an accepted write request's original question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<sinex_model::OperationId>,
@@ -29,6 +35,24 @@ pub struct Rows {
 impl Rows {
     /// Population constraints are independent of transport and verb spelling.
     pub fn validate(&self) -> Result<(), Failure> {
+        if self.explain
+            && (self.accepted.is_some()
+                || self.references.is_some()
+                || self.selection.is_none() && !matches!(self.steps.as_slice(), [Step::Recall(_)]))
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "explain needs a new query or recall selection",
+            ));
+        }
+        if self.windows.is_some()
+            && (self.selection.is_none() || self.accepted.is_some() || !self.steps.is_empty())
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "windows needs a query listing without steps",
+            ));
+        }
         if self.selection.is_some() && self.references.is_some() {
             return Err(Failure::new(
                 FailureKind::BadRequest,
@@ -111,7 +135,7 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.view == ReadView::Full
+            if read.view != ReadView::Trace
                 && (read.page_size.is_some()
                     || read.cursor.is_some()
                     || read.direction.is_some()
@@ -215,6 +239,7 @@ pub enum ReadView {
     #[default]
     Full,
     Trace,
+    Timeline,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -272,12 +297,32 @@ pub enum StepOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "reply", rename_all = "snake_case")]
 pub enum StepReply {
+    Explain {
+        plan: Box<sinex_model::query_reply::Explanation>,
+        would_write: bool,
+        steps: Vec<Step>,
+    },
     Records(Vec<serde_json::Value>),
+    Timeline(Vec<TimelineLane>),
     Trace(Vec<sinex_model::query_reply::QueryPage>),
     /// The rendered pack of the population page: its text, presentation,
     /// producer versions and, for a past read context, the preview account.
     Recall(serde_json::Value),
     Written(serde_json::Value),
+}
+
+/// Source lanes share the position and continuation of the selected page.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelineLane {
+    pub source: String,
+    pub points: Vec<TimelinePoint>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+pub struct TimelinePoint {
+    pub when: Option<sinex_model::Timestamp>,
+    pub event_type: String,
+    pub citation: String,
 }
 
 impl RowsReply {

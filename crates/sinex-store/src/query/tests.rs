@@ -633,6 +633,16 @@ async fn grouping_makes_rows_of_groups(db: devkit::pg::TestDatabase) {
     assert_eq!(a.rows.len(), 1);
     assert_eq!(a.rows[0]["day"], json!("2026-09-14"));
     assert_eq!(a.rows[0]["sum_duration"].as_f64(), Some(10.0));
+    assert_eq!(a.units["sum_duration"], "seconds");
+    let renamed = ask(
+        &mut conn,
+        "commands | fields duration as elapsed, exit_code as duration",
+    )
+    .await;
+    assert_eq!(
+        serde_json::to_value(&renamed.units).unwrap(),
+        json!({"elapsed":"seconds"})
+    );
     let a = ask(
         &mut conn,
         "events | group by source | count | sort by source",
@@ -1292,6 +1302,7 @@ async fn selected_event_identity_survives_a_renamed_projection(db: devkit::pg::T
         "events | fields text as id",
         &context,
         &Page::default(),
+        None,
     )
     .await
     .unwrap();
@@ -1456,4 +1467,91 @@ async fn read_all_sql(conn: &mut PgConnection, statement: &str) -> Result<Vec<Js
             }
         }
     }
+}
+
+#[devkit::test]
+async fn explain_binds_a_short_logical_day_without_opening_events(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    sqlx::query("ALTER VIEW core.visible_events RENAME TO unavailable_events")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let ctx = Context::new(
+        "2026-03-29T12:00:00Z".parse().unwrap(),
+        jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
+        jiff::civil::Time::constant(4, 0, 0, 0),
+    );
+    let plan = explain(
+        &mut conn,
+        "events where when in yesterday | fields id",
+        &ctx,
+        false,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(plan.zone, "Europe/Warsaw");
+    assert_eq!(plan.day_start, "04:00:00");
+    assert_eq!(plan.from.as_deref(), Some("2026-03-28T03:00:00Z"));
+    assert_eq!(plan.until.as_deref(), Some("2026-03-29T02:00:00Z"));
+    assert_eq!(plan.fields, ["id"]);
+    assert!(plan.statement.unwrap().contains("visible_events"));
+}
+
+#[devkit::test]
+async fn windows_parameter_joins_outer_rows(db: devkit::pg::TestDatabase) {
+    use sinex_model::query_reply::QueryWindow;
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    admit_commands(&mut conn, &[("first", "/"), ("second", "/")]).await;
+    let at = |delta| Timestamp::from_unix_secs(BASE + delta).unwrap();
+    let windows = [
+        QueryWindow {
+            from: at(0),
+            until: at(60),
+        },
+        QueryWindow {
+            from: at(-1),
+            until: at(61),
+        },
+    ];
+    let query = "commands | sort by when | fields command";
+    let mut page = Page::first(1);
+    let mut rows = Vec::new();
+    for expected in 0..3 {
+        let answer = read_page(&mut conn, query, &ctx(), &page, Some(&windows))
+            .await
+            .unwrap()
+            .answer;
+        assert_eq!(answer.total, 3);
+        rows.extend(answer.rows);
+        page.cursor = answer.page.cursor;
+        assert_eq!(page.cursor.is_some(), expected < 2);
+        if expected == 0 {
+            assert!(
+                read_page(&mut conn, query, &ctx(), &page, Some(&windows[..1]))
+                    .await
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(
+        rows,
+        [
+            json!({"window_index":0,"command":"first"}),
+            json!({"window_index":1,"command":"first"}),
+            json!({"window_index":1,"command":"second"}),
+        ]
+    );
+    assert!(
+        read_page(&mut conn, query, &ctx(), &page, Some(&[]))
+            .await
+            .unwrap()
+            .answer
+            .rows
+            .is_empty()
+    );
 }

@@ -3,6 +3,43 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value as Json;
 
+/// A bound question before any event access. A data-dependent selection
+/// states what must be resolved before SQL can be produced.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Explanation {
+    pub zone: String,
+    pub day_start: String,
+    pub now: String,
+    pub from: Option<String>,
+    pub until: Option<String>,
+    pub relation: String,
+    pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub units: std::collections::BTreeMap<String, String>,
+    pub read_as: String,
+    pub statement: Option<String>,
+    pub lookup: Option<String>,
+    pub classification: SelectionKind,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectionKind {
+    Query,
+    Search,
+    Saved,
+    Recall,
+    Walk,
+}
+
+/// An outer row's half-open interval in a window join.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueryWindow {
+    pub from: crate::Timestamp,
+    pub until: crate::Timestamp,
+}
+
 /// One page of an answer.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct QueryPage {
@@ -11,6 +48,8 @@ pub struct QueryPage {
     pub read_as: String,
     pub resolved: ResolvedRead,
     pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub units: std::collections::BTreeMap<String, String>,
     pub rows: Vec<Json>,
     /// Rows in the whole answer when `total_exact`; otherwise at least this
     /// many. An exact total is counted only on request ([`QueryPage`] readers
