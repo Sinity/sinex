@@ -515,7 +515,19 @@ async fn time_listing_is_timeline_by_lane() {
         );
     }
     assert_eq!(citations.len(), 3);
-    let full = world.line(READ, &[day, "read"]);
+    let restricted = world.line(READ, &[day, "read"]);
+    let visible = restricted["value"]["steps"][0]["outcome"]["reply"]["reply"]
+        .as_array()
+        .unwrap();
+    let guarded: Vec<_> = visible
+        .iter()
+        .filter(|row| row["event_type"] == "command.imported")
+        .collect();
+    assert_eq!(guarded.len(), 3);
+    for row in guarded {
+        assert_eq!(row["payload"], json!({"withheld":"guarded"}));
+    }
+    let full = world.line(OPERATOR, &[day, "read"]);
     let records = full["value"]["steps"][0]["outcome"]["reply"]["reply"]
         .as_array()
         .unwrap();
