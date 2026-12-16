@@ -191,7 +191,7 @@ pub struct PurchaseObserved {
 /// its own event with a recurrence ID. Expanding a rule into its instances is
 /// a derivation (`calendar.instance`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 4, type = "calendar.event",
+#[event(version = 5, type = "calendar.event",
     key = ["calendar", "uid", "recurrence_id"],
     replace = newer,
     time = start,
@@ -199,8 +199,13 @@ pub struct PurchaseObserved {
     removed_if = cancelled
 )]
 pub struct CalendarEvent {
-    /// The calendar it belongs to (the export's calendar name).
+    /// The calendar it belongs to: its own ID (`X-WR-RELCALID`), else its
+    /// name (`X-WR-CALNAME`), else the export file's name when the calendar
+    /// names itself nowhere.
     pub calendar: String,
+    /// The calendar's display name (`X-WR-CALNAME`), when it gives one.
+    #[serde(default)]
+    pub calendar_name: Option<String>,
     pub uid: String,
     /// For one changed instance of a series, the start the series gives it,
     /// as written.

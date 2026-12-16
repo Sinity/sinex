@@ -2,6 +2,14 @@
 //! and undo, their comparisons, and resuming one that stopped early. Each
 //! batch is one writer job, so live admission runs between batches; the batch
 //! size follows how long the previous batch held the writer.
+//!
+//! Source scopes stream their reading IDs once on the read connection at the
+//! operation's start position and saved lower bound; the writer never waits
+//! for that stream inside a transaction. Batch sizing counts only time on the
+//! writer, not selection or queueing. A batch that exceeds the statement
+//! timeout rolls back and retries with fewer roots; one that meets a search or
+//! embedding index lock retries the same roots outside the writer without
+//! advancing.
 use crate::Result;
 use crate::writer::{WriteError, WriterHandle};
 use futures::TryStreamExt;

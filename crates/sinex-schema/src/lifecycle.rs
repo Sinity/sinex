@@ -1,4 +1,15 @@
 //! Current reading and material state is a read of their recorded transitions.
+//!
+//! `core.events` holds live and archived readings in place. `audit.archive_changes`
+//! records every archive and restore with position, time, reason and operation;
+//! `audit.archived` selects the latest transition of each archived reading, and
+//! its unique `(event_id, commit_seq)` index serves as-of reads in both
+//! directions. `core.event_tombstones` holds skeletons with the key hash and
+//! both positions; a check leaves older rows with unknown position or class
+//! and requires complete metadata on every later write.
+//! `raw.material_changes` records material moves, read through
+//! `raw.material_state`. An operation is a row of `core.operations`, written
+//! by its first batch.
 use sqlx::{Executor, PgConnection};
 
 pub(crate) const ARCHIVE_OPERATION: &str = "CREATE INDEX archive_changes_operation ON audit.archive_changes (operation_id, event_id) WHERE archived AND operation_id IS NOT NULL";

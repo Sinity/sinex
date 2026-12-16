@@ -1,4 +1,7 @@
 //! Sync file contents before publishing a replacement name.
+//! Producer positions and unacknowledged journals are replaced through one
+//! synced atomic rename, written only when the position changes, so an idle
+//! binding costs no sync or rename.
 use std::{fs::File, io, path::Path};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

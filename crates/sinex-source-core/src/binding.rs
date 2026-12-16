@@ -40,6 +40,29 @@ pub struct Settings {
     /// The source's own options (a selection, a capture interval).
     #[serde(default, skip_serializing_if = "Value::is_null")]
     pub options: Value,
+    /// When a staged export was taken, as the operator stated it
+    /// (`YYYY-MM-DD` or an RFC 3339 instant). An export's readings are
+    /// ordered by it, not by the file's modification time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub export_date: Option<String>,
+}
+
+/// The reading order of an export taken at `date` (`YYYY-MM-DD`, the start
+/// of that UTC day, or an RFC 3339 instant): its Unix time in nanoseconds,
+/// the unit file modification times order undated exports in.
+pub fn export_order(date: &str) -> Result<i64, String> {
+    let at = match date.parse::<jiff::Timestamp>() {
+        Ok(at) => at,
+        Err(_) => date
+            .parse::<jiff::civil::Date>()
+            .map_err(|_| {
+                format!("export date {date:?} is neither YYYY-MM-DD nor an RFC 3339 time")
+            })?
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .map_err(|error| format!("export date {date:?}: {error}"))?
+            .timestamp(),
+    };
+    i64::try_from(at.as_nanosecond()).map_err(|_| format!("export date {date:?} is out of range"))
 }
 
 impl Settings {
@@ -60,6 +83,12 @@ impl Settings {
                 .to_owned(),
         );
         Ok(self)
+    }
+
+    /// The reading order of the export this binding reads, when its date was
+    /// stated.
+    pub fn export_order(&self) -> Result<Option<i64>, String> {
+        self.export_date.as_deref().map(export_order).transpose()
     }
 
     /// The resolved zone; UTC only when none was ever recorded.
@@ -563,10 +592,7 @@ impl Reader for Rows {
                 DriverError::Read("a stored row part exceeds the address space".into())
             })?
         ];
-        material
-            .bytes
-            .read_exact_at(0, &mut bytes)
-            .map_err(DriverError::from)?;
+        material.bytes.read_exact_at(0, &mut bytes)?;
         self.state.remember_rows(material.reference.id, &bytes);
         Ok(true)
     }

@@ -505,7 +505,6 @@ impl Api {
     pub(super) async fn crawl(
         &self,
         caller: &Caller,
-        allow: Vec<String>,
         urls: Vec<String>,
         limit: Option<u64>,
         pause: u64,
@@ -517,7 +516,6 @@ impl Api {
             &self.blobs,
             writer,
             &self.host,
-            allow,
             urls,
             limit.map(|l| usize::try_from(l).unwrap_or(usize::MAX)),
             std::time::Duration::from_secs(pause),
@@ -543,6 +541,9 @@ impl Api {
         batch_events: Option<u64>,
     ) -> Result<Reply> {
         let items = crate::stage::items(paths, parsers)?;
+        if let Some(date) = &export_date {
+            sinex_source_core::binding::export_order(date).map_err(Error::bad_request)?;
+        }
         if batch_events == Some(0) {
             return Err(Error::bad_request(
                 "--batch-events needs at least one reading per batch",

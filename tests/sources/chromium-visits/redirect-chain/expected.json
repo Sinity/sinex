@@ -1,0 +1,116 @@
+[
+  {
+    "record_offset": 0,
+    "events": [
+      {
+        "type": "browser.visit",
+        "ts": "2024-01-17T21:20:00Z",
+        "time": "Intrinsic",
+        "key": "db49dd2eaa50bbf373fa24eff3e91a59512772f554e7309ca5973712c4b9015b",
+        "state": "Present",
+        "payload": {
+          "profile": "input",
+          "visit_id": 201,
+          "url": "https://example.org/typed",
+          "title": "Typed",
+          "visited_at": "2024-01-17T21:20:00Z",
+          "from_visit": null,
+          "transition": 805306369,
+          "transition_core": "typed",
+          "transition_qualifiers": [
+            "chain_start",
+            "chain_end"
+          ],
+          "redirect_hop": false,
+          "duration_us": 1000000,
+          "database_generation": "golden-host:7:11"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 195,
+    "events": [
+      {
+        "type": "browser.visit",
+        "ts": "2024-01-17T21:20:10Z",
+        "time": "Intrinsic",
+        "key": "485a46e39daefd9a31fe89a2a2049eb49dde92668bc3be5304b30a7bc7540e5b",
+        "state": "Present",
+        "payload": {
+          "profile": "input",
+          "visit_id": 202,
+          "url": "https://example.org/click",
+          "title": null,
+          "visited_at": "2024-01-17T21:20:10Z",
+          "from_visit": 201,
+          "transition": 268435456,
+          "transition_core": "link",
+          "transition_qualifiers": [
+            "chain_start"
+          ],
+          "redirect_hop": false,
+          "duration_us": null,
+          "database_generation": "golden-host:7:11"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 383,
+    "events": [
+      {
+        "type": "browser.visit",
+        "ts": "2024-01-17T21:20:10.1Z",
+        "time": "Intrinsic",
+        "key": "db86953cbaa0350981656a7e7ef7709afccacc6b277a21bb7c2c49b708435d93",
+        "state": "Present",
+        "payload": {
+          "profile": "input",
+          "visit_id": 203,
+          "url": "https://example.org/moved",
+          "title": null,
+          "visited_at": "2024-01-17T21:20:10.1Z",
+          "from_visit": 202,
+          "transition": -2147483648,
+          "transition_core": "link",
+          "transition_qualifiers": [
+            "server_redirect"
+          ],
+          "redirect_hop": true,
+          "duration_us": null,
+          "database_generation": "golden-host:7:11"
+        }
+      }
+    ]
+  },
+  {
+    "record_offset": 573,
+    "events": [
+      {
+        "type": "browser.visit",
+        "ts": "2024-01-17T21:20:10.2Z",
+        "time": "Intrinsic",
+        "key": "faf1ccdb9ff70f45ac4284cd5027393ff0c5ed9116cf98ea8822a2889cd73b3f",
+        "state": "Present",
+        "payload": {
+          "profile": "input",
+          "visit_id": 204,
+          "url": "https://example.org/landing",
+          "title": "Landing",
+          "visited_at": "2024-01-17T21:20:10.2Z",
+          "from_visit": 203,
+          "transition": 1610612736,
+          "transition_core": "link",
+          "transition_qualifiers": [
+            "chain_end",
+            "client_redirect"
+          ],
+          "redirect_hop": true,
+          "duration_us": 5000000,
+          "database_generation": "golden-host:7:11"
+        }
+      }
+    ]
+  }
+]

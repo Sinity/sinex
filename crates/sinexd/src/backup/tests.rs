@@ -552,6 +552,7 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
     let context = sinex_query::Context::utc("2026-01-01T00:00:00Z".parse().unwrap());
     let selection = "commands | sort by command | fields id,command";
     let first = Page {
+        total: false,
         size: Some(1),
         cursor: None,
     };

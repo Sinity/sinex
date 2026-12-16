@@ -11,6 +11,10 @@
 //! the runner, the reader and the publisher, and the API serves reads from its
 //! own pool and writes through the writer. The source tasks and signals are
 //! added here by their lanes.
+//!
+//! The API socket is bound only after NATS acknowledges every producer request
+//! subscription on the connection, so a client's first producer request after
+//! the socket appears is served; subscription failures stop the daemon.
 use crate::api::{self, Api};
 use crate::commit_reader;
 use crate::dirty_keys::Registered;
@@ -330,6 +334,12 @@ async fn serve(
             .or_default()
             .push(o.telemetry_spool.clone());
     }
+    let (readers_stop, mut s) = (catalog.readers_stop.clone(), stop.clone());
+    tasks.spawn("reader stop", async move {
+        let _ = s.wait_for(|stopped| *stopped).await;
+        readers_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    });
     let active_derivations = catalog.select(|name| sources.runs(name) == Some(true));
     let sampled_derivations = capture_telemetry.then(|| {
         active_derivations
@@ -372,6 +382,7 @@ async fn serve(
     )
     .await?
     .with_blobs(blobs.clone());
+    let derivation_counts = runner.counts_feed();
     let wake = Arc::new(Notify::new());
     let (w, mut c, s) = (wake.clone(), commits.clone(), stop.clone());
     tasks.spawn("derivation runner", async move {
@@ -518,6 +529,7 @@ async fn serve(
                 telemetry_js,
                 confirmed,
                 sampled_derivations,
+                telemetry::DerivationWork::new(derivation_counts),
                 sampler,
                 stop.clone(),
             ),

@@ -16,6 +16,7 @@
 //! frontend reads it; read as UTC it would be an hour or two early.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::event_types::social::{
@@ -43,7 +44,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "account.setting",
     ],
     framer: Framer::export(frame, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

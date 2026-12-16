@@ -262,7 +262,7 @@ async fn run_derive(
     }
     runner.end_runs().await?;
     drop(runner);
-    writer_task.await.map_err(Error::from)?
+    writer_task.await?
 }
 
 /// This process's peak resident memory (VmHWM), in MB.

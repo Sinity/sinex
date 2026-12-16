@@ -292,14 +292,8 @@ impl Api {
             request @ Request::Replay { .. } => self.replay_request(caller, request).await,
             request @ Request::Recompute { .. } => self.recompute_request(caller, request).await,
             request @ Request::Comparisons { .. } => self.comparisons(caller, request).await,
-            Request::Crawl {
-                allow,
-                url,
-                limit,
-                pause,
-            } => {
-                self.crawl(caller, allow, url, limit, pause.unwrap_or(2))
-                    .await
+            Request::Crawl { url, limit, pause } => {
+                self.crawl(caller, url, limit, pause.unwrap_or(2)).await
             }
             request @ (Request::ForecastIssue { .. }
             | Request::ForecastResolve { .. }

@@ -300,7 +300,15 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
     .await
     .unwrap();
     assert_eq!(names.len(), 2);
-    let first = ask(&mut conn, "matchingreuse").await;
+    let first = ask_page(
+        &mut conn,
+        "matchingreuse",
+        Page {
+            total: true,
+            ..Page::default()
+        },
+    )
+    .await;
     assert_eq!(first.total, 96);
     assert_eq!(first.rows.len(), 50);
     assert!(
@@ -313,6 +321,7 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         &mut conn,
         "matchingreuse",
         Page {
+            total: true,
             size: Some(50),
             cursor: first.page.cursor.clone(),
         },
@@ -329,6 +338,15 @@ async fn matching_compressed_search_rows_page_with_grants_and_snippets(
         .collect();
     assert_eq!(ids.len(), 96);
     set_grants(&mut conn, "guarded").await.unwrap();
-    assert_eq!(ask(&mut conn, "matchingreuse").await.total, 128);
+    let guarded = ask_page(
+        &mut conn,
+        "matchingreuse",
+        Page {
+            total: true,
+            ..Page::default()
+        },
+    )
+    .await;
+    assert_eq!(guarded.total, 128);
     set_grants(&mut conn, "").await.unwrap();
 }

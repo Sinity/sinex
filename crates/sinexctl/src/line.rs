@@ -144,6 +144,8 @@ fn listing(
             rows.page_size = Some(size);
         }
         "--cursor" => request.cursor = Some(argument()?),
+        "--total" if inline.is_none() => rows.total = true,
+        "--total" => return Err(bad("--total takes no value")),
         _ => return Ok(false),
     }
     Ok(true)

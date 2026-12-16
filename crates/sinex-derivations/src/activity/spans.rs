@@ -103,8 +103,12 @@ impl Keyed for ActivitySpans {
                     })
                     .map(|piece| cite(piece.event))
                     .collect();
-                agency_evidence.sort_by_key(|cited| cited.record.clone());
-                agency_evidence.dedup_by(|first, next| first.record == next.record);
+                // Two readings of one record cite the lower reading ID, so
+                // the span does not depend on which reading arrived first.
+                agency_evidence.sort_by(|first, next| {
+                    (&first.record, first.event).cmp(&(&next.record, next.event))
+                });
+                agency_evidence.dedup_by(|next, first| first.record == next.record);
                 // Both sides of a boundary are dependencies, including an
                 // absence which ended here and input points with no duration.
                 let boundary = changes[&start]

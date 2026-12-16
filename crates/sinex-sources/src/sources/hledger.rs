@@ -28,7 +28,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::ExportArchive),
     expect: Expectation::continuous_days(30),
     purpose: "journal transactions and their postings",
-    class: Class::Guarded,
     parser: "hledger",
     event_types: &[
         "transaction.posted",
@@ -36,7 +35,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "journal.imported",
     ],
     framer: sinex_source_core::Framer::export(framing::complete, TRANSACTIONS),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct HledgerParser {

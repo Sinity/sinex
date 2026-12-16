@@ -7,13 +7,14 @@ root_markers = ["Cargo.toml", "flake.nix", "xtask"]
 kind = "nix-develop"
 command = ["nix", "develop", "--command"]
 cache_inputs = ["flake.nix", "flake.lock", "rust-toolchain.toml", "nix"]
-inherit = ["HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINNIX_TEMPORARY_ROOT"]
+inherit = ["HOME", "USER", "LANG", "PATH", "TMPDIR", "XDG_RUNTIME_DIR", "CARGO_TARGET_DIR", "SINEX_ROOT", "SINEX_BENCH_HOME", "SINEX_TEST_HISTORY_DIR", "SINNIX_TEMPORARY_ROOT"]
 unset = ["DATABASE_URL", "PGHOST", "PGPORT", "PGDATABASE", "PGUSER", "SQLX_OFFLINE"]
 [environment.values]
 # One-off checks leave incremental storage to repeated edit/test runs.
 CARGO_INCREMENTAL = "0"
 
 [operations.check]
+source = "snapshot"
 description = "Format check, dependency boundaries and clippy against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
 pool = "compile"
@@ -21,6 +22,7 @@ result = "exit"
 timeout_seconds = 1800
 
 [operations.test]
+source = "snapshot"
 description = "All Rust tests under nextest; each database test clones the schema template"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 pool = "bulk"
@@ -39,6 +41,7 @@ timeout_seconds = 1800
 cache = "none"
 
 [operations.focused]
+source = "snapshot"
 description = "Selected nextest runs. Optional --incremental before -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 arguments = "required"
@@ -47,15 +50,6 @@ environment = { DEVKIT_RUN_RESULT = "json" }
 result = "json"
 # The outer budget includes compilation; individual test deadlines are unchanged.
 timeout_seconds = 3600
-
-[operations.private_history]
-description = "Copied Atuin acceptance: interrupted admission, public queries and unchanged reread"
-exec = ["bash", ".agentctl/private-history.sh"]
-arguments = "required"
-pool = "normal"
-result = "exit"
-timeout_seconds = 900
-cache = "none"
 
 [operations.package]
 description = "Build the Nix runtime package. Required checks and tests run separately."
@@ -122,6 +116,7 @@ timeout_seconds = 0
 cache = "none"
 
 [operations.compile]
+source = "snapshot"
 description = "Selected package or target compilation against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]
 arguments = "required"

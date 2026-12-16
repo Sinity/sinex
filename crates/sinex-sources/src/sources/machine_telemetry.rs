@@ -20,6 +20,7 @@
 //! each of its inputs was last checked, its journal cursor), overwritten in
 //! place.
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::telemetry::{HardwareState, ProcessKilled, ResourceSampled};
 use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
@@ -73,7 +74,7 @@ const fn spec(parser: &'static str, event_types: &'static [&'static str]) -> Sou
 
         event_types,
         framer: sinex_source_core::Framer::LINES,
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(Class::Open)
     }
 }
 

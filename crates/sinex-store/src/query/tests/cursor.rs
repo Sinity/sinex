@@ -25,6 +25,7 @@ async fn continuation_keeps_relative_time_at_the_original_logical_day(
         text,
         &before,
         Page {
+            total: true,
             size: Some(2),
             cursor: None,
         },
@@ -37,6 +38,7 @@ async fn continuation_keeps_relative_time_at_the_original_logical_day(
         text,
         &after,
         Page {
+            total: true,
             size: Some(3),
             cursor: first.page.cursor,
         },
@@ -68,6 +70,7 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
         text,
         &ctx,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -75,6 +78,7 @@ async fn continuation_refuses_changed_time_settings_and_a_different_bound_ast(
     .await
     .unwrap();
     let page = Page {
+        total: false,
         size: Some(1),
         cursor: first.page.cursor,
     };
@@ -150,6 +154,7 @@ async fn duplicate_selected_rows_cannot_cancel_the_view_change_check(db: devkit:
         text,
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -167,6 +172,7 @@ async fn duplicate_selected_rows_cannot_cancel_the_view_change_check(db: devkit:
         text,
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },
@@ -187,6 +193,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
         &text,
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -198,6 +205,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
         ids[0].0,
         &ctx(),
         &Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor.clone(),
         },
@@ -215,6 +223,7 @@ async fn walk_pages_use_the_same_question_and_visible_result_checks(db: devkit::
             &other,
             &ctx(),
             Page {
+                total: false,
                 size: Some(1),
                 cursor: first.page.cursor
             }
@@ -239,6 +248,7 @@ async fn cursor_authentication_and_page_sizes_are_checked_before_integer_convers
         "commands",
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -256,6 +266,7 @@ async fn cursor_authentication_and_page_sizes_are_checked_before_integer_convers
                 "commands",
                 &ctx(),
                 Page {
+                    total: false,
                     size: Some(1),
                     cursor: Some(token)
                 }
@@ -270,6 +281,7 @@ async fn cursor_authentication_and_page_sizes_are_checked_before_integer_convers
             "commands",
             &ctx(),
             Page {
+                total: false,
                 size: Some(u64::MAX),
                 cursor: None
             }
@@ -319,6 +331,7 @@ async fn page_count_and_rows_keep_one_snapshot_across_concurrent_run_completion(
             "events where near (runs where status = running) within 1h | sort by when",
             &ctx(),
             Page {
+                total: false,
                 size: Some(100),
                 cursor: None,
             },
@@ -401,6 +414,7 @@ async fn a_metadata_change_invalidates_the_cursor_and_a_fresh_question_observes_
         text,
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -417,6 +431,7 @@ async fn a_metadata_change_invalidates_the_cursor_and_a_fresh_question_observes_
         text,
         &ctx(),
         Page {
+            total: false,
             size: Some(1),
             cursor: first.page.cursor,
         },
@@ -495,6 +510,7 @@ async fn cursor_secret_is_not_public_sql_and_open_paging_needs_no_unlock(
         "commands | sort by exit_code desc | fields command",
         &ctx(),
         Page {
+            total: true,
             size: Some(2),
             cursor: None,
         },
@@ -506,6 +522,7 @@ async fn cursor_secret_is_not_public_sql_and_open_paging_needs_no_unlock(
         "commands | sort by exit_code desc | fields command",
         &ctx(),
         Page {
+            total: true,
             size: Some(3),
             cursor: first.page.cursor,
         },
@@ -528,6 +545,7 @@ async fn equivalent_questions_keep_one_keyset(db: devkit::pg::TestDatabase) {
         a,
         &ctx(),
         Page {
+            total: true,
             size: Some(1),
             cursor: None,
         },
@@ -539,6 +557,7 @@ async fn equivalent_questions_keep_one_keyset(db: devkit::pg::TestDatabase) {
         b,
         &ctx(),
         Page {
+            total: true,
             size: Some(50),
             cursor: first.page.cursor,
         },
@@ -980,4 +999,78 @@ async fn retained_pages_read_one_registry_snapshot_and_seal_compact_cursors(
         .answer;
     assert_eq!(declaration_reads(&mut conn).await - before, 3);
     assert_eq!(next.rows, [json!({"id":ids[1].0,"status":"running"})]);
+}
+
+/// A first page that does not hold the whole answer counts it only on
+/// request: otherwise it reports a lower bound (its rows plus the one that
+/// showed there is more), which grows with the pages read and is exact on the
+/// last. A total asked for on the first page stays exact on every page.
+#[devkit::test]
+async fn an_exact_total_is_counted_only_on_request(db: devkit::pg::TestDatabase) {
+    let mut conn = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    world(&mut conn).await;
+    let ctx = ctx();
+    let text = "commands | sort by when";
+    let all = ask_at(&mut conn, text, &ctx, Page::default())
+        .await
+        .unwrap();
+    let answer = all.rows.len() as i64;
+    assert!(
+        answer >= 4,
+        "the fixture answers with several pages: {answer}"
+    );
+    assert!(all.total_exact);
+    assert_eq!(all.total, answer);
+
+    // Without the flag: a lower bound that tightens, exact on the last page.
+    let mut page = Page {
+        total: false,
+        size: Some(1),
+        cursor: None,
+    };
+    let mut seen = 0;
+    loop {
+        let read = ask_at(&mut conn, text, &ctx, page).await.unwrap();
+        seen += read.rows.len() as i64;
+        match &read.page.cursor {
+            Some(cursor) => {
+                assert!(!read.total_exact, "page ending at {seen}");
+                assert_eq!(read.total, seen + 1);
+                page = Page {
+                    total: false,
+                    size: Some(1),
+                    cursor: Some(cursor.clone()),
+                };
+            }
+            None => {
+                assert!(read.total_exact);
+                assert_eq!(read.total, answer);
+                break;
+            }
+        }
+    }
+    assert_eq!(seen, answer);
+
+    // With the flag: the exact total on the first page and every continuation.
+    let first = ask_at(
+        &mut conn,
+        text,
+        &ctx,
+        Page {
+            total: true,
+            size: Some(1),
+            cursor: None,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(first.total_exact);
+    assert_eq!(first.total, answer);
+    let next = ask_at(&mut conn, text, &ctx, Page::after(&first))
+        .await
+        .unwrap();
+    assert!(next.total_exact);
+    assert_eq!(next.total, answer);
 }

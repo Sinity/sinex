@@ -1,4 +1,15 @@
 //! Authentication and read-context binding shared by every paged Sinex surface.
+//!
+//! A page reads its registry definitions in the answer's snapshot and checks
+//! each body against its stored hash; an exact match with the executable's
+//! declarations shares its prepared vocabulary. A sealed cursor carries a
+//! digest of the ordered definition hashes and the kind versions added to or
+//! omitted from the executable's set; the reader authenticates it before
+//! parsing, reopens those versions and checks the digest. For paged
+//! selections over mutable metadata the reader seals a digest of the ordered
+//! answer, hidden seek keys included, and recomputes it at the original event
+//! position when metadata changes. A first page fetches one extra row to
+//! detect continuation.
 use super::*;
 pub use query_language::cursor::OrderPosition as Position;
 pub use query_language::cursor::{Direction, compare_positions};

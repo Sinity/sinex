@@ -17,6 +17,10 @@ pub struct Rows {
     pub steps: Vec<Step>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page_size: Option<u64>,
+    /// Count the whole answer. Without it a first page that does not hold the
+    /// answer reports a lower bound rather than scanning the answer again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub total: bool,
     /// Continue a read from an accepted write request's original question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<sinex_model::OperationId>,

@@ -365,6 +365,7 @@ impl Api {
             let page = Page {
                 size: request.page_size,
                 cursor: metadata.cursor().map(str::to_owned),
+                total: request.total,
             };
             let selected = if let Some(question) = &question {
                 question.read(conn, &page).await
@@ -398,7 +399,14 @@ impl Api {
         let shown = population
             .as_ref()
             .map_or(event_ids.len(), |page| page.rows.len()) as u64;
-        let count = population.as_ref().map_or(shown, |page| page.total as u64);
+        let count = population
+            .as_ref()
+            .map_or(command_surface::Count::exact(shown), |page| {
+                command_surface::Count {
+                    value: page.total as u64,
+                    lower_bound: !page.total_exact,
+                }
+            });
         let event_selection = event_ids.len() as u64 == shown;
         let mut reports = Vec::new();
         let mut next = Vec::new();
@@ -550,6 +558,7 @@ impl Api {
                             let mut pages = Vec::new();
                             for id in &event_ids {
                                 let page = Page {
+                                    total: false,
                                     size: read.page_size,
                                     cursor: read.cursor.clone(),
                                 };
@@ -682,7 +691,7 @@ impl Api {
         }
         answer.envelope.read_as = read_as;
         if reads || !lifecycle {
-            answer.envelope.count = Some(command_surface::Count::exact(count));
+            answer.envelope.count = Some(count);
             answer.envelope.shown = Some(shown);
         }
         answer.envelope.next = next

@@ -21,6 +21,7 @@
 //! removed; the new reading is the newer one. A message kept in two folders
 //! and deleted from the one it was last read in is recorded as removed.
 use mailparse::{MailHeaderMap, ParsedMail};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::communication::{MailAttachment, MailMessage};
 use sinex_model::json::JsonExt;
@@ -38,13 +39,13 @@ pub const MBOX: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["mail.message"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_mbox,
         sinex_source_core::drivers::export_archive::Framing::Mbox,
     ),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const MAILDIR: SourceSpec = SourceSpec {
@@ -59,7 +60,7 @@ pub const MAILDIR: SourceSpec = SourceSpec {
         sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct MailParser;

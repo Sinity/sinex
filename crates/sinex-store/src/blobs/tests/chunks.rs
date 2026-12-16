@@ -46,6 +46,18 @@ async fn offer(
     offered
 }
 
+/// The names of the content-defined chunks of `after` that `before` does not
+/// have: what a store holding `before` must add to hold `after` too.
+fn chunks_only_in(after: &[u8], before: &[u8]) -> usize {
+    let names = |bytes: &[u8]| -> std::collections::BTreeSet<String> {
+        hashed_blobs::Chunker::plain(hashed_blobs::ChunkSizes::default())
+            .chunks(bytes)
+            .map(|chunk| name(&chunk.unwrap()))
+            .collect()
+    };
+    names(after).difference(&names(before)).count()
+}
+
 fn segment_len(root: &Path) -> u64 {
     std::fs::metadata(root.join(SEGMENT)).unwrap().len()
 }
@@ -153,9 +165,7 @@ async fn a_rewrite_changed_in_one_place_stores_only_the_changed_chunks(
             ChunkBytes::Located(_) => None,
         })
         .collect();
-    // One changed byte rewrites the chunk holding it, and at most the next
-    // one if the change moved a cut point.
-    assert!(matches!(new.len(), 1 | 2), "{new:?}");
+    assert_eq!(new.len(), chunks_only_in(&second, &first), "{new:?}");
     blobs
         .put_chunks(&name(&second), second.len() as u64, offered)
         .unwrap();
@@ -258,7 +268,11 @@ async fn removing_a_chunked_blob_keeps_the_chunks_another_blob_holds(db: devkit:
     .fetch_all(&mut conn)
     .await
     .unwrap();
-    assert!(matches!(only_first.len(), 1 | 2), "{only_first:?}");
+    assert_eq!(
+        only_first.len(),
+        chunks_only_in(&first, &second),
+        "{only_first:?}"
+    );
 
     sqlx::query("UPDATE core.blobs SET status='deleting' WHERE hash=$1")
         .bind(name(&first))

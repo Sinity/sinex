@@ -18,6 +18,7 @@
 //! cell is the header's label is a message with that subject. The header is
 //! carried with the member it belongs to, across the member's parts.
 use crate::sources::{fields, mail};
+use sinex_model::Class;
 use sinex_model::event_types::communication::MailMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES, frame_mbox};
@@ -31,10 +32,10 @@ pub const PST: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "mail recall and correspondence history",
     parser: "rfc5322-mail",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["mail.message"],
     framer: Framer::export(frame_mbox, Framing::Mbox),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const CSV: SourceSpec = SourceSpec {
@@ -46,7 +47,7 @@ pub const CSV: SourceSpec = SourceSpec {
     parser_version: 5,
     event_types: &["mail.message"],
     framer: Framer::export(frame_csv, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 mod staging;

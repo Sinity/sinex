@@ -1009,3 +1009,175 @@ fn a_released_snoozed_historical_notice_is_shown_again() {
         })
     );
 }
+
+/// A value or action outlet runs only after its attempt is committed as
+/// unknown and taken out of the outbox. A process that stops while the
+/// outlet is in flight therefore leaves the attempt recorded and never runs
+/// it a second time.
+#[devkit::test]
+async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::pg::TestDatabase) {
+    use axum::routing::post;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let url = db.url(None);
+    let dir = tempfile::tempdir().unwrap();
+    let mut context = crate::reader_context::ReaderContext::open_with_keys(
+        &url,
+        dir.path(),
+        crate::dirty_keys::Registered::new(
+            &[],
+            sinex_model::time_settings::TimeSettings::new("UTC", 4, 0).unwrap(),
+        ),
+    )
+    .await
+    .unwrap();
+    sinex_store::registry::write_sources(
+        &mut context.read_conn,
+        &crate::catalog::registry_sources(),
+    )
+    .await
+    .unwrap();
+
+    // The outlet: counts requests and holds each one open.
+    let requests = Arc::new(AtomicUsize::new(0));
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let app = axum::Router::new().route(
+        "/",
+        post({
+            let requests = requests.clone();
+            let entered = entered.clone();
+            move || async move {
+                requests.fetch_add(1, Ordering::SeqCst);
+                entered.notify_one();
+                std::future::pending::<()>().await
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let outlet = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+
+    let config: Config = serde_json::from_value(json!({
+        "interrupt_budget_per_hour": 4,
+        "quiet_hours": null,
+        "notifications": null,
+        "values": {"recorded": {"kind": "loopback", "url": outlet}},
+        "actions": {},
+        "outlet_timeout_ms": 1000
+    }))
+    .unwrap();
+    let (_stop, stop) = watch::channel(false);
+    let api = Api {
+        reads: sqlx::PgPool::connect(&url).await.unwrap(),
+        writer: Some(context.writer.clone()),
+        backup_copy: Default::default(),
+        backup_producers: None,
+        blobs: context.blobs.clone(),
+        zone: jiff::tz::TimeZone::get("UTC").unwrap(),
+        day_start: jiff::civil::Time::constant(4, 0, 0, 0),
+        derivations: crate::derivation_runner::Catalog::new(&Default::default()).unwrap(),
+        agent_grants: vec![],
+        unlock: Default::default(),
+        host: "synthetic".into(),
+        source_config: Arc::new(crate::binding_runner::Config {
+            signals: Some(config.clone()),
+            ..Default::default()
+        }),
+        source_status: Default::default(),
+        sampler: Default::default(),
+        running_stages: Default::default(),
+        stop,
+        library_cache: dir.path().join("library-cache"),
+        library_roots: vec![],
+        sql_cursors: Default::default(),
+    };
+    let calendar = calendar();
+    let host = Host {
+        api: &api,
+        config: &config,
+        calendar: &calendar,
+        settings_identity: "synthetic",
+        run: sinex_model::RunId::new(),
+    };
+
+    // A committed checkpoint that owes one value.
+    let owed = delivery(
+        PRODUCT,
+        "valued",
+        "native",
+        ::signals::Channel::Value,
+        ::signals::Decision::Run,
+        false,
+    );
+    let id = owed.id().to_owned();
+    let mut checkpoint = state();
+    checkpoint.outbox.insert(
+        id.clone(),
+        Pending::Value {
+            target: "recorded".into(),
+            delivery: Box::new(owed),
+        },
+    );
+    {
+        let _serial = context.writer.lock_watches().await;
+        let mut conn = api.reads.acquire().await.unwrap();
+        persist(
+            &api,
+            &mut conn,
+            vec![],
+            Commit {
+                host: api.host.clone(),
+                class: Class::Guarded,
+                deliveries: None,
+                expected_revision: None,
+                observed_seq: None,
+                checkpoint,
+            },
+            Timestamp::now(),
+            &_serial,
+        )
+        .await
+        .unwrap();
+    }
+    let mut observer = sqlx::PgConnection::connect(&url).await.unwrap();
+    assert!(attempts(&mut observer, &id).await.is_empty());
+
+    let (notices, _) = mpsc::unbounded_channel();
+    let mut requested = BTreeSet::new();
+    {
+        let dispatching = dispatch(&host, &notices, &mut requested);
+        tokio::pin!(dispatching);
+        tokio::select! {
+            result = &mut dispatching => panic!("the held outlet cannot finish: {result:?}"),
+            () = entered.notified() => {}
+        }
+        // While the outlet runs, the attempt is already durable and the
+        // value is no longer owed.
+        let saved = sinex_store::signals::load(&mut observer, "synthetic")
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!saved.checkpoint.outbox.contains_key(&id));
+        assert_eq!(attempts(&mut observer, &id).await.len(), 1);
+        // The deliverer stops here, with the outlet's answer unknown.
+    }
+    dispatch(&host, &notices, &mut requested).await.unwrap();
+    assert_eq!(
+        requests.load(Ordering::SeqCst),
+        1,
+        "an attempted effect is not run again"
+    );
+    assert_eq!(attempts(&mut observer, &id).await.len(), 1);
+    server.abort();
+}
+
+/// The outcome records of delivery `id`.
+async fn attempts(conn: &mut sqlx::PgConnection, id: &str) -> Vec<uuid::Uuid> {
+    sqlx::query_scalar(
+        "SELECT id FROM core.events WHERE event_type=$1 AND payload->>'delivery_id'=$2",
+    )
+    .bind(OutcomeRecorded::EVENT_TYPE)
+    .bind(id)
+    .fetch_all(conn)
+    .await
+    .unwrap()
+}

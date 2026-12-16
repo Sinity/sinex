@@ -28,7 +28,12 @@ pub struct Cursor {
     pub mtime_ns: i128,
     pub ctime_ns: Option<i128>,
     pub inode: u64,
-    pub device: u64,
+    /// The file system's stable identity ([`crate::drivers::file_system_id`]).
+    /// Cursors written before it was recorded held a per-mount device
+    /// number under another name and leave it unknown; their file is then
+    /// matched by inode, size and times alone.
+    #[serde(default)]
+    pub file_system: Option<u64>,
     /// Archive file member, then the next record within that member.
     pub member: usize,
     pub record: usize,
@@ -106,9 +111,9 @@ pub fn members(path: &std::path::Path) -> Result<(Container, Vec<ListedMember>),
             let reader = opened
                 .seekable
                 .ok_or_else(|| DriverError::Read("a ZIP opened without random access".into()))?;
-            let mut archive = zip::ZipArchive::new(reader).map_err(DriverError::from)?;
+            let mut archive = zip::ZipArchive::new(reader)?;
             for index in 0..archive.len() {
-                let entry = archive.by_index_raw(index).map_err(DriverError::from)?;
+                let entry = archive.by_index_raw(index)?;
                 if entry.is_dir() {
                     continue;
                 }
@@ -120,17 +125,13 @@ pub fn members(path: &std::path::Path) -> Result<(Container, Vec<ListedMember>),
         }
         Container::Tar | Container::TarGzip => {
             let mut archive = tar::Archive::new(opened.reader);
-            for entry in archive.entries().map_err(DriverError::from)? {
-                let entry = entry.map_err(DriverError::from)?;
+            for entry in archive.entries()? {
+                let entry = entry?;
                 if !entry.header().entry_type().is_file() {
                     continue;
                 }
                 out.push(ListedMember {
-                    name: entry
-                        .path()
-                        .map_err(DriverError::from)?
-                        .to_string_lossy()
-                        .into_owned(),
+                    name: entry.path()?.to_string_lossy().into_owned(),
                     size: Some(entry.size()),
                 });
             }
@@ -162,7 +163,9 @@ impl Cursor {
             && Some(self.mtime_ns) == facts.mtime_ns
             && self.ctime_ns == facts.ctime_ns
             && Some(self.inode) == facts.inode
-            && Some(self.device) == facts.device
+            && self
+                .file_system
+                .is_none_or(|system| Some(system) == facts.device)
     }
 }
 
@@ -210,6 +213,7 @@ pub fn read_input(
     blob: String,
     length: u64,
     facts: ObservationFacts,
+    export_order: Option<i64>,
     stop: Arc<AtomicBool>,
     routes: Vec<Route>,
     sink: &dyn MaterialSink,
@@ -248,7 +252,10 @@ pub fn read_input(
         blob,
         length,
         container: opened.container,
-        reading_order_base: i64::try_from(facts.mtime_ns.unwrap_or(0)).unwrap_or(i64::MAX),
+        // The stated export date orders an export; an undated one falls back
+        // to the file's modification time.
+        reading_order_base: export_order
+            .unwrap_or_else(|| i64::try_from(facts.mtime_ns.unwrap_or(0)).unwrap_or(i64::MAX)),
     };
     let mut context = Context {
         capture,
@@ -278,7 +285,7 @@ pub fn read_input(
                 mtime_ns: context.facts.mtime_ns.unwrap_or(0),
                 ctime_ns: context.facts.ctime_ns,
                 inode: context.facts.inode.unwrap_or(0),
-                device: context.facts.device.unwrap_or(0),
+                file_system: context.facts.device,
                 member: 0,
                 record: 0,
                 order_offset: 0,
@@ -294,7 +301,7 @@ pub fn read_input(
         cursor.mtime_ns = context.facts.mtime_ns.unwrap_or(0);
         cursor.ctime_ns = context.facts.ctime_ns;
         cursor.inode = context.facts.inode.unwrap_or(0);
-        cursor.device = context.facts.device.unwrap_or(0);
+        cursor.file_system = context.facts.device;
         let revision = if route.cursor.is_null() {
             RevisionChange::Snapshot
         } else {
@@ -459,11 +466,10 @@ impl Context<'_, '_> {
         }
         // Only overlapping selectors with different framers need independent readers.
         // Keep one private, unlinked member file; its decoded bytes are never re-extracted.
-        let mut staged = tempfile::tempfile().map_err(DriverError::from)?;
-        self.work.member_staging_bytes +=
-            std::io::copy(reader, &mut staged).map_err(DriverError::from)?;
+        let mut staged = tempfile::tempfile()?;
+        self.work.member_staging_bytes += std::io::copy(reader, &mut staged)?;
         for framing in framings {
-            staged.rewind().map_err(DriverError::from)?;
+            staged.rewind()?;
             let selected: Vec<usize> = indices
                 .iter()
                 .copied()
@@ -749,7 +755,7 @@ impl Opened {
             Input::Sequential(reader) => reader,
             Input::Seekable(reader) => {
                 let mut reader = BufReader::with_capacity(65536, reader);
-                let head = reader.fill_buf().map_err(DriverError::from)?;
+                let head = reader.fill_buf()?;
                 if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
                     return Ok(Self {
                         container: Container::Zip,
@@ -760,7 +766,7 @@ impl Opened {
                 Box::new(reader) as Box<dyn Read + Send>
             }
         };
-        let (head, reader) = read_head(reader).map_err(DriverError::from)?;
+        let (head, reader) = read_head(reader)?;
         let reader = BufReader::with_capacity(65536, reader);
         let container = if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
             Container::Zip
@@ -775,8 +781,7 @@ impl Opened {
             let (head, decoded) = read_head(Counted {
                 reader: flate2::read::MultiGzDecoder::new(reader),
                 count,
-            })
-            .map_err(DriverError::from)?;
+            })?;
             let container = if is_tar(&head) {
                 Container::TarGzip
             } else {
@@ -814,16 +819,12 @@ impl Opened {
             Container::Tar | Container::TarGzip => {
                 let mut archive = tar::Archive::new(input);
                 let mut member = 0;
-                for entry in archive.entries().map_err(DriverError::from)? {
-                    let mut entry = entry.map_err(DriverError::from)?;
+                for entry in archive.entries()? {
+                    let mut entry = entry?;
                     if !entry.header().entry_type().is_file() {
                         continue;
                     }
-                    let name = entry
-                        .path()
-                        .map_err(DriverError::from)?
-                        .to_string_lossy()
-                        .into_owned();
+                    let name = entry.path()?.to_string_lossy().into_owned();
                     let declared = entry.size();
                     visit(member, name, Some(declared), &mut entry)?;
                     member += 1;
@@ -833,16 +834,15 @@ impl Opened {
                 let reader: Box<dyn ReadSeek> = match self.seekable {
                     Some(reader) => reader,
                     None => {
-                        let mut file = tempfile::tempfile().map_err(DriverError::from)?;
-                        *zip_staged +=
-                            std::io::copy(&mut input, &mut file).map_err(DriverError::from)?;
-                        file.rewind().map_err(DriverError::from)?;
+                        let mut file = tempfile::tempfile()?;
+                        *zip_staged += std::io::copy(&mut input, &mut file)?;
+                        file.rewind()?;
                         Box::new(file)
                     }
                 };
-                let mut archive = zip::ZipArchive::new(reader).map_err(DriverError::from)?;
+                let mut archive = zip::ZipArchive::new(reader)?;
                 for member in 0..archive.len() {
-                    let entry = archive.by_index(member).map_err(DriverError::from)?;
+                    let entry = archive.by_index(member)?;
                     if entry.is_dir() {
                         continue;
                     }

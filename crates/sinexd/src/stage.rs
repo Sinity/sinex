@@ -280,6 +280,7 @@ impl Request {
         if let Some(account) = &self.account {
             settings.options = json!({ "account": account });
         }
+        settings.export_date.clone_from(&self.export_date);
         settings
     }
 
@@ -793,13 +794,13 @@ fn prepare_unparsed_file(
             "unparsed staging requires a regular file",
         ));
     }
-    let observation = drivers::file_facts_from_metadata(&metadata);
+    let observation = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
     let prepared = blobs.prepare_seekable(std::io::BufReader::new(input))?;
     let length = prepared.decoded_len();
-    let after = input.metadata().map_err(|error| Error::file(path, error))?;
+    let after = drivers::file_facts_of(input).map_err(|error| Error::file(path, error))?;
     let current = drivers::file_facts(path).map_err(|error| Error::file(path, error))?;
     if length != metadata.len()
-        || !drivers::same_file(&observation, &drivers::file_facts_from_metadata(&after))
+        || !drivers::same_file(&observation, &after)
         || !drivers::same_file(&observation, &current)
     {
         return Err(Error::conflict(

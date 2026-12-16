@@ -1,6 +1,12 @@
 //! Discover source inputs every minute, reuse persisted bindings and read them
 //! continuously through the writer. An unavailable input is retried independently;
 //! each input is read independently.
+//!
+//! A read round completes one driver poll per polled binding, every
+//! admission reply and the driver acknowledgment included, before the next
+//! binding. Live-stream inputs submit on the live lane, other polls and all
+//! staging and replay on the bulk lane. Startup copies configured exclusions
+//! to `registry.sources.exclusion` and clears those no longer excluded.
 use crate::binding_reader::{self, BindingReader};
 use crate::material_access::Sink;
 use crate::writer::WriterHandle;
@@ -68,6 +74,7 @@ pub(crate) struct Config {
     #[serde(default)]
     pub project_attribution: sinex_derivations::attribution::AttributionProfile,
     pub rhythm: sinex_derivations::portfolio::rhythm::RhythmProfile,
+    pub screen_text: sinex_derivations::ScreenTextProfile,
     pub signals: Option<crate::signals::Config>,
     /// Directories the operator lets agents stage from, besides the declared
     /// source locations.
@@ -135,6 +142,7 @@ impl Config {
             activity: self.activity.clone(),
             project_attribution: self.project_attribution.clone(),
             rhythm: self.rhythm.clone(),
+            screen_text: self.screen_text.clone(),
         }
     }
 }

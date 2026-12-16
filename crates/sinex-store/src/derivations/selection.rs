@@ -3,6 +3,13 @@
 //! build's code, not a hold on the inputs: a switch computes from the inputs
 //! live when it runs, so what was committed since the comparison is computed
 //! like any other input and never refuses the switch.
+//!
+//! The writer records the caller, comparison and build in `producer_switch`.
+//! Only the switching derivation is held durably, by that unfinished
+//! operation; keys of other derivations the archive dirties are held by
+//! position in the writer's memory, so after a restart they are ordinary dirty
+//! keys. The transaction ending the switch runs while no per-event pass is in
+//! flight, since a saved position only moves forward.
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;

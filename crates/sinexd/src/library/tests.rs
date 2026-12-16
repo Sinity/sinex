@@ -163,6 +163,7 @@ async fn rows(conn: &mut PgConnection, text: &str) -> usize {
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
     let page = sinex_store::query::Page {
+        total: false,
         size: Some(100),
         cursor: None,
     };

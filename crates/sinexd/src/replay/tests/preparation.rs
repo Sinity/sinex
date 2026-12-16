@@ -382,9 +382,14 @@ async fn accepted_material_archive_refuses_a_replay_that_won_the_writer(
     };
     assert_eq!(preview["would_refuse"], true);
     assert_eq!(preview["cascade"]["materials"], 0);
-    let answer = lifecycle::retry(&mut context.read_conn, &context.writer, &operation, "")
-        .await
-        .unwrap();
+    let answer = lifecycle::retry(
+        &mut context.read_conn,
+        &context.writer,
+        &operation,
+        "guarded",
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(answer, Answer::Refused(ref reason) if reason.contains("still live")),
         "{answer:?}"
@@ -608,9 +613,14 @@ async fn accepted_material_tombstone_keeps_bytes_when_later_readings_survive(
     assert!(matches!(archive, Answer::Done(_)), "{archive:?}");
     let cut = query::current_seq(&mut context.read_conn).await.unwrap();
 
-    let answer = lifecycle::retry(&mut context.read_conn, &context.writer, &tombstone, "")
-        .await
-        .unwrap();
+    let answer = lifecycle::retry(
+        &mut context.read_conn,
+        &context.writer,
+        &tombstone,
+        "guarded",
+    )
+    .await
+    .unwrap();
     assert!(
         matches!(answer, Answer::Refused(ref reason) if reason.contains("would survive")),
         "{answer:?}"

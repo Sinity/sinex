@@ -145,12 +145,32 @@ async fn derivation_claims_the_writer_for_its_entire_lifetime(db: devkit::pg::Te
             .expect("fixture day setting"),
     );
     tokio::pin!(startup);
+    // The startup is seen queued behind the writer lock, not merely not
+    // finished yet after some time.
+    let mut observer = <sqlx::PgConnection as sqlx::Connection>::connect(&url)
+        .await
+        .unwrap();
+    let queued = async {
+        loop {
+            let waiting: bool = sqlx::query_scalar(
+                "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted \
+                 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+            )
+            .fetch_one(&mut observer)
+            .await
+            .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
     tokio::select! {
         result = &mut startup => {
             if let Ok((runner,task))=result { drop(runner);task.await.unwrap().unwrap(); }
             panic!("standalone derivations must wait for the active writer");
         }
-        _ = tokio::time::sleep(std::time::Duration::from_millis(100)) => {}
+        _ = queued => {}
     }
     drop(competing);
     let (runner, task) = tokio::time::timeout(std::time::Duration::from_secs(2), startup)

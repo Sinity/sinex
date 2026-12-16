@@ -4,6 +4,7 @@
 //! live capture. Samples use the same event admission and replay as other sources.
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::InputRef;
 use sinex_model::event_types::telemetry::SinexTelemetry;
 use sinex_source_core::RecordError;
@@ -24,7 +25,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["sinex.telemetry", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 /// One spooled sample of one part.

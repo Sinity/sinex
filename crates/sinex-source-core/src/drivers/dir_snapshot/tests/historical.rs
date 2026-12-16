@@ -88,7 +88,7 @@ fn unchanged_older_bundle_input_checkpoints_without_new_material_and_retries_unt
             &dir.path().join("a.md").metadata().unwrap()
         ))
     );
-    let source = crate::test_parser::source();
+    let source = crate::test_support::notes::source();
     let prepared = super::super::super::prepare(
         &source,
         "synthetic",

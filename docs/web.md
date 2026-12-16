@@ -10,12 +10,6 @@ answers they render in [query](query.md) and [recall](recall.md). The
 [library](library.md#surfaces) and [analysis](evidence.md#surfaces) applications
 own their own views. They may reuse the shell and link to core evidence.
 
-**Status.** This page is the decided target. No reader web is built: `sinexd` renders no
-HTML, has no `maud` dependency and serves only the JSON `/v1` routes (the typed
-request and its `status`, `rows` and `sql` routes, `/v1/commands`, the SSE `/v1/follow`
-stream and backup preparation). The views
-below are design.
-
 ## Technology
 
 `sinexd` renders HTML with `maud` from the same typed answers that feed the CLI and MCP,
@@ -25,7 +19,7 @@ forms; writes are POSTs of operation-table requests. The shared TypeScript shell
 browser, and the timeline element, which draws lanes in the client from typed series
 rows that Sinex bins server-side (at most one mark per pixel); live updates arrive as server-rendered fragments over SSE with the commit
 position as the event ID, so the browser never assembles a view from JSON; the timeline
-element is the one exception, drawing typed series rows (decided target). The web is
+element is the one exception, drawing typed series rows. The web is
 the one graphical surface: there is no desktop application, because an installed web
 app reaches the desktop's notification and shortcut services while keeping URLs as
 citations and one shell shared with Polylogue; desktop integration goes through the
@@ -48,7 +42,7 @@ incongruent with Sinex.
 
 | Baseline | Binds | Where |
 |---|---|---|
-| Sinex MK2 (2026-05-24) | the overall visual language and layout of the reader | the operator's Claude Design project, `claude.ai-design:6496eecd-8f37-4a77-bec1-7571d1b75519` |
+| Sinex MK2 (2026-05-24) | the overall visual language and layout of the reader | the operator's design project, kept outside the repository |
 | the reading-surface boards | Day, Trace, Sources, Inputs, Import and Writing | copied here: [day](web/day.html), [trace](web/trace.html), [sources](web/sources.html), [inputs](web/inputs.html), [import](web/import.html), [writing](web/writing.html) |
 | the marks design | notes at an instant, citations and recall around a note | its rendered outputs are text; the behaviour is in [recall](recall.md#notes) |
 | the machine-brief design | the here pack and the day pack as rendered | the behaviour is in [recall](recall.md#recipes-and-packs) |
@@ -63,7 +57,7 @@ A view with no board follows the nearest baseline's patterns and the shell's tok
 
 ## Today
 
-**Decided target:** one view model serves bare `sinex`, the `today` recall recipe over `sinex_read` and HTTP, and the reader's home page (`/`). It can be installed as a web app and used as the browser's home tab, which the deployment configures.
+One view model serves bare `sinex`, the `today` recall recipe over `sinex_read` and HTTP, and the reader's home page (`/`). It can be installed as a web app and used as the browser's home tab, which the deployment configures.
 
 ```
 Sun 1 Nov · logical day from 04:00 · so far 4 h 10 min          [since woke 07:52]   [◀ yesterday]
@@ -106,27 +100,25 @@ note returned: "check bench"     1 library comparison               typing time 
   tab and a failed render do not acknowledge it; an explicit `since` never moves it.
 - Counts are neutral. Defer and skip are explicit. A reduced-demand mode asks less of
   the operator without changing any task or judgment state. No copy assigns guilt.
-- Decided target (2026-11-01): the panes above replace the current resume and away,
-  findings and awaiting-the-operator panes.
 
 ## The reader
 
-Every view has a data contract: the operation it calls and what it must show. Every page is the URL of a reference or a selection (`/<type>/<id>`, `/day/2026-10-31`, `/at/<time>`), so a link in a note, a notification action or an agent's answer opens exactly that view. Rows marked decided target are not built.
+Every view has a data contract: the operation it calls and what it must show. Every page is the URL of a reference or a selection (`/<type>/<id>`, `/day/2026-10-31`, `/at/<time>`), so a link in a note, a notification action or an agent's answer opens exactly that view.
 
 | View | Contract |
 |---|---|
 | Day (`/day/DATE`) | the logical day's lanes ([lanes](recall.md#lanes)); "what happened" in plain sentences, each with its sources; "Worth a look" with rule names; the coverage strip; a selection brush that opens a window pack beside the lanes; an "as first read / now" toggle that shows what a replay changed; previous and next day. A click anywhere opens the moment pack at that instant |
-| Timeline (`/timeline?from…&until…`, decided target) | one zoomable element over the lane tiles: year (one column per day, coloured by operator time per agency), month and week (day strips with episode bars), day (the Day lanes), episode (its trail beside its span), act (the object view: reading, three clocks, citations) and bytes (the stored range). Each level is reached by following parent links, so Trace is the bottom zoom level, not a separate destination |
+| Timeline (`/timeline?from…&until…`) | one zoomable element over the lane tiles: year (one column per day, coloured by operator time per agency), month and week (day strips with episode bars), day (the Day lanes), episode (its trail beside its span), act (the object view: reading, three clocks, citations) and bytes (the stored range). Each level is reached by following parent links, so Trace is the bottom zoom level, not a separate destination |
 | Trace | from a figure down through hourly and daily figures, the fused record where the family is fused (or the source record itself), a member's reading with its three clocks and citation, to the stored byte range; what a replay changed |
-| Moment (overlay on any page, `/at/TIME`; decided target) | the moment pack: what held, what you did (operator acts by lane), what agents did, incidents, notes near it, not observed; the radius widens in steps (±5 min, ±15, ±1 h, the activity session) |
+| Moment (overlay on any page, `/at/TIME`) | the moment pack: what held, what you did (operator acts by lane), what agents did, incidents, notes near it, not observed; the radius widens in steps (±5 min, ±15, ±1 h, the activity session) |
 | Episodes (`/episodes`, `/episode/REF`) | episodes by state and project with operator and agent time apart; the resume card with its eight sections and Resume; the suspension and resumption history ([higher layer](higher-layer.md)) |
-| Period and Compare (`/period/…`, `/compare?left=…&right=…`; decided target) | day rows with lane sparklines; figures with denominators; two selections' lanes aligned on relative time with differences in plain words |
-| Notes (`/notes`; decided target) | notes by time and author with anchors, values and triggers; instruments; revisions |
+| Period and Compare (`/period/…`, `/compare?left=…&right=…`) | day rows with lane sparklines; figures with denominators; two selections' lanes aligned on relative time with differences in plain words |
+| Notes (`/notes`) | notes by time and author with anchors, values and triggers; instruments; revisions |
 | Sources (`/sources`) | one row per source (grouped by host), one cell per day in the coverage vocabulary, the state with its reason; derivation lag, failures, stored-unparsed materials, disk runway; missing is never drawn as zero |
 | Inputs (`/inputs/ID`) | `sources NAME` per-input accounting: records read, new, the same as another export, revised, removed at source, failures with the first unreadable form ([sources relation](interfaces.md#the-sources-relation)) |
-| Stage (`/stage`) | a drop zone and the list of stage operations, each opening to its inventory with per-product accounting, what paces it, and the stored-but-not-interpreted section with candidate parsers ([inventory](materials.md#inventory-and-progress)) |
-| Material (`/materials/ID`; decided target) | manifest, part sequence, a record strip (record offsets with their readings, live or archived, coloured by run), a byte view of any record range (escapes never executed), the runs that read it, and replay with a no-write preview |
-| Hosts (`/hosts/NAME`; decided target) | contact, clock offset, spool and inputs with transfer classes ([hosts](hosts.md#surfaces)) |
+| Stage (`/stage`) | a drop zone and the list of stage operations, each opening to its inventory with per-product accounting, what paces it, and the stored-but-not-interpreted section with candidate parsers ([inventory](materials.md#inventory-and-accounting)) |
+| Material (`/materials/ID`) | manifest, part sequence, a record strip (record offsets with their readings, live or archived, coloured by run), a byte view of any record range (escapes never executed), the runs that read it, and replay with a no-write preview |
+| Hosts (`/hosts/NAME`) | contact, clock offset, spool and inputs with transfer classes ([hosts](hosts.md#surfaces)) |
 | Backed | Polylogue on Sinex, from both sides ([status](interfaces.md#polylogue-on-sinex)) |
 | Inbox, Why, Signals, Attention (`/notices`, `/signals`, `/attention`) | the common `signals` views: notices by interrupted, held and passive with `why`; rules with author, channel, last firing and usefulness, and a rule editor with a live backtest strip; a 24-hour strip of presence, deep work and quiet hours with every interrupting delivery drawn on it |
 | Writing | material supplied as text, as drawn on the [writing board](web/writing.html) |
@@ -139,7 +131,7 @@ Every view has a data contract: the operation it calls and what it must show. Ev
 
 ### CLI counterparts
 
-**Decided target, not built:** each view displays its exact selection, read
+Each view displays its exact selection, read
 context and line to reproduce it. Its MCP call uses the same typed line through
 `sinex_read`, or the write/act tool when the action requires it.
 
@@ -172,7 +164,7 @@ does not acknowledge it.
 
 Keys follow the shared table in `web-shell` (the same key means the same act in both products; a focused card rebinds keys visibly as a card layer): Today `g h`, Timeline `g t`, Day `g d`, Episodes `g e`, Sources `g s`, notices `g n`, the counterpart in the other product `g o`; `[` `]` previous and next day or period; `-` `=` zoom, `0` fits the selection; `G` jumps to now; `j` `k` and `Enter` move and descend, `Backspace` ascends; `r` recalls the moment under the cursor; `y` and `Y` copy the focused line's citation and the selection's URL; `a` writes a note at the cursor's instant or on the focused line; `c` compares; `/` opens the query box.
 
-**Counterparts** (decided target): each view maps to the matching place in Polylogue or names why none exists (a library item has none). A Day or Timeline selection maps to Polylogue's Timeline over the same span; an event of a `polylogue.*` kind to the Polylogue object it names; Notices to Polylogue's notices. Every reference rendered in a page is a link to its product's view when that product is configured, and plain text with "not configured" when not; a standalone Sinex renders nothing of Polylogue and calls nothing of it.
+**Counterparts**: each view maps to the matching place in Polylogue or names why none exists (a library item has none). A Day or Timeline selection maps to Polylogue's Timeline over the same span; an event of a `polylogue.*` kind to the Polylogue object it names; Notices to Polylogue's notices. Every reference rendered in a page is a link to its product's view when that product is configured, and plain text with "not configured" when not; a standalone Sinex renders nothing of Polylogue and calls nothing of it.
 
 **Desktop integration:** two deployment-bound hotkeys, note (a one-line prompt that writes a note with client context) and recall now (a notification showing the moment pack's first lines, with open and note actions), both through the desktop's own services.
 

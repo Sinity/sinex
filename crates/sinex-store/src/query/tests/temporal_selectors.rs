@@ -181,6 +181,7 @@ async fn computed_instants_survive_projection_join_calendar_and_cursor(
         &mut conn,
         &query,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -191,6 +192,7 @@ async fn computed_instants_survive_projection_join_calendar_and_cursor(
         &mut conn,
         &query,
         Page {
+            total: false,
             size: Some(1),
             cursor: Some(first.page.cursor.unwrap()),
         },

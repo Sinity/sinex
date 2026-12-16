@@ -1,5 +1,26 @@
 //! Ordered parent lists share immutable blocks. A reading's slots preserve
 //! the order and repetitions, and indexes on the blocks serve membership.
+//!
+//! `core.parent_block` holds the members, `core.event_parent_block` the
+//! child's block IDs by slot; both are ordinary tables, so walks in either
+//! direction never read compressed events. A list ends a block after 2,048
+//! IDs at most; after 256 IDs it may end earlier at a boundary chosen from the
+//! current UUID, so inserting an early observation can leave later blocks
+//! unchanged. The hash index finds sharing candidates, and the writer compares
+//! the whole ordered array, repeats included, before reusing a block.
+//! Reconstruction concatenates members in slot order; the membership index
+//! finds blocks containing a parent and the reverse index their children.
+//!
+//! Admission writes the list before its event. An insert guard requires the
+//! first slot for every derived event, and a deferred guard on that slot
+//! requires a derived child at commit. Source observations need only the
+//! material and record offset pair.
+//!
+//! The `ordered_parent_blocks` upgrade checks each list against the distinct
+//! edges before retiring both older representations, keeps the distinct
+//! parents of older tombstones in UUID order, and rolls back on any
+//! disagreement. PostgreSQL keeps bytes of the dropped column in old tuples
+//! until it rewrites them; logical backups omit it.
 
 pub(crate) const MATERIAL_LOCATION: &str =
     "CONSTRAINT one_origin CHECK ((material_id IS NULL) = (record_offset IS NULL))";

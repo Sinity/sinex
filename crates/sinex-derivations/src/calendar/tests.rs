@@ -9,6 +9,7 @@ fn at(text: &str) -> Timestamp {
 fn event(uid: &str) -> CalendarEvent {
     CalendarEvent {
         calendar: "me@example.org".into(),
+        calendar_name: None,
         uid: uid.into(),
         recurrence_id: None,
         summary: Some("Reading".into()),
@@ -250,8 +251,11 @@ fn a_series_is_one_key_read_whole() {
         &env,
     );
     assert_eq!(keys, [json!({"calendar": "me@example.org", "uid": "w"})]);
-    let query = crate::AnyKeyed::inputs(&Instances, &keys[0], &env).unwrap();
-    assert!(query.admits(&e).unwrap());
+    assert!(
+        crate::AnyKeyed::stores_inputs(&Instances, &keys[0]),
+        "the store keeps every reading of the series by key"
+    );
+    assert!(crate::AnyKeyed::inputs(&Instances, &keys[0], &env).is_none());
 }
 
 #[devkit::test]
@@ -265,4 +269,42 @@ fn an_unexpanded_rule_keeps_explicit_additions_and_exclusions() {
     assert_eq!(out.len(), 1);
     assert_eq!(out[0].start, at("2035-03-20T12:00:00Z"));
     assert!(out[0].rule_not_expanded.is_some());
+}
+
+/// A cancellation may give only the `RECURRENCE-ID` it cancels: it has no
+/// time of its own, so the series is read by key, not by a time window.
+#[devkit::test]
+fn a_cancellation_without_a_start_is_read_and_applied() {
+    let series = weekly("FREQ=WEEKLY;COUNT=3");
+    let cancelled = CalendarEvent {
+        recurrence_id: Some("20240325T090000".into()),
+        recurrence_start: Some(at("2024-03-25T08:00:00Z")),
+        status: Some("CANCELLED".into()),
+        cancelled: true,
+        ..event("w")
+    };
+    let stored_cancel = stored(&cancelled);
+    assert_eq!(stored_cancel.ts_orig.at, None, "its own time stays unknown");
+    let view = crate::KeyView {
+        event_type: &stored_cancel.event_type,
+        ts_orig: stored_cancel.ts_orig.at,
+        payload: &stored_cancel.payload,
+    };
+    let env = Env::at(
+        at("2024-03-01T00:00:00Z"),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let keys = Instances.keys_for(&view, &env);
+    assert_eq!(keys.len(), 1);
+    assert!(
+        Instances.stores_inputs(&keys[0]),
+        "read by key, whatever its time"
+    );
+    let out = compute(&[stored(&series), stored_cancel], "2024-03-01T00:00:00Z");
+    let starts: Vec<Timestamp> = out.iter().map(|i| i.series_start).collect();
+    assert_eq!(
+        starts,
+        [at("2024-03-18T08:00:00Z"), at("2024-04-01T07:00:00Z")]
+    );
 }

@@ -26,7 +26,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::ApiCursor),
     expect: Expectation::cadence_hours(1),
     purpose: "mail and provider history",
-    class: Class::Guarded,
     parser: "gmail",
     parser_version: 2,
     event_types: &[
@@ -40,7 +39,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         sinex_source_core::drivers::export_archive::frame_lines,
         sinex_source_core::drivers::export_archive::Framing::Lines,
     ),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 #[derive(Clone, Debug, Deserialize)]

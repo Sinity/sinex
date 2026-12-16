@@ -2,15 +2,7 @@
 
 The base-layer streams are Sinex's live captures of the desktop and the machine: the D-Bus buses, evdev input, Wayland selections, the accessibility bus, PipeWire audio, screen video, netlink, journald, Hyprland and the browser. This page states, for each stream, what it captures, the raw format of its spool, the generic event it produces and the checks it must pass, together with the spool format and the segment spool driver they share. The general capture model (sources, inputs, capture survival, gaps and health) is in [sources](sources.md); materials and how spooled bytes become them in [materials](materials.md); the typed events derived from the generic stream events in [derivations](derivations.md); each source family's full-fidelity requirements in [source families](source-families.md); output privacy in [privacy](privacy.md).
 
-**Status.** This page is the decided target. No pcapng spool, segment spool driver or generic bus, input, selection, AT-SPI, netlink or audio/screen stream events (`bus.message`, `input.event`, `selection.offer`, `a11y.event`, `net.flow`, `audio.segment`, `screen.segment`) are built. The current build captures these layers as separate sources in `crates/sinex-sources/src/sources/` that spool text lines on the `LiveStream` driver and parse them into typed kinds directly:
-
-- D-Bus: `busctl --user monitor --json=short` lines on the session bus only (`dbus`), parsed by `notifications` (`notification.shown`, `notification.closed`, `notification.action`) and `mpris`; other bus-derived kinds are not built.
-- Input: the scribe-tap JSON-line log on `AppendFile` (`input_log`), one event per key or pointer record (`pointer.button`, `pointer.moved`, `pointer.scrolled`, `key.pressed`, `key.released`).
-- Selections: `wl-paste --watch` JSON lines (`clipboard`, `clipboard.copied`).
-- Screen and audio: periodic `grim` stills and fixed-length `pw-record` segments on the `Media` driver (`media_capture`, `media.segment`).
-- journald: `journalctl -o json` lines (`journald`, `journal.entry`); udev: `udevadm monitor` plus the export database (`udev`); Hyprland: socket2 lines (`hyprland`).
-
-Gaps are `capture.gap` events in both the current build and the target.
+Gaps are `capture.gap` events.
 
 ## One capture per base layer
 
@@ -231,7 +223,7 @@ Source `desktop.selection`, format `selection`, covers every seat and both selec
 
 - Both selections (clipboard and primary) on every seat are captured: every advertised MIME name and the exact bytes each receive returns. Equal offers remain separate records, including re-offers by a clipboard persistence tool; data-control supplies no owner identity, so no offer is labelled as an application copy or suppressed by a guessed identity.
 - **Every offered MIME type is read,** including content its owner marks as a password or secret. The owner's hint changes nothing at capture; its presence is kept as a field the operator's rules can select ([privacy](privacy.md)).
-- **MIME names are exact bytes.** Names are read and sent back to the owner as their original bytes (a small adapter reads the protocol string argument as bytes, since the generated binding converts it lossily). They are stored as base64 with an optional strictly decoded UTF-8 display field; identity, hashing, distinctness and receive requests compare the bytes. Invalid UTF-8 names are still requested. MIME spelling is not normalized and no type is skipped, including `STRING`, `TEXT`, custom types and the password hint.
+- **MIME names are exact bytes.** Names are read and sent back to the owner as their original bytes (the protocol's string argument is read as bytes, never through a lossy conversion). They are stored as base64 with an optional strictly decoded UTF-8 display field; identity, hashing, distinctness and receive requests compare the bytes. Invalid UTF-8 names are still requested. MIME spelling is not normalized and no type is skipped, including `STRING`, `TEXT`, custom types and the password hint.
 - **Receive is issued as soon as an offer arrives,** for every distinct MIME name, against the announced offer object, without waiting for another transfer. Journal records are synced asynchronously. Advertised order and duplicates are kept; each request records every index its name was offered at.
 - **Transfers never block each other.** CLOEXEC pipes with nonblocking read ends are multiplexed with Wayland dispatch; file writes and hashing run in capture IO workers, so a slow owner cannot block another MIME, seat or selection. On replacement the previous offer is destroyed and already requested pipes keep draining. Resource failures are recorded per request and retried while the offer is valid. No size, MIME-count, repeat, debounce or duration cutoff applies; IO workers bound active buffers, so capture memory tracks active transfers, not payload sizes. Stalled pipes stay outstanding and visible.
 - **Identity.** Each connection gets a UUID and every selection notification an increasing sequence; `offer_id` identifies one notification, including repeated and initial state. A seat is `(connection_id, registry_global)` with its reported name kept separately. Object numbers are never persistent identities.
@@ -292,7 +284,7 @@ The focused window is read on focus gain and every 30 seconds while it stays foc
 - **Merging.** Per `(bus ID, unique owner, root)` there is at most one active and one unstarted read. A trigger joins the unstarted read if one exists; trigger membership is frozen before its first node call, so a trigger arriving during a read belongs to the next one. Different roots never merge, and focus signals are never merged or dropped. Each trigger links to its request through its own small record.
 - **Traversal.** Each tree starts with one `Cache.GetItems` per participating application, whose items supply identity, parent, index, child count, interfaces, name, role, description and state for the nodes it lists. `Accessible.GetChildren` runs once per expanded node; `GetAll(Accessible)` covers uncached properties; attributes, relations, component extents, Text `GetAll`, default attributes, text ranges and attribute runs are read separately. An unsupported bulk method is an explicit field failure.
 - **No ceilings.** Finite readable trees have no node, depth, text or duration cap. Text is read over the complete character count in transfers of 16,384 characters (character offsets, not bytes), with an explicit empty read for zero. Attribute runs must advance or produce a named failure. Invisible, offscreen and sensitive-role nodes are read.
-- **Walk state.** The walk is iterative, with the next nodes to visit, visited references, trigger links and unfinished calls in `work.sqlite` beside the spool, streamed rather than held in memory. Repeated references are recorded as edges without expanding them again. A provider that cannot list children yields a partial tree, never a zero-child success; field failures let other fields and nodes continue.
+- **Walk state.** The walk is iterative, with the next nodes to visit, visited references, trigger links and unfinished calls in a work database beside the spool, streamed rather than held in memory. Repeated references are recorded as edges without expanding them again. A provider that cannot list children yields a partial tree, never a zero-child success; field failures let other fields and nodes continue.
 - **Scheduling.** One query connection, at most one outstanding tree call per application owner, rotating after each node and yielding between calls and text transfers so signal draining and stop run. A two-second call deadline is a scheduling safeguard: a timed-out field is marked incomplete and retried with interruptible backoff from 250 ms to 30 seconds while its owner exists, with no attempt limit and without blocking ready work for other roots. Confirmed disappearance or rejection is a terminal field failure; an owner loss closes its outstanding work. A hung application never stops another application's reads or signal capture.
 - A tree's status is complete, partial with terminal failures, or interrupted, with outstanding retries counted separately. A timed-out node is never reported as a complete tree. Reported read intervals and delays are the measured ones; a tree is never presented as existing at focus time.
 
@@ -319,7 +311,7 @@ Focus, text changes, screen text and observed windows are [derivations](derivati
 
 ### Work state, restart and cleanup
 
-- `work.sqlite` is rebuildable work, not the only copy of captured replies or triggers. Its checkpoint advances transactionally only after scheduling from synced records, and node completions are recorded only through the writer's last synced position.
+- The work database is rebuildable work, not the only copy of captured replies or triggers. Its checkpoint advances transactionally only after scheduling from synced records, and node completions are recorded only through the writer's last synced position.
 - Cleanup honours both publication and the work checkpoint: segments holding unfinished request, context or call evidence are pinned, `TreeFinished` is synced before a request's pins are released, and a missing or unreadable work database blocks cleanup until it is rebuilt from the pinned records. A broken pin is a visible fault, never an empty work queue.
 - After a restart, uncertain in-flight attempts close as interrupted. If bus ID and owner still match, a new read linked to the original request runs with its real later times; otherwise the disappearance is recorded. A reconnect gets a new capture UUID and a fresh startup observation; missed ticks or focus are never replayed into supposed past trees.
 - A bus disconnection opens a gap, stops reads and retries discovery with interruptible backoff from 250 ms to 30 seconds. Stop cancels connection, call, sync and retry waits before joining.
@@ -344,29 +336,18 @@ Socket overflow is an `overflow` gap. The full requirements are in [source famil
 
 ## journald
 
-Journald retains the entries in the selected acquisition scope with their
-fields and cursor; reading resumes by that cursor. The full-fidelity export
-format is the target in [source families](source-families.md). The current
-capture reads `journalctl -o json --all` into its timestamped spool and shares
-entry interpretation with the finite `journal-json` import format.
+Journald entries in the selected acquisition scope are kept with all their fields and cursor, in the full-fidelity export format ([source families](source-families.md)); reading resumes by the cursor. Capture settings select the journal directory, a start and end time and whether to follow; a saved cursor takes precedence over the start time when resuming, an end time means a finite capture that does not follow, and unknown or ill-typed settings fail before capture starts. The module's defaults are the continuous capture, so configured values and the running capture agree.
 
-The capture settings `directory`, `since`, `until` and `follow` reach
-`journalctl`. A saved cursor takes precedence over `since` when resuming.
-`until` selects finite capture and requires `follow = false`; unknown keys
-and invalid option types fail before starting the child process. The NixOS
-module supplies the continuous-capture defaults in source configuration, so
-configured values and the running capture agree.
-
-Known unwanted historical periods are excluded by selecting the intervals
-to acquire. Existing JSON exports can be produced with explicit complementary
-`journalctl --since ... --until ... -o json --all` ranges and staged as
-`journal-json`. Staging an existing whole export retains the whole file;
-suppressing parsed events would not remove its bytes. There is no automatic
-flood classifier, journal substring filter or learned list of noisy units.
+Known unwanted historical periods are excluded by selecting the intervals to acquire; earlier periods can be exported as complementary time ranges and staged as journal exports, which share entry interpretation with live capture. Staging a whole export keeps the whole file, since suppressing parsed events would not remove its bytes. There is no automatic flood classifier, journal substring filter or learned list of noisy units.
 
 ## Hyprland
 
-The capture finds the running Hyprland instance by its event socket under the runtime directory (`hypr/<instance signature>/.socket2.sock`): the instance its own environment names when it has one, otherwise the most recently started that answers. It does not depend on a variable inherited at its start, so a producer started before the desktop session connects once the session exists, and it keeps trying with a backoff. While no instance answers, the producer's health report lists the stream as unable to run with the reason and since when; when capture resumes, the interval is the first record of the spool, a gap, read as a `capture.gap` with reason `disconnected`. The end of a connection (Hyprland exited) starts such an interval too. Hyprland's socket2 is stored whole in its own line framing, with `hyprctl -j` snapshots on connection and on relevant changes; the reader subscribes before taking a snapshot and drains events concurrently, and a snapshot is present state, never a fabricated open or start. Each connection attempt owns its socket and its registration with the capture's stop: a finished attempt closes both, so reconnecting for the life of the service holds one descriptor per live connection, and stop still wakes a blocked read. Its records are the window and workspace kinds; unknown event text is kept. A busy terminal program animates a spinner at the start of its title many times a second; a title change whose text, apart from a leading run of progress glyphs followed by a space (Braille patterns, the dingbat stars and asterisks, circles with a half or quarter marked, the middle dot, the asterisk), equals the window's last stored title is read with no event. ActivityWatch's kitty titles use the same rule. The stored line keeps every frame. Other window managers are sources like any other ([source families](source-families.md)).
+- **Capture follows the session, not its start environment.** The capture finds the running Hyprland instance by its event socket under the runtime directory: the instance its own environment names when it has one, otherwise the most recently started that answers. A producer started before the desktop session connects once the session exists, retrying with backoff.
+- **An absent instance is a gap.** While no instance answers, the producer's health report lists the stream as unable to run, with the reason and since when. When capture resumes, the interval is read as a `capture.gap` with reason `disconnected`; Hyprland exiting starts such an interval too.
+- **The socket is stored whole.** Hyprland's event lines are kept in their own framing, with `hyprctl -j` snapshots on connection and on relevant changes. The reader subscribes before taking a snapshot, and a snapshot is present state, never a fabricated open or start. Unknown event text is kept. Its records are the window and workspace kinds.
+- **A spinner frame is not a title change.** A busy terminal program animates a spinner at the start of its title many times a second. A title change that differs from the window's last stored title only by a leading run of progress glyphs and a space is read with no event, and ActivityWatch's terminal titles use the same rule; the stored line keeps every frame.
+
+Other window managers are sources like any other ([source families](source-families.md)).
 
 ## browser
 

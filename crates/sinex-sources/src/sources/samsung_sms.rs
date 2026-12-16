@@ -4,6 +4,7 @@
 //! Drafts are kept, marked as such.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -17,10 +18,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "text messages sent and received",
     parser: "samsung-sms",
-    parser_version: 4,
+    parser_version: 5,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct SmsParser;
@@ -88,8 +89,11 @@ impl Parser for SmsParser {
                 kind: Some(kind.into()),
                 media: vec![],
                 reactions: vec![],
-                message_id: text("_id"),
+                // `_id` is a row of one phone's message database, reused
+                // across phones and resets: not the service's message ID.
+                message_id: None,
                 unsent: false,
+                occurrence: 0,
                 unsent_at: None,
             }],
             header.clone(),

@@ -98,7 +98,7 @@ fn atuin() -> (Snapshot, Fixture) {
     let snapshot = Snapshot {
         scope: json!({"locator":"synthetic","host":HOST,"source":{"name":"terminal.atuin-history","version":sinex_sources::sources::atuin::SPEC.parser_version}}),
         input,
-        cursor: json!({"material":material,"part_index":0,"through":bytes.len(),"database_generation":"crash:38:7","max_rowid":2,"memory_part":0,"changed_since_memory":0,"last_order":2,"last_full_pass_ns":3}),
+        cursor: json!({"material":material,"part_index":0,"through":bytes.len(),"database_generation":"crash:01900000-0000-7000-8000-000000000007","database_file":"26:7","max_rowid":2,"memory_part":0,"changed_since_memory":0,"last_order":2,"last_full_pass_ns":3}),
         carry: Value::Null,
         parts: HashMap::from([(
             material,
@@ -107,7 +107,7 @@ fn atuin() -> (Snapshot, Fixture) {
                 input,
                 index: 0,
                 previous: None,
-                manifest: json!({"path":"synthetic","host":HOST,"database_generation":"crash:38:7","media_type":"application/x-ndjson","table":"history"}),
+                manifest: json!({"path":"synthetic","host":HOST,"database_generation":"crash:01900000-0000-7000-8000-000000000007","media_type":"application/x-ndjson","table":"history"}),
                 bytes,
             },
         )]),
@@ -119,7 +119,7 @@ fn atuin() -> (Snapshot, Fixture) {
         snapshot,
         Fixture::Atuin {
             rows: 2,
-            generation: "crash:38:7".into(),
+            file: "26:7".into(),
         },
     )
 }

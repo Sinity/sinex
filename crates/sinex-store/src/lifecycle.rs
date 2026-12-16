@@ -25,6 +25,17 @@
 //!
 //! Keys dirtied by an operation are held until it ends, so no aggregate is
 //! derived between two of its batches.
+//!
+//! Walks use the parent blocks (`sinex_schema::parent_blocks`) and visit each
+//! distinct neighbour once. Archive selects each complete live chain once and
+//! uses that selection for dirty keys, archive history and live-row removal;
+//! payloads are read only for kinds a registered keyed derivation consumes,
+//! and every key a selected member's output belongs to is marked dirty, even
+//! without a current consumer. Restore checks record conflicts before writing
+//! history, then groups the IDs that insert returned, in ID order: each group
+//! shares one event read across source counts, both live tables, intervals and
+//! dirty inputs, and neighbour windows run after every group restored its live
+//! rows, all at the batch's one commit position.
 use crate::admission::{
     DirtyKeys, archive_at, live_chain, mark_dirty, mark_selected_dirty, position, remove_live,
     restore_at,

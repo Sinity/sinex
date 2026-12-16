@@ -13,6 +13,13 @@
 //! A terminal running a busy program animates a spinner at the start of its
 //! title, many times a second. A title change that only alters such a leading
 //! progress glyph is read with no event; the stored line keeps every frame.
+//! The glyphs are Braille patterns, the dingbat stars and asterisks, circles
+//! with a half or quarter marked, the middle dot and the asterisk.
+//!
+//! Each connection attempt owns its socket and its registration with the
+//! capture's stop; a finished attempt closes both, so reconnecting for the
+//! life of the service holds one descriptor per live connection and stop
+//! still wakes a blocked read.
 use super::titles::without_progress;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -37,8 +44,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(2),
     purpose: "focus intervals, attention and recall",
-    // Window titles are free text that can contain anything.
-    class: Class::Guarded,
     parser: "hyprland-socket2",
     parser_version: 5,
     event_types: &[
@@ -53,7 +58,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "desktop.other",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Window titles are free text that can contain anything.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

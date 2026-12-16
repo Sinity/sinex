@@ -24,9 +24,8 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::SqliteRows),
     expect: Expectation::continuous_days(2),
     purpose: "attention, presence and recall",
-    class: Class::Guarded,
     parser: "activitywatch-events",
-    parser_version: 5,
+    parser_version: 6,
     event_types: &[
         "window.row",
         "presence.span",
@@ -34,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "activitywatch.other",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Coding agents animate kitty's window title with a spinner frame.
@@ -117,15 +116,16 @@ impl Parser for ActivityWatchParser {
         };
         let host = context.manifest.detail("host").as_str();
         let scope = || host.map(|host| serde_json::json!([host, null]).to_string());
+        // Row IDs name a row only within one database file.
+        let database_generation = context
+            .manifest
+            .detail("database_generation")
+            .as_str()
+            .record("row has no database generation")?
+            .to_owned();
         let event = if is("currentwindow", "aw-watcher-window") {
             let app = field("app").record_with(|| format!("window row {id} has no app"))?;
             let title = field("title").map(|title| corrected_title(&app, &title).to_owned());
-            let database_generation = context
-                .manifest
-                .detail("database_generation")
-                .as_str()
-                .record("window row has no database generation")?
-                .to_owned();
             let subject = serde_json::to_vec(&(&database_generation, &bucket, &app, &title))
                 .expect("strings serialize");
             Activity::Window(WindowRow {
@@ -144,6 +144,7 @@ impl Parser for ActivityWatchParser {
             Activity::Presence(PresenceSpan {
                 host: host.map(str::to_owned),
                 scope: scope(),
+                database_generation,
                 bucket,
                 row: id,
                 started_at: ts(started_ns)?,
@@ -157,6 +158,7 @@ impl Parser for ActivityWatchParser {
                 .unwrap_or("")
                 .to_owned();
             Activity::Tab(BrowserTabActive {
+                database_generation,
                 bucket,
                 row: id,
                 started_at: ts(started_ns)?,
@@ -170,6 +172,7 @@ impl Parser for ActivityWatchParser {
             })
         } else {
             Activity::Other(ActivityWatchOther {
+                database_generation,
                 bucket,
                 row: id,
                 started_at: ts(started_ns)?,

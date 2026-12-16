@@ -553,7 +553,11 @@ async fn first_episode_loses_an_absorbed_excursion_before_submission(db: devkit:
     w.admit(vec![snapshot("a", "first", &[0, 20], 1), b.clone()])
         .await;
     let mut runner = runner(&w).await;
-    runner.pass().await.unwrap();
+    // Only the lowest rank, so the episode key stays dirty with its acts
+    // written; a whole pass would also compute the episode.
+    let env = runner.env();
+    let lowest = *runner.ranks.values().min().unwrap();
+    runner.rank_pass(lowest, &env).await.unwrap();
     let acts = full_inputs(&mut runner, &WorkEpisodes).await;
     assert_eq!(acts.len(), 3);
     let key = json!({"episode":acts[0].payload["episode"]});

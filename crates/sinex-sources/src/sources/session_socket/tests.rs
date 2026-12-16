@@ -548,9 +548,65 @@ fn git_identity_roots_equal_across_products() {
     ]);
     let mut both = vec![first, second];
     both.sort();
-    let identity = git_identity(dir.path(), Duration::from_secs(20)).expect("a repository");
+    let identity = git_identity(dir.path(), Duration::from_secs(20), None).expect("a repository");
     assert_eq!(identity.root_commits, both);
     assert_eq!(identity.branch.as_deref(), Some("main"));
+}
+
+/// A repository's known roots are kept between reported commands, so an
+/// unchanged HEAD answers from them instead of walking the whole history.
+#[devkit::test]
+fn repeated_reports_reuse_the_known_roots() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let roots = dir.path().join("session.git-roots");
+    std::fs::create_dir(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let output = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "t")
+            .env("GIT_AUTHOR_EMAIL", "t@example.invalid")
+            .env("GIT_COMMITTER_NAME", "t")
+            .env("GIT_COMMITTER_EMAIL", "t@example.invalid")
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "a"]);
+    let root = git(&["rev-parse", "HEAD"]);
+    let first = git_identity(&repo, Duration::from_secs(20), Some(&roots)).unwrap();
+    assert_eq!(first.root_commits, [root.clone()]);
+    let saved: Vec<_> = std::fs::read_dir(&roots).unwrap().collect();
+    assert_eq!(saved.len(), 1);
+    let path = saved[0].as_ref().unwrap().path();
+    let mut known: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(known["head"], root.as_str());
+    // A planted root proves the second report answered from the cache.
+    known["root_commits"] = json!(["0000000000000000000000000000000000000000"]);
+    std::fs::write(&path, serde_json::to_vec(&known).unwrap()).unwrap();
+    let second = git_identity(&repo, Duration::from_secs(20), Some(&roots)).unwrap();
+    assert_eq!(
+        second.root_commits,
+        ["0000000000000000000000000000000000000000"]
+    );
+    // A new commit extends the known set instead of discarding it.
+    git(&["commit", "-q", "--allow-empty", "-m", "b"]);
+    let third = git_identity(&repo, Duration::from_secs(20), Some(&roots)).unwrap();
+    assert_eq!(
+        third.root_commits,
+        ["0000000000000000000000000000000000000000"]
+    );
+    assert_eq!(
+        third.head.as_deref(),
+        Some(git(&["rev-parse", "HEAD"]).as_str())
+    );
 }
 
 #[devkit::test]

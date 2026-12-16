@@ -35,7 +35,7 @@ pub(super) fn visit(
     }
     if framing == Framing::Whole {
         let mut bytes = Vec::new();
-        reader.read_to_end(&mut bytes).map_err(DriverError::from)?;
+        reader.read_to_end(&mut bytes)?;
         if !bytes.is_empty() {
             emit(bytes)?;
         }
@@ -45,10 +45,7 @@ pub(super) fn visit(
     let mut want = part_bytes.max(1);
     loop {
         let before = buffer.len();
-        (&mut *reader)
-            .take(want as u64)
-            .read_to_end(&mut buffer)
-            .map_err(DriverError::from)?;
+        (&mut *reader).take(want as u64).read_to_end(&mut buffer)?;
         let eof = buffer.len() - before < want;
         let (records, consumed) = framing.frame(&buffer, eof);
         for (start, end) in &records {

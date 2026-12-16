@@ -10,8 +10,11 @@ self: {
     time.timeZone = "Etc/UTC";
     environment.etc."sinex-test/nats-daemon".text = "daemon secret: with @ and /";
     environment.etc."sinex-test/nats-session".text = "session-secret";
-    environment.systemPackages = [ pkgs.curl ];
+    environment.systemPackages = [ pkgs.curl (import ./nats-probe.nix pkgs) ];
     users.users.alice = { isNormalUser = true; linger = true; };
+    # A mode makes NixOS copy the file instead of linking it to /etc/static:
+    # staging refuses a path that reaches its root through a symbolic link.
+    environment.etc."sinex-test/library_export.csv".mode = "0644";
     environment.etc."sinex-test/library_export.csv".text = ''
       Book Id,Title,Author,ISBN,ISBN13,My Rating,Average Rating,Date Read,Date Added,Bookshelves,Exclusive Shelf
       185,T,A,,,4,4.1,2020/01/02,2019/12/01,"x, y",read
@@ -97,8 +100,10 @@ self: {
         machine.succeed("sudo -u postgres psql -d sinex -tAc \"select 1 from pg_extension where extname='timescaledb'\" | grep -qx 1")
 
     with subtest("NATS refuses a producer outside its own subjects"):
-        machine.succeed("grep -q 'session-machine' /run/sinex-nats/nats.conf")
-        machine.fail("grep -rq session-secret /etc/systemd/system/sinex-nats.service /etc/systemd/system/sinexd.service")
+        probe = "nats-probe 127.0.0.1:4222 session-machine /etc/sinex-test/nats-session"
+        assert machine.succeed(f"{probe} _INBOX.session-machine.probe") == ""
+        refused = machine.succeed(f"{probe} sinex.ingress.capture-other").strip()
+        assert refused == "-ERR 'Permissions Violation for Publish to \"sinex.ingress.capture-other\"'", refused
 
     with subtest("journald capture delivers journal entries"):
         machine.succeed("echo sinex-journal-arrival | systemd-cat -t sinex-stack-test")
@@ -115,10 +120,20 @@ self: {
         )
 
     with subtest("the API answers with a token, and refuses without one"):
-        machine.succeed(
-            "curl -sf -H \"Authorization: Bearer $(cat /var/lib/sinex/tokens/read.token)\" http://127.0.0.1:7171/v1/commands"
+        import json
+        call = (
+            "curl -s -o /tmp/answer.json -w '%{http_code}' -H 'content-type: application/json'"
+            " -d '{\"operation\":\"status\",\"arguments\":{},\"deadline\":null}'"
         )
-        machine.fail("curl -sf http://127.0.0.1:7171/v1/commands -X POST -d '{}'")
+        url = "http://127.0.0.1:7171/v1/status"
+        code = machine.succeed(f"{call} -H \"Authorization: Bearer $(cat /var/lib/sinex/tokens/read.token)\" {url}")
+        answer = json.loads(machine.succeed("cat /tmp/answer.json"))
+        assert code == "200" and answer["outcome"] == "ok", (code, answer)
+        code = machine.succeed(f"{call} {url}")
+        answer = json.loads(machine.succeed("cat /tmp/answer.json"))
+        assert code == "401", (code, answer)
+        assert answer["outcome"] == "error" and answer["error"]["kind"] == "refused", answer
+        assert answer["error"]["message"] == "no token: send `Authorization: Bearer <token>`", answer
 
     with subtest("an older schema stops sinexd without restarting it"):
         machine.succeed("systemctl stop sinexd.service")

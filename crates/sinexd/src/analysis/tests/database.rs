@@ -329,7 +329,7 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     .unwrap();
     let spans: Vec<(&str, &str, &str)> = all
         .iter()
-        .map(|g| (g.source.as_str(), g.from.as_str(), g.state))
+        .map(|g| (g.source.as_str(), g.from.as_deref().unwrap(), g.state))
         .collect();
     assert_eq!(
         spans,
@@ -340,10 +340,11 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
         ],
         "{all:#?}"
     );
-    assert_eq!(all[0].to, "2026-09-14T08:00:00Z");
-    assert_eq!(all[1].to, "2026-09-17T02:00:00Z");
+    assert_eq!(all[0].to.as_deref(), Some("2026-09-14T08:00:00Z"));
+    assert_eq!(all[1].to.as_deref(), Some("2026-09-17T02:00:00Z"));
     assert_eq!(
-        all[2].to, "2026-09-17T02:00:00Z",
+        all[2].to.as_deref(),
+        Some("2026-09-17T02:00:00Z"),
         "a coverage reading does not show temporal coverage of its own observer"
     );
     let unknown = gaps(
@@ -357,6 +358,84 @@ async fn gaps_are_where_coverage_does_not_reach(db: devkit::pg::TestDatabase) {
     .unwrap();
     assert_eq!(unknown.len(), 1);
     assert_eq!(unknown[0].state, "unknown");
+}
+
+/// A stream's recorded capture gap is reported with its own bounds and
+/// reason, and the stretches around it stay unknown: coverage that nothing
+/// bounds is not invented on either side of a known outage.
+#[devkit::test]
+async fn gaps_report_a_recorded_capture_gap_with_its_bounds(db: devkit::pg::TestDatabase) {
+    let w = World::new(db).await;
+    w.admit(vec![capture_gap("desktop.hyprland", 10, 11)]).await;
+    let mut conn = w.conn().await;
+    let day = parse_day("2026-09-14").unwrap();
+    let rows = gaps(
+        &mut conn,
+        &Settings::operator_default(),
+        Some(&["desktop.hyprland".to_owned()]),
+        day,
+        day,
+    )
+    .await
+    .unwrap();
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|g| {
+            (
+                g.from.as_deref().unwrap(),
+                g.to.as_deref().unwrap(),
+                g.state,
+                g.reason.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            (
+                "2026-09-14T02:00:00Z",
+                "2026-09-14T18:00:00Z",
+                "unknown",
+                None
+            ),
+            (
+                "2026-09-14T18:00:00Z",
+                "2026-09-14T19:00:00Z",
+                "gap",
+                Some("disconnected")
+            ),
+            (
+                "2026-09-14T19:00:00Z",
+                "2026-09-15T02:00:00Z",
+                "unknown",
+                None
+            ),
+        ]
+    );
+}
+
+fn capture_gap(source: &str, from: i64, to: i64) -> Event {
+    Event::build(
+        &sinex_model::event_types::capture::Gap {
+            stream: source.into(),
+            start: Some(at(from)),
+            end: Some(at(to)),
+            reason: "disconnected".into(),
+            sequence: None,
+        },
+        source,
+        Origin::Record {
+            location: RecordLocation {
+                material: MaterialId::new(),
+                record_offset: 0,
+            },
+            output_index: 0,
+        },
+        ReadingOrder(0),
+        *blake3::hash(format!("{source}:{from}:{to}").as_bytes()).as_bytes(),
+        Class::Open,
+    )
+    .unwrap()
 }
 
 fn observed(from: i64, to: i64) -> Event {

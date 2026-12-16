@@ -6,6 +6,11 @@
 //! `GAP` after the latest end in the current session, so overlapping and nested
 //! commands stay together.
 //!
+//! Commands are partitioned by the shell's or terminal's own session identity
+//! where it was captured, so commands from separate terminals never join one
+//! session; commands without a captured identity form one partition per host,
+//! and their sessions record no identity.
+//!
 //! The key is the host and the logical day (operator's zone, days from the
 //! configured start, 04:00 by default). A session never crosses a day start;
 //! the rule says nothing about attention or real task boundaries.
@@ -26,7 +31,7 @@ pub struct ShellSessions;
 impl Keyed for ShellSessions {
     type Key = HostDayKey;
     const NAME: &'static str = "shell.sessions";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const USES_TIME_SETTINGS: bool = true;
     const INPUTS: &'static [&'static str] = &[
         CommandFused::EVENT_TYPE,
@@ -92,19 +97,33 @@ impl Keyed for ShellSessions {
             .collect();
         commands.sort_by_key(|(e, c)| (c.started_at, e.id));
 
-        let mut groups: Vec<Vec<(&Event, Command)>> = Vec::new();
-        let mut latest_end: i128 = i128::MIN;
+        let mut partitions: std::collections::BTreeMap<Option<String>, Vec<(&Event, Command)>> =
+            std::collections::BTreeMap::new();
         for (e, c) in commands {
-            let start = c.started_at.unix_ns();
-            let end = start + i128::from(c.duration_ns.unwrap_or(0).max(0));
-            if groups.is_empty() || start - latest_end > GAP_NS {
-                groups.push(Vec::new());
-                latest_end = end;
-            } else {
-                latest_end = latest_end.max(end);
-            }
-            groups.last_mut().expect("pushed above").push((e, c));
+            partitions
+                .entry(c.session.clone())
+                .or_default()
+                .push((e, c));
         }
+        let mut groups: Vec<Vec<(&Event, Command)>> = Vec::new();
+        for commands in partitions.into_values() {
+            let first = groups.len();
+            let mut latest_end: i128 = i128::MIN;
+            for (e, c) in commands {
+                let start = c.started_at.unix_ns();
+                let end = start + i128::from(c.duration_ns.unwrap_or(0).max(0));
+                if groups.len() == first || start - latest_end > GAP_NS {
+                    groups.push(Vec::new());
+                    latest_end = end;
+                } else {
+                    latest_end = latest_end.max(end);
+                }
+                groups.last_mut().expect("pushed above").push((e, c));
+            }
+        }
+        groups.sort_by(|a, b| {
+            (a[0].1.started_at, &a[0].1.session).cmp(&(b[0].1.started_at, &b[0].1.session))
+        });
 
         let outputs: Vec<_> = groups
             .iter()
@@ -130,6 +149,7 @@ impl Keyed for ShellSessions {
                 }
                 let payload = ShellSession {
                     host: key.host.clone(),
+                    session: g[0].1.session.clone(),
                     started_at,
                     ended_at: Timestamp::from_unix_ns(ended_ns).unwrap_or(started_at),
                     end_is_lower_bound,

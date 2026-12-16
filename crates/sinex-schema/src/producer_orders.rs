@@ -1,4 +1,10 @@
 //! Preserve producer order across the loss of a live comparison row.
+//!
+//! The upgrade raises missing or low counters from archived events in one
+//! pass over their identities and orders, 4,096 at a time; live rows already
+//! cover theirs, and higher counters and live comparisons are left alone. It
+//! cannot recover confirmations discarded before they were recorded or orders
+//! lost to earlier tombstones.
 use sqlx::{Executor, PgConnection, types::Uuid};
 
 /// The counter survives tombstones. Keep only the digest, with the same

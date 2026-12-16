@@ -9,6 +9,14 @@
 //! capture writes what arrives to disk first, so nothing is lost while the
 //! daemon or the bus is away, and publishing drains the spool through the
 //! same drivers and parsers `sinexd` uses.
+//!
+//! The runtime has one async worker, independent of the CPU count, so
+//! transport keeps running while the main loop reads spools synchronously;
+//! captures run on their own threads and startup and health snapshots on the
+//! blocking pool. Shell integration reports the socket cannot receive are
+//! written whole to a queue beside the socket, appended to the spool and
+//! synced when capture starts, then removed; the queue lives as long as the
+//! socket directory.
 use clap::{Parser, Subcommand};
 use sinex_sources::live;
 use std::path::PathBuf;
@@ -252,10 +260,9 @@ fn report_command(
         shell: report.shell,
         host,
         command: report.command.join(" "),
-        git_identity: report
-            .cwd
-            .as_deref()
-            .and_then(|cwd| session_socket::git_identity(cwd, probe)),
+        git_identity: report.cwd.as_deref().and_then(|cwd| {
+            session_socket::git_identity(cwd, probe, Some(&socket.with_extension("git-roots")))
+        }),
         cwd: report.cwd.map(|cwd| cwd.display().to_string()),
         started_at,
         duration_ns,
@@ -406,6 +413,7 @@ async fn produce(
         producer: run.producer.clone(),
         upload: false,
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+        retry: live::Backoff::PUBLISHING,
     };
     if run.drain {
         return live::drain(

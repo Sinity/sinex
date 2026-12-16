@@ -385,6 +385,7 @@ async fn scalar_bounds_keep_older_keys_unknown_times_and_afk(db: devkit::pg::Tes
         &sinex_model::event_types::desktop::PresenceSpan {
             scope: None,
             host: None,
+            database_generation: "fixture-generation".into(),
             bucket: "template".into(),
             row: 1,
             started_at: at(0),

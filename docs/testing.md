@@ -153,9 +153,13 @@ one changes:
 - One writer: a second claim is refused (`only_one_connection_can_claim_the_writer`).
 - A crash at every point between segment append, sync, commit and truncate leaves no committed row citing missing bytes, and a normal restart reaches the uninterrupted run's state (`sinexd/tests/integration/crash.rs`: `synced_uncommitted_segment_tail_is_truncated_on_restart`, `partial_segment_append_recovers_without_advancing_its_cursor`, the `stage_killed_*`, `replay_killed_*` and `publisher_killed_*` cases).
 - A source cursor never passes an unadmitted record, and a refused record keeps its failure tied to its bytes (`source_content_refusals_keep_material_failures_and_advance_the_cursor`).
+- Word-search ranking keeps the pair order of hand-graded judgments written before the ranker ran (`crates/sinex-store/tests/search-judgments.json`: exact identifiers, multi-word queries, Unicode forms, exclusions, class grants, split pieces and duplicate text), through the public reader and its paging; constant, inverted and identifier orderings of the same rows each break a judged pair (`word_search_ranking_keeps_hand_judged_pair_order`).
+- A capture deadline reaps every capture child and its descendants whether the child was already capturing or still starting, and a failure names the phase reached: no PID recorded (start) or a process left behind (cleanup) (`capture_deadline_reaps_clipboard_and_audio_children`, `capture_deadline_reaps_a_child_still_starting`, `run_deadline_reaps_both_clipboard_selections`).
 - Read models rebuilt from events equal the ones maintained incrementally (`search_modes_apply_to_live_indexing_and_its_rebuild`).
 - Lifecycle state order holds after every operation: no live event has a non-live parent (`assert_state_order` in `sinex-store/src/lifecycle/tests.rs`).
 - Archive moves whole chains; restore is refused while another reading is live; replay archives the readings it replaces and a failed replay keeps the old one (`archive_moves_whole_chains`, `restore_refused_while_other_reading_live`, `replay_archives_replaced_readings_of_a_material`, `a_later_material_read_failure_rolls_back_the_entire_replay_sequence`).
+- Derivations are independent of arrival order: any permutation of the same readings, ties in time included, gives the same state intervals, activity windows and spans, and command fusion (`every_arrival_order_lifts_the_same_intervals`, `every_arrival_order_gives_the_same_windows_and_spans`, `every_arrival_order_fuses_alike`).
+- A signal's value or action outlet runs only after its attempt is committed as unknown and removed from the outbox, so a deliverer stopped mid-effect never repeats it (`an_effect_is_committed_as_attempted_before_its_outlet_runs`).
 - A schema version this build has no steps from is refused unchanged, and a forward step records the version it reaches (`a_version_without_steps_to_this_one_is_refused_unchanged`, `a_forward_step_runs_from_its_version_and_records_the_next`).
 
 The lifecycle suite is the core one: whole chains move together, restore is
@@ -197,6 +201,30 @@ of the transaction committed), so a single kill inside the transaction covers
 them; the kill before the run is registered and the kill after the segment
 sync, with bytes past the committed end, are separate tests.
 
+The ignored crash test
+`an_external_history_survives_a_stopped_admission_and_remains_queryable`
+runs the same kill, restart and reread over an authorized copied Atuin
+history. It interrupts the real binary inside the admission transaction,
+restarts it, compares the present commands with independent answers, checks
+a public query's total and one independently chosen row, then reads the copy
+again and requires no new events. Keep the copy outside the checkout in a
+private directory holding `history.db`, copied consistently through SQLite's
+backup API, and `expected.json`, whose `commands` object maps each present
+row's `id` to its exact `command`
+(`SELECT id, command FROM history WHERE deleted_at IS NULL ORDER BY id`).
+The directory is passed through `SINEX_TEST_HISTORY_DIR`, which the
+`focused` operation inherits:
+
+```sh
+SINEX_TEST_HISTORY_DIR=/path/to/private-copy agentctl job start \
+  --project /path/to/checkout focused -- -p sinexd --test-threads 1 \
+  --run-ignored only \
+  -E 'test(an_external_history_survives_a_stopped_admission_and_remains_queryable)'
+```
+
+Its assertions report counts and omit command text. A synthetic directory
+in the same shape exercises the route without private data.
+
 ## VM tests
 
 NixOS VM tests boot the shipped modules
@@ -208,6 +236,14 @@ NixOS VM tests boot the shipped modules
 | `vm-stack` | the daemon, PostgreSQL, NATS and session capture on one machine, from enabled sources to answered queries |
 | `vm-topology` | outside producers on a second machine sending over the NATS ingress |
 | `vm-restore` | the backup and restore drill: a database rebuilt from a dump and the stored bytes |
+
+Grants and refusals are observed, not read from rendered configuration: the
+stack and topology tests publish with each fixture producer's deployed
+credentials to a subject inside its grant and to another producer's ingress,
+and expect the broker to accept the first and answer the second with its
+permissions violation; the stack test sends the same status request with and
+without the read token. The topology test checks the satellite's file change
+by its exact source, path, producer identity and attested host.
 
 Run `cargo xtask vm --output DIR`, optionally repeating `--scenario NAME`, on committed source so Nix and the run record use the same input. The runner attempts every selected scenario and preserves original build logs plus `results.json`.
 

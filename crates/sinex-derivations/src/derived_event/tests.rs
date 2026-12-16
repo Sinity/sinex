@@ -6,6 +6,7 @@ use sinex_model::event_types::shell::ShellSession;
 fn session(host: &str) -> ShellSession {
     ShellSession {
         host: host.into(),
+        session: None,
         started_at: at(1.0),
         ended_at: at(2.0),
         end_is_lower_bound: false,

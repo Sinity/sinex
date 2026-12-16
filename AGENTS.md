@@ -96,6 +96,16 @@ paired runs with `cargo xtask bench`: CPU, WAL/bytes per event, memory and
 rates. Do not assert wall time in tests or substitute machine tuning for
 general architecture.
 
+A synthetic or generated fixture can qualify a regression; a live throughput,
+load or latency claim, and closing a performance task, needs the daemon's own
+recorded run on named real data. A figure names its inputs, their size, the
+cache state when it matters and the measured service; smaller or generated data
+only estimates the live outcome. When a legitimate question needs a one-off
+script, SQL or hand join because Sinex lacks a relation, coverage field or
+derivation, use the workaround and record the question, the workaround and the
+missing behavior on the task that owns that behavior, filing one only when
+none exists.
+
 ## Development and delivery
 
 [Development](docs/development.md) owns environment and commands. On the

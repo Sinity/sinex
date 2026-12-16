@@ -1,5 +1,6 @@
 //! Authenticated analysis requests keep their own source material.
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
     event_types::analysis::AnalysisRequest, json::JsonExt,
@@ -23,7 +24,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["analysis.request"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 pub struct RequestParser;
 impl StatelessParser for RequestParser {

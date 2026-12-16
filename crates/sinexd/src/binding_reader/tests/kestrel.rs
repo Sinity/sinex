@@ -45,12 +45,17 @@ async fn ask(ctx: &mut ReaderContext, text: &str) -> QueryPage {
         jiff::tz::TimeZone::get("Europe/Warsaw").unwrap(),
         jiff::civil::Time::constant(4, 0, 0, 0),
     );
+    // Shell histories and reading lists are guarded; the owner reads them.
+    sinex_store::query::set_grants(&mut ctx.read_conn, "guarded")
+        .await
+        .unwrap();
     query::run(
         &mut ctx.read_conn,
         text,
         None,
         &context,
         &Page {
+            total: false,
             size: Some(100),
             cursor: None,
         },

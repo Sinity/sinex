@@ -21,6 +21,28 @@ pub async fn class_and_payload(
     .map(|row| (row.class, row.payload)))
 }
 
+/// The live `capture.gap` records of these sources whose class the caller
+/// may see, in commit order. A payload the caller may not read arrives
+/// withheld, so its bounds are unknown to that caller.
+pub async fn capture_gaps(
+    conn: &mut PgConnection,
+    sources: &[String],
+) -> Result<Vec<(String, Option<Value>)>> {
+    Ok(sqlx::query!(
+        r#"SELECT e.source AS "source!", e.payload FROM core.visible_events e
+           WHERE e.event_type = 'capture.gap' AND e.source = ANY($1)
+             AND core.class_visible(e.class)
+             AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+           ORDER BY e.commit_seq, e.id"#,
+        sources
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|row| (row.source, row.payload))
+    .collect())
+}
+
 /// One live event of a listed type.
 pub struct LiveEvent {
     pub id: Uuid,

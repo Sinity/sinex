@@ -19,6 +19,7 @@
 use crate::sources::fields;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_model::json::JsonExt;
@@ -40,7 +41,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The `jsons/` members: the columns Samsung stores beside a row.
@@ -52,7 +53,7 @@ pub const ATTACHMENTS: SourceSpec = SourceSpec {
     parser: "samsung-health-attachments",
     event_types: &["health.record"],
     framer: Framer::export(whole, Framing::Whole),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The member being read, its type (line 1) and header (line 2).

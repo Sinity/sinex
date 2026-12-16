@@ -874,6 +874,7 @@ async fn polylogue_session_reads_like_other_events(db: devkit::pg::TestDatabase)
         None,
         &ctx,
         &sinex_store::query::Page {
+            total: false,
             size: Some(10),
             cursor: None,
         },
@@ -1870,6 +1871,7 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
         None,
         &context,
         &sinex_store::query::Page {
+            total: false,
             size: None,
             cursor: None,
         },
@@ -1887,6 +1889,7 @@ async fn a_refused_event_between_good_frames_is_queryable_and_requires_producer_
         None,
         &context,
         &sinex_store::query::Page {
+            total: false,
             size: None,
             cursor: None,
         },

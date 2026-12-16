@@ -513,7 +513,7 @@ pub struct DailyMetrics;
 impl Keyed for HourlyMetrics {
     type Key = MetricDayKey;
     const NAME: &'static str = "metric.hourly";
-    const VERSION: u32 = 3;
+    const VERSION: u32 = 4;
     const USES_TIME_SETTINGS: bool = true;
     // Every type some metric counts (a test checks the list); `keys_for`
     // picks the metrics.

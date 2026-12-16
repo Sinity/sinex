@@ -27,9 +27,25 @@ async fn outputs_of_removed_derivations_are_archived_once_through_the_lifecycle(
             "INSERT INTO derivation.inputs (derivation, key_hash, event_id) VALUES ('clipboard.fusion', gen_random_uuid(), gen_random_uuid())",
             "WITH r AS (INSERT INTO core.runs (id, name, host) VALUES (gen_random_uuid(), 'earlier', 'h') RETURNING id) INSERT INTO derivation.refusals (derivation, input, input_seq, reason, run_id) SELECT 'clipboard.fusion', '{\"key\": \"k\"}', 1, 'r', id FROM r",
             "INSERT INTO core.consumer_positions (consumer, commit_seq) VALUES ('derivation/clipboard.fusion', 1)",
+            "INSERT INTO derivation.waiting (derivation, key) VALUES ('clipboard.fusion', '\"w\"')",
+            "INSERT INTO derivation.comparisons (derivation, version, keys, unchanged, added, changed, removed, examples) VALUES ('clipboard.fusion', 1, 1, 1, 0, 0, 0, '[]')",
         ] {
             sqlx::query(statement).execute(&mut conn).await.unwrap();
         }
+    }
+    for table in [
+        "derivation.dirty",
+        "derivation.waiting",
+        "derivation.comparisons",
+    ] {
+        assert_eq!(
+            w.count(&format!(
+                "SELECT count(*) FROM {table} WHERE derivation = 'clipboard.fusion'"
+            ))
+            .await,
+            1,
+            "{table} holds the removed derivation's row before the start"
+        );
     }
     let _runner = w.runner().await;
     let archived = |id: sinex_model::EventId| {
@@ -59,6 +75,8 @@ async fn outputs_of_removed_derivations_are_archived_once_through_the_lifecycle(
     assert_eq!(w.count(registered).await, 0);
     for table in [
         "derivation.dirty",
+        "derivation.waiting",
+        "derivation.comparisons",
         "derivation.inputs",
         "derivation.refusals",
     ] {

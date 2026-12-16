@@ -16,7 +16,15 @@
 //! own JSON lines and read back by the request parser. The parser takes the
 //! author, channel and time from the material's manifest, which the daemon
 //! fills from the authenticated caller, never from the lines.
+//!
+//! `ollama_blobs_metadata` lists root-relative Ollama blob directories; only
+//! direct regular files named `sha256-` and 64 lowercase hex characters get
+//! metadata capture, without opening or hashing them, and the name is not a
+//! verified digest. `metadata_only_roots` lists root-relative trees (such as
+//! `steamapps/common`) captured the same way. Both default empty and remove no
+//! stored bytes; disappearance is recorded without deleting earlier facts.
 use serde_json::{Value, json};
+use sinex_model::Class;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{Framing, frame_lines};
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
@@ -60,7 +68,7 @@ pub const SCAN: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["library.copy", "document.captured"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 pub const REQUEST: SourceSpec = SourceSpec {
@@ -72,7 +80,7 @@ pub const REQUEST: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: sinex_model::event_types::library::REQUEST_TYPES,
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 super::input_format! {

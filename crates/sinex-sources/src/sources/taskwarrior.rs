@@ -7,6 +7,7 @@
 //! changing, so they are left out of the record hash.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::json::JsonExt;
@@ -25,7 +26,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["task.revised"],
     framer: sinex_source_core::Framer::export(frame, Framing::JsonArray("")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const KNOWN: &[&str] = &[

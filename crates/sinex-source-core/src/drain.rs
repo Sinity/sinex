@@ -6,6 +6,7 @@ use sinex_model::{
     Class, Manifest, MaterialId, Member, Origin, Payloads, ReadingOrder, RecordLocation,
     RecordOutcome,
 };
+use std::collections::HashMap;
 
 /// Batch size bounds. Batches are sized by events and bytes; a record too large
 /// for a normal batch goes alone in a batch of one. Records sharing a byte
@@ -429,6 +430,9 @@ impl<'a, P: Parser> Drainer<'a, P> {
                         }
                     }
                 }
+                if failure.is_none() {
+                    failure = conflicting_outputs(&events);
+                }
                 match failure {
                     Some(reason) => {
                         self.carry = self.parser.failed_record(&self.carry);
@@ -449,6 +453,34 @@ impl<'a, P: Parser> Drainer<'a, P> {
             }
         }
     }
+}
+
+/// Two outputs of one record that share a kind and key but differ would
+/// keep only one of them: admission takes a key as one observation. The
+/// record fails, naming the key, so the parser's identity is fixed instead
+/// of a reading silently lost. Equal outputs are one observation twice.
+fn conflicting_outputs(events: &[sinex_model::Event]) -> Option<String> {
+    let mut seen: HashMap<(&str, &sinex_model::EquivalenceKey), &Value> = HashMap::new();
+    for event in events {
+        let Some(key) = &event.equivalence_key else {
+            continue;
+        };
+        match seen.entry((&event.event_type, key)) {
+            std::collections::hash_map::Entry::Occupied(earlier)
+                if *earlier.get() != &event.payload =>
+            {
+                return Some(format!(
+                    "two different {} outputs share the key {}",
+                    event.event_type, key.0
+                ));
+            }
+            std::collections::hash_map::Entry::Occupied(_) => {}
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(&event.payload);
+            }
+        }
+    }
+    None
 }
 
 /// Defaults are read from the opened material, so a sealed member's contents

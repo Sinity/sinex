@@ -586,6 +586,7 @@ async fn copy_fields_upgrade_indexes_only_copy_payloads_including_archived_readi
 }
 
 mod compression;
+mod cursor_changes;
 mod delivery_steps;
 mod lifecycle;
 mod live_intervals;

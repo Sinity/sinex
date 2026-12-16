@@ -6,9 +6,12 @@
 //! is UTF-8 written as Latin-1 escapes and is repaired here.
 //!
 //! File names carry an output_index that changes between exports, so a thread is
-//! its sorted participants and a message is the thread, time and sender.
+//! its sorted participants and a message without the service's ID is the
+//! thread, time, sender and its occurrence among the sender's messages of
+//! that millisecond (photos sent together share one), in the export's order.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -23,10 +26,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "facebook-messenger",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["conversation.message"],
     framer: Framer::export(frame, Framing::Whole),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct MessengerParser;
@@ -75,6 +78,8 @@ impl StatelessParser for MessengerParser {
             .and_then(Value::as_str)
             .map(fix);
         let mut out = Vec::with_capacity(messages.len());
+        let mut occurrences: std::collections::HashMap<(String, i64), u32> =
+            std::collections::HashMap::new();
         for m in messages {
             let m = m.as_object().record("a message is not an object")?;
             let text_of = |a: &str, b: &str| {
@@ -89,6 +94,9 @@ impl StatelessParser for MessengerParser {
                 .and_then(Value::as_i64)
                 .record("message without a time")?;
             let sent_at = fields::from_unix_ms(ms)?;
+            let occurrence = occurrences.entry((sender.clone(), ms)).or_default();
+            let this = *occurrence;
+            *occurrence += 1;
             let unsent = m
                 .get("isUnsent")
                 .or_else(|| m.get("is_unsent"))
@@ -122,6 +130,7 @@ impl StatelessParser for MessengerParser {
                 participants: participants.clone(),
                 sender,
                 sent_at,
+                occurrence: this,
                 text: text_of("text", "content"),
                 kind: fields::optional_text(m, "type"),
                 media,

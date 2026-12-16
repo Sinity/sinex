@@ -214,8 +214,6 @@ pub enum Request {
     },
     Crawl {
         #[serde(default)]
-        allow: Vec<String>,
-        #[serde(default)]
         url: Vec<String>,
         #[serde(default)]
         limit: Option<u64>,

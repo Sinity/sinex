@@ -61,3 +61,32 @@ fn invalid_timestamp_is_a_record_error() {
         .unwrap_err();
     assert!(error.to_string().contains("out of range"));
 }
+
+#[devkit::test]
+fn photos_one_sender_sends_together_stay_distinct() {
+    let doc = json!({"participants": ["A", "B"], "threadName": "T", "messages": [
+        {"senderName": "A", "timestamp": 1_700_000_000_000i64, "type": "media",
+         "media": [{"uri": "media/one.jpg"}]},
+        {"senderName": "A", "timestamp": 1_700_000_000_000i64, "type": "media",
+         "media": [{"uri": "media/two.jpg"}]},
+        {"senderName": "B", "timestamp": 1_700_000_000_000i64, "text": "same time, other sender"}]});
+    let out = MessengerParser
+        .parse(
+            doc.as_object().unwrap(),
+            &sinex_source_core::RecordContext::none(),
+        )
+        .unwrap();
+    let keys: std::collections::HashSet<_> = out
+        .iter()
+        .map(|m| {
+            sinex_model::EventPayload::evaluate(m, sinex_model::Class::Open)
+                .unwrap()
+                .equivalence_key
+        })
+        .collect();
+    assert_eq!(keys.len(), 3, "each message keeps its own identity");
+    assert_eq!(
+        out.iter().map(|m| m.occurrence).collect::<Vec<_>>(),
+        [0, 1, 0]
+    );
+}

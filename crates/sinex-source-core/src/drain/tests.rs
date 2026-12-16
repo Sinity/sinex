@@ -306,7 +306,7 @@ fn invalid_staged_ranges_are_refused_before_record_allocation() {
 
 #[devkit::test]
 fn directory_tar_members_keep_distinct_record_offsets_and_reject_overlaps() {
-    use crate::test_parser::NotesParser;
+    use crate::test_support::notes::NotesParser;
     let mut archive = tar::Builder::new(Vec::new());
     let mut records = Vec::new();
     let mut members = Vec::new();
@@ -562,4 +562,62 @@ fn owned_json_records_decode_from_bounded_ranges_with_the_same_hash() {
     assert_eq!(&events[0].record_hash, expected.as_bytes());
     assert_eq!(events[0].payload["command"], "kept");
     assert!(stored.maximum.load(Ordering::Relaxed) > 0);
+}
+
+/// Each line `elapsed,elapsed,...` gives one command per number, all with
+/// the same key.
+struct SameKey;
+impl StatelessParser for SameKey {
+    type Record<'a> = &'a [u8];
+    type Payload = CommandImported;
+    fn parse(
+        &self,
+        record: &&[u8],
+        _context: &crate::RecordContext<'_>,
+    ) -> Result<Vec<CommandImported>, RecordError> {
+        Ok(std::str::from_utf8(record)
+            .unwrap()
+            .trim_end()
+            .split(',')
+            .map(|elapsed| CommandImported {
+                command: "same".into(),
+                hostname: "h".into(),
+                started_at: Some(Timestamp::from_unix_secs(1).unwrap()),
+                header_elapsed: Some(elapsed.parse().unwrap()),
+                paths: vec![],
+                n: 0,
+            })
+            .collect())
+    }
+}
+
+#[devkit::test]
+fn outputs_of_one_record_sharing_a_key_must_agree() {
+    let bytes = b"1,2\n3,3\n";
+    let records = lines(bytes);
+    let out = drain(
+        &Stateless(SameKey),
+        DrainInput {
+            source: "t",
+            class: Class::Open,
+            material: MaterialId(uuid::Uuid::nil()),
+            bytes: bytes.as_slice().into(),
+            records: &records,
+            carry: Value::Null,
+            reading_order: &|a| ReadingOrder(a as i64),
+            limits: Limits::default(),
+            manifest: crate::RecordContext::none().manifest,
+        },
+    )
+    .unwrap();
+    let outcomes: Vec<_> = out.iter().flat_map(|c| &c.outcomes).collect();
+    let RecordOutcome::Failure { reason, location } = outcomes[0] else {
+        panic!("one of two differing readings would have been lost")
+    };
+    assert_eq!(location.record_offset, 0);
+    assert!(reason.contains("command.imported"), "{reason}");
+    let RecordOutcome::Events { events, .. } = outcomes[1] else {
+        panic!("equal outputs are one observation")
+    };
+    assert_eq!(events.len(), 2);
 }

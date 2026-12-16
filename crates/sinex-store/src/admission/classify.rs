@@ -1,5 +1,13 @@
 //! Staging a batch's events and classifying each against the live readings
 //! for its declared key or physical location.
+//!
+//! `core.live_equivalence` holds keyed live readings by source, kind and
+//! encoded key; `core.live_locations` keyless ones by material, offset, kind
+//! and output index. Classification ranks staged metadata without payloads,
+//! probes each winner by its complete unique key, compares order and hash once,
+//! and checks an existing keyless slot's source on the exact live event.
+//! Replacements and confirmations apply by the selected live ID before
+//! suppressed offers are discarded.
 use super::Outcome;
 use crate::{Error, Result, admission_copy};
 use sinex_model::Event;

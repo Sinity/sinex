@@ -8,6 +8,17 @@
 //! back) in one transaction, and one batch of a lifecycle operation at a time
 //! (punching the extents of bytes a tombstone freed after commit), so live
 //! batches are admitted between an operation's batches.
+//!
+//! One admission transaction covers checked and plain batches, source cursors
+//! and stage accounting, durable request steps and replies, and watch
+//! decisions with their checkpoints. After a source content refusal rolls back,
+//! the writer halves the batch's records in rolled-back transactions until each
+//! record refused on its own is found, then admits the rest with those failures
+//! and the cursor in a fresh transaction; a refusal with no record fails every
+//! record. A watch decision may commit a checkpoint alone or a report and its
+//! deliveries with it, still checking its observed position and revision.
+//! Lifecycle batches, owned-blob release, stage-only inventory and backup
+//! operations have their own transactions.
 use crate::{Error, Result};
 use std::collections::BTreeMap;
 

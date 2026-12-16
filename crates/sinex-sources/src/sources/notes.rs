@@ -7,6 +7,7 @@
 //! A note whose front matter declares an `id` is identified by that ID, so a
 //! renamed or moved note is a newer reading of the same note. Directory
 //! removals cite stored record locations, including when the content is sealed.
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::media::NoteDocument;
 use sinex_model::json::JsonExt;
@@ -29,7 +30,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 7,
     event_types: &["note.document"],
     framer: Framer::export(frame_whole, Framing::Whole),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The vault is named by its folder, from the material's path, so a replay

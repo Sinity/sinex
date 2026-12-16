@@ -6,6 +6,7 @@
 //! the same bookmarks, and the newest export's reading is the live one.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -23,7 +24,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["bookmark.saved"],
     framer: Framer::detected(frame, framing),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Raindrop's trash collection.

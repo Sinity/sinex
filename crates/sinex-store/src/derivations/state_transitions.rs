@@ -1,5 +1,18 @@
 //! PostgreSQL supplies compact candidates in complete timestamp batches.
 //! Only evidence for runs opened on this day is loaded as full events.
+//!
+//! Adjacent-transition reads project only ordering, scope, subject and
+//! routing fields. A backward read finds the last observation per named scope,
+//! resolving the whole last timestamp in recorded order, and merges
+//! interruptions up to the day. Full events are then loaded by ID in bounded
+//! groups for the openings, every refresh (a refresh can change a label
+//! outside the candidate fields) and their first closers; a shared closer is
+//! loaded once. Both directions probe the adjacent hour first and then the
+//! remaining history for unresolved scopes, which gives the time index and
+//! compressed batches concrete bounds when imports put many dates in one UUID
+//! chunk; complete timestamps stream and the batch grows for long refresh
+//! runs. SQL candidates may be a superset; the shared Rust interpretation
+//! decides membership.
 use super::*;
 use futures::TryStreamExt;
 use sinex_model::state_transition::{self, Fold, Order, RecordOrder, Step, Transitions};

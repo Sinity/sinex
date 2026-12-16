@@ -6,6 +6,7 @@
 //! the GDPR export writes too; the two stay separate records.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::social::PostPublished;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -22,7 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "reddit-archive",
     event_types: &["post.published"],
     framer: Framer::export(frame_lines, Framing::Lines),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Fields read into the event; the rest go to `extra`.

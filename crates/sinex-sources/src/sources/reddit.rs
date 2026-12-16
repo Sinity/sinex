@@ -6,6 +6,7 @@
 //! the same items.
 use crate::sources::fields;
 use serde::{Deserialize, Serialize};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::event_types::media::BookmarkSaved;
 use sinex_model::event_types::social::{PostPublished, VoteCast};
@@ -22,7 +23,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "what the operator wrote, voted on, saved and sent at Reddit",
     parser: "reddit-gdpr",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &[
         "post.published",
         "vote.cast",
@@ -30,7 +31,7 @@ pub const SPEC: SourceSpec = SourceSpec {
         "conversation.message",
     ],
     framer: Framer::export(frame, Framing::Csv),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The members read; the rest (account metadata) are kept, not parsed.
@@ -196,6 +197,7 @@ impl Parser for RedditParser {
                     reactions: vec![],
                     message_id: get("id"),
                     unsent: false,
+                    occurrence: 0,
                     unsent_at: None,
                 })
             }
@@ -214,6 +216,7 @@ impl Parser for RedditParser {
                 reactions: vec![],
                 message_id: get("message_id"),
                 unsent: false,
+                occurrence: 0,
                 unsent_at: None,
             }),
             _ => return Ok((vec![], carry.clone())),

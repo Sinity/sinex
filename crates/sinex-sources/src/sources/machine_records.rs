@@ -15,7 +15,6 @@
 //!   under a benchmark's `runs/`.
 use super::fields::FieldReader;
 use serde_json::{Map, Value};
-#[cfg(test)]
 use sinex_model::Class;
 use sinex_model::Payloads;
 use sinex_model::event_types::records::{
@@ -49,7 +48,7 @@ const fn line_spec(
 
         event_types,
         framer: sinex_source_core::Framer::LINES,
-        ..SourceSpec::DEFAULT
+        ..SourceSpec::of_class(Class::Open)
     }
 }
 
@@ -113,7 +112,7 @@ pub const EXPERIMENTS: SourceSpec = SourceSpec {
         sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 /// Each source and the name it has under the machine root.

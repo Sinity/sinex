@@ -9,7 +9,7 @@ use sinex_model::json::JsonExt;
 use sinex_model::{
     InputRef, MaterialId, ObservationFacts, ReadingOrder, RevisionChange, Timestamp,
 };
-use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial, file_facts};
+use sinex_source_core::drivers::{Acquired, DriverError, NewMaterial, file_facts, file_system_id};
 use sinex_source_core::registry::DeclaredSource;
 use sinex_source_core::{RecordError, RecordResult, Stateless, StatelessParser};
 use std::collections::{BTreeMap, HashMap, VecDeque};
@@ -321,16 +321,13 @@ impl ScanState {
         bytes: &dyn sinex_source_core::drain::RecordRead,
         admitted: u64,
     ) -> Result<(), DriverError> {
-        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)
-            .map_err(DriverError::from)?;
+        let ranges = sinex_source_core::drivers::record_ranges(bytes, SCAN.framer)?;
         for (start, end) in ranges.into_iter().rev() {
             if end as u64 > admitted {
                 continue;
             }
             let mut line = vec![0; end - start];
-            bytes
-                .read_exact_at(start as u64, &mut line)
-                .map_err(DriverError::from)?;
+            bytes.read_exact_at(start as u64, &mut line)?;
             let line: ScanLine = serde_json::from_slice(&line)
                 .map_err(|e| DriverError::Cursor(format!("stored scan line: {e}")))?;
             let d = match line {
@@ -586,14 +583,21 @@ impl LibraryScan {
     fn walk(&self, state: &mut ScanState) {
         let mut found = BTreeMap::new();
         let mut unreadable = BTreeMap::new();
+        let mut systems = FileSystems::default();
         if let Some(only) = &self.only {
             let path = self.root.join(only);
             match std::fs::symlink_metadata(&path) {
                 Ok(metadata) if !skipped(only) && metadata.is_file() => {
-                    found.insert(only.clone(), file_identity(&metadata));
+                    found.insert(only.clone(), systems.identity(&path, &metadata));
                 }
                 Ok(metadata) if metadata.is_dir() => {
-                    walk(&self.root, &path, &mut found, &mut unreadable);
+                    let mut walk = Walk {
+                        root: &self.root,
+                        found: &mut found,
+                        unreadable: &mut unreadable,
+                        systems: &mut systems,
+                    };
+                    walk.dir(&path);
                 }
                 Ok(_) => {}
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -602,7 +606,13 @@ impl LibraryScan {
                 }
             }
         } else {
-            walk(&self.root, &self.root, &mut found, &mut unreadable);
+            let mut walk = Walk {
+                root: &self.root,
+                found: &mut found,
+                unreadable: &mut unreadable,
+                systems: &mut systems,
+            };
+            walk.dir(&self.root);
         }
         // Sidecars (`a.jpg.json`, `a.jpg.txt`, `a.json`) describe the file
         // beside them; library import reads them. They are not items.
@@ -1225,56 +1235,86 @@ fn push_line(lines: &mut Vec<u8>, records: &mut Vec<(usize, usize)>, line: &Scan
 
 type Found = BTreeMap<String, (u64, i128, Option<u64>, Option<u64>)>;
 
-fn file_identity(metadata: &std::fs::Metadata) -> (u64, i128, Option<u64>, Option<u64>) {
-    use std::os::unix::fs::MetadataExt;
-    let modified = i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
-    (
-        metadata.len(),
-        modified,
-        Some(metadata.dev()),
-        Some(metadata.ino()),
-    )
+/// The stable identity of each file system a walk meets, by its `st_dev`,
+/// which does not change while the walk runs but does across mounts.
+#[derive(Default)]
+struct FileSystems(HashMap<u64, u64>);
+
+impl FileSystems {
+    /// Size, mtime, file system and inode of a file.
+    fn identity(
+        &mut self,
+        path: &Path,
+        metadata: &std::fs::Metadata,
+    ) -> (u64, i128, Option<u64>, Option<u64>) {
+        use std::os::unix::fs::MetadataExt;
+        let modified =
+            i128::from(metadata.mtime()) * 1_000_000_000 + i128::from(metadata.mtime_nsec());
+        let st_dev = metadata.dev();
+        let system = match self.0.get(&st_dev) {
+            Some(system) => Some(*system),
+            None => rustix::fs::statvfs(path).ok().map(|vfs| {
+                let system = file_system_id(st_dev, vfs.f_fsid);
+                self.0.insert(st_dev, system);
+                system
+            }),
+        };
+        (metadata.len(), modified, system, Some(metadata.ino()))
+    }
 }
 
-fn walk(root: &Path, dir: &Path, found: &mut Found, unreadable: &mut BTreeMap<String, String>) {
-    let relative = |path: &Path| {
-        path.strip_prefix(root)
+struct Walk<'a> {
+    root: &'a Path,
+    found: &'a mut Found,
+    unreadable: &'a mut BTreeMap<String, String>,
+    systems: &'a mut FileSystems,
+}
+
+impl Walk<'_> {
+    fn relative(&self, path: &Path) -> String {
+        path.strip_prefix(self.root)
             .unwrap_or(path)
             .to_string_lossy()
             .into_owned()
-    };
-    let entries = match std::fs::read_dir(dir) {
-        Ok(entries) => entries,
-        Err(error) => {
-            unreadable.insert(relative(dir), error.to_string());
-            return;
-        }
-    };
-    for entry in entries {
-        let entry = match entry {
-            Ok(entry) => entry,
+    }
+
+    fn dir(&mut self, dir: &Path) {
+        let entries = match std::fs::read_dir(dir) {
+            Ok(entries) => entries,
             Err(error) => {
-                unreadable.insert(relative(dir), error.to_string());
-                continue;
+                self.unreadable
+                    .insert(self.relative(dir), error.to_string());
+                return;
             }
         };
-        let path = entry.path();
-        let name = relative(&path);
-        if skipped(&name) {
-            continue;
-        }
-        // Symlinks may point outside the root and are not followed.
-        let metadata = match std::fs::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                unreadable.insert(name, error.to_string());
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    self.unreadable
+                        .insert(self.relative(dir), error.to_string());
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let name = self.relative(&path);
+            if skipped(&name) {
                 continue;
             }
-        };
-        if metadata.is_dir() {
-            walk(root, &path, found, unreadable);
-        } else if metadata.is_file() {
-            found.insert(name, file_identity(&metadata));
+            // Symlinks may point outside the root and are not followed.
+            let metadata = match std::fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    self.unreadable.insert(name, error.to_string());
+                    continue;
+                }
+            };
+            if metadata.is_dir() {
+                self.dir(&path);
+            } else if metadata.is_file() {
+                let identity = self.systems.identity(&path, &metadata);
+                self.found.insert(name, identity);
+            }
         }
     }
 }

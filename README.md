@@ -10,13 +10,13 @@ from. Sessions, periods of activity and figures can be traced back to that
 evidence and recomputed when a parser or rule changes. People and agents use
 the same commands under their credentials and grants.
 
-Media curation and personal analysis are designed as separate applications
-over Sinex's public interfaces. The current build still serves their existing
-commands through the daemon.
+Media curation and personal analysis are separate applications over Sinex's
+public interfaces.
 
 ## Run it locally
 
-The commands below use the current build, whose client is `sinexctl`.
+The commands below use the installed client; `sinexctl --help` lists what it
+offers.
 
 Sinex needs PostgreSQL with TimescaleDB, and NATS for producers outside the
 daemon. With Nix, `nix develop` provides both, and `nix build` builds
@@ -53,11 +53,10 @@ and failures; `recall` reads around a time, a day or the latest shell session;
 follows it down to its bytes. `sinexctl --help` and the MCP tool list describe current
 operations.
 
-## Decided command surface
+## Command surface
 
-The next client surface uses the product name, `sinex`, with one selected query,
-time, path, URL or reference followed by verbs. It is a decided target, not
-implemented by this documentation change:
+The client, `sinex`, takes one selected query, time, path, URL or reference
+followed by verbs:
 
 ```sh
 sinex 'commands where cwd:/src/tide since:7d'
@@ -71,7 +70,7 @@ sinex stages
 `sinex_read`, `sinex_write` and `sinex_act` share typed requests and answers,
 with access checked by the daemon. The [media library](docs/library.md) and [personal analysis](docs/evidence.md)
 own their domain surfaces. Sinex owns its [core reader](docs/web.md). See
-[the complete grammar and current-build distinction](docs/interfaces.md#cli).
+[the complete grammar](docs/interfaces.md#cli).
 
 ## Read next
 

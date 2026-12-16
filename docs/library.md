@@ -5,9 +5,7 @@ locators, copies and renditions, curation, rankings, browsing and exact opening.
 Sinex owns [source capture](sources.md), [materials](materials.md),
 [admission](admission.md), [provenance and lifecycle](lifecycle.md), and the
 [public interfaces](interfaces.md) the library uses to read and write.
-The current build still has library handlers, write jobs and derivations
-inside `sinexd`. Their public replacements are [target
-work](producers.md#application-writes).
+Its writes use [application writes](producers.md#application-writes).
 
 ## Purpose
 
@@ -28,105 +26,63 @@ The principles that shape every feature below:
 - **Missing content, uncertainty and conflicts are reported, never hidden.** A successful command or an imported catalog is not evidence of a useful library.
 - **Nothing expires.** There is no media tiering or retention: media is kept until the operator archives it.
 
-Decided target (2026-11-01). The current build is a file library whose curation records share their revision rules with Polylogue's assertions through common's `authored` crate, with computed authorship, order-key entry positions and Plackett–Luce rankings. The decided design keeps this page's behaviour and adds three things: an item is anything with a locator; encounters link every event to the item it touched; and page capture and the Polylogue link are specified. Sections marked as decided target describe what is not built.
+Curation records share their revision rules with Polylogue's assertions through common's `authored` crate, with computed authorship, order-key entry positions and Plackett–Luce rankings. An item is anything with a locator; encounters link every event to the item it touched.
 
 ## Curation as authored input
 
 ### One record shape
 
-Every curation act writes **curation records** (`library.curation`), one shape for every kind, sharing the authored-record rules of the common `authored` crate with Polylogue's assertions:
+Every curation act writes one **curation record** (`library.curation`), one shape for every kind, sharing the authored-record rules of the common [`authored`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md) crate with Polylogue's assertions:
 
 ```
 { root, rev, revises: [<root>@<rev>…], withdraws: [<root> | <root>@<rev>…],
-  kind, target?, key?, value?, origin: authored | imported | proposed, cites?,
-  author, via, at, request, request_digest, slots }
+  kind, target?, key?, value?,
+  origin: authored | imported(source citation) | proposed(method, version), cites?,
+  author (computed), via, at, request, request_digest, slots }
 ```
 
-| Kind | `key` / `value` | Uniqueness (what counts as the same statement) |
-|---|---|---|
-| `tag` | tag / absent when it applies, `false` when it is rejected | target, tag, value, author, origin; writing it again answers "already" |
-| `property` | property / text, number, true or false, or `null` for an explicit empty | target, property, author, origin |
-| `note` | — / text | none (many) |
-| `rating` | scale / a number in its range or one of its choices | target, scale, author, origin |
-| `comparison` | scale / `order` (items best first, ties as groups, each with its revision fixed) and `blind` | none (every comparison counts) |
-| `entry` | collection's root / its order key; the target fixes the revision | none (repeats allowed) |
-| `collection`, `scale` | name / the scale's question and range or choices | name (identity is the root, so a name is revisable) |
-| `property_definition`, `tag_definition` | name / a property's value type and choices; a tag's namespace and description | name |
-| `tag_relation` | `alias` or `implies` / the two tags (an alias's sorted, an implication's ordered) | relation and pair; relating them again answers "already"; an implication closing a cycle is refused |
-| `dismissal` | collection's root / the saved query revision; the target is the suggested item | target, collection and query revision |
-| `withdrawal` | — | none |
-
-A record's identity is its **root** (the ID of its first revision); `sinex:curation/<root>@<rev>` names one revision. The origin and the imported source or proposing method are part of a statement's uniqueness, so each independent source keeps its own support and reimporting the same source record writes nothing.
-
-Curation and duplicate decisions retain their recorded authored times when
-converted to the shared authored header. Other authored inputs can have an
-unknown original time; which revisions are current and revision identity do not depend on that
-time.
-
-### Requests and authorship
-
-Every library change is a **request** of one or more acts (`library-curate`: tag, untag, reject, set, note, rate, collect, uncollect, move, judge, define_scale, define_property, define_tag, relate, dismiss, withdraw, undo). In the target architecture, the library plans acts from a fixed Sinex read
-context and submits the request material, records and expected revisions
-through the [public write contract](producers.md#application-writes). The
-current daemon plans and admits these requests internally.
-
-- Write *n* of a request of several writes gets the revision `<request>.<n>`; a request of one write uses the request ID. A request commits all its records or none.
-- All acts in a request see one committed snapshot. Repeated targets that pin
-  the current item revision pick the same revision. The plan records the
-  items it resolves, copy or rendition evidence used to check explicit targets,
-  and the curation records, withdrawals and slot holders it reads. The
-  admitting transaction checks those scopes against the snapshot's commit
-  position and refuses a stale plan as a conflict. The application can read
-  again and plan a new request. The conflict does not identify changed readings,
-  since the writer also checks changes outside the caller's grants.
-- The caller may name the request ID and reuse it on retry: the same ID with the same content answers the original records without writing; the same ID with other content is refused.
-- The **author** of each record (the operator, an agent) and the channel are computed by the daemon from the caller and stored in the material's manifest, which the request parser reads; no request field names an author ([callers](interfaces.md#callers)).
-- A curation record cites its subject (an item, revision, rendition or part; a collection by its root) as a **typed reference in its payload**. It is never a derived event of the reading it describes or corrects, so replaying the subject does not break it; the reference resolves to the subject's new reading by its key.
-- Imported values keep their source citation, and proposals keep their method; neither is relabelled as the operator's. Imports and proposals fork on a stale base instead of being refused, so the order in which they arrive cannot change the result.
-
-### Withdrawals and current revisions
-
-Untag, uncollect, a withdrawal and undo are each a **withdrawal record**: its own authored act naming the records or revisions it withdraws, with its author.
-
-- A revision is **withdrawn** while a withdrawal that is not itself withdrawn names it or its root, and **current** when it is not withdrawn and no revision descending from it through `revises` is not withdrawn (the descendant rule of common [`authored`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/authored/README.md)). In R1←R2←R3, withdrawing R2 leaves R3 current; withdrawing R3 as well makes R1 current; withdrawing the withdrawal of R2 makes R2 current again.
-- The withdrawn record stays live as history; the current value is computed from all live records. Withdrawing a withdrawal restores the earlier record's effect.
-- **Undo** of a request is a new withdrawal of every revision it wrote. It never restores a snapshot. If a later record revises or withdraws any of them, undo reports a conflict and changes nothing.
-- A withdrawal is not deletion and does not use the lifecycle. Archiving and tombstoning remain the operator's deletion of materials and readings, and they apply to library request materials like to any other material ([the lifecycle](lifecycle.md)); an archived record leaves the live side and current revisions are decided without it.
-- Curation records are never replaced by a newer reading (`replace = repeat`): records seen through different materials stay separate ([identity](events.md#identity)), and withdrawals carry the meaning a replacement would otherwise have to.
-
-### Revisions and conflicts
-
-Every curation act is one record with common's authored-record header:
-
-```
-{ root, rev, revises?: [rev…], withdraws?: [rev…],
-  kind, target: reference (item, revision, rendition, part, collection, or any Sinex or Polylogue reference),
-  key?, value?, origin: authored | imported(source citation) | proposed(method, version),
-  author (computed), via, at }
-```
-
-Its reference is `sinex:curation/<root>@<rev>`. A revision's payload never changes, and these revisions are domain data in the payload, not a link between readings.
+A record's identity is its **root** (the ID of its first revision); `sinex:curation/<root>@<rev>` names one revision. A revision's payload never changes, and revisions are domain data in the payload, not a link between readings. The target is a typed reference: an item, revision, rendition, part, collection, or any Sinex or Polylogue reference.
 
 | Kind | `key` / `value` | Uniqueness slot (a write into an occupied slot revises it) |
 |---|---|---|
-| `tag` | tag / `false` for a rejection | target, tag, value, author, origin (written again: "already") |
-| `property` | property / typed value, or an explicit empty | target, property, author, origin |
+| `tag` | tag / absent when it applies, `false` when it is rejected | target, tag, value, author, origin; writing it again answers "already" |
+| `property` | property / text, number, true or false, or `null` for an explicit empty | target, property, author, origin |
 | `note` | — / text, optional selector | none (Sinex's one [note](recall.md#notes) kind, with the target as `about`) |
-| `rating` | scale / number or choice | target, scale, author, origin |
-| `comparison` | scale / an ordered list of k ≥ 2 targets, ties as groups, a `blind` flag | none: every comparison counts |
-| `entry` | collection / order key, pinned target | none: repeats allowed |
-| `collection`, `scale`, `property_definition`, `tag_definition` | name / declaration | name (labels are revisable; identity is the root) |
-| `tag_relation` | `alias` or `implies` / the two tag IDs | the pair and relation |
-| `duplicate` | — / `same` or `distinct` over a pair | the unordered pair, author (decided target: the shared `curation.duplicate` kind from fusion, not built here) |
-| `dismissal` | collection or saved query revision / — | target, scope |
+| `rating` | scale / a number in its range or one of its choices | target, scale, author, origin |
+| `comparison` | scale / `order` (k ≥ 2 items best first, ties as groups, each with its revision fixed) and `blind` | none: every comparison counts |
+| `entry` | collection's root / its order key; the target fixes the revision | none: repeats allowed |
+| `collection`, `scale` | name / the scale's question and range or choices | name (identity is the root, so a name is revisable) |
+| `property_definition`, `tag_definition` | name / a property's value type and choices; a tag's namespace and description | name |
+| `tag_relation` | `alias` or `implies` / the two tags (an alias's sorted, an implication's ordered) | relation and pair; relating them again answers "already"; an implication closing a cycle is refused |
+| `duplicate` | — / `same` or `distinct` over a pair | the unordered pair and author (the shared `curation.duplicate` kind from [fusion](derivations.md#basis-ambiguity-and-duplicate-decisions)) |
+| `dismissal` | collection's root / the saved query revision; the target is the suggested item | target, collection and query revision |
 | `withdrawal` | — / the withdrawn roots or revisions | none |
 
-- A write into a held uniqueness slot revises every current revision of the record holding it (which also resolves a conflict); a tag written again answers "already".
-- A write may carry `expects: <root>@<rev>`, the revision the caller saw. It is refused, naming the current revisions, when that revision is no longer current or when the write would move into a slot another record holds. Of two clients replacing the same value from the same revision, the first succeeds and the second receives that refusal. No policy picks a winner by timestamp.
+The origin and the imported source or proposing method are part of a statement's uniqueness, so each independent source keeps its own support and reimporting the same source record writes nothing. Authored times are kept when records are read through the shared authored header; which revisions are current never depends on time.
+
+### Requests and authorship
+
+Every library change is a **request** of one or more acts (tag, untag, reject, set, note, rate, collect, uncollect, move, judge, define_scale, define_property, define_tag, relate, dismiss, withdraw, undo). The library plans acts from a fixed Sinex read context and submits the request material, records and expected revisions through the [public write contract](producers.md#application-writes).
+
+- **A request is atomic.** Write *n* of a request of several writes gets the revision `<request>.<n>`; a request of one write uses the request ID. A request commits all its records or none (tag plus collect, a bulk act over an explicit selection).
+- **A request is planned on one snapshot and checked at commit.** All acts see one committed snapshot, and repeated targets that pin the current item revision pick the same revision. The plan records the items it resolves, the copy or rendition evidence used to check explicit targets, and the curation records, withdrawals and slot holders it reads; admission refuses a stale plan as a conflict, and the application reads again. The conflict does not identify changed readings, since the writer also checks changes outside the caller's grants. Uniqueness and stale bases are checked again in the admission transaction, not only by the read that planned the request.
+- **Retries are safe.** The caller may name the request ID and reuse it on retry: the same ID with the same content answers the original records without writing; the same ID with other content is refused.
+- **Authorship is computed.** The author of each record (the operator, an agent) and the channel are computed by the daemon from the caller and stored in the material's manifest; no request field names an author ([callers](interfaces.md#callers)).
+- **Curation cites, never derives.** A curation record cites its subject (an item, revision, rendition or part; a collection by its root) as a typed reference in its payload. It is never a derived event of the reading it describes or corrects, so replaying the subject does not break it; the reference resolves to the subject's new reading by its key.
+- **Imports and proposals keep their origin.** Imported values keep their source citation, and proposals keep their method; neither is relabelled as the operator's. Imports and proposals fork on a stale base instead of being refused, so the order in which they arrive cannot change the result.
+
+### Withdrawals, revisions and conflicts
+
+Untag, uncollect, a withdrawal and undo are each a **withdrawal record**: its own authored act naming the records or revisions it withdraws, with its author.
+
+- A revision is **withdrawn** while a withdrawal that is not itself withdrawn names it or its root, and **current** when it is not withdrawn and no revision descending from it through `revises` is not withdrawn (the descendant rule of common `authored`). In R1←R2←R3, withdrawing R2 leaves R3 current; withdrawing R3 as well makes R1 current; withdrawing the withdrawal of R2 makes R2 current again.
+- The withdrawn record stays live as history; the current value is computed from all live records. Withdrawing a withdrawal restores the earlier record's effect.
+- A write into a held uniqueness slot revises every current revision of the record holding it, which also resolves a conflict.
+- **Expected revisions.** A write may carry `expects: <root>@<rev>`, the revision the caller saw. It is refused, naming the current revisions, when that revision is no longer current or when the write would move into a slot another record holds. Of two clients replacing the same value from the same revision, the first succeeds and the second receives that refusal. No policy picks a winner by timestamp.
 - Two or more current revisions of one record are a **conflict**, shown with every revision and resolved by one revision that revises them all.
-- **Atomic requests.** One request carries several writes, numbered `<request>.<n>`, committed together or not at all (tag plus collect, a bulk act over an explicit selection).
-- **Computed authorship.** The author comes from the caller; no surface accepts one.
-- Uniqueness and stale bases are checked again in the admission transaction, not only by the read that planned the request.
+- **Undo** of a request is a new withdrawal of every revision it wrote. It never restores a snapshot. If a later record revises or withdraws any of them, undo reports a conflict and changes nothing.
+- **A withdrawal is not deletion** and does not use the lifecycle. Archiving and tombstoning remain the operator's deletion of materials and readings, and they apply to library request materials like to any other material ([the lifecycle](lifecycle.md)); an archived record leaves the live side and current revisions are decided without it.
+- Curation records are never replaced by a newer reading: records seen through different materials stay separate ([identity](events.md#identity)), and withdrawals carry the meaning a replacement would otherwise have to.
 
 ### Shown values
 
@@ -137,7 +93,7 @@ The value the library shows for a property or tag is computed from the current c
 - **origin**: authored, imported, proposed;
 - **author**: the operator, an agent, a named producer.
 
-The order is the operator's authored value (an explicit empty included), then an agent's authored value, then imported values, then proposals. Each property declares its type, cardinality and selection policy, and a per-property policy can raise or lower agents' level (property definitions are not built yet). Agents keep every curation power; only precedence differs, so an agent's tag never counts as the operator's.
+The order is the operator's authored value (an explicit empty included), then an agent's authored value, then imported values, then proposals. Each property declares its type, cardinality and selection policy, and a per-property policy can raise or lower agents' level. Agents keep every curation power; only precedence differs, so an agent's tag never counts as the operator's.
 
 - Two different values at the winning level are a **conflict**; no value at any level is **unknown**. Unknown, withheld, conflicting, explicitly empty and a real empty string are five distinguishable states.
 - An explicit empty stops fallback to lower levels; withdrawing it permits fallback again.
@@ -156,7 +112,7 @@ An **item** is the continuing thing the operator curates. A **revision** fixes a
 
 ### Locators
 
-Decided target (2026-11-01). An item is anything with a **locator**, the address a thing has at first sight, canonicalized by a declared rule and kept as the key forever:
+An item is anything with a **locator**, the address a thing has at first sight, canonicalized by a declared rule and kept as the key forever:
 
 | Locator | Canonical form | Where the address comes from |
 |---|---|---|
@@ -168,7 +124,7 @@ Decided target (2026-11-01). An item is anything with a **locator**, the address
 - A URL that matches a catalog pattern canonicalizes to the catalog locator: every URL form of one video and the export record of watching it name one item. This is exact normalization of one identifier, not fusion: no time window and no similarity.
 - The canonicalizers are versioned data and small pure functions in common [`references`](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/references/README.md), so Polylogue keys its URLs byte-identically. A canonicalizer version change is a recomputation of the item derivation by replay, never an edit in place.
 - The original address is kept on every encounter and copy; the canonical form decides identity only.
-- **Items never merge.** Two locators that no declared rule connects (a page mirrored on two domains; a file downloaded from a URL) stay two items, related by a [correspondence](#correspondences). `same`, `distinct` and `withdraw-decision` record the pair through the shared `curation.duplicate` kind. They keep both items and their separate curation; displaying correspondences remains the decided target below.
+- **Items never merge.** Two locators that no declared rule connects (a page mirrored on two domains; a file downloaded from a URL) stay two items, related by a [correspondence](#correspondences). `same`, `distinct` and `withdraw-decision` record the pair through the shared `curation.duplicate` kind. They keep both items and their separate curation; correspondences are displayed as below.
 - Every locator an encounter rule produces makes an item, so every visited URL is one. The library's default view shows *kept* items (files, saved, curated, made), and a toggle shows everything; this is a default filter of the `items` unit, not a scope limit.
 - A web item's revisions are its captures' main-body digests in capture order; an old highlight stays on the revision it was made on and is re-anchored by its quote where the text still matches. A catalog item may have no bytes at all; its availability is `reference-only`, a normal state.
 
@@ -190,24 +146,7 @@ Decided target (2026-11-01). An item is anything with a **locator**, the address
 - Inaccessible, incomplete, reference-only, stored-but-unreadable and derivative-only are distinct availability states. A disconnected root or an incomplete traversal never claims deletion.
 - Finding matching bytes elsewhere offers a verified location; it never merges separately curated items. A reference-only original is re-found by its content hash.
 
-An operator can release one redundant stored library copy with
-`sinexctl --deadline none library-release-copy EVENT CONTENT`. The command
-hashes the original at its recorded local path and checks that the same file
-is still present when the writer commits. It accepts a directly stored blob
-owned only by that reading. A covering backup hold refuses the release so a
-later attempt checks the original again.
-
-The command preserves the reading and its capture-time `stored` field. The
-recorded release prevents replay of the same source record and digest from
-claiming the bytes again. A separate acquisition can still hold equal bytes.
-Opening the item verifies its on-disk copy as usual. The result reports
-whether the stored extent was removed.
-
-Copy lookup uses an index of the content and path fields on admitted copy
-readings. The event remains the source of the field values and whether a
-reading is live. Archived readings keep their index entries so restoring them
-can restore their availability. Tombstoning removes the entries. Existing
-databases build this index from copy readings during the schema upgrade.
+**Releasing a redundant stored copy.** The operator can release the stored bytes of one library copy whose original is still on disk. The release hashes the original at its recorded local path and checks that the same file is still present when the writer commits; it applies only to bytes owned by that one reading, and a covering backup hold refuses it so a later attempt checks the original again. The reading and its capture-time `stored` field stay, and a replay of the same source record and digest does not claim the bytes again, though a separate acquisition can still hold equal bytes. The result reports whether the stored extent was removed.
 
 ## Adding items
 
@@ -222,7 +161,7 @@ A file, directory, archive member or outside-producer acquisition goes through t
 
 ### Encounters
 
-Decided target (2026-11-01). An **encounter** is a derived reading linking an event to the item it touched: `{item, relation, actor, at, until?, attention?, via (the event's citation), locator as seen}`. Encounter rules are declarations over event types, versioned data over a closed set of extraction forms (take field F as a locator of kind K; take the span from fields G and H; take attention from field A when present).
+An **encounter** is a derived reading linking an event to the item it touched: `{item, relation, actor, at, until?, attention?, via (the event's citation), locator as seen}`. Encounter rules are declarations over event types, versioned data over a closed set of extraction forms (take field F as a locator of kind K; take the span from fields G and H; take attention from field A when present).
 
 | Relation | Typical events | Actor |
 |---|---|---|
@@ -264,7 +203,7 @@ Every original, crop, preview or transcode fixes the item revision, its exact co
 
 - **Property definitions** declare type, cardinality, allowed choices where applicable (a single-choice property allows exactly one) and the selection rule used for shown values.
 - **Tags** have stable identity, labels, namespaces and aliases. Renaming a tag keeps its tag records. Real labels that begin with punctuation are labels like any other.
-- **Tag relations**: `alias` makes two tag IDs one shown tag, so merging two tags is an alias; `implies` adds the implied tag to the shown set, marked `implied by <tag>`, at the implying assignment's level. A cycle is refused at write. `tag:x` matches direct and implied assignments; `tag_direct:x` matches direct ones only. Relations are recorded and cycles refused today; shown tags do not yet follow aliases and implications.
+- **Tag relations**: `alias` makes two tag IDs one shown tag, so merging two tags is an alias; `implies` adds the implied tag to the shown set, marked `implied by <tag>`, at the implying assignment's level. A cycle is refused at write. `tag:x` matches direct and implied assignments; `tag_direct:x` matches direct ones only.
 - **Tag and property records** target an item, a fixed revision, a rendition or a part, and carry author, origin, source evidence, root, immutable revision and the revisions they revise. Two records about two distinct regions of one rendition are two records.
 - Rescanning, reimporting and rerunning a classifier keep the operator's corrections, because those are authored records ranked above imported and proposed values.
 - Filters and queries read shown values with selectable provenance and conflict states; the `curation` query unit reads every live curation record.
@@ -289,10 +228,10 @@ A **collection** is an ordered list of entries with a stable ID independent of i
 ## Saved queries and kept results
 
 - A **live set** or reading list is a [saved query](query.md#saved-queries) plus arguments, evaluated in the one query language and cited by its query identity. Updating its query text creates a new revision, even when the label stays. Setting a property on items is `tag NAME:VALUE`, a different operation. The shipped saved queries include `query:reading` (over the `status` property, ordered by the `reading` collection when one exists), `query:uncurated` (new items nobody has curated) and `query:resurface` (saved or highly rated items not encountered for a year, one or two a day in Today).
-- A **fixed selection** is a [kept result](query.md#kept-results) (`sinex 'QUERY' save` → `result:<id>`): the query, its read context and the ordered references it resolved to, with unavailable ones and their reasons. Decided target: this replaces the separate `library.selection` record, which was the same object. A collection can take entries from it (`sinex result:ID save collection:NAME`).
+- A **fixed selection** is a [kept result](query.md#kept-results) (`sinex 'QUERY' save` → `result:<id>`): the query, its read context and the ordered references it resolved to, with unavailable ones and their reasons. There is no separate `library.selection` record; it would be the same object. A collection can take entries from it (`sinex result:ID save collection:NAME`).
 - Set membership and collection entries mean different things. A collection keeps its own order and multiplicity.
 - A saved query offers **suggestions** to a collection without changing it. Accepting a suggestion creates an entry; refreshing adds, removes or reorders no existing entry. A **dismissal** is scoped to the collection, the target and the saved query's revision, so it does not carry over to a new revision.
-- Paging and the language's set operations apply before a bulk action, and no hidden maximum truncates a valid selection. A failed member of a bulk action is reported per member. A write over several query rows requires `--all`, including tags and notes; a single-valued kind over several explicit rows also requires it. This target rule prevents a line from silently overwriting many values.
+- Paging and the language's set operations apply before a bulk action, and no hidden maximum truncates a valid selection. A failed member of a bulk action is reported per member. A write over several query rows requires `--all`, including tags and notes; a single-valued kind over several explicit rows also requires it. This keeps one line from silently overwriting many values.
 
 ## Ratings
 
@@ -325,10 +264,7 @@ Imports bring in both content and curation from declared original formats. galle
 - A verified digest establishes byte correspondence, not item identity. Metadata is routed to its intended item by the acquired copy and the catalog identity; several separately curated items with equal bytes need an explicit mapping.
 - Each independent source's support for an equal value is kept.
 - Reimporting the same source record is idempotent. A changed sidecar produces a new reading, and withdrawal or update follows that source's semantics.
-- The current sidecar importer matches visible items by digest in one
-  snapshot. Each writing batch checks those matches at admission. Imported
-  values still fork on stale authored bases. A stale match stops admission
-  of the current batch, with earlier committed batches available on retry.
+- A sidecar import matches visible items by digest in one snapshot, and each writing batch checks those matches at admission; a stale match stops that batch, with earlier committed batches kept for the retry. Imported values still fork on stale authored bases.
 - Failed traversal, malformed JSON or UTF-8, absent sidecar, unmatched media, digest disagreement and an ambiguous sidecar stem are distinct results. An import returns per-record outcomes and resumable progress.
 - Undoing an import is archiving its material ([the lifecycle](lifecycle.md#archive)).
 
@@ -350,12 +286,12 @@ The library keeps the content of pages the operator visited or saved, including 
 
 - A visit, a bookmark or save, a network fetch and an archived page revision are distinct facts, linked by typed correspondence with its evidence.
 - A **capture** is one stored copy of a web item: an extension snapshot (DOM serialization with resources), a response the extension observed, a crawler fetch, an imported page archive member (HTML, MHTML, WARC, WACZ, PDF, SingleFile), or an archive-index response. Each keeps the requested and final URL, the redirect chain, response metadata, the exact body, fetch time and completeness, and lists its members. Successive versions of a page are all kept.
-- **Capture scope** (decided target): the extension captures every page the operator displays, deduplicated by digest at every level, so an unchanged page re-displayed stores no new body and shared assets are stored once across all pages. Snapshots are stored as WARC-shaped records inside materials. Serialization runs when the browser is idle and is cancelled by navigation, so it never blocks the page. Saving a page (a key in the browser, or `library save URL`) makes it an item with status `unread`, adds it to the `reading` collection, and captures exactly what was on screen.
+- **Capture scope**: the extension captures every page the operator displays, deduplicated by digest at every level, so an unchanged page re-displayed stores no new body and shared assets are stored once across all pages. Snapshots are stored as WARC-shaped records inside materials. Serialization runs when the browser is idle and is cancelled by navigation, so it never blocks the page. Saving a page (a key in the browser, or `library save URL`) makes it an item with status `unread`, adds it to the `reading` collection, and captures exactly what was on screen.
 - The crawler covers visited and saved URLs not already captured during a visit, reachable without the operator's credentials; pages that need a logged-in browser, private origins and cross-origin redirects are recorded as missing content with the reason (default; open operator question). Credentials never cross origins. Excluded, unsupported and blocked URLs are reported; failed and incomplete fetches are retried.
 
 ### What was seen
 
-Decided target (2026-11-01). For each visit or save of a web item, the library derives one **grade** for the nearest capture:
+For each visit or save of a web item, the library derives one **grade** for the nearest capture:
 
 | Grade | Meaning |
 |---|---|
@@ -369,7 +305,7 @@ The grade is shown wherever content stands in for a visit: search hits, the read
 
 - **Extraction.** Readable text (main content extracted, the full DOM kept), PDF text, EPUB chapters, subtitles and imported OCR are derivations over stored bytes; each block cites its rendition and a selector, so a search hit opens at its place.
 - **The reader** shows a capture in a sandboxed frame with scripts disabled and all network access blocked, or the extracted text; imported highlights are re-anchored on the text; `[` and `]` step through captures of one item with a text diff between revisions.
-- **Link rot** (decided target): saved web items are rechecked on a slow schedule; when one starts answering 404 or a different body, a passive notice says the item is gone at its URL and that its capture is intact.
+- **Link rot**: saved web items are rechecked on a slow schedule; when one starts answering 404 or a different body, a passive notice says the item is gone at its URL and that its capture is intact.
 
 ## Browsing and bulk use
 
@@ -389,11 +325,11 @@ Opening resolves the item revision, rendition, member or part, and the requested
 - Accepted, loaded, usable, failed and stopped are tracked separately where the player reports them. A process launch or an `xdg-open` exit alone establishes neither a view nor attention.
 - A **view** fixes the opened target, start, optional end, duration or count, author, player and the origin of those facts. Durations are finite and nonnegative; negative or non-finite values from a caller are refused. Unknown duration is not zero, and known viewing time is never synthesized from absent reports. Imported aggregate view counts and time keep their original scope.
 - A remote client receives a content reference, never a daemon-local path.
-- **Resume anywhere** (decided target). Opening a video or audio item in mpv goes through its JSON IPC, which reports load, position and end, so a view records what was watched and where it stopped, and the next open offers to resume there. A document resumes at the reader's scroll anchor and an e-book at its page. The position is stored as a part selector on the view, so it survives renames and moves. If the player crashes, the view records what it knew and marks the rest unknown.
+- **Resume anywhere**. Opening a video or audio item in mpv goes through its JSON IPC, which reports load, position and end, so a view records what was watched and where it stopped, and the next open offers to resume there. A document resumes at the reader's scroll anchor and an e-book at its page. The position is stored as a part selector on the view, so it survives renames and moves. If the player crashes, the view records what it knew and marks the rest unknown.
 
 ## The link to Polylogue
 
-Decided target (2026-11-01). Agents fetch pages, sessions mention URLs and files, and models generate images; one mechanism shows that reading beside the operator's.
+Agents fetch pages, sessions mention URLs and files, and models generate images; one mechanism shows that reading beside the operator's.
 
 - **Polylogue exposes a unit `locators`**: one row per URL, path or attachment in a message or tool call, with `session`, `message`, `at`, `kind` (`mentioned`, `fetched`, `search-result`, `attachment`, `generated`, `file-written`, `file-read`), the canonical `locator` from the same common canonicalizer, `digest` when the bytes are known, and `by` (`human`, `model`, `tool`).
 - **The library reads it by federation, never by copying** ([mixed queries](https://github.com/Sinity/polylogue-sinex-common/blob/master/crates/query-language/README.md)). The item page's *In AI sessions* panel is `pl.locators where locator = <item locator>`, and `encountered_by:` and `mentioned_in:` accept `pl.` relations. With Polylogue unreachable, that panel shows unavailable with the reason and every other panel is unchanged.
@@ -417,14 +353,12 @@ structured conflict, unsupported and unavailable outcomes.
 - Library scan, import and request materials follow [the one lifecycle](lifecycle.md): live, archived, tombstoned.
 - Archiving one scan's material archives the item and availability readings derived from it and removes only that scan's support; another live scan can still support the item. Authored curation stays live and shows "target lacks live support" until support returns. Restoring or replaying the scan reads it again normally.
 - Tombstoning an item's original material removes its bytes only when no other material or rendition reads them, so equal-byte items are untouched.
-- Withdrawing a curation act is not deletion ([withdrawals](#withdrawals-and-current-revisions)).
+- Withdrawing a curation act is not deletion ([withdrawals](#withdrawals-revisions-and-conflicts)).
 
 ## Surfaces
 
-**Application surface target.** The examples give the library's selection
-and verb shapes. Its executable and tool names are implementation choices.
-The current build retains `sinexctl library-*` operations. Generated help
-describes those calls.
+The examples give the library's selection and verb shapes. Its executable
+and tool names are implementation choices.
 
 The application uses Sinex staging for generic acquisition. Its domain
 operations include curation, ranking and exact opening.
@@ -501,7 +435,7 @@ The library is private. Library content stays out of public artifacts, and test 
 - The library benchmark ([benchmarks](testing.md#benchmarks)) runs one recorded synthetic corpus scaled in both file count and bytes: small files, an unchanged repeat, one changed file, one very large file, mixed media, independent sidecars, a large collection and many comparisons. It reports scan, hash, store, admission and derivation time separately; bytes read and written; files hashed; peak memory; cold and warm first-page, item-read and open latency; ranking time and fit status; cancellation latency; captured page bytes per day and retry backlog. Its baseline comparisons are a configured source binding against an explicit add, a first against an unchanged or restarted scan, 1× against 10× file size, and 1× against 10× item count.
 - No cap on items, bodies or comparisons stands in for this.
 
-Budgets (p95, warm, decided target): grid first page of 60 tiles over 1 M items and 10 M curation records ≤ 100 ms; facet counts for one field ≤ 20 ms; a warm thumbnail tile ≤ 5 ms and immutable by digest; an item page with 10,000 encounters ≤ 100 ms; a curation write visible ≤ 30 ms of writer time; a bulk tag of 10,000 items ≤ 2 s; a warm-started ranking fit over 10,000 items and 200,000 comparisons ≤ 150 ms; `judge next` over 10,000 items ≤ 50 ms; content search over 50 GB of extracted text ≤ 250 ms; open to player launch ≤ 150 ms. They rest on the item read model (one row per item with its encounter statistics, maintained from the commit log), the shown-value read model, roaring value bitmaps per shown tag and closed-set value (facets are bitmap intersections), a rank cache warm-started from the previous scores, and perceptual hashes in a radius index.
+Budgets (p95, warm): grid first page of 60 tiles over 1 M items and 10 M curation records ≤ 100 ms; facet counts for one field ≤ 20 ms; a warm thumbnail tile ≤ 5 ms and immutable by digest; an item page with 10,000 encounters ≤ 100 ms; a curation write visible ≤ 30 ms of writer time; a bulk tag of 10,000 items ≤ 2 s; a warm-started ranking fit over 10,000 items and 200,000 comparisons ≤ 150 ms; `judge next` over 10,000 items ≤ 50 ms; content search over 50 GB of extracted text ≤ 250 ms; open to player launch ≤ 150 ms. They rest on the item read model (one row per item with its encounter statistics, maintained from the commit log), the shown-value read model, roaring value bitmaps per shown tag and closed-set value (facets are bitmap intersections), a rank cache warm-started from the previous scores, and perceptual hashes in a radius index.
 
 ## Records
 
@@ -518,12 +452,11 @@ This table is the record model.
 | part | rendition, units, half-open time range or bounded image region |
 | property definition | type, cardinality, allowed choices, selection rule, agent level policy |
 | tag | stable ID, label, namespace, aliases |
-| curation record (`library.curation`) | root, revision, revised revisions, withdrawn records or revisions, kind (tag, property, note, rating, comparison, entry, collection, scale, withdrawal), target (item, revision, rendition or part), key, value, origin and what it cites, author, channel, time, request and its digest, uniqueness slot digests |
+| curation record (`library.curation`) | the [one record shape](#one-record-shape) |
 | saved query | query text, arguments, revision, label |
 | fixed selection | a kept result (`result:<id>`) |
-| suggestion dismissal | collection, target, saved query revision (not built yet) |
+| suggestion dismissal | collection, target, saved query revision |
 | derived rating | method and version, scale, value, source ranking; origin `proposed` |
-| duplicate decision | pair, `same` or `distinct`, author |
 | caption, OCR text, face candidate | rendition part, content, producer, model, run |
 | filename hint | copy path evidence, author, title, year, external ID |
 | page fetch | requested URL, final URL, redirect chain, response metadata, body, fetch time, completeness or error, members and assets |

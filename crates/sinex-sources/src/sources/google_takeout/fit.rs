@@ -7,6 +7,7 @@
 //! `health.daily`); the parser never combines points.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::Timestamp;
 use sinex_model::event_types::health::HealthRecord;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -25,7 +26,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 5,
     event_types: &["health.record"],
     framer: Framer::export(frame, Framing::JsonArray("/Data Points")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct FitParser;

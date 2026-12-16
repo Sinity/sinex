@@ -17,6 +17,7 @@ pub(crate) enum Step {
     Lifecycle,
     ProducerOrders,
     SignalCheckpoints,
+    CursorChanges,
 }
 
 impl Step {
@@ -40,6 +41,7 @@ impl Step {
             Self::Lifecycle => crate::lifecycle::upgrade(connection).await,
             Self::ProducerOrders => crate::producer_orders::upgrade(connection).await,
             Self::SignalCheckpoints => crate::signal_checkpoints::upgrade(connection).await,
+            Self::CursorChanges => crate::cursor_changes::upgrade(connection).await,
         }
     }
 }
@@ -226,6 +228,7 @@ pub(crate) const STEPS: &[Step] = &[
             ]
         },
     },
+    Step::CursorChanges,
 ];
 
 /// Keys record the spans they read, which replace output coverage and

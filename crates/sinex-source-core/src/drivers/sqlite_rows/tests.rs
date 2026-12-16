@@ -267,6 +267,8 @@ fn wal_reads_committed_rows_while_writer_has_uncommitted_changes() {
     assert_eq!(rows.len(), 3);
     assert_eq!(rows[2]["id"], "wal-committed");
     assert!(rows.iter().all(|r| r["id"] != "uncommitted"));
+    let manifest = &a.material.as_ref().unwrap().manifest;
+    assert_eq!(manifest.detail("wal_index"), &Value::Null);
     writer.execute_batch("ROLLBACK").unwrap();
 }
 
@@ -289,7 +291,8 @@ fn a_read_stays_on_its_committed_view_and_the_next_read_sees_wal_commits() {
     writer
         .execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
         .unwrap();
-    let read = open_for_read(&path).unwrap();
+    let (read, private) = open_for_read(&path).unwrap();
+    assert!(private.is_none(), "a running writer's shared index is used");
     let n = |connection: &Connection| {
         connection
             .query_row("SELECT n FROM t WHERE id='a'", [], |r| r.get::<_, i64>(0))
@@ -301,7 +304,7 @@ fn a_read_stays_on_its_committed_view_and_the_next_read_sees_wal_commits() {
         .unwrap();
     assert_eq!(n(&read), 1, "rows stay on the view the read began with");
     drop(read);
-    assert_eq!(n(&open_for_read(&path).unwrap()), 99);
+    assert_eq!(n(&open_for_read(&path).unwrap().0), 99);
 }
 
 fn appended(path: PathBuf) -> SqliteRows {
@@ -768,4 +771,233 @@ fn a_row_the_provider_expired_is_not_reported_removed() {
     let pass = expiring.poll(&cursor, &mut state).unwrap();
     assert!(pass.material.is_none(), "expiry stores nothing");
     assert_eq!(state.hashes.len(), 1, "the expired row is forgotten");
+}
+
+#[devkit::test]
+fn a_new_device_number_for_the_same_file_keeps_the_generation() {
+    // btrfs gives a file system a new device number on each mount; a cursor
+    // written under an earlier boot named its generation by that number.
+    let path = db();
+    let d = driver(path.clone());
+    let mut state = RowState::default();
+    let first = d.poll(&Value::Null, &mut state).unwrap();
+    let m = first.material.as_ref().unwrap();
+    let mut cursor = (m.cursor_at)(material_bytes(m).len()).unwrap();
+    state.release_admitted(&cursor);
+    use std::os::unix::fs::MetadataExt;
+    let inode = std::fs::metadata(&path).unwrap().ino();
+    let earlier_boot = format!("fixture-host:35:{inode}");
+    cursor["database_generation"] = json!(earlier_boot);
+    cursor.as_object_mut().unwrap().remove("database_file");
+    let next = d.poll(&cursor, &mut state).unwrap();
+    assert!(next.material.is_none(), "the same file is not read again");
+    assert_eq!(
+        next.cursor_without_material["database_generation"],
+        json!(earlier_boot)
+    );
+    assert!(next.cursor_without_material["database_file"].is_string());
+
+    // Once the file is recorded, the generation follows it, whatever its
+    // device number was.
+    let again = d.poll(&next.cursor_without_material, &mut state).unwrap();
+    assert!(again.material.is_none());
+    assert_eq!(
+        again.cursor_without_material["database_generation"],
+        json!(earlier_boot)
+    );
+}
+
+#[devkit::test]
+fn a_generation_is_minted_not_derived_from_the_file() {
+    let path = db();
+    let d = driver(path.clone());
+    let first = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    let generation = first
+        .material
+        .as_ref()
+        .unwrap()
+        .manifest
+        .detail("database_generation")
+        .clone();
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(&path).unwrap();
+    let generation = generation.as_str().unwrap();
+    assert!(!generation.contains(&metadata.ino().to_string()));
+    // A fresh reader of the same file, with no cursor, starts its own.
+    let other = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    assert_ne!(
+        other
+            .material
+            .as_ref()
+            .unwrap()
+            .manifest
+            .detail("database_generation")
+            .as_str(),
+        Some(generation)
+    );
+}
+
+/// The files of a WAL database whose provider stopped without a checkpoint:
+/// the main file, and a `-wal` holding committed frames followed by
+/// uncommitted ones a large transaction spilled, with no `-shm`.
+fn stopped_wal_database() -> PathBuf {
+    let path = db();
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; PRAGMA cache_size=2;
+             INSERT INTO t VALUES ('wal-committed', 3, NULL);
+             BEGIN;
+             WITH RECURSIVE k(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM k WHERE x<200)
+             INSERT INTO t SELECT 'uncommitted', x, randomblob(4000) FROM k;",
+        )
+        .unwrap();
+    let stopped = std::env::temp_dir()
+        .join(format!("sinex-sqlite-stopped-{}", uuid::Uuid::now_v7()))
+        .join("h.db");
+    std::fs::create_dir_all(stopped.parent().unwrap()).unwrap();
+    for suffix in ["", "-wal"] {
+        std::fs::copy(
+            LogFacts::sibling(&path, suffix),
+            LogFacts::sibling(&stopped, suffix),
+        )
+        .unwrap();
+    }
+    writer.execute_batch("ROLLBACK").unwrap();
+    let wal = std::fs::metadata(LogFacts::sibling(&stopped, "-wal")).unwrap();
+    assert!(
+        wal.len() > 200 * 4000,
+        "the uncommitted transaction spilled into the WAL"
+    );
+    stopped
+}
+
+/// Makes the database's directory and files read-only, as the daemon sees a
+/// provider's data directory, and restores them on drop.
+struct ReadOnly(PathBuf);
+
+impl ReadOnly {
+    fn set(path: &std::path::Path, file: u32, dir: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &std::path::Path, m| {
+            if p.exists() {
+                std::fs::set_permissions(p, std::fs::Permissions::from_mode(m)).unwrap();
+            }
+        };
+        let parent = path.parent().unwrap();
+        if dir != 0o555 {
+            mode(parent, dir);
+        }
+        for suffix in ["", "-wal"] {
+            mode(&LogFacts::sibling(path, suffix), file);
+        }
+        if dir == 0o555 {
+            mode(parent, dir);
+        }
+    }
+
+    fn new(path: &std::path::Path) -> Self {
+        Self::set(path, 0o444, 0o555);
+        Self(path.to_path_buf())
+    }
+}
+
+impl Drop for ReadOnly {
+    fn drop(&mut self) {
+        Self::set(&self.0, 0o644, 0o755);
+    }
+}
+
+fn file_bytes_and_facts(path: &std::path::Path) -> (Vec<Vec<u8>>, LogFacts) {
+    let bytes = ["", "-wal"]
+        .iter()
+        .map(|s| std::fs::read(LogFacts::sibling(path, s)).unwrap())
+        .collect();
+    (bytes, LogFacts::of(path).unwrap())
+}
+
+#[devkit::test]
+fn a_stopped_providers_wal_is_read_with_a_private_index_without_writing() {
+    let path = stopped_wal_database();
+    let guard = ReadOnly::new(&path);
+    // The deployed ACL leaves the log writable to the reader, so SQLite
+    // could write it if it tried; the directory and main file stay read-only.
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            LogFacts::sibling(&path, "-wal"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+    }
+    let before = file_bytes_and_facts(&path);
+    assert!(LogFacts::needs_private_index(&path));
+    // The shared index cannot be created beside the database.
+    assert!(open_shared(&path).is_err());
+
+    let a = driver(path.clone())
+        .poll(&Value::Null, &mut RowState::default())
+        .unwrap();
+    assert!(a.observation.unavailable.is_none(), "{:?}", a.observation);
+    let ids: Vec<Value> = lines(&a).iter().map(|r| r["id"].clone()).collect();
+    assert_eq!(ids, [json!("a"), json!("b"), json!("wal-committed")]);
+    let manifest = &a.material.as_ref().unwrap().manifest;
+    assert_eq!(manifest.detail("wal_index"), &json!("private"));
+
+    assert!(!LogFacts::sibling(&path, "-shm").exists());
+    assert_eq!(file_bytes_and_facts(&path), before, "nothing was written");
+    drop(guard);
+}
+
+#[devkit::test]
+fn a_stopped_providers_wal_resumes_once_from_the_saved_position() {
+    let path = stopped_wal_database();
+    let d = appended(path.clone());
+    let guard = ReadOnly::new(&path);
+    let first = d.poll(&Value::Null, &mut RowState::default()).unwrap();
+    assert_eq!(lines(&first).len(), 3);
+    let saved = end_cursor(&first);
+
+    // A restart: no reader state, only the saved cursor.
+    let again = d.poll(&saved, &mut RowState::default()).unwrap();
+    assert!(again.observation.unavailable.is_none());
+    assert!(again.material.is_none(), "nothing is read twice");
+    drop(guard);
+
+    // The provider runs once more, commits a row and stops without a
+    // checkpoint, its index removed.
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .set_db_config(
+            rusqlite::config::DbConfig::SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE,
+            true,
+        )
+        .unwrap();
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES ('later', 4, NULL);")
+        .unwrap();
+    drop(writer);
+    std::fs::remove_file(LogFacts::sibling(&path, "-shm")).unwrap();
+    let guard = ReadOnly::new(&path);
+    let next = d.poll(&saved, &mut RowState::default()).unwrap();
+    let rows = lines(&next);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["id"], "later");
+    assert_eq!(
+        next.material.as_ref().unwrap().manifest.detail("wal_index"),
+        &json!("private")
+    );
+    drop(guard);
+}
+
+#[devkit::test]
+fn a_commit_changes_the_log_facts_a_private_read_compares() {
+    let path = stopped_wal_database();
+    let before = LogFacts::of(&path).unwrap();
+    assert_eq!(LogFacts::of(&path).unwrap(), before);
+    let writer = Connection::open(&path).unwrap();
+    writer
+        .execute_batch("PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES ('later', 4, NULL);")
+        .unwrap();
+    assert_ne!(LogFacts::of(&path).unwrap(), before);
 }

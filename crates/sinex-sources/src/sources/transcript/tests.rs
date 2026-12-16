@@ -219,6 +219,7 @@ fn every_import_format_reads_stored_bytes_with_its_registered_parser() {
             blob,
             bytes.len() as u64,
             Default::default(),
+            None,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vec![reader.route(Value::Null, Class::Guarded)],
             &sink,
@@ -288,6 +289,7 @@ fn indexed_json_supports_sealed_routes_and_completed_cursor_restart() {
             blob.clone(),
             bytes.len() as u64,
             Default::default(),
+            None,
             std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             vec![driver.route(cursor.clone(), Class::Sealed)],
             &sink,
@@ -446,10 +448,17 @@ fn reversed_submillisecond_offsets_fail_before_rounding() {
 }
 
 #[devkit::test]
-fn offsets_finer_than_a_nanosecond_keep_their_text_without_inventing_a_timestamp() {
-    let rows=read(Format::Whisper,br#"{"segments":[{"text":"x","start":0.0000000005}],"recording_started_at":"2026-01-01T00:00:00Z"}"#).unwrap();
-    assert_eq!(rows[0].start_seconds.as_deref(), Some("0.0000000005"));
-    assert!(rows[0].at.is_none());
+fn offsets_finer_than_a_nanosecond_round_to_the_nearest_nanosecond_and_say_so() {
+    let start = Timestamp::from_unix_secs(1_767_225_600).unwrap().unix_ns();
+    let rows=read(Format::Whisper,br#"{"segments":[{"text":"x","start":3.4600000000000004},{"text":"y","start":0.0000000005},{"text":"z","start":3.46}],"recording_started_at":"2026-01-01T00:00:00Z"}"#).unwrap();
+    assert_eq!(rows[0].start_seconds.as_deref(), Some("3.4600000000000004"));
+    assert_eq!(rows[0].at.unwrap().unix_ns(), start + 3_460_000_000);
+    assert!(rows[0].at_rounded);
+    assert_eq!(rows[1].start_seconds.as_deref(), Some("0.0000000005"));
+    assert_eq!(rows[1].at.unwrap().unix_ns(), start + 1);
+    assert!(rows[1].at_rounded);
+    assert_eq!(rows[2].at.unwrap().unix_ns(), start + 3_460_000_000);
+    assert!(!rows[2].at_rounded);
 }
 
 #[devkit::test]

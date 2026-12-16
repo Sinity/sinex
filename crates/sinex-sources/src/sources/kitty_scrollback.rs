@@ -29,15 +29,14 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::DirSnapshot),
     expect: Expectation::continuous_days(2),
     purpose: "terminal recall: what kitty windows showed",
-    // What terminals show includes what was typed into them.
-    class: Class::Guarded,
     parser: "kitty-scrollback",
     event_types: &["scrollback.captured", "scrollback.window"],
     framer: sinex_source_core::Framer::export(
         sinex_source_core::drivers::export_archive::frame_whole,
         sinex_source_core::drivers::export_archive::Framing::Whole,
     ),
-    ..SourceSpec::DEFAULT
+    // What terminals show includes what was typed into them.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {

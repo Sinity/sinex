@@ -328,6 +328,10 @@ async fn coverage_on_change(db: devkit::pg::TestDatabase) {
     }
     assert_eq!(count(&mut context, COVERAGE_READINGS).await, 2);
     assert_eq!(count(&mut context, LIVE_COVERAGE).await, 1);
+    // Coverage of a guarded source is guarded; read it with that grant.
+    sinex_store::query::set_grants(&mut context.read_conn, "guarded")
+        .await
+        .unwrap();
     let live = sinex_store::live::of_types(&mut context.read_conn, &["source.coverage".into()])
         .await
         .unwrap();

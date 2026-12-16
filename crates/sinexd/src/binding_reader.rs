@@ -326,11 +326,16 @@ pub(crate) async fn read(
                         .unwrap_or_default();
                 let class = b.source.spec().class.max(minimum_class);
                 let resume = pass.resume(&cursor, &facts, class)?;
-                Ok::<_, Error>((resume, facts, class))
+                let export_order = b
+                    .binding
+                    .settings
+                    .export_order()
+                    .map_err(Error::bad_value)?;
+                Ok::<_, Error>((resume, facts, class, export_order))
             }
             .await;
             match choice {
-                Ok((SharedReadStart::Read(stored), facts, class)) => {
+                Ok((SharedReadStart::Read(stored), facts, class, export_order)) => {
                     // Host and effective class are the acquisition/privacy context. File
                     // identity facts permit aliases without conflating configured input identities.
                     let compatible = passes.iter_mut().find(|g| {
@@ -338,6 +343,7 @@ pub(crate) async fn read(
                             && class != Class::Sealed
                             && drivers::same_file(&g.facts, &facts)
                             && g.host == b.binding.settings.host
+                            && g.export_order == export_order
                     });
                     if let Some(group) = compatible {
                         group.indices.push(index);
@@ -349,10 +355,11 @@ pub(crate) async fn read(
                             facts,
                             class,
                             host: b.binding.settings.host.clone(),
+                            export_order,
                         });
                     }
                 }
-                Ok((SharedReadStart::Finished, _, _)) => {
+                Ok((SharedReadStart::Finished, ..)) => {
                     results.add(b, Some(run), Ok(Totals::default()))
                 }
                 Err(e) => results.add(

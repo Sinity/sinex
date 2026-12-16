@@ -40,6 +40,13 @@ use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter};
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+/// Publishing retries on the production schedule's shape, scaled down so a
+/// test observes recovery without waiting out seconds of backoff.
+const TEST_RETRY: Backoff = Backoff {
+    first: Duration::from_millis(10),
+    ceiling: Duration::from_millis(200),
+};
+
 static SYNTHETIC: InputFormat = InputFormat {
     capture: Some(|binding, _context, stop| {
         let mut writer =
@@ -529,6 +536,7 @@ async fn acknowledgment_timeout_keeps_capture_writing_and_recovery_drains_withou
         // The fake ingress never answers until it is made available; a short
         // wait reaches the timeout without the production 30 seconds.
         ack_wait: Duration::from_millis(200),
+        retry: TEST_RETRY,
     };
     let task_positions = positions.clone();
 
@@ -620,6 +628,7 @@ async fn unavailable_connection_does_not_delay_capture_start() {
             producer: "synthetic".into(),
             upload: false,
             ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+            retry: TEST_RETRY,
         },
         &store,
         &dir.path().join("positions"),
@@ -640,7 +649,7 @@ async fn unavailable_connection_does_not_delay_capture_start() {
 
 #[devkit::test]
 fn retry_delay_doubles_to_thirty_seconds_and_resets_after_recovery() {
-    let mut retry = Retry::default();
+    let mut retry = Retry::new(Backoff::PUBLISHING);
     for seconds in [1, 2, 4, 8, 16, 30, 30] {
         retry.failed("synthetic", "unavailable", &"synthetic failure");
         assert_eq!(retry.delay, Duration::from_secs(seconds));
@@ -681,6 +690,7 @@ async fn a_source_failure_restarts_capture_while_the_bus_is_unavailable() {
             producer: "synthetic".into(),
             upload: false,
             ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+            retry: TEST_RETRY,
         },
         &store,
         &dir.path().join("positions"),
@@ -722,6 +732,7 @@ async fn an_unwritable_spool_is_a_local_fault_that_ends_the_session() {
             producer: "synthetic".into(),
             upload: false,
             ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+            retry: TEST_RETRY,
         },
         &store,
         &dir.path().join("positions"),
@@ -784,6 +795,7 @@ async fn backlogged_bindings_publish_materials_in_alternating_order() {
                 producer: "synthetic".into(),
                 upload: false,
                 ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+                retry: TEST_RETRY,
             },
             &store,
             &positions,
@@ -933,6 +945,7 @@ async fn capture_recovers_when_nats_returns(initially_unavailable: bool) {
         producer: "synthetic".into(),
         upload: false,
         ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+        retry: TEST_RETRY,
     };
 
     let mut running = Running(tokio::spawn(async move {
@@ -1190,6 +1203,7 @@ async fn a_connect_refusal_is_reported_once_while_capture_continues() {
                 producer: "synthetic".into(),
                 upload: false,
                 ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+                retry: TEST_RETRY,
             },
             &store,
             &task_positions,
@@ -1276,6 +1290,7 @@ async fn a_configuration_refusal_reconnects_and_recovers_the_saved_batch() {
                 producer: "synthetic".into(),
                 upload: false,
                 ack_wait: sinex_source_core::drivers::producer::ACK_WAIT,
+                retry: TEST_RETRY,
             },
             &store,
             &task_positions,
@@ -1415,6 +1430,7 @@ fn a_failed_spool_directory_names_the_binding_and_path() {
         &root.path().join("positions"),
         failed,
         &DiscoveryContext::default(),
+        TEST_RETRY,
     )
     .err()
     .expect("a file cannot be a spool directory");
@@ -1458,6 +1474,7 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
             &positions,
             &failed,
             &context,
+            TEST_RETRY,
         )
         .unwrap()
     );
@@ -1481,6 +1498,7 @@ fn redeclaration_uses_the_reconfigured_sources_and_privacy_class() {
             &positions,
             &failed,
             &context,
+            TEST_RETRY,
         )
         .unwrap()
     );

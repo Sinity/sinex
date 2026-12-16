@@ -30,6 +30,7 @@ impl Api {
                     caller,
                     saved,
                     Page {
+                        total: false,
                         size: page_size,
                         cursor,
                     },
@@ -53,6 +54,7 @@ impl Api {
             caller,
             &text,
             Page {
+                total: false,
                 size: page_size,
                 cursor,
             },

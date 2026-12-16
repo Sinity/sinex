@@ -1,5 +1,19 @@
 //! Table declarations: the whole current schema, which a fresh database is
 //! created with.
+//!
+//! `core.events` is a hypertable on `id` with daily chunks. Closed chunks are
+//! compressed, segmented by source and kind, ordered by `ts_orig, id`, with
+//! chunk skipping on `ts_orig` and bloom sparse indexes on `id` and
+//! `material_id`. Each event writes only its primary key, `(event_type,
+//! ts_orig)`, the commit-order index `(commit_seq, id)` and a block-range index
+//! on `(material_id, record_offset)`; per-source, plain-time and per-run
+//! questions use those, chunk skipping and the per-source and per-run
+//! counters. No DML touches a compressed chunk except tombstone deletion.
+//!
+//! `compressible_event_time` is added and validated in one statement, because
+//! TimescaleDB refuses a separate `VALIDATE CONSTRAINT` on a hypertable with
+//! columnstore enabled; the upgrade holds exclusive locks through validation of
+//! rowstore and compressed chunks.
 use crate::Checks;
 use sinex_model::{
     DbCheck, Validation,
@@ -830,7 +844,8 @@ pub(crate) const DERIVATION_READS_UNKNOWN_TIME: &str =
 /// For keys whose shape declares it: the events their key function names
 /// them for, so the key is read by event ID. Rows outlive archival; readers
 /// keep the live ones. There is one row per input, so the key is stored as
-/// the MD5 of its text, a third of the size of a typical key.
+/// the MD5 of its text, a third of the size of a typical key: about 140
+/// bytes per input with its index entry, before page overhead.
 pub(crate) const DERIVATION_INPUTS: &str = "CREATE TABLE derivation.inputs (
   derivation text NOT NULL,
   key_hash uuid NOT NULL,

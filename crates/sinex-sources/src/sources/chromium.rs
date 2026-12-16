@@ -10,6 +10,7 @@
 //! 1601-01-01; 0 means "none".
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::browser::{BrowserUrl, BrowserVisit};
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -26,10 +27,10 @@ pub const VISITS: SourceSpec = SourceSpec {
     expires_after: Some(sinex_source_core::registry::days(90)),
     purpose: "browsing recall and the attention stream",
     parser: "chromium-visits",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["browser.visit"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const URLS: SourceSpec = SourceSpec {
@@ -42,7 +43,7 @@ pub const URLS: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["browser.url"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// The profile a `History` path belongs to: `<browser dir>/<profile dir>`.
@@ -105,6 +106,9 @@ impl StatelessParser for VisitParser {
             Some(_) => fields::int(row, "from_visit")?,
         };
         let duration = row.i64("visit_duration").unwrap_or(0);
+        let transition = fields::int(row, "transition")?;
+        let (transition_core, transition_qualifiers, redirect_hop) =
+            sinex_model::event_types::browser::decode_transition(transition);
         let payload = BrowserVisit {
             database_generation: database_generation(context)?,
             profile: profile(context)?,
@@ -113,7 +117,10 @@ impl StatelessParser for VisitParser {
             title: fields::optional_text(row, "_title"),
             visited_at: fields::from_webkit_us(fields::int(row, "visit_time")?)?,
             from_visit: (from_visit != 0).then_some(from_visit),
-            transition: fields::int(row, "transition")?,
+            transition,
+            transition_core,
+            transition_qualifiers,
+            redirect_hop,
             duration_us: (duration > 0).then_some(duration),
             extra: fields::extra(row, VISIT_KNOWN),
         };

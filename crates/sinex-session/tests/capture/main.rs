@@ -185,6 +185,7 @@ impl Fixture {
             (
                 "wl-paste",
                 r#"printf '%s\n' "$$" >> "$FAKE_PIDS"
+if [ -n "$FAKE_START_GATE" ]; then while [ ! -e "$FAKE_START_GATE" ]; do sleep 0.01; done; fi
 if [ "$FAKE_EMIT" = 1 ]; then printf '%s\n' '{"selection":"clipboard","types":[],"secret":false,"text":"synthetic capture"}'; fi
 (while :; do printf x >> "$FAKE_HEARTBEAT"; sleep 0.01; done) &
 printf '%s\n' "$!" >> "$FAKE_DESCENDANTS"
@@ -199,6 +200,7 @@ exec sleep 3600
             (
                 "pw-record",
                 r#"printf '%s\n' "$$" >> "$FAKE_PIDS"
+if [ -n "$FAKE_START_GATE" ]; then while [ ! -e "$FAKE_START_GATE" ]; do sleep 0.01; done; fi
 for file do :; done
 printf 'synthetic audio bytes' > "$file"
 (while :; do printf x >> "$FAKE_HEARTBEAT"; sleep 0.01; done) &
@@ -358,17 +360,40 @@ exec sleep 3600
         }
     }
 
+    fn pids_reaped(&self) {
+        for pid in self.pids().into_iter().chain(self.descendants()) {
+            assert!(
+                !Path::new(&format!("/proc/{pid}")).exists(),
+                "cleanup phase: capture child {pid} outlived sinex-session"
+            );
+        }
+    }
+
+    /// After a deadline run: name the phase the fake children reached
+    /// before checking that every one of them is gone. Spawned means the
+    /// child recorded its PID; started means it also has its heartbeat
+    /// descendant.
+    fn deadline_phase(&self, children: usize, elapsed: Duration) -> &'static str {
+        let pids = self.pids().len();
+        let descendants = self.descendants().len();
+        assert!(
+            pids >= children,
+            "start phase: {pids} of {children} capture children recorded a PID before the \
+             1 s deadline stopped sinex-session after {elapsed:?}; nothing was there to reap"
+        );
+        if descendants >= children {
+            "started"
+        } else {
+            "spawned"
+        }
+    }
+
     fn all_reaped(&self) {
         let pids = self.pids();
         let descendants = self.descendants();
         assert!(!pids.is_empty(), "at least one real child was required");
         assert!(!descendants.is_empty(), "the child had a descendant");
-        for pid in pids.into_iter().chain(descendants) {
-            assert!(
-                !Path::new(&format!("/proc/{pid}")).exists(),
-                "capture child {pid} outlived sinex-session"
-            );
-        }
+        self.pids_reaped();
         let before = std::fs::read(self.root.join("heartbeat")).unwrap();
         assert!(!before.is_empty());
         std::thread::sleep(Duration::from_millis(50));
@@ -380,26 +405,65 @@ exec sleep 3600
     }
 }
 
+fn capture_command(fixture: &Fixture, kind: &str) -> Command {
+    let mut command = fixture.command();
+    command
+        .args(["capture", kind, "--seconds", "1"])
+        .arg("--spool")
+        .arg(fixture.root.join("spool"));
+    if kind == "media" {
+        command.args(["--option", "kind=audio", "--option", "segment=30"]);
+    }
+    command
+}
+
 #[devkit::test]
 fn capture_deadline_reaps_clipboard_and_audio_children() {
     let until = fixture_deadline();
     for kind in ["clipboard", "media"] {
         let fixture = Fixture::new();
-        let mut command = fixture.command();
-        command
-            .args(["capture", kind, "--seconds", "1"])
-            .arg("--spool")
-            .arg(fixture.root.join("spool"));
-        if kind == "media" {
-            command.args(["--option", "kind=audio", "--option", "segment=30"]);
-        }
+        let started = Instant::now();
+        let output = Session::spawn(&mut capture_command(&fixture, kind), until).finish();
+        assert!(
+            output.status.success(),
+            "{kind}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let phase = fixture.deadline_phase(1, started.elapsed());
+        assert_eq!(
+            phase, "started",
+            "{kind}: the deadline came before the child's heartbeat"
+        );
+        fixture.all_reaped();
+    }
+}
+
+/// A child still starting when the deadline arrives: it has recorded its PID
+/// and waits on a gate that never opens, so the deadline lands mid-start.
+#[devkit::test]
+fn capture_deadline_reaps_a_child_still_starting() {
+    let until = fixture_deadline();
+    for kind in ["clipboard", "media"] {
+        let fixture = Fixture::new();
+        let mut command = capture_command(&fixture, kind);
+        command.env("FAKE_START_GATE", fixture.root.join("never"));
+        let started = Instant::now();
         let output = Session::spawn(&mut command, until).finish();
         assert!(
             output.status.success(),
-            "{}",
+            "{kind}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        fixture.all_reaped();
+        assert_eq!(
+            fixture.deadline_phase(1, started.elapsed()),
+            "spawned",
+            "{kind}"
+        );
+        fixture.pids_reaped();
+        assert!(
+            !fixture.root.join("heartbeat").exists(),
+            "{kind}: a gated child started capturing"
+        );
     }
 }
 
@@ -414,12 +478,14 @@ fn run_deadline_reaps_both_clipboard_selections() {
         "fixture",
     ));
     let fixture = Fixture::new();
+    let started = Instant::now();
     let output = Session::spawn(fixture.run(&nats).args(["--seconds", "1"]), until).finish();
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    assert_eq!(fixture.deadline_phase(2, started.elapsed()), "started");
     assert_eq!(fixture.pids().len(), 2);
     fixture.all_reaped();
 }

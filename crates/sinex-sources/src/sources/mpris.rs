@@ -24,13 +24,12 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(7),
     purpose: "listening and watching history, attention",
-    // Titles and URLs of what is playing.
-    class: Class::Guarded,
     parser: "dbus-mpris",
     parser_version: 3,
     event_types: &["player.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Titles and URLs of what is playing.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub const MATCHES: &[&str] = &[

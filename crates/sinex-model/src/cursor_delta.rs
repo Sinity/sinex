@@ -13,6 +13,18 @@
 use serde_json::{Map, Value, json};
 use std::collections::HashMap;
 
+/// How often a part of a cursor-read input records its cursor whole rather
+/// than as a change from the previous part's: the first part of an input and
+/// every part whose index is a multiple of this. It bounds how far back a
+/// reader walks the parts to rebuild one cursor.
+pub const FULL_CURSOR_EVERY: u32 = 256;
+
+/// Whether the part at `part_index`, following a part whose cursor is known,
+/// records its cursor as a change.
+pub fn records_change(part_index: u32) -> bool {
+    part_index % FULL_CURSOR_EVERY != 0
+}
+
 pub fn diff(old: &Value, new: &Value) -> Value {
     match (old, new) {
         (Value::Object(old), Value::Object(new)) => {

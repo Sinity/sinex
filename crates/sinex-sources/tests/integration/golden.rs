@@ -130,7 +130,7 @@ fn golden_cases() {
                     .unwrap_or_else(|_| panic!("{} has no expected.json", dir.display())),
             )
             .unwrap();
-            if got != expected {
+            if failure_kinds(&got, &expected) != expected {
                 failures.push(format!(
                     "{name}/{}: expected\n{}\ngot\n{}",
                     case.file_name().to_string_lossy(),
@@ -147,6 +147,27 @@ fn golden_cases() {
         failures.len(),
         failures.join("\n\n")
     );
+}
+
+/// `got` with each failure written as its product reason when `expected`
+/// names that reason. A reason built from a library error reads
+/// "reason: cause"; the cause's wording belongs to the library, so a golden
+/// pins the reason Sinex reports and leaves the cause out.
+fn failure_kinds(got: &Value, expected: &Value) -> Value {
+    let mut got = got.clone();
+    if let (Some(got), Some(expected)) = (got.as_array_mut(), expected.as_array()) {
+        for (got, expected) in got.iter_mut().zip(expected) {
+            if let (Some(Value::String(reason)), Some(Value::String(kind))) =
+                (got.get_mut("failure"), expected.get("failure"))
+                && reason
+                    .strip_prefix(kind.as_str())
+                    .is_some_and(|cause| cause.starts_with(": "))
+            {
+                *reason = kind.clone();
+            }
+        }
+    }
+    got
 }
 
 fn entries(root: &Path) -> std::io::Result<Vec<std::fs::DirEntry>> {

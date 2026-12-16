@@ -20,6 +20,7 @@
 use crate::sources::fields;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::event_types::code::{
     GithubCheck, GithubIssue, GithubPullRequest, GithubRecord, GithubReview, GithubWorkflowRun,
 };
@@ -49,7 +50,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     ],
     framer: sinex_source_core::Framer::LINES,
     parser_version: 2,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 pub struct GithubParser;

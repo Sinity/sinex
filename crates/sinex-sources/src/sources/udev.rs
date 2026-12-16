@@ -11,6 +11,7 @@
 //! followed by `KEY=value` properties; an exported block has `P: <path>`,
 //! `N: <node>` and `E: KEY=value` lines.
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::system::DeviceChanged;
 use sinex_model::json::JsonExt;
 use sinex_model::{InputRef, Timestamp};
@@ -34,7 +35,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 2,
     event_types: &["device.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 pub struct UdevParser;

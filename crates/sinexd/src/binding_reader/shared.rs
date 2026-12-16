@@ -28,6 +28,8 @@ pub(super) struct SharedFileRead {
     pub(super) facts: ObservationFacts,
     pub(super) class: Class,
     pub(super) host: String,
+    /// The reading order the bindings' stated export date gives the file.
+    pub(super) export_order: Option<i64>,
 }
 
 struct PollDelivery {
@@ -117,6 +119,7 @@ pub(super) async fn read_shared(
     };
     let path = shared.path().to_owned();
     let facts = pass.facts.clone();
+    let export_order = pass.export_order;
     let worker_material = material.clone();
     let operation = material.clone();
     let cancelled = Arc::clone(&cancel.0);
@@ -209,6 +212,7 @@ pub(super) async fn read_shared(
             blob,
             length,
             facts,
+            export_order,
             cancelled,
             routes,
             &worker_material.sink(check.clone()),

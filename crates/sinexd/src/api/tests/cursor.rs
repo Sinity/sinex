@@ -205,7 +205,7 @@ async fn continue_saved_page(w: &World, name: &str, selection: &str) -> serde_js
     let request = json!({
         "operation":"rows", "request_id":name, "deadline":null,
         "arguments":{
-            "selection":selection, "page_size":1,
+            "selection":selection, "page_size":1, "total":true,
             "steps":[{"verb":"read"},{"verb":"save","name":name}]
         }
     });

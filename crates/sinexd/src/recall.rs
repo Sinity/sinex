@@ -69,6 +69,9 @@ fn description(row: &Value) -> String {
             if let Some(host) = text("host") {
                 fields.push(format!("host {host}"));
             }
+            if let Some(session) = text("session") {
+                fields.push(format!("terminal session {session}"));
+            }
             if let Some(commands) = payload.u64("commands") {
                 fields.push(format!("{commands} recorded commands"));
             }

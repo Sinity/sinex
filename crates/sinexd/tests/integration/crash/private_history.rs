@@ -1,5 +1,8 @@
 use super::*;
 
+/// Events read from the history, without the coverage observations of each look.
+const SOURCE_EVENTS: &str = "SELECT count(*) FROM core.events WHERE source <> 'source.observation'";
+
 #[devkit::test]
 #[ignore = "requires an explicitly supplied private history snapshot and expected answers"]
 async fn an_external_history_survives_a_stopped_admission_and_remains_queryable() {
@@ -46,7 +49,7 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
         actual == expected,
         "captured commands differ from the independent answers"
     );
-    let stored = scalar(&mut connection, "SELECT count(*) FROM core.events").await;
+    let stored = scalar(&mut connection, SOURCE_EVENTS).await;
     assert_eq!(
         scalar(&mut connection, "SELECT count(*) FROM raw.failures").await,
         0,
@@ -57,7 +60,7 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
     query.arg("--request").arg(crate::support::daemon::typed(
         "rows",
         serde_json::json!({
-            "selection": "events where source = terminal.atuin-history and state = present | fields event_type",
+            "selection": "events where source = terminal.atuin-history AND state = present | fields event_type",
             "page_size": 10,
         }),
     ));
@@ -73,7 +76,7 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
 
     let native_id = expected.first_key_value().unwrap().0;
     let question = format!(
-        "events where source = terminal.atuin-history and state = present and payload.native_id = {} | fields payload.native_id",
+        "events where source = terminal.atuin-history AND state = present AND payload.native_id = {} | fields payload.native_id",
         serde_json::to_string(native_id).unwrap(),
     );
     let mut query = target.sinexd(&["admin", "request"]);
@@ -92,7 +95,7 @@ async fn an_external_history_survives_a_stopped_admission_and_remains_queryable(
     finish(&mut target.stage(&inputs));
     consistent(&target).await;
     assert_eq!(
-        scalar(&mut connection, "SELECT count(*) FROM core.events").await,
+        scalar(&mut connection, SOURCE_EVENTS).await,
         stored,
         "reading the unchanged copy again stores no new events"
     );

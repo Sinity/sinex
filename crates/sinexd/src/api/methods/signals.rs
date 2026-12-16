@@ -18,6 +18,7 @@ impl Api {
         };
         let action = action.as_str();
         let page = Page {
+            total: false,
             size: page_size,
             cursor,
         };

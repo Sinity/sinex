@@ -235,7 +235,7 @@ fn payload_bool(path: &str) -> String {
 pub(crate) fn alias_field(alias: &str, name: &str) -> Option<String> {
     Some(match (alias, name) {
         ("telemetry", "component" | "name") => payload_text(name),
-        ("shell-sessions", "host" | "day") => payload_text(name),
+        ("shell-sessions", "host" | "session" | "day") => payload_text(name),
         ("shell-sessions", "commands" | "failed") => payload_number(name),
         ("shell-sessions", "start") => payload_time("started_at"),
         ("shell-sessions", "observed_until") => payload_time("ended_at"),

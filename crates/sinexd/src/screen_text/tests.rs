@@ -52,7 +52,11 @@ fn accessible_text_is_derived_from_the_guarded_frame_without_material_read() {
         Class::Guarded,
     )
     .unwrap();
-    let producer = ScreenText { engine: None };
+    let producer = ScreenText {
+        engine: None,
+        languages: "eng".into(),
+        stop: Default::default(),
+    };
     assert_eq!(producer.reads_for(&frame), Reads::Nothing);
     let output = producer
         .derive(
@@ -76,4 +80,114 @@ fn accessible_text_is_derived_from_the_guarded_frame_without_material_read() {
     assert_eq!(output[0].class, Class::Guarded);
     assert_eq!(output[0].payload["text"], "widget text");
     assert_eq!(output[0].payload["engine"], "accessibility");
+}
+
+/// A reader that never finishes, writing its PID first so the test can see
+/// that the whole group was reaped.
+fn stalled(pid_file: &std::path::Path) -> Vec<String> {
+    vec![
+        "sh".into(),
+        "-c".into(),
+        format!("echo $$ > {}; sleep 600 & wait", pid_file.display()),
+    ]
+}
+
+fn gone(pid_file: &std::path::Path) -> bool {
+    let pid = std::fs::read_to_string(pid_file).unwrap();
+    !std::path::Path::new(&format!("/proc/{}", pid.trim())).exists()
+}
+
+#[devkit::test]
+fn a_stalled_reader_is_stopped_and_reaped_at_its_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let command = stalled(&pid_file);
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let error = read_within(
+        b"still",
+        &command,
+        Duration::from_millis(500),
+        &AtomicBool::new(false),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("did not finish"), "{error}");
+    assert!(gone(&pid_file));
+}
+
+#[devkit::test]
+fn shutdown_stops_a_waiting_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let command = stalled(&pid_file);
+    let stop = Arc::new(AtomicBool::new(false));
+    let setter = stop.clone();
+    let started = pid_file.clone();
+    let signal = std::thread::spawn(move || {
+        while !started.exists() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        setter.store(true, Ordering::Relaxed);
+    });
+    let command: Vec<&str> = command.iter().map(String::as_str).collect();
+    let error = read_within(b"still", &command, Duration::from_secs(3600), &stop).unwrap_err();
+    signal.join().unwrap();
+    assert!(error.to_string().contains("shutdown"), "{error}");
+    assert!(gone(&pid_file));
+}
+
+#[devkit::test]
+fn a_finished_reader_returns_its_text_file() {
+    let command = [
+        "sh",
+        "-c",
+        "printf ' words \\n' > \"$1.txt\"",
+        "reader",
+        "{output}",
+    ];
+    assert_eq!(
+        read_within(
+            b"still",
+            &command,
+            Duration::from_secs(60),
+            &AtomicBool::new(false)
+        )
+        .unwrap(),
+        "words"
+    );
+}
+
+#[devkit::test]
+fn a_covered_segment_never_starts_the_engine_and_an_uncovered_one_fails_retryably() {
+    let stop = AtomicBool::new(false);
+    // Known empty accessibility text is a reading; OCR must not run.
+    let (method, text) = text_for(&segment(Some("")), Some("tesseract 5"), || {
+        panic!("OCR must not run for covered text")
+    })
+    .unwrap();
+    assert_eq!((method.as_str(), text.as_str()), ("accessibility", ""));
+    // The uncovered segment goes through the bounded reader and fails as an
+    // input error, not as empty text.
+    let failed = text_for(&segment(None), Some("tesseract 5"), || {
+        read_within(
+            b"still",
+            &["sh", "-c", "exit 3"],
+            Duration::from_secs(60),
+            &stop,
+        )
+    })
+    .unwrap_err();
+    assert!(failed.to_string().contains("exited"), "{failed}");
+}
+
+#[devkit::test]
+fn configured_languages_change_the_reader_version() {
+    let version = |languages: &str| {
+        ScreenText {
+            engine: Some("tesseract 5".into()),
+            languages: languages.into(),
+            stop: Default::default(),
+        }
+        .version()
+    };
+    assert_ne!(version("eng"), version("eng+pol"));
 }

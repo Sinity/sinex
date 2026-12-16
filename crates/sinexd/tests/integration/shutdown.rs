@@ -392,9 +392,10 @@ async fn sigterm_during_nats_outage_preserves_confirmed_progress() {
     let upstream = nats.url().strip_prefix("nats://").unwrap().to_owned();
     let subjects = Subjects::new(nats.prefix());
     let stream_name = subjects.confirmed_stream();
+    // Shell history is declared guarded, so it publishes on the guarded subject.
     let history_publish = format!(
         "HPUB {} ",
-        subjects.confirmed_event("open", "command.imported")
+        subjects.confirmed_event("guarded", "command.imported")
     );
     let (hold, holding) = tokio::sync::watch::channel(false);
     let (request_seen, requested) = tokio::sync::oneshot::channel();

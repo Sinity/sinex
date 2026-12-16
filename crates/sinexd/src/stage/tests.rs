@@ -216,6 +216,19 @@ async fn a_multipart_takeout_is_inventoried_and_accounted(db: devkit::pg::TestDa
     assert_eq!(manifest["candidates"], json!([]));
     assert_eq!(manifest["account"], "owner@example.test");
     assert_eq!(manifest["export_date"], "2030-01-02");
+    // Parsed readings are ordered by the stated export date, not the file's
+    // modification time.
+    let order: i64 = sqlx::query_scalar(
+        "SELECT min(reading_order) FROM core.events WHERE source = 'google.keep'",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    let dated = sinex_source_core::binding::export_order("2030-01-02").unwrap();
+    assert!(
+        (dated..dated + (1 << 40)).contains(&order),
+        "{order} is not ordered by the export date {dated}"
+    );
     // The parts parsers read are kept whole too, as their original archives.
     let originals: i64 = sqlx::query_scalar(
         "SELECT count(DISTINCT m.blob) FROM raw.materials m WHERE m.manifest->>'role' = 'original-archive'",

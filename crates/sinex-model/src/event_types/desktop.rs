@@ -135,13 +135,15 @@ pub struct WindowSpan {
 }
 
 /// ActivityWatch's AFK watcher: whether the operator was at the machine.
+/// The database generation and row identify the native observation.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "presence.span", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 4, type = "presence.span", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct PresenceSpan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub host: Option<String>,
+    pub database_generation: String,
     pub bucket: String,
     pub row: i64,
     pub started_at: Timestamp,
@@ -170,8 +172,9 @@ pub struct PresenceInterval {
 
 /// An ActivityWatch event from a watcher Sinex has no type for yet, kept whole.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 2, type = "activitywatch.other", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 3, type = "activitywatch.other", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct ActivityWatchOther {
+    pub database_generation: String,
     pub bucket: String,
     pub row: i64,
     pub started_at: Timestamp,
@@ -181,8 +184,9 @@ pub struct ActivityWatchOther {
 
 /// ActivityWatch's browser watcher: the active tab over a span.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 3, type = "browser.tab_active", key = ["bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
+#[event(version = 4, type = "browser.tab_active", key = ["database_generation", "bucket", "row"], replace = newer, time = started_at, quality = intrinsic)]
 pub struct BrowserTabActive {
+    pub database_generation: String,
     pub bucket: String,
     pub row: i64,
     pub started_at: Timestamp,

@@ -52,6 +52,11 @@ pub struct Page {
     pub size: Option<u64>,
     /// The cursor from the previous page.
     pub cursor: Option<String>,
+    /// Count the whole answer when the first page does not hold it. Without
+    /// it the page reports a lower bound, which saves a second scan of the
+    /// answer; continued pages keep what the first page reported.
+    #[serde(default)]
+    pub total: bool,
 }
 
 pub const DEFAULT_PAGE: u64 = 50;
@@ -641,6 +646,7 @@ async fn run_in_snapshot(
         dependencies,
         accepted: accepted.is_some(),
         accepted_count: population.map(|(_, count)| count),
+        want_total: page.total,
     };
     let table = match &query.source {
         Source::Table { alias: Some(a), .. } => a.name.to_string(),
@@ -732,7 +738,16 @@ async fn run_in_snapshot(
                     resolved: read.resolved(),
                     columns,
                     total,
-                    page: read.info(total, more, last)?,
+                    total_exact: true,
+                    page: read.info(
+                        cursor::Total {
+                            value: total,
+                            exact: true,
+                            seen: 0,
+                        },
+                        more,
+                        last,
+                    )?,
                     rows: chosen,
                     recall: None,
                 },
@@ -908,6 +923,8 @@ struct ReadPage {
     dependencies: ReadDependencies,
     accepted: bool,
     accepted_count: Option<i64>,
+    /// The caller asked for an exact total.
+    want_total: bool,
 }
 impl ReadPage {
     /// A mixed request may advance its own metadata epoch and event head
@@ -962,7 +979,7 @@ impl ReadPage {
     }
     fn info(
         &self,
-        total: i64,
+        total: cursor::Total,
         more: bool,
         last: Option<(query_language::cursor::OrderPosition, Vec<String>)>,
     ) -> Result<QueryPageInfo> {
@@ -1130,24 +1147,58 @@ async fn page_of(
     } else {
         None
     };
+    let seen = read.prior.as_ref().map_or(0, |cursor| cursor.total.seen) + selected.len() as i64;
     let total = if let Some(count) = read.accepted_count.or(measured) {
-        count
+        cursor::Total {
+            value: count,
+            exact: true,
+            seen,
+        }
     } else {
         match &read.prior {
-            Some(cursor) => cursor.total,
-            None if !more => selected.len() as i64,
+            Some(cursor) if cursor.total.exact => cursor::Total {
+                seen,
+                ..cursor.total
+            },
+            // A lower bound grows with the pages read and is exact on the last.
+            Some(_) => cursor::Total {
+                value: seen + i64::from(more),
+                exact: !more,
+                seen,
+            },
+            None if !more => cursor::Total {
+                value: seen,
+                exact: true,
+                seen,
+            },
             None => {
-                if let Some(total) = recall
+                let counted = if let Some(total) = recall
                     .as_ref()
                     .and_then(|account| walk::recall_total(query, account))
                 {
-                    total
-                } else {
+                    Some(total)
+                } else if read.want_total {
                     let (sql, values) = compiled.count.render();
-                    sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
-                        .fetch_one(&mut *tx)
-                        .await
-                        .map_err(expression_error)?
+                    Some(
+                        sql::bind_scalar(sqlx::query_scalar::<_, i64>(&sql), values)
+                            .fetch_one(&mut *tx)
+                            .await
+                            .map_err(expression_error)?,
+                    )
+                } else {
+                    None
+                };
+                match counted {
+                    Some(value) => cursor::Total {
+                        value,
+                        exact: true,
+                        seen,
+                    },
+                    None => cursor::Total {
+                        value: seen + 1,
+                        exact: false,
+                        seen,
+                    },
                 }
             }
         }
@@ -1201,7 +1252,8 @@ async fn page_of(
                 .into_iter()
                 .map(|mut row| row["row"].take())
                 .collect(),
-            total,
+            total: total.value,
+            total_exact: total.exact,
             page,
             recall,
         },

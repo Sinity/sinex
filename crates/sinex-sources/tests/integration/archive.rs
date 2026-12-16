@@ -33,6 +33,7 @@ fn read(
         blob,
         length,
         facts,
+        None,
         stop,
         routes,
         sink,
@@ -445,6 +446,7 @@ fn sealed_zip_uses_supplied_seek_without_plaintext_staging() {
         blob.clone(),
         raw.len() as u64,
         facts(raw.len()),
+        None,
         Arc::new(AtomicBool::new(false)),
         vec![sealed_route],
         &sink,
@@ -695,4 +697,50 @@ fn an_indexed_document_beyond_its_declared_size_fails_without_being_read_whole()
         seen.errors[0]
     );
     assert!(seen.events.get(&0).is_none_or(Vec::is_empty));
+}
+
+/// An export's readings are ordered by its stated export date, so an older
+/// export copied later (a newer modification time) never orders after a newer
+/// one; an undated export falls back to the modification time.
+#[devkit::test]
+fn a_stated_export_date_orders_readings_instead_of_the_modification_time() {
+    let raw = tar(&[("Takeout/Fit/All Data/a.json", points(1))], true);
+    let first_order = |export_date: Option<&str>, mtime_ns: i128| {
+        let sink = Sink::default();
+        let blob = sink.put(&raw).unwrap();
+        let mut seen = Seen::default();
+        read_input(
+            Input::Sequential(Box::new(std::io::Cursor::new(raw.clone()))),
+            blob,
+            raw.len() as u64,
+            ObservationFacts {
+                mtime_ns: Some(mtime_ns),
+                ..facts(raw.len())
+            },
+            export_date.map(|date| sinex_source_core::binding::export_order(date).unwrap()),
+            Arc::new(AtomicBool::new(false)),
+            vec![route(Value::Null, 100)],
+            &sink,
+            &mut |index, acquired| Ok(seen.accept(index, acquired, &sink)),
+        )
+        .unwrap();
+        seen.events[&0][0].reading_order
+    };
+    let june = 1_906_502_400_000_000_000; // 2030-06-01T00:00:00Z
+    let older_copied_later = first_order(Some("2030-01-01"), june + 1);
+    let newer = first_order(Some("2030-06-01"), 0);
+    assert!(
+        older_copied_later < newer,
+        "{older_copied_later:?} {newer:?}"
+    );
+    assert_eq!(
+        first_order(Some("2030-06-01T00:00:00Z"), 5),
+        newer,
+        "a date and the instant of its UTC start order alike"
+    );
+    assert!(
+        first_order(None, june + 1) > newer,
+        "undated falls back to mtime"
+    );
+    assert!(sinex_source_core::binding::export_order("June 2030").is_err());
 }

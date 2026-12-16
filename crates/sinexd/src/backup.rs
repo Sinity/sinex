@@ -1,4 +1,37 @@
 //! One local immutable core artifact, prepared under a live exported SQL snapshot.
+//!
+//! The dump is a PostgreSQL custom archive with native zstd at level 3;
+//! `pg_restore` decompresses it. A backup records the compression jobs it
+//! disables in its operation, in the transaction that pauses them; completion
+//! and startup recovery re-enable only those, after the copy's sessions have
+//! left, and an unowned pause is never attributed to an interrupted copy. The
+//! copy job's stream owns the pause of the core compression policy, not the
+//! durable hold. A reader waits for running policies before producers pause
+//! or a snapshot is exported. Timescale's scheduler cancels a launched worker
+//! when it consumes the disabled-job update, and the public job view does not
+//! show the moment before a worker registers its session. On daemon error,
+//! connection loss or stop the client reaps its admin process group before
+//! closing the stream; the daemon then closes the exporter, waits for the
+//! job's tagged import and dump sessions to leave and reschedules
+//! compression. Startup does the same cleanup after taking the writer claim.
+//! Job connection names are fixed tags derived from the hold identity; closing
+//! the exporter invalidates late imports, and `pg_dump` imports before taking
+//! table locks. Admission continues under those locks because batch payloads
+//! use the writer's temporary scratch table, which logical dumps omit.
+//!
+//! A source holds publication only from queueing a batch until its
+//! acknowledgment is saved, and while loading its cursor and deleting passed
+//! spool files; the writer never waits for this pause inside a job. Discovery
+//! finishes before producers pause. A saved binding no longer configured is a
+//! kept spool only under the daemon's spool root, selected by the parser of
+//! its last committed material; configured inputs without material keep their
+//! declared format when their position is absent, null or the typed empty
+//! cursor. Failed producer capture records `producer-snapshots.json` beside
+//! `boundary.json` and stops before the dumps. Producer transfer writes and
+//! dump syncs run off the async workers. Segment copies skip holes where the
+//! filesystem reports data and hole ranges and otherwise copy densely; a
+//! clone is truncated to the held end before hashing, and an unsupported,
+//! different or incompatible filesystem falls back to the sparse copy.
 use crate::{Error, Result};
 use sinex_model::OperationId;
 use sinex_model::backup::{File as ManifestFile, Manifest};

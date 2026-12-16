@@ -5,6 +5,7 @@
 //! export is a separate record with the same text at the same millisecond.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::communication::ConversationMessage;
 use sinex_model::json::JsonExt;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -19,10 +20,10 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::Export,
     purpose: "conversations with people",
     parser: "fbmessengerexport",
-    parser_version: 3,
+    parser_version: 4,
     event_types: &["conversation.message"],
     framer: Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 pub struct MessengerSqliteParser;
@@ -60,6 +61,7 @@ impl StatelessParser for MessengerSqliteParser {
             message_id: Some(fields::text(row, "uid")?),
             unsent,
             // The row marks a message taken back, not when.
+            occurrence: 0,
             unsent_at: None,
         }])
     }

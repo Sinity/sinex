@@ -159,14 +159,22 @@ fn visit(url: &str, title: Option<&str>) -> Map<String, Value> {
 }
 
 /// Page visits: the browser's own history, a history export and the
-/// browser-navigation capture. A tab attention span is not a visit. Fields:
+/// browser-navigation capture. A tab attention span is not a visit, and a
+/// Chromium redirect hop is not a page the user opened. Fields:
 /// `url`, `title`.
 pub static VISITS: Family = Family {
     sources: &[
         Observed {
             event_type: "browser.visit",
             only: &[],
-            read: |e| Some(visit(text(&e.payload, "/url")?, text(&e.payload, "/title"))),
+            // A redirect hop is not a page the user opened; the visit the
+            // chain started from counts once.
+            read: |e| {
+                if e.payload.get("redirect_hop") == Some(&Value::Bool(true)) {
+                    return None;
+                }
+                Some(visit(text(&e.payload, "/url")?, text(&e.payload, "/title")))
+            },
         },
         Observed {
             event_type: "browser.history_entry",

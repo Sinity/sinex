@@ -389,7 +389,9 @@ impl Compiler<'_> {
             lateral.push(" ORDER BY ");
             if join.pick.is_empty() {
                 if distance.is_some() {
-                    lateral.push(format!("abs({i}.\"_distance\"), "));
+                    // Equally near candidates: the earlier one, then identity,
+                    // as the shared language picks.
+                    lateral.push(format!("abs({i}.\"_distance\"), {i}.\"_distance\", "));
                 }
             } else {
                 let mut renamed = inner.renamed.clone();

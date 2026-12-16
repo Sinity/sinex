@@ -3,6 +3,7 @@
 //! `Browser History` array. Times are microseconds since the Unix epoch.
 use super::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::browser::BrowserHistoryEntry;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -19,7 +20,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "takeout-chrome-history",
     event_types: &["browser.history_entry"],
     framer: Framer::export(frame, Framing::JsonArray("/Browser History")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const KNOWN: &[&str] = &[

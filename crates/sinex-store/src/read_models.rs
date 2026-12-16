@@ -1,5 +1,16 @@
 //! Tables kept only to make reads fast, rebuildable, maintained by their
 //! consumers through the commit-log reader, never by database triggers.
+//!
+//! Search keeps one normalized copy of a reading's text in `core.search_text`,
+//! in numbered pieces when long; word, phrase and prefix queries use the word
+//! index and trigram kinds share the column through a partial trigram index.
+//! Search and embedding consumers keep a rebuild generation in `core.counters`
+//! under their consumer name, advanced when an empty index with saved progress
+//! is reset or the vector index is replaced. A tombstone batch takes the
+//! search and embedding locks without waiting. The search worker maintains
+//! the word and trigram indexes and its checkpoint in one transaction; its
+//! foreground GIN cleanup uses the session's maintenance memory, capped at
+//! 512 MiB, only for that transaction.
 use crate::Result;
 use crate::commit_log::Committed;
 use sinex_model::kinds::Search;

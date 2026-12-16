@@ -4,12 +4,17 @@ use sinex_model::event_types::CommandExecuted;
 
 /// A command Atuin recorded and no other shell saw.
 fn command(secs: i64, duration_s: Option<i64>, exit: i64) -> Event {
+    in_terminal("s", secs, duration_s, exit)
+}
+
+/// A command Atuin recorded in terminal session `session`.
+fn in_terminal(session: &str, secs: i64, duration_s: Option<i64>, exit: i64) -> Event {
     crate::fusion::tests::captured(
         &CommandExecuted {
-            native_id: format!("r{secs}"),
+            native_id: format!("{session}-r{secs}"),
             command: format!("c{secs}"),
-            cwd: format!("/p{}", secs % 2),
-            session: "s".into(),
+            cwd: format!("/{session}/p{}", secs % 2),
+            session: session.into(),
             hostname: "box:u".into(),
             started_at: Timestamp::from_unix_secs(secs).unwrap(),
             duration_ns: duration_s.map(|d| d * 1_000_000_000),
@@ -60,7 +65,7 @@ fn gap_after_the_latest_end_splits_sessions() {
     assert_eq!(s[0].commands, 4);
     assert_eq!(s[0].failed, 1);
     assert_eq!(s[0].ended_at, Timestamp::from_unix_secs(T + 1599).unwrap());
-    assert_eq!(s[0].cwds, vec!["/p0", "/p1"]);
+    assert_eq!(s[0].cwds, vec!["/s/p0", "/s/p1"]);
     assert_eq!(s[1].commands, 1);
     assert_eq!(s[1].day, "2024-06-15");
 }
@@ -192,4 +197,78 @@ fn negative_duration_counts_as_a_point() {
         Timestamp::from_unix_secs(T + 205).unwrap()
     );
     assert!(!result[0].end_is_lower_bound);
+}
+
+#[devkit::test]
+fn overlapping_terminals_are_separate_sessions() {
+    let s = sessions(&[
+        in_terminal("a", T, Some(10), 0),
+        in_terminal("b", T + 30, None, 1),
+        in_terminal("a", T + 60, None, 0),
+        in_terminal("b", T + 90, None, 0),
+        in_terminal("b", T + 120, None, 0),
+    ]);
+    assert_eq!(s.len(), 2, "{s:?}");
+    let a = s
+        .iter()
+        .find(|s| s.session.as_deref() == Some("a"))
+        .unwrap();
+    let b = s
+        .iter()
+        .find(|s| s.session.as_deref() == Some("b"))
+        .unwrap();
+    assert_eq!((a.commands, a.failed), (2, 0));
+    assert_eq!((b.commands, b.failed), (3, 1));
+    assert_eq!(a.cwds, vec!["/a/p0"]);
+    assert_eq!(b.cwds, vec!["/b/p0"]);
+}
+
+#[devkit::test]
+fn simultaneous_starts_in_two_terminals_have_their_own_identity() {
+    let env = Env::at(
+        Timestamp::from_unix_secs(T + 86_400 * 3).unwrap(),
+        sinex_model::time_settings::TimeSettings::new("Europe/Warsaw", 4, 0)
+            .expect("fixture day setting"),
+    );
+    let key = HostDayKey {
+        host: "box".into(),
+        day: "2024-06-15".parse().unwrap(),
+    };
+    let (a, b) = (in_terminal("a", T, None, 0), in_terminal("b", T, None, 0));
+    let out = ShellSessions.compute(&key, &[a.clone(), b.clone()], &env);
+    assert_eq!(out.outputs.len(), 2);
+    assert_ne!(
+        out.outputs[0].equivalence_key, out.outputs[1].equivalence_key,
+        "a simultaneous start keeps one identity per terminal"
+    );
+    for output in &out.outputs {
+        let session: ShellSession = output.payload_as().unwrap();
+        let member = if session.session.as_deref() == Some("a") {
+            &a
+        } else {
+            &b
+        };
+        assert_eq!(
+            output.origin,
+            sinex_model::Origin::Derived {
+                parents: vec![member.id]
+            }
+        );
+        assert_eq!(
+            session.cwds,
+            vec![format!("/{}/p0", session.session.as_deref().unwrap())]
+        );
+    }
+}
+
+#[devkit::test]
+fn commands_without_a_session_identity_keep_the_host_gap_rule() {
+    let s = sessions(&[
+        zsh("one", T as f64),
+        zsh("two", (T + 200) as f64),
+        zsh("three", (T + 600) as f64),
+    ]);
+    assert_eq!(s.len(), 2, "{s:?}");
+    assert!(s.iter().all(|s| s.session.is_none()));
+    assert_eq!(s[0].commands, 2);
 }

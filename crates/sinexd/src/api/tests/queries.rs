@@ -185,6 +185,7 @@ async fn time_citations_follow_replaced_spans_and_recall_includes_states_already
     let mut session = sinex_model::Event::build(
         &sinex_model::event_types::ShellSession {
             host: "synthetic".into(),
+            session: None,
             started_at: start,
             ended_at: end,
             end_is_lower_bound: false,

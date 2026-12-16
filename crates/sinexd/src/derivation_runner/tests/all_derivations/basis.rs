@@ -72,6 +72,7 @@ pub(super) async fn validate(w: &World) {
             jiff::civil::Time::constant(4, 0, 0, 0),
         );
         let mut page = Page {
+            total: false,
             size: Some(64),
             cursor: None,
         };

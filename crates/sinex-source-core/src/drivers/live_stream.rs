@@ -35,7 +35,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// Why a stream could not run, as its gap names it ([sources](../../../docs/sources.md#gaps)).
+/// Why a stream could not run, as its gap names it ([sources](../../../../docs/sources.md#gaps)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outage {

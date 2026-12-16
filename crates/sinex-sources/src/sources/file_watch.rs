@@ -11,6 +11,14 @@
 //! This records that a file changed, not what it contains; reading contents is
 //! the directory-snapshot driver's job (it must also check that a symlink
 //! inside a root does not lead outside it).
+//!
+//! Options: absolute `roots`, basenames in `skip`, absolute `excluded_roots`.
+//! Omitting `skip` selects `.git`, `target`, `node_modules`, `.direnv` and
+//! `__pycache__`; an explicit empty list disables them; a root is not excluded
+//! by its own basename. Create, write and metadata notifications for
+//! recognized SQLite `-shm` files are skipped, checked on the file itself,
+//! because SQLite changes that index during reads; WAL changes, moves,
+//! renames and deletions are still recorded.
 use notify::event::{
     AccessKind, AccessMode, CreateKind, EventKind, ModifyKind, RemoveKind, RenameMode,
 };
@@ -38,13 +46,12 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_days(1),
     purpose: "work episodes, project attribution and recall",
-    // Paths name projects, people and documents.
-    class: Class::Guarded,
     parser: "file-watch",
     parser_version: 2,
     event_types: &["file.changed", "capture.gap"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Paths name projects, people and documents.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 /// Defaults applied when capture options omit the skip list.

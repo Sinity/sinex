@@ -31,6 +31,7 @@ async fn fill_keeps_missing_buckets_unknown_and_composes_with_paging_and_filters
         &mut conn,
         text,
         Page {
+            total: true,
             size: Some(3),
             cursor: None,
         },
@@ -40,15 +41,20 @@ async fn fill_keeps_missing_buckets_unknown_and_composes_with_paging_and_filters
         &mut conn,
         text,
         Page {
+            total: true,
             size: Some(3),
             cursor: first.page.cursor,
         },
     )
     .await;
     assert_eq!(second.rows[0]["day"], "2026-09-04");
-    let dimensions = ask(
+    let dimensions = ask_page(
         &mut conn,
         "commands where when in 2026-09 | group by day(when), cwd | count | fill",
+        Page {
+            total: true,
+            ..Page::default()
+        },
     )
     .await;
     assert_eq!(dimensions.total, 120);
@@ -180,6 +186,7 @@ async fn admission_runs_do_not_prove_gaps_and_drift_keeps_recorded_changes(
         &mut conn,
         source_question,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -224,6 +231,7 @@ async fn admission_runs_do_not_prove_gaps_and_drift_keeps_recorded_changes(
         &mut conn,
         source_question,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -250,6 +258,7 @@ async fn admission_runs_do_not_prove_gaps_and_drift_keeps_recorded_changes(
             None,
             &ctx(),
             &Page {
+                total: false,
                 size: Some(1),
                 cursor,
             },
@@ -316,6 +325,7 @@ async fn spanning_session(conn: &mut crate::AdmissionContext) {
     let event = Event::build(
         &sinex_model::event_types::ShellSession {
             host: "synthetic-list".into(),
+            session: None,
             started_at: Timestamp::from_unix_secs(BASE - 86400).unwrap(),
             ended_at: Timestamp::from_unix_secs(BASE + 3600).unwrap(),
             end_is_lower_bound: false,
@@ -535,6 +545,7 @@ async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
         &mut reader,
         &q,
         Page {
+            total: false,
             size: Some(1),
             cursor: None,
         },
@@ -545,6 +556,7 @@ async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
         &mut reader,
         &q,
         Page {
+            total: false,
             size: Some(1),
             cursor: first_page.page.cursor,
         },

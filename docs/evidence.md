@@ -5,11 +5,7 @@ What personal analysis computes from Sinex observations: figures over rest, body
 Personal analysis is a separate application. It owns methods, constructs,
 study and experiment rules, forecasts and views. Sinex provides observations,
 coverage, provenance and [public reads and writes](producers.md#application-writes).
-Study results and forecasts published to Sinex remain citable readings. The
-current build has a method library (`sinex-analysis`), in-daemon analysis
-products and forecast commands. The construct catalog, studies, experiments,
-method forecasters, places, money and the retirement ledger describe target
-behaviour. Historical inputs enter through accepted [stages](materials.md#staging).
+Study results and forecasts published to Sinex remain citable readings. Historical inputs enter through accepted [stages](materials.md#staging).
 
 ## Purpose
 
@@ -25,7 +21,7 @@ Five jobs:
 
 ## An example, on the synthetic world
 
-The example shows the target analysis application's selection and verbs.
+The example uses the analysis application's selections and verbs.
 
 Iris's Today shows last night on the rest lane: `5 h 58 min asleep (band) · usual 6 h 30 – 7 h 40 (prior 28 nights, 25 observed)`, with a thinner bar for the phone app's session of the same night and the standing agreement between the two instruments (`bias −5 min, 95% of nights within −28 to +20 min, 180 paired nights`). Nothing calls the night poor.
 
@@ -162,9 +158,9 @@ Analysis is **randomization inference** (Edgington and Onghena): the p-value is 
 1. **Two target shapes**: `binary`, a check (`{query, expect: rows | no rows | count op N}`) with a horizon; and `numeric`, a figure query naming one cell, with quantiles.
 2. **Self-resolution** at the first evaluation after the horizon at which the check's or cell's coverage is complete. A cell that stays missing resolves `unknown(reason)` and is never scored. Manual resolution is an authored act labelled manual.
 3. **Issuers**: the operator, an agent session, or a **method forecaster** (a declaration of method, version, features, target family and origin times) that issues forecasts as derived events. Each target family ships **climatology**, **persistence** and **linear** forecasters.
-4. **Information by position**: `information_position`, the commit position at issue, defines what the issuer could have known; the list of event IDs the kind carries today goes.
+4. **Information by position**: `information_position`, the commit position at issue, defines what the issuer could have known, in place of a list of event IDs.
 
-A **track record** is a standing `study.result` per issuer and target family with `design = forecast-evaluation`, scored by the analysis application's [forecast scoring](../crates/sinex-analysis/src/forecast.rs) on the same resolved set. The current build computes the Brier score and calibration bins; log scores, pinball loss, interval coverage, CRPS, and skill against climatology and persistence are decided targets. A forecast counts only if it was issued before its target period and before any resolving evidence was committed. **Backtests** of method forecasters read the store as of the commit position Sinex had at each origin, so late data never improves a past record, and they are labelled and never mixed with prospective records.
+A **track record** is a standing `study.result` per issuer and target family with `design = forecast-evaluation`, scored by the analysis application's [forecast scoring](../crates/sinex-analysis/src/forecast.rs) on the same resolved set. Scores are the Brier score, calibration bins, log scores, pinball loss, interval coverage, CRPS, and skill against climatology and persistence. A forecast counts only if it was issued before its target period and before any resolving evidence was committed. **Backtests** of method forecasters read the store as of the commit position Sinex had at each origin, so late data never improves a past record, and they are labelled and never mixed with prospective records.
 
 ### Places and money
 
@@ -173,13 +169,13 @@ A **track record** is a standing `study.result` per issuer and target family wit
 
 ### How it reaches people
 
-No ritual and no notification class of its own: Today and Day (the rest lane with its usual range, the experiment line, forecasts due, "Worth a look" rules such as *registered study concluded*, *measured metric outside its usual range*, *agreement between instruments broke*); recipes (rest-and-body and money sections in the `day`, `period` and `compare` recipes, and a `study` recipe for agents); watches (experiment prompts and passive notices); and agents through the eight Sinex tools.
+No ritual and no notification class of its own: Today and Day (the rest lane with its usual range, the experiment line, forecasts due, "Worth a look" rules such as *registered study concluded*, *measured metric outside its usual range*, *agreement between instruments broke*); recipes (rest-and-body and money sections in the `day`, `period` and `compare` recipes, and a `study` recipe for agents); watches (experiment prompts and passive notices); and agents through the Sinex tools ([MCP](interfaces.md#mcp)).
 
 Agent rules are enforced in the answer: a study result rendered for an agent carries its role and confirmatory flag in its first line; an association finding cannot be rendered through a causal template; an agent writing a study gets the forking-paths count in its answer.
 
 ## Retiring Lynchpin
 
-Lynchpin's purposes are judged one row at a time. The ledger of rows lives in the task tracker as one task per purpose, each with its replacement, acceptance and Lynchpin unit, moving `designed → implemented → verified → retired` (or retired deliberately, or set aside with its contract designed). A row closes as verified only with its evidence:
+Lynchpin's purposes are judged one row at a time. The task tracker holds one switch-off item over this table, not one task per purpose; each row names its replacement, acceptance and Lynchpin unit and moves `designed → implemented → verified → retired` (or retired deliberately, or set aside with its contract designed). A row closes as verified only with its evidence:
 
 - **reachable**: the replacement answers through the typed `sinex_read` query, recall or help operation and the CLI, and the web view where the row names one;
 - **original formats**: a test runs it from original-format materials, never from Lynchpin's outputs;
@@ -191,9 +187,7 @@ Rows whose purpose needs model calls are set aside while model features are off 
 
 ## Surfaces
 
-**Application surface target.** Current generated help exposes the daemon's
-`analysis-*` and `forecast-*` operations. These examples show application
-selections and verbs. Its executable and tool names are implementation choices.
+These examples show the application's selections and verbs; its executable and tool names are implementation choices.
 
 ```text
 metrics

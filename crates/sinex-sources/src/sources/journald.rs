@@ -36,6 +36,11 @@
 //! `journal-json` reads unwrapped `journalctl -o json --all` exports through
 //! the export driver. Both formats use the same entry and state readings;
 //! export bytes remain unchanged and need no capture envelope.
+//!
+//! `machine.journald-export` reads finite `journalctl -o json --all` exports,
+//! staged with `--parser journal-json` or found under an input root's
+//! `journal-json` directory: one complete entry per line, a final unterminated
+//! line read at EOF, producing the same readings as live capture.
 use serde_json::{Map, Value};
 use sinex_model::event_types::machine::JournalEntry;
 use sinex_model::event_types::system::{
@@ -60,8 +65,6 @@ pub const SPEC: SourceSpec = SourceSpec {
     intake: Intake::Input(Shape::LiveStream),
     expect: Expectation::continuous_hours(1),
     purpose: "machine timeline, service health, unit and boot intervals, and recall",
-    // Journal messages carry command lines, paths and sometimes secrets.
-    class: Class::Guarded,
     parser: "journald-json",
     parser_version: 5,
     event_types: &[
@@ -76,7 +79,8 @@ pub const SPEC: SourceSpec = SourceSpec {
         "shutdown.started",
     ],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    // Journal messages carry command lines, paths and sometimes secrets.
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 sinex_model::payload_enum! {
@@ -340,9 +344,8 @@ pub const EXPORT_SPEC: SourceSpec = SourceSpec {
     ),
     purpose: SPEC.purpose,
     event_types: SPEC.event_types,
-    class: SPEC.class,
     parser_version: SPEC.parser_version,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(SPEC.class)
 };
 
 #[cfg(feature = "full")]

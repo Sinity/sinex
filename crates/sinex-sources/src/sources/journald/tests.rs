@@ -486,6 +486,7 @@ fn registered_journal_export_reads_exact_bytes_and_final_unterminated_record() {
         blob.clone(),
         bytes.len() as u64,
         Default::default(),
+        None,
         std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         vec![reader.route(Value::Null, Class::Guarded)],
         &sink,

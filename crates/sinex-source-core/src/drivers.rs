@@ -283,7 +283,7 @@ pub fn prepare<'s>(
             let (blob, length) = match &m.stored {
                 Some(StoredBytes::FramedFile(file)) => {
                     use std::os::fd::AsRawFd;
-                    let length = file.metadata().map_err(DriverError::from)?.len();
+                    let length = file.metadata()?.len();
                     // Linux exposes the live unnamed file without giving it a crash-leaking
                     // directory entry. The Arc keeps it open through storage and draining.
                     let path =
@@ -588,11 +588,27 @@ pub fn note_previous_through(cursor: &Value, acquired: &mut Acquired) {
 
 /// File facts for an observation.
 pub fn file_facts(path: &std::path::Path) -> std::io::Result<ObservationFacts> {
-    Ok(file_facts_from_metadata(&std::fs::metadata(path)?))
+    let metadata = std::fs::metadata(path)?;
+    let file_system = rustix::fs::statvfs(path)?.f_fsid;
+    Ok(facts(&metadata, file_system))
 }
 
 /// File facts for an observation of an already open input.
-pub fn file_facts_from_metadata(m: &std::fs::Metadata) -> ObservationFacts {
+pub fn file_facts_of(file: &std::fs::File) -> std::io::Result<ObservationFacts> {
+    let metadata = file.metadata()?;
+    let file_system = rustix::fs::fstatvfs(file)?.f_fsid;
+    Ok(facts(&metadata, file_system))
+}
+
+/// The stable identity of the file system holding a file: its `f_fsid`.
+/// `st_dev` cannot serve, because btrfs assigns it anew on each mount, so
+/// it changes across reboots for the same file. A file system reporting no
+/// `f_fsid` (zero) is named by `st_dev`, which is the best it offers.
+pub fn file_system_id(st_dev: u64, f_fsid: u64) -> u64 {
+    if f_fsid == 0 { st_dev } else { f_fsid }
+}
+
+fn facts(m: &std::fs::Metadata, f_fsid: u64) -> ObservationFacts {
     use std::os::unix::fs::MetadataExt;
     ObservationFacts {
         observed_at: Some(sinex_model::Timestamp::now()),
@@ -600,7 +616,7 @@ pub fn file_facts_from_metadata(m: &std::fs::Metadata) -> ObservationFacts {
         mtime_ns: Some(i128::from(m.mtime()) * 1_000_000_000 + i128::from(m.mtime_nsec())),
         ctime_ns: Some(i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec())),
         inode: Some(m.ino()),
-        device: Some(m.dev()),
+        device: Some(file_system_id(m.dev(), f_fsid)),
         changed: true,
         unavailable: None,
     }

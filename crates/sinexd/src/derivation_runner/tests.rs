@@ -26,7 +26,11 @@ impl DerivationRunner {
         time_settings: TimeSettings,
         build: &'static str,
     ) -> Result<Self> {
-        let active = Catalog { keyed, per_event };
+        let active = Catalog {
+            keyed,
+            per_event,
+            readers_stop: Default::default(),
+        };
         let mut built = Catalog::declared().built_names();
         built.extend(active.names());
         Self::start(read, writer, active, &built, host, time_settings, build).await
@@ -539,6 +543,135 @@ fn derivations_rank_after_the_derivations_they_read() {
         }
     }
     assert!(r.values().any(|&rank| rank > fusion), "{r:?}");
+}
+
+#[devkit::test]
+async fn a_busy_lower_rank_does_not_hold_back_a_higher_rank(db: devkit::pg::TestDatabase) {
+    let w = World::new(db).await;
+    let mut d = w.runner().await;
+    // Every pass finds new commands for the fusion, the lowest rank, so it
+    // always has work; the sessions and figures above it still drain in the
+    // same pass.
+    for i in 0..3_i64 {
+        let secs = i * 60;
+        let command = format!("make step{i}");
+        w.admit(vec![
+            atuin(&i.to_string(), &command, secs, 0, 1),
+            zsh(&command, secs, 10 * (i as u64 + 1)),
+        ])
+        .await;
+        assert!(d.pass().await.unwrap() > 0);
+        assert_eq!(
+            w.count("SELECT count(*) FROM derivation.dirty").await,
+            0,
+            "pass {i} left dirty keys"
+        );
+        let sessions: Vec<ShellSession> = w.live().await;
+        assert_eq!(
+            sessions.iter().map(|s| i64::from(s.commands)).sum::<i64>(),
+            i + 1,
+            "{sessions:?}"
+        );
+    }
+}
+
+#[devkit::test]
+async fn telemetry_samples_carry_each_derivations_work_since_the_previous_sample(
+    db: devkit::pg::TestDatabase,
+) {
+    use sinex_source_core::drivers::live_stream::{Rotation, SpoolWriter, received};
+    let w = World::new(db).await;
+    w.admit(vec![atuin("1", "make", 0, 0, 1), zsh("make", 1, 10)])
+        .await;
+    let mut d = w.runner().await;
+    let mut work = crate::telemetry::DerivationWork::new(d.counts_feed());
+    d.catch_up().await.unwrap();
+    let computed = d.counts["command.fusion"].clone();
+    assert!(computed.keys > 0 && computed.outputs > 0, "{computed}");
+    let idle = d
+        .ranks
+        .keys()
+        .find(|name| !d.counts.contains_key(*name))
+        .cloned()
+        .expect("a derivation without work in this world");
+
+    let nats = devkit::nats::test_nats().unwrap();
+    let subjects = sinex_protocol::Subjects::new(nats.prefix());
+    let js = crate::publisher::context(async_nats::connect(nats.url()).await.unwrap());
+    let confirmed = subjects.confirmed_stream();
+    let mut conn = PgConnection::connect(&w.url).await.unwrap();
+    // One sample's derivation measures by name.
+    let mut sample = async |work: &mut crate::telemetry::DerivationWork| {
+        let dir = tempfile::tempdir().unwrap();
+        let mut spool = SpoolWriter::open(dir.path(), Rotation::default()).unwrap();
+        crate::telemetry::sample(
+            &mut conn,
+            &mut spool,
+            (&js, confirmed.as_str()),
+            &[],
+            work,
+            &Default::default(),
+        )
+        .await
+        .unwrap();
+        drop(spool);
+        let mut measures = BTreeMap::new();
+        for entry in std::fs::read_dir(dir.path()).unwrap() {
+            for line in std::fs::read_to_string(entry.unwrap().path())
+                .unwrap()
+                .lines()
+            {
+                let record: serde_json::Map<String, Value> = serde_json::from_str(line).unwrap();
+                let (_, bytes) = received(&record).unwrap();
+                let sample: sinex_sources::sources::telemetry::Sample =
+                    serde_json::from_slice(&bytes).unwrap();
+                if sample.component == "derivation" {
+                    measures.insert(sample.name, sample.measures);
+                }
+            }
+        }
+        measures
+    };
+    const FIGURES: [&str; 6] = [
+        "keys_computed",
+        "inputs_read",
+        "outputs_written",
+        "read_s",
+        "compute_s",
+        "write_s",
+    ];
+
+    // The first sample carries what the runner did before it; outputs are
+    // counted once their transaction committed.
+    let first = sample(&mut work).await;
+    let fusion = &first["command.fusion"];
+    assert_eq!(fusion["keys_computed"], computed.keys as f64);
+    assert_eq!(fusion["inputs_read"], computed.inputs as f64);
+    assert_eq!(fusion["outputs_written"], computed.outputs as f64);
+    for figure in ["read_s", "compute_s", "write_s"] {
+        assert!(fusion[figure] > 0.0, "{figure}: {fusion:?}");
+    }
+    // A derivation without work reads zero, not unknown.
+    for figure in FIGURES {
+        assert_eq!(first[&idle].get(figure), Some(&0.0), "{idle} {figure}");
+    }
+
+    // With no pass in between, every derivation did nothing.
+    let second = sample(&mut work).await;
+    for figure in FIGURES {
+        assert_eq!(second["command.fusion"][figure], 0.0, "{figure}");
+    }
+
+    // A stopped runner, such as one ended by a failed pass, leaves its counts
+    // unavailable: the figures are absent rather than zero.
+    drop(d);
+    let third = sample(&mut work).await;
+    assert!(third.contains_key("command.fusion"), "{third:?}");
+    for (name, measures) in &third {
+        for figure in FIGURES {
+            assert!(!measures.contains_key(figure), "{name} {figure}");
+        }
+    }
 }
 
 #[devkit::test]

@@ -13,6 +13,7 @@
 use crate::sources::fields;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sinex_model::Class;
 use sinex_model::event_types::account::TaskRevised;
 use sinex_model::{InputRef, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
@@ -32,7 +33,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser_version: 3,
     event_types: &["task.revised"],
     framer: sinex_source_core::Framer::LINES,
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Open)
 };
 
 /// Fields mapped to the payload's own; the rest are kept in `extra`.

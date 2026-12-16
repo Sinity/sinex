@@ -1,5 +1,14 @@
 //! Admission's dirty-key marking, backed by the registered keyed derivations:
 //! a changed event dirties the keys of every derivation that reads its type.
+//!
+//! The writer keeps in memory the positions at which a running operation's
+//! batches dirtied keys; an abandoned operation is not resumed, so a durable
+//! hold would block its keys forever. A version switch with no result in
+//! `core.operations` holds its derivation until it ends. The runner passes
+//! over a key last dirtied at a held position and every key of a switching
+//! derivation. A driver that ends without ending its operation releases its
+//! holds through the writer after any batch it queued. A restore dirties only
+//! keys that still select the restored output and that this daemon computes.
 use serde_json::Value;
 use sinex_derivations::{AnyKeyed, Env, KeyView};
 use sinex_model::Timestamp;

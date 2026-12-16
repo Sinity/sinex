@@ -6,6 +6,7 @@
 //! device and instant.
 use crate::sources::fields;
 use serde_json::{Map, Value};
+use sinex_model::Class;
 use sinex_model::event_types::account::LocationSample;
 use sinex_model::json::JsonExt;
 use sinex_source_core::drivers::export_archive::{ExportArchive, Framing, PART_BYTES};
@@ -21,7 +22,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     parser: "google-location-history",
     event_types: &["location.sample"],
     framer: Framer::export(frame, Framing::JsonArray("/locations")),
-    ..SourceSpec::DEFAULT
+    ..SourceSpec::of_class(Class::Guarded)
 };
 
 const KNOWN: &[&str] = &[
