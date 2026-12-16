@@ -1009,7 +1009,9 @@ async fn nearest(
                                WHERE e.payload @> k.contains
                                  AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
                                                  WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
-                   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
+                   -- Keep this lookup correlated. An anti-join can discard
+                   -- index order and sort the entire history before LIMIT.
+                   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id OFFSET 0)
                )
                (SELECT * FROM matching WHERE $2 ORDER BY ts_orig ASC LIMIT $6)
                UNION ALL

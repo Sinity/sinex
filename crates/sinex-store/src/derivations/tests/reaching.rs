@@ -424,7 +424,8 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
         let mut grouped = n.clone();
         grouped.per = Some("state_kind");
         grouped.count = 2;
-        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut Vec::new())
+        let mut reads = Vec::new();
+        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut reads)
             .await
             .unwrap();
         let ids_for = |state: &str| {
@@ -449,6 +450,8 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
             .collect();
         assert_eq!(ids_for("systemd.unit"), units);
         assert_eq!(by_state.len(), focus.len() + units.len());
+        let groups = if after { 2 } else { 1 };
+        assert_eq!(reads.len(), groups * n.kinds.len());
     }
     tx.commit().await.unwrap();
 }
