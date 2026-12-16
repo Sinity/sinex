@@ -43,6 +43,11 @@ const STOP_GRACE: Duration = Duration::from_secs(7);
 const ABORT_GRACE: Duration = Duration::from_secs(1);
 pub(crate) const RUNTIME_STOP_GRACE: Duration = Duration::from_secs(1);
 
+/// Losing the supervisor also ends the service, even without a final true.
+pub(crate) async fn wait_for_stop(stop: &mut watch::Receiver<bool>) {
+    stop.wait_for(|stopped| *stopped).await.ok();
+}
+
 #[derive(Default, serde::Serialize)]
 struct ShutdownSummary {
     requested: usize,
@@ -141,7 +146,8 @@ impl Tasks {
     }
 
     async fn join_until(&mut self, grace: Duration) {
-        let _ = tokio::time::timeout(grace, async {
+        // finish_reporting counts and aborts the tasks left when grace expires.
+        tokio::time::timeout(grace, async {
             while let Some(joined) = self.join_next().await {
                 if let Err(error) = joined
                     && self.failure.is_none()
@@ -155,9 +161,11 @@ impl Tasks {
                 }
             }
         })
-        .await;
+        .await
+        .ok();
     }
 
+    #[cfg(test)]
     async fn finish(self, grace: Duration) -> ShutdownSummary {
         self.finish_reporting(grace).await.0
     }
@@ -339,7 +347,7 @@ async fn serve(
     }
     let (readers_stop, mut s) = (catalog.readers_stop.clone(), stop.clone());
     tasks.spawn("reader stop", async move {
-        let _ = s.wait_for(|stopped| *stopped).await;
+        crate::daemon::wait_for_stop(&mut s).await;
         readers_stop.store(true, std::sync::atomic::Ordering::Relaxed);
         Ok(())
     });
@@ -487,12 +495,8 @@ async fn serve(
                 .collect()
         },
     };
-    let public_context = crate::public_context::Provider::new(
-        reader_api.context().clock()?.day.wire(),
-        o.host.clone(),
-        reader_api.source_config.signals.as_ref(),
-    )?;
-    if let Some(settings_identity) = public_context.settings_identity.clone() {
+    let operations = Arc::new(api::operation_table(reader_api.clone()));
+    if let Some(settings_identity) = reader_api.public_context()?.settings_identity {
         let (signals_api, c, s) = (reader_api.clone(), commits.clone(), stop.clone());
         tasks.spawn(
             "signals",
@@ -511,13 +515,21 @@ async fn serve(
     };
     let (c, mut s) = (commits.clone(), stop.clone());
     let (producer_requests_ready, ready) = tokio::sync::oneshot::channel();
+    let reader_operations = operations.clone();
     tasks.spawn("API", async move {
         match ready.await {
             Ok(()) => {
                 eprintln!("sinexd: API on {}", config.socket.display());
-                api::serve(config, reader_api, c, read_models, async move {
-                    let _ = s.wait_for(|s| *s).await;
-                })
+                api::serve(
+                    config,
+                    reader_api,
+                    reader_operations,
+                    c,
+                    read_models,
+                    async move {
+                        crate::daemon::wait_for_stop(&mut s).await;
+                    },
+                )
                 .await
             }
             Err(_) => Err(Error::internal(
@@ -571,12 +583,11 @@ async fn serve(
 
     let producer_grants = Arc::new(o.producer_grants);
     let requests = ingress::Requests {
-        public_context,
+        operations,
         client: client.clone(),
         consumer_admin: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         read_grants: producer_grants.clone(),
         subjects: subjects.clone(),
-        writer: handle.clone(),
         reads,
         blobs: blobs.clone(),
     };

@@ -125,8 +125,10 @@ struct CaptureTask {
 impl CaptureTask {
     fn stop(&mut self) {
         self.stop.stop();
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
+        if let Some(thread) = self.thread.take()
+            && thread.join().is_err()
+        {
+            eprintln!("live capture thread panicked during shutdown");
         }
     }
 }
@@ -296,6 +298,10 @@ fn start(
 }
 
 /// Produce captured spools while rechecking discovery without restarting unchanged captures.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The caller chooses discovery and its cadence separately from the connection and the lifetime of capture"
+)]
 pub async fn run<F>(
     connection: Connection,
     store: &Store,
@@ -500,6 +506,10 @@ fn declaration<'a>(
     Ok(declaration)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "The spool loop borrows the capture set and selector while the shutdown owner retains the failure and health receivers"
+)]
 async fn produce_spools<F>(
     connection: Connection,
     store: &Store,
@@ -519,7 +529,7 @@ where
 {
     let mut selected_at = Instant::now();
     let mut producer: Option<Producer> = None;
-    let mut backup_responder = None;
+    let mut _backup_responder = None;
     let backup_bindings = Arc::new(std::sync::Mutex::new(
         lives
             .iter()
@@ -530,15 +540,16 @@ where
     let mut configuration_error = None;
     loop {
         if selected_at.elapsed() >= Duration::from_secs(60) {
-            let _publication = match producer.as_ref() {
-                Some(producer) => Some(producer.publication().enter().await),
-                None => None,
-            };
+            let _publication: Option<tokio::sync::OwnedRwLockReadGuard<()>> =
+                match producer.as_ref() {
+                    Some(producer) => Some(producer.publication().enter().await),
+                    None => None,
+                };
             match select() {
                 Ok(plan) => {
                     if extend(lives, plan, positions, &failed, context, connection.retry)? {
                         health_bindings.send_replace(monitored(lives));
-                        backup_responder = None;
+                        _backup_responder = None;
                         producer = None;
                         *backup_bindings.lock().unwrap() =
                             lives.iter().map(|live| live.binding.clone()).collect();
@@ -566,7 +577,7 @@ where
                 Ok(connected) => {
                     let state = positions.to_owned();
                     let bindings = backup_bindings.clone();
-                    backup_responder = Some(
+                    _backup_responder = Some(
                         connected
                             .backup_responder(Arc::new(move |cancel| {
                                 backup::capture(Some(&state), &bindings.lock().unwrap(), &cancel)
@@ -590,7 +601,6 @@ where
                 }
             }
         }
-        let _backup_responder = backup_responder.as_ref();
         let connected = producer.as_mut().expect("connected above");
         for live in lives.iter() {
             connected.monitor(&live.binding.name, live.health.clone());
@@ -649,7 +659,7 @@ where
             }
         }
         if reconnect {
-            backup_responder = None;
+            _backup_responder = None;
             producer = None;
             continue;
         }
@@ -673,7 +683,7 @@ async fn produce_spool(
     live: &mut Live,
 ) -> Result<bool, Error> {
     let publication = producer.publication();
-    let _publication = publication.enter().await;
+    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     let recovering = Producer::unacknowledged_position(&live.binding.name, positions)?.is_some();
     let position = producer
         .position(&live.binding.name, positions, store)
@@ -750,7 +760,7 @@ pub async fn drain(
         .await
         .map_err(|e| e.to_string())?;
     let publication = producer.publication();
-    let _publication = publication.enter().await;
+    let _publication: tokio::sync::OwnedRwLockReadGuard<()> = publication.enter().await;
     for ((format, binding), source) in bindings.into_iter().zip(sources) {
         let position = producer
             .position(&binding.name, positions, store)

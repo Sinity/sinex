@@ -34,8 +34,10 @@ pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>,
     };
     for component in leaf
         .strip_prefix(&at)
-        .map_err(|_| {
-            super::Error::Invalid("producer frame directory leaves the store root".into())
+        .map_err(|e| {
+            super::Error::Invalid(format!(
+                "producer frame directory leaves the store root: {e}"
+            ))
         })?
         .components()
     {

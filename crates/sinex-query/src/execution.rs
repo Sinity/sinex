@@ -150,7 +150,7 @@ impl Clone for Expr {
         query_language::depth::deeper(|| match self {
             Expr::Order(join) => Expr::Order(join.clone()),
             Expr::Truth { value, operand } => Expr::Truth {
-                value: value.clone(),
+                value: *value,
                 operand: operand.clone(),
             },
             Expr::Similar { reference } => Expr::Similar {
@@ -161,7 +161,7 @@ impl Clone for Expr {
             Expr::Not(inner) => Expr::Not(inner.clone()),
             Expr::Compare { lhs, op, rhs } => Expr::Compare {
                 lhs: lhs.clone(),
-                op: op.clone(),
+                op: *op,
                 rhs: rhs.clone(),
             },
             Expr::Exists(operand) => Expr::Exists(operand.clone()),
@@ -363,7 +363,7 @@ impl Clone for Operand {
     fn clone(&self) -> Self {
         query_language::depth::deeper(|| match self {
             Operand::Field(field) => Operand::Field(field.clone()),
-            Operand::TimeFn(function, field) => Operand::TimeFn(function.clone(), field.clone()),
+            Operand::TimeFn(function, field) => Operand::TimeFn(*function, field.clone()),
             Operand::Literal { value, kind } => Operand::Literal {
                 value: value.clone(),
                 kind: kind.clone(),
@@ -374,7 +374,7 @@ impl Clone for Operand {
                 right,
                 kind,
             } => Operand::Arithmetic {
-                operator: operator.clone(),
+                operator: *operator,
                 left: left.clone(),
                 right: right.clone(),
                 kind: kind.clone(),
@@ -545,10 +545,10 @@ impl Operand {
         query_language::depth::deeper(|| match self {
             Operand::Field(f) => out.push_str(&f.name()),
             Operand::TimeFn(func, f) => {
-                let _ = write!(out, "{}({})", func.name(), f.name());
+                write!(out, "{}({})", func.name(), f.name()).expect("writing to a String");
             }
             Operand::Literal { value, .. } => {
-                let _ = write!(out, "{value:?}");
+                write!(out, "{value:?}").expect("writing to a String");
             }
             Operand::Arithmetic {
                 operator,

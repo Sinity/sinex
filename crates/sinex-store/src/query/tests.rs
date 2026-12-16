@@ -1462,7 +1462,7 @@ async fn read_all_sql(conn: &mut PgConnection, statement: &str) -> Result<Vec<Js
                 }
             }
             Err(e) => {
-                let _ = read_sql::end(conn).await;
+                read_sql::end(conn).await?;
                 return Err(e);
             }
         }

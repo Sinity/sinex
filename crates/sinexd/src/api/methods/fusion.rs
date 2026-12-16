@@ -75,7 +75,7 @@ fn pair_context(a: &Side, b: &Side, decision: Option<Decision>) -> Result<PairCo
             at: a.at.zip(b.at).map(|(a, b)| a.min(b)),
         });
     }
-    let family = family_of(&a, &b)?;
+    let family = family_of(a, b)?;
     let scope = |s: &Side| -> Option<Vec<Value>> {
         family
             .scope
@@ -83,7 +83,7 @@ fn pair_context(a: &Side, b: &Side, decision: Option<Decision>) -> Result<PairCo
             .map(|f| family.field_of(&s.event_type, &s.payload, f))
             .collect()
     };
-    if decision == Some(Decision::Same) && (scope(&a).is_none() || scope(&a) != scope(&b)) {
+    if decision == Some(Decision::Same) && (scope(a).is_none() || scope(a) != scope(b)) {
         return Err(Error::bad_request(format!(
             "the records differ in {} or lack it; records of different scopes are never one occurrence",
             family.scope.join(", ")

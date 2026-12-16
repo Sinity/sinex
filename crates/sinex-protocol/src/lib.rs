@@ -29,14 +29,14 @@ pub mod stage_report;
 pub use commands::{Access, Arg, ArgKind, COMMANDS, Command, command, default_deadline};
 pub use nats::{
     AckHint, Acknowledgment, Archived, Confirmed, ConfirmedConsumer, ConfirmedConsumerReply,
-    ConfirmedEvent, DeclarationHash, ErasedEvent, EventReference, FetchEvents, FetchEventsReply,
-    FetchMaterial, FetchMaterialReply, FetchRefusal, FetchRefusalKind, FetchedEvent, FrameResult,
-    HelloKind, Ingress, Lifecycle, MaterialChunk, MaterialFrame, Materials, MaterialsPage,
-    PRODUCER_VERSION, ProducerEvent, ProducerFailure, ProducerHello, ProducerMaterial,
-    ProducerReplay, ProducerWelcome, RecordedContinuation, RecordedContinuationRequest,
-    RecordedHeaderUse, RecordedHeaders, RecordedMaterialBinding, RecordedPage, RecordedQuery,
-    Replacement, ReplayBatch, ReplayMaterial, ReplayScopePage, ReplayScopeQuery,
-    ReplayScopeRefusal, ReplaySelection, Restored, Subjects,
+    ConfirmedEvent, DeclarationHash, ErasedEvent, EventReference, FetchEvents, FetchMaterial,
+    FetchMaterialReply, FetchRefusal, FetchRefusalKind, FetchedEvent, FrameResult, HelloKind,
+    Ingress, Lifecycle, MaterialChunk, MaterialFrame, Materials, MaterialsPage, PRODUCER_VERSION,
+    ProducerEvent, ProducerFailure, ProducerHello, ProducerMaterial, ProducerReplay,
+    ProducerWelcome, RecordedContinuation, RecordedContinuationRequest, RecordedHeaderUse,
+    RecordedHeaders, RecordedMaterialBinding, RecordedPage, RecordedQuery, Replacement,
+    ReplayBatch, ReplayMaterial, ReplayScopePage, ReplayScopeQuery, ReplayScopeRefusal,
+    ReplaySelection, Restored, Subjects,
 };
 pub use request::{Call, Reply, Request, stopped_early};
 pub use sinex_model::SourceRef;

@@ -58,7 +58,8 @@ impl Seek for PaddedJson {
             SeekFrom::Current(n) => i128::from(self.at) + i128::from(n),
             SeekFrom::End(n) => i128::from(self.len()) + i128::from(n),
         };
-        self.at = u64::try_from(at).map_err(|_| std::io::Error::other("negative input seek"))?;
+        self.at = u64::try_from(at)
+            .map_err(|error| std::io::Error::other(format!("negative input seek: {error}")))?;
         Ok(self.at)
     }
 }

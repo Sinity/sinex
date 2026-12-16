@@ -1120,7 +1120,7 @@ async fn an_effect_is_committed_as_attempted_before_its_outlet_runs(db: devkit::
         },
     );
     {
-        let _serial = context.writer.lock_watches().await;
+        let _serial: crate::writer::WatchTurn = context.writer.lock_watches().await;
         let mut conn = api.reads.acquire().await.unwrap();
         persist(
             &api,

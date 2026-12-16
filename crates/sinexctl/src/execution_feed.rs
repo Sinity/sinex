@@ -102,23 +102,17 @@ pub(crate) async fn lookup(
     args: &ArgMatches,
     request: sinex_protocol::nats::ExecutionLookup,
 ) -> Result<Value, Failure> {
-    use sinex_protocol::nats::ExecutionLookupReply;
     let (client, subjects) = connect(args).await?;
-    let reply: ExecutionLookupReply = sinex_transport::replies::request_json(
+    let reply = sinex_transport::replies::request_json(
         &client,
-        subjects.fetch_events(IDENTITY),
+        subjects.request(IDENTITY),
         IDENTITY,
-        &request,
+        &crate::execution::operation(request),
         TIMEOUT,
     )
     .await
     .map_err(|error| failure(FailureKind::NotRunning, error))?;
-    match reply {
-        ExecutionLookupReply::Execution { context } => Ok(context),
-        ExecutionLookupReply::Refused(refusal) => {
-            Err(failure(FailureKind::Refused, refusal.reason))
-        }
-    }
+    crate::execution::result(reply)
 }
 
 pub(crate) async fn run(args: &ArgMatches) -> Result<Value, Failure> {

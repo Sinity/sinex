@@ -453,7 +453,7 @@ pub fn received(record: &Map<String, Value>) -> Result<(Timestamp, Vec<u8>), Str
             .step_by(2)
             .map(|i| u8::from_str_radix(hex.get(i..i + 2).unwrap_or("zz"), 16))
             .collect::<Result<_, _>>()
-            .map_err(|_| "line_hex is not hex")?,
+            .map_err(|e| format!("line_hex is not hex: {e}"))?,
         _ => return Err("spooled record has no line".into()),
     };
     Ok((at, bytes))

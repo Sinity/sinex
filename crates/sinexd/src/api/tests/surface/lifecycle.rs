@@ -419,8 +419,10 @@ async fn typed_lifecycle_key_line_keeps_its_reading_and_rechecks_current_grants(
 
     // Rebuild the route with the same token and actor, after its grant is revoked.
     let tokens = Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into()));
+    let revoked = revoked_api.unwrap();
     w.app = router(
-        revoked_api.unwrap(),
+        revoked.clone(),
+        Arc::new(operation_table(revoked)),
         tokens,
         w.commits.subscribe(),
         w.read_models.subscribe(),
@@ -636,8 +638,10 @@ async fn restore_checks_grants_for_a_competing_reading_and_retained_refusal(
     let (_, retained) = rows_as(&w, AGENT, restore.clone()).await;
     assert!(retained.to_string().contains(&competing_id), "{retained}");
 
+    let revoked = revoked_api.unwrap();
     w.app = router(
-        revoked_api.unwrap(),
+        revoked.clone(),
+        Arc::new(operation_table(revoked)),
         Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into())),
         w.commits.subscribe(),
         w.read_models.subscribe(),

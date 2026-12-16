@@ -75,7 +75,7 @@ pub(super) async fn insert_admitted(
     let admit_ords = &classified.admit;
     let replaced = &classified.replaced;
     let n = i64::try_from(admit_ords.len())
-        .map_err(|_| Error::Invalid("admitted count beyond i64".into()))?;
+        .map_err(|error| Error::Invalid(format!("admitted count beyond i64: {error}")))?;
     let started = std::time::Instant::now();
     let last = sqlx::query_scalar!(
         "UPDATE core.counters SET value = value + $1 WHERE name = 'commit_seq' RETURNING value",
@@ -347,7 +347,8 @@ async fn record_citations(conn: &mut PgConnection, events: &[Event], ords: &[i64
             ids.push(event.id.0);
             blobs.push(c.blob.clone());
             sizes.push(
-                i64::try_from(c.size).map_err(|_| Error::Invalid("blob size beyond i64".into()))?,
+                i64::try_from(c.size)
+                    .map_err(|error| Error::Invalid(format!("blob size beyond i64: {error}")))?,
             );
         }
     }

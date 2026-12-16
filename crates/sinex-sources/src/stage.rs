@@ -285,6 +285,8 @@ fn detect(
     }
 }
 
+type MemberFilter = Option<fn(&str) -> bool>;
+
 /// An archive some formats' layouts recognised, decided member by member.
 fn by_member(
     archive_formats: &[&'static InputFormat],
@@ -302,7 +304,7 @@ fn by_member(
             bindings.push((format, binding, selection));
         }
     }
-    let selections: Vec<(String, Option<fn(&str) -> bool>)> = bindings
+    let selections: Vec<(String, MemberFilter)> = bindings
         .iter()
         .map(|(_, binding, selection)| (binding.source.clone(), *selection))
         .collect();
@@ -385,7 +387,7 @@ fn by_member(
 
 /// The members a binding reads: `Some` for an archive binding's selection,
 /// `None` when it reads its whole input.
-fn selection(format: &InputFormat, binding: &Binding) -> Result<Option<fn(&str) -> bool>, String> {
+fn selection(format: &InputFormat, binding: &Binding) -> Result<MemberFilter, String> {
     let reader = format
         .reader
         .ok_or_else(|| format!("{} is not read by a driver", format.name))?;
@@ -396,7 +398,7 @@ fn selection(format: &InputFormat, binding: &Binding) -> Result<Option<fn(&str) 
 }
 
 /// The sources whose selection reads `member`, each once.
-fn selecting(selections: &[(String, Option<fn(&str) -> bool>)], member: &str) -> Vec<String> {
+fn selecting(selections: &[(String, MemberFilter)], member: &str) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (source, selection) in selections {
         if selection.is_none_or(|select| select(member)) && !out.contains(source) {

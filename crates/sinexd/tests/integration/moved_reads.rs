@@ -373,10 +373,9 @@ async fn every_moved_read_command_has_a_line() {
     let (ready, started) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in stderr.lines() {
-            if ready.send(line.unwrap()).is_err() {
-                // The test only needs the initial position notice.
-                break;
-            }
+            // Continue draining stderr after the readiness probe returns to
+            // avoid blocking the client on a full pipe.
+            ready.send(line.unwrap()).ok();
         }
     });
     // The notice says the stream holds its starting position.
@@ -615,5 +614,26 @@ async fn time_listing_is_timeline_by_lane() {
     assert_eq!(
         commands,
         ["synthetic one", "synthetic two", "synthetic three"]
+    );
+}
+
+#[devkit::test]
+async fn raw_material_output_preserves_the_selected_file() {
+    let world = World::start().await;
+    let page = world.line(
+        OPERATOR,
+        &["events where event_type = command.imported | fields material"],
+    );
+    let id = rows(&page)[0]["material"].as_str().unwrap();
+    let reference = format!("sinex:material/{id}");
+    let output = world
+        .cli(OPERATOR)
+        .args([&reference, "read", "--view", "raw"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        output.stdout,
+        std::fs::read(world.daemon.root().join("history")).unwrap()
     );
 }

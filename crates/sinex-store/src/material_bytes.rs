@@ -38,11 +38,6 @@ pub async fn reference(
         "SELECT id, input_id, blob, length, part_index, previous_part_id, parser, parser_version, manifest FROM raw.materials WHERE id = $1",
         material.0,
     ).fetch_optional(&mut *conn).await? else { return Ok(None); };
-    let invalid = || {
-        crate::Error::Invalid(format!(
-            "material {material}: invalid persisted length or version"
-        ))
-    };
     let (Some(parser), Some(parser_version)) = (row.parser, row.parser_version) else {
         return Err(unparsed(material.0));
     };
@@ -50,11 +45,20 @@ pub async fn reference(
         id: MaterialId(row.id),
         input: row.input_id.map(sinex_model::InputId),
         blob: row.blob,
-        length: u64::try_from(row.length).map_err(|_| invalid())?,
-        part_index: u32::try_from(row.part_index).map_err(|_| invalid())?,
+        length: u64::try_from(row.length).map_err(|error| {
+            crate::Error::Invalid(format!("material {}: invalid length: {error}", row.id))
+        })?,
+        part_index: u32::try_from(row.part_index).map_err(|error| {
+            crate::Error::Invalid(format!("material {}: invalid part index: {error}", row.id))
+        })?,
         previous_part: row.previous_part_id.map(MaterialId),
         parser,
-        parser_version: u32::try_from(parser_version).map_err(|_| invalid())?,
+        parser_version: u32::try_from(parser_version).map_err(|error| {
+            crate::Error::Invalid(format!(
+                "material {}: invalid parser version: {error}",
+                row.id
+            ))
+        })?,
         manifest: serde_json::from_value(row.manifest)
             .map_err(|e| crate::Error::Invalid(format!("material {material}: manifest: {e}")))?,
     }))
@@ -99,12 +103,6 @@ pub async fn parts_from(
     .await?;
     rows.into_iter()
         .map(|row| {
-            let invalid = || {
-                crate::Error::Invalid(format!(
-                    "material {}: invalid persisted length or version",
-                    row.id
-                ))
-            };
             let (Some(parser), Some(parser_version)) = (row.parser, row.parser_version) else {
                 return Err(unparsed(row.id));
             };
@@ -113,11 +111,26 @@ pub async fn parts_from(
                     id: MaterialId(row.id),
                     input: row.input_id.map(sinex_model::InputId),
                     blob: row.blob,
-                    length: u64::try_from(row.length).map_err(|_| invalid())?,
-                    part_index: u32::try_from(row.part_index).map_err(|_| invalid())?,
+                    length: u64::try_from(row.length).map_err(|error| {
+                        crate::Error::Invalid(format!(
+                            "material {}: invalid length: {error}",
+                            row.id
+                        ))
+                    })?,
+                    part_index: u32::try_from(row.part_index).map_err(|error| {
+                        crate::Error::Invalid(format!(
+                            "material {}: invalid part index: {error}",
+                            row.id
+                        ))
+                    })?,
                     previous_part: row.previous_part_id.map(MaterialId),
                     parser,
-                    parser_version: u32::try_from(parser_version).map_err(|_| invalid())?,
+                    parser_version: u32::try_from(parser_version).map_err(|error| {
+                        crate::Error::Invalid(format!(
+                            "material {}: invalid parser version: {error}",
+                            row.id
+                        ))
+                    })?,
                     manifest: serde_json::from_value(row.manifest).map_err(|e| {
                         crate::Error::Invalid(format!("material {}: manifest: {e}", row.id))
                     })?,
@@ -143,11 +156,12 @@ pub async fn blob_stored(conn: &mut PgConnection, name: &str) -> Result<bool> {
 /// any transforming rule for a contributing source withholds the whole body.
 /// Capture and built-in parser replay read the bytes through their private path.
 pub async fn authorize_raw(conn: &mut PgConnection, material: MaterialId) -> Result<()> {
-    let row: Option<(Option<String>, serde_json::Value)> =
-        sqlx::query_as("SELECT parser,manifest FROM raw.materials WHERE id=$1")
-            .bind(material.0)
-            .fetch_optional(&mut *conn)
-            .await?;
+    let row: Option<(Option<String>, serde_json::Value)> = sqlx::query_as(
+        "SELECT parser,manifest FROM raw.material_state WHERE id=$1 AND status <> 'tombstoned'",
+    )
+    .bind(material.0)
+    .fetch_optional(&mut *conn)
+    .await?;
     let Some((parser, manifest)) = row else {
         return Err(crate::Error::Invalid("material is missing".into()));
     };

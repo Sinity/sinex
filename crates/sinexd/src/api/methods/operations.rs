@@ -530,6 +530,10 @@ impl Api {
 impl Api {
     /// Stage `paths`, each with the parser named for it or recognised by
     /// detection, in the background; with `follow`, answer when it ends.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Keep stage options aligned with the public command fields before building the validated plan"
+    )]
     pub(super) async fn stage(
         &self,
         caller: &Caller,

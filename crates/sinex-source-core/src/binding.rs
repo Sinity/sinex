@@ -58,14 +58,15 @@ pub fn export_order(date: &str) -> Result<i64, String> {
         Ok(at) => at,
         Err(_) => date
             .parse::<jiff::civil::Date>()
-            .map_err(|_| {
-                format!("export date {date:?} is neither YYYY-MM-DD nor an RFC 3339 time")
+            .map_err(|e| {
+                format!("export date {date:?} is neither YYYY-MM-DD nor an RFC 3339 time: {e}")
             })?
             .to_zoned(jiff::tz::TimeZone::UTC)
             .map_err(|error| format!("export date {date:?}: {error}"))?
             .timestamp(),
     };
-    i64::try_from(at.as_nanosecond()).map_err(|_| format!("export date {date:?} is out of range"))
+    i64::try_from(at.as_nanosecond())
+        .map_err(|e| format!("export date {date:?} is out of range: {e}"))
 }
 
 impl Settings {
@@ -115,7 +116,7 @@ impl Settings {
             Some(Value::String(value)) => value
                 .parse::<bool>()
                 .map(Some)
-                .map_err(|_| format!("option {key}: expected true or false")),
+                .map_err(|e| format!("option {key}: expected true or false: {e}")),
             Some(_) => Err(format!("option {key}: expected true or false")),
         }
     }
@@ -641,8 +642,10 @@ impl Reader for Rows {
         let admitted = material.admitted_through()?;
         let mut bytes = vec![
             0;
-            usize::try_from(admitted).map_err(|_| {
-                DriverError::Read("a stored row part exceeds the address space".into())
+            usize::try_from(admitted).map_err(|e| {
+                DriverError::Read(format!(
+                    "a stored row part of {admitted} bytes exceeds the address space: {e}"
+                ))
             })?
         ];
         material.bytes.read_exact_at(0, &mut bytes)?;

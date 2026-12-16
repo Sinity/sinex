@@ -56,9 +56,9 @@ fn bind_mode(template: &Template, ctx: &Context, validating: bool) -> Result<Pla
         Some(Operation::Recall {
             subject: Subject::Mark { number, radius },
         }) => {
-            let number = scalar(number)?
-                .parse::<u64>()
-                .map_err(|_| QueryError::new("mark number must be a positive integer"))?;
+            let number = scalar(number)?.parse::<u64>().map_err(|e| {
+                QueryError::new(format!("mark number must be a positive integer: {e}"))
+            })?;
             if number == 0 {
                 return Err(QueryError::new("mark number starts at one"));
             }

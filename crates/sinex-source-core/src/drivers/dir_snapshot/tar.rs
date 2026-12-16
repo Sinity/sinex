@@ -25,7 +25,7 @@ pub(super) fn capture(
     output: &mut Archive,
     size: u64,
     changed: i128,
-    locate: Option<fn(&[u8]) -> Option<&'static str>>,
+    locate: Option<super::Locate>,
 ) -> Result<Result<Option<Captured>, String>, DriverError> {
     let mut input = match access.open(path) {
         Ok(file) => file,
@@ -242,7 +242,7 @@ pub(super) fn capture(
         Ok(after) if same_file(&before, &after) => Ok(Ok(Some(Captured {
             offset,
             length: usize::try_from(length)
-                .map_err(|_| DriverError::Read("file exceeds addressable size".into()))?,
+                .map_err(|e| DriverError::Read(format!("file exceeds addressable size: {e}")))?,
             node,
             located: None,
         }))),
@@ -264,7 +264,7 @@ pub(super) fn marker(output: &mut Archive, name: &str, bytes: &[u8]) -> Result<u
 
 pub(super) fn position(output: &mut Archive) -> Result<usize, DriverError> {
     usize::try_from(output.get_mut().stream_position()?)
-        .map_err(|_| DriverError::Read("tar exceeds addressable size".into()))
+        .map_err(|e| DriverError::Read(format!("tar exceeds addressable size: {e}")))
 }
 
 pub(super) fn rewind(output: &mut Archive, at: usize) -> Result<(), DriverError> {

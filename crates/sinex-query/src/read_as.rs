@@ -296,12 +296,13 @@ fn write_operand(o: &Operand, zone: &TimeZone, out: &mut String) {
         Operand::Field(FieldRef::Field(f)) => out.push_str(f.phrase),
         Operand::Field(other) => out.push_str(&other.name()),
         Operand::TimeFn(func, f) => {
-            let _ = write!(
+            write!(
                 out,
                 "the {} of {}",
                 func.name().replace('_', " "),
                 field_phrase(f)
-            );
+            )
+            .expect("writing to a String");
         }
         Operand::Literal {
             value: Value::Operand(inner),
@@ -347,7 +348,7 @@ fn write_operand(o: &Operand, zone: &TimeZone, out: &mut String) {
             name,
         } => {
             write_operand(inner, zone, out);
-            let _ = write!(out, " as {name}");
+            write!(out, " as {name}").expect("writing to a String");
         }
     })
 }

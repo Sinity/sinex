@@ -216,6 +216,10 @@ async fn sample_reconnecting(
 
 /// Sample every [`EVERY`] until `stop` is set. A failed sample is reported
 /// and the next one tried; telemetry never stops the daemon.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "This task owns the sampler connection and stop channel separately from the streams it observes"
+)]
 pub(crate) async fn run(
     connection: (PgConnection, String),
     spool: PathBuf,

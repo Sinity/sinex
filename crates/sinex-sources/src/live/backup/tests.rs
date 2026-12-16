@@ -83,7 +83,7 @@ fn backup_copy_restores_position_carry_and_original_spool_bytes() {
     original.save(&positions, &binding.name).unwrap();
     let captured = capture(
         Some(&positions),
-        &[binding.clone()],
+        std::slice::from_ref(&binding),
         &AtomicBool::new(false),
     )
     .unwrap();

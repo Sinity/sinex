@@ -259,8 +259,11 @@ pub(super) async fn explain_absences(
 }
 
 fn mark_offset(number: u64) -> Result<i64> {
-    i64::try_from(number.saturating_sub(1))
-        .map_err(|_| Error::Invalid("mark number is outside the archive's row range".into()))
+    i64::try_from(number.saturating_sub(1)).map_err(|error| {
+        Error::Invalid(format!(
+            "mark number is outside the archive's row range: {error}"
+        ))
+    })
 }
 
 /// A dynamic window belongs to the evaluation snapshot. Its selector
@@ -362,9 +365,10 @@ async fn mark_links(
     let at = mark["when"]
         .as_str()
         .ok_or_else(|| Error::Invalid("mark time unavailable".into()))?;
-    let at: jiff::Timestamp = at
-        .parse()
-        .map_err(|_| Error::Invalid("mark time invalid".into()))?;
+    // Timestamp diagnostics can quote private mark content.
+    let Ok(at) = at.parse::<jiff::Timestamp>() else {
+        return Err(Error::Invalid("mark time invalid".into()));
+    };
     let ctx = Context::utc(at);
     let quote = |s: &str| serde_json::to_string(s).expect("strings serialize");
     let mut questions = Vec::new();

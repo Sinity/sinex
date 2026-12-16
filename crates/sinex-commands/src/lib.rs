@@ -87,7 +87,45 @@ pub fn query_help(program: &str) -> String {
 pub struct Status {}
 
 pub fn declarations() -> &'static Arc<OperationDeclarations> {
-    static DECLARATIONS: LazyLock<Arc<OperationDeclarations>> = LazyLock::new(|| {
+    &operations().table
+}
+
+/// Only operations whose handlers accept scoped producer identities can be
+/// requested over NATS. The handler checks grants for the selected inputs.
+pub fn accepts_producer(operation: &str) -> bool {
+    operations().producer.contains(operation)
+}
+
+struct Operations {
+    table: Arc<OperationDeclarations>,
+    producer: std::collections::BTreeSet<String>,
+}
+
+fn operations() -> &'static Operations {
+    static OPERATIONS: LazyLock<Operations> = LazyLock::new(|| {
+        let mut producer = std::collections::BTreeSet::new();
+        let mut shared_request = |name: &str, summary: &str, reason: &str| {
+            producer.insert(name.to_owned());
+            OperationSpec {
+                name: name.into(),
+                command: Vec::new(),
+                summary: summary.into(),
+                reason: reason.into(),
+                kind: command_surface::OperationKind::Request { tool: None },
+                http_route: Some(format!("/v1/{}", name.replace('_', "-"))),
+                latency: LatencyClass::Read,
+                failures: vec![
+                    FailureKind::BadValue,
+                    FailureKind::Refused,
+                    FailureKind::NotFound,
+                    FailureKind::Internal,
+                    FailureKind::NotRunning,
+                ],
+                access: command_surface::Access::Read,
+                arguments: vec![],
+                listed: false,
+            }
+        };
         let mut deadlines = Deadlines::default();
         for class in LatencyClass::ALL {
             deadlines.set(class, Some(sinex_protocol::default_deadline(class)));
@@ -146,6 +184,72 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
                 })
                 .expect("each tier is declared once");
         }
+        // Material bytes are a file stream. They never enter a tool family.
+        let material = OperationSpec {
+            name: "material_bytes".into(),
+            command: Vec::new(),
+            summary: "Read an authorized byte range of one stored material".into(),
+            reason: "The caller writes original bytes to a file or escapes them for a terminal"
+                .into(),
+            kind: command_surface::OperationKind::Request { tool: None },
+            http_route: Some("/v1/material-bytes".into()),
+            latency: LatencyClass::Read,
+            failures: vec![
+                FailureKind::BadValue,
+                FailureKind::Refused,
+                FailureKind::NotFound,
+                FailureKind::Internal,
+                FailureKind::NotRunning,
+            ],
+            access: command_surface::Access::Read,
+            arguments: vec![],
+            listed: false,
+        };
+        table
+            .declare::<sinex_protocol::FetchMaterial, sinex_protocol::reads::MaterialPage>(
+                material,
+                |page, _| format!("{} bytes from {}", page.bytes.len(), page.material),
+            )
+            .expect("material reads have no tool surface");
+        table
+            .declare::<sinex_protocol::PublicContextRequest, sinex_protocol::PublicContext>(
+                shared_request(
+                    "public_context",
+                    "Read the public day and attention settings at one revision",
+                    "Clients need the same day, quiet hours and remaining interrupt budget",
+                ),
+                |context, _| serde_json::to_string(context).expect("public context serializes"),
+            )
+            .expect("public context binds the public policy fields");
+        table.declare::<sinex_protocol::FetchEvents, Vec<sinex_protocol::FetchedEvent>>(
+            shared_request("event_page", "Read events by ID in request order", "Each ID resolves to a visible event, an erasure or a refusal at the same snapshot"),
+            |events, _| format!("{} requested events", events.len()),
+        ).expect("event page binds the typed event list");
+        table
+            .declare::<sinex_protocol::nats::ExecutionLookup, serde_json::Value>(
+                shared_request(
+                    "execution",
+                    "Read observations for one shell execution",
+                    "Join command and terminal observations at a single read position",
+                ),
+                render_value,
+            )
+            .expect("execution binds the exact execution lookup");
+        let mut lifecycle = shared_request(
+            "lifecycle",
+            "Move or preview a named lifecycle scope",
+            "An authenticated caller can archive, restore or undo only within its grants",
+        );
+        lifecycle.access = command_surface::Access::Write;
+        lifecycle.latency = LatencyClass::Write;
+        lifecycle.failures.extend([
+            FailureKind::BadRequest,
+            FailureKind::Conflict,
+            FailureKind::StoppedEarly,
+        ]);
+        table
+            .declare::<sinex_protocol::Lifecycle, serde_json::Value>(lifecycle, render_value)
+            .expect("lifecycle binds a named scope");
         let mut rows = OperationSpec::request(
             "rows",
             &[],
@@ -344,9 +448,12 @@ pub fn declarations() -> &'static Arc<OperationDeclarations> {
         table
             .set_tool_default("read", "rows")
             .expect("rows belongs to the read tool");
-        table.finish()
+        Operations {
+            table: table.finish(),
+            producer,
+        }
     });
-    &DECLARATIONS
+    &OPERATIONS
 }
 
 /// The declared verbs as help lists them: each verb's fields, and the closed
@@ -366,6 +473,7 @@ pub fn verbs_help() -> String {
         .collect();
     text.push(format!("read --view {}", views.join("|")));
     text.push("read --to DIR".into());
+    text.push("sinex:material/ID read --view raw (CLI only, redirect for exact bytes)".into());
     text.join(", ")
 }
 

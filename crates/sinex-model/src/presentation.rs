@@ -160,7 +160,7 @@ pub fn compile<S: Statement>(
             };
             let mut line = format!("- {}", finding.markdown());
             if let Some(citation) = &ctx.citation {
-                let _ = write!(line, " ({citation})");
+                write!(line, " ({citation})").expect("writing to a String");
             }
             if used + line.len() + 1 > budget {
                 output.dropped += 1;
@@ -205,11 +205,12 @@ pub fn compile<S: Statement>(
             })
             .collect();
         if !mixed.is_empty() {
-            let _ = writeln!(
+            writeln!(
                 md,
                 "\nIncludes several producer versions: {}.",
                 mixed.join("; ")
-            );
+            )
+            .expect("writing to a String");
         }
         let mixed_parsers: Vec<_> = by_parser
             .into_iter()
@@ -226,17 +227,18 @@ pub fn compile<S: Statement>(
             })
             .collect();
         if !mixed_parsers.is_empty() {
-            let _ = writeln!(
+            writeln!(
                 md,
                 "\nIncludes several parser versions: {}.",
                 mixed_parsers.join("; ")
-            );
+            )
+            .expect("writing to a String");
         }
     }
     for s in &rendered {
-        let _ = write!(md, "\n## {}\n\n", s.title);
+        write!(md, "\n## {}\n\n", s.title).expect("writing to a String");
         if let Some(reason) = &s.absent {
-            let _ = writeln!(md, "Absent: {reason}.");
+            writeln!(md, "Absent: {reason}.").expect("writing to a String");
             continue;
         }
         if s.lines.is_empty() && s.dropped == 0 {
@@ -247,11 +249,12 @@ pub fn compile<S: Statement>(
             md.push('\n');
         }
         if s.dropped > 0 {
-            let _ = writeln!(
+            writeln!(
                 md,
                 "({} more finding(s) left out to fit the budget.)",
                 s.dropped
-            );
+            )
+            .expect("writing to a String");
         }
     }
     Presentation {

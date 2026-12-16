@@ -175,7 +175,7 @@ async fn an_unacknowledged_batch_is_resent_with_uploaded_bytes() {
     let got = kinds(&received.lock().unwrap());
     assert_eq!(got.last().map(String::as_str), Some("b/big"));
     assert!(got.len() >= 2, "uploaded in chunks first: {got:?}");
-    let _ = std::fs::remove_dir_all(dir);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[devkit::test]
@@ -1231,7 +1231,7 @@ fn failed_readings_keep_source_and_reject_mixed_sources() {
         events,
         failures,
         ..
-    } = failed_events(&[frame.clone()], "synthetic byte refusal").unwrap()
+    } = failed_events(std::slice::from_ref(&frame), "synthetic byte refusal").unwrap()
     else {
         panic!("failure must be an event frame")
     };

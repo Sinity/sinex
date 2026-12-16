@@ -1,203 +1,36 @@
-name: check
-# The landing queue (cargo xtask land --queue) dispatches this workflow on a
-# staging branch with the commit to test, and finds its run by this title.
-run-name: >-
-  ${{ github.event_name == 'workflow_dispatch' && (startsWith(github.ref_name, 'land-queue-') && format('Staging {0}', inputs.rev) || format('Full check of {0}', inputs.rev))
-  || '' }}
+name: Nightly confirmation
 
+# The host checks the exact commit before merge. This independent run
+# exercises the default branch with the tools pinned in flake.lock.
 on:
-  pull_request:
-  push:
-    branches: [master]
-  workflow_dispatch:
-    inputs:
-      rev:
-        description: Exact full commit SHA to check
-        required: true
+  schedule:
+    - cron: "17 1 * * *"
 
-# A new push to a pull request replaces its running check. Every master
-# commit keeps its own run: its result is master's record and its target
-# directory is the cache pull requests start from.
-# A manual full run of a head has a group of its own: someone reads it, and
-# another dispatch of the same branch does not end it.
-concurrency:
-  group: >-
-    check-${{ github.event_name == 'workflow_dispatch' && !startsWith(github.ref_name, 'land-queue-') && github.run_id
-    || format('{0}-{1}', github.ref, github.ref == 'refs/heads/master' && github.sha || 'latest') }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
+permissions:
+  contents: read
 
-# Master and pull requests restore the latest build for this toolchain and
-# flake. Check and test keep separate caches. Only master publishes a build,
-# after its Cargo command succeeds. The restored cache key names its source.
-#
-# A pull request runs only the `check` job, reported as `quick`: formatting,
-# Clippy and the compile-time query checks. The full test suite runs on the
-# landing queue's staging commit, which holds the exact tree that merges,
-# and on master; a green staging run makes the queue post the commit status
-# `check` on each member's head, naming that tree. No pull request head
-# carries a `check` from its own run. A manual dispatch of a head (`gh
-# workflow run check.yml --ref BRANCH -f rev=HEAD`) runs both jobs on that
-# exact commit, titled `Full check of HEAD`; its first job is `check of the
-# head`, never `check`, since it did not test the tree that merges.
-#
-# The development shell carries PostgreSQL 18 with the patched TimescaleDB and
-# pgvector that the compile-time query checks and database tests need.
 jobs:
-  # A master push whose tree a staging run already passed only builds the
-  # tests, to keep the saved test build current, instead of running them
-  # again. The landing script at the common revision the lock pins answers.
-  verified:
-    if: github.event_name == 'push'
+  confirm:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    outputs:
-      run: ${{ steps.find.outputs.run }}
+    timeout-minutes: 240
+    env:
+      CARGO_INCREMENTAL: "0"
+      NEXTEST_FAILURE_OUTPUT: immediate-final
     steps:
       - uses: actions/checkout@v4
         with:
-          persist-credentials: false
-      - id: find
-        name: Find the staging check of this exact tree
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          rev=$(sed -n 's|^source = "git+https://github.com/Sinity/polylogue-sinex-common?[^#]*#\([0-9a-f]\{40\}\)"$|\1|p' Cargo.lock | sort -u)
-          test "$(wc -w <<<"$rev")" = 1
-          if run=$(curl -fsSL "https://raw.githubusercontent.com/Sinity/polylogue-sinex-common/$rev/crates/devkit/src/land.sh" |
-            timeout 60s bash -s -- --staged) && [ -n "$run" ]; then
-            echo "run=$run" >> "$GITHUB_OUTPUT"
-            echo "The tests already passed on this tree: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run" | tee -a "$GITHUB_STEP_SUMMARY"
-          else
-            echo "No matching staging check found. Running every test."
-          fi
-
-  check:
-    name: >-
-      ${{ github.event_name == 'pull_request' && 'quick'
-      || github.event_name == 'workflow_dispatch' && !startsWith(github.ref_name, 'land-queue-') && 'check of the head'
-      || 'check' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.rev || '' }}
-      # A dispatch checks the tip of the branch it names, never another
-      # commit (a pull request's head run from master tests neither).
-      - &verify-dispatch
-        name: Verify the dispatched commit
-        if: github.event_name == 'workflow_dispatch'
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA" || { echo "rev is not the tip of $GITHUB_REF_NAME; dispatch with --ref <its branch>" >&2; exit 1; }
-      - &free-disk
-        name: Free disk space for the build
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc
-          sudo nohup rm -rf /usr/local/lib/android /opt/hostedtoolcache/CodeQL >/dev/null 2>&1 &
-      - &install-nix
-        uses: cachix/install-nix-action@v31
-      - &nix-cache
-        uses: DeterminateSystems/magic-nix-cache-action@v8
-      - &restore-build
-        name: Restore master's build
-        id: restore
-        uses: actions/cache/restore@v4
-        with:
-          path: &build-paths |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          # Earlier caches were saved even after incomplete builds.
-          key: cargo-v2-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-${{ github.sha }}
-          restore-keys: cargo-v2-${{ github.job }}-${{ hashFiles('rust-toolchain.toml', 'flake.lock') }}-
-      - &date-sources
-        name: Date sources against the restored build
-        shell: bash
-        env:
-          RESTORED_KEY: ${{ steps.restore.outputs.cache-matched-key }}
-        run: |
-          if [[ -z "$RESTORED_KEY" ]]; then
-            # A failed extraction can look like a miss and leave part of target.
-            test ! -e target || { echo "Restored target has no cache key" >&2; exit 1; }
-            exit 0
-          fi
-          built=${RESTORED_KEY##*-}
-          [[ "$built" =~ ^[0-9a-f]{40}$ ]]
-          git fetch --no-tags --depth=1 origin "$built"
-          changed=$(mktemp)
-          trap 'rm -f "$changed"' EXIT
-          # Finish the comparison before backdating anything. Cargo uses mtimes.
-          git diff --no-renames --name-only --diff-filter=d -z "$built" HEAD -- > "$changed"
-          git ls-files -z | xargs -0 -r touch -h -d '2000-01-01 00:00:00 UTC' --
-          xargs -0 -r touch -h -- < "$changed"
-          echo "Dated sources against build of $built"
-      - name: cargo xtask check
-        run: nix develop --command cargo xtask check
-      - &save-build
-        name: Save master's build
-        if: >-
-          github.ref == 'refs/heads/master'
-          && steps.restore.outputs.cache-primary-key != ''
-          && steps.restore.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: *build-paths
-          key: ${{ steps.restore.outputs.cache-primary-key }}
-      - name: PostgreSQL array receive memory and roundtrips
-        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-array-receive
-      - name: PostgreSQL compression batch memory and exact reads
-        run: nix build --no-link --print-build-logs .#checks.x86_64-linux.postgresql-compression
-  test:
-    needs: verified
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.rev || '' }}
           fetch-depth: 2
-      - *verify-dispatch
-      - *free-disk
-      - *install-nix
-      - *nix-cache
-      - *restore-build
-      - *date-sources
-      - name: cargo xtask test
-        run: nix develop --command cargo xtask test ${{ needs.verified.outputs.run && '--no-run' || format('--junit {0}/junit.xml', runner.temp) }}
-      - *save-build
-      # The report names every test's outcome and duration; the landing
-      # queue reads the failed ones into its send-back comment.
-      - if: ${{ !cancelled() && !needs.verified.outputs.run }}
+          persist-credentials: false
+      - name: Free disk space for the build
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+      - uses: cachix/install-nix-action@3dc140bfc76c49fbd4dd958429132e3746bcb086 # v31
+      - name: Check the workspace, PostgreSQL and NATS
+        env:
+          DEVKIT_JUNIT_DIR: ${{ runner.temp }}/junit
+        run: nix develop --no-update-lock-file --command cargo xtask check
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: junit-test
-          path: ${{ runner.temp }}/junit.xml
+          path: ${{ runner.temp }}/junit/*.xml
           if-no-files-found: ignore
-          overwrite: true
-
-  mark:
-    needs: [check, test]
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && startsWith(github.ref_name, 'land-queue-') }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      statuses: write
-    steps:
-      # The staging run marks its members' heads with `check`, with this
-      # run's token, using the landing script at the revision the lock pins.
-      - name: Mark the members' heads
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RESULT: ${{ needs.check.result == 'success' && needs.test.result == 'success' && 'success' || 'failure' }}
-        run: |
-          rev=$(gh api "repos/$GITHUB_REPOSITORY/contents/Cargo.lock?ref=$GITHUB_SHA" -H 'Accept: application/vnd.github.raw' |
-            sed -n 's|^source = "git+https://github.com/Sinity/polylogue-sinex-common?[^#]*#\([0-9a-f]\{40\}\)"$|\1|p' | sort -u)
-          test "$(wc -w <<<"$rev")" = 1
-          state=success
-          [ "$RESULT" = success ] || state=failure
-          curl -fsSL "https://raw.githubusercontent.com/Sinity/polylogue-sinex-common/$rev/crates/devkit/src/land.sh" |
-            bash -s -- --mark "$state"

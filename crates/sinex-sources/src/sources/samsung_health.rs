@@ -253,7 +253,7 @@ impl StatelessParser for AttachmentParser {
         let (category, row, column) = attachment_of(path).record_with(|| {
             format!("{path}: not a jsons/<type>/<x>/<datauuid>.<column>.json member")
         })?;
-        let value: Value = serde_json::from_slice(record).record_with(|| format!("{path}"))?;
+        let value: Value = serde_json::from_slice(record).record_with(|| path.to_string())?;
         let category = format!("{category}.{column}");
         let millis = |v: &Map<String, Value>, name: &str| {
             v.i64(name)

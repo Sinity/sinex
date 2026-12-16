@@ -59,6 +59,8 @@ pub(crate) use restore::saved_through;
 mod tar;
 pub(crate) use format::{decode as decode_record, is_directory, validate as validate_records};
 
+type Locate = fn(&[u8]) -> Option<&'static str>;
+
 pub struct DirSnapshot {
     pub root: PathBuf,
     pub host: String,
@@ -71,7 +73,7 @@ pub struct DirSnapshot {
     pub removed_at_source: bool,
     /// A media type records a file by hash and facts, with no stored file bytes.
     /// The classifier receives at most its first 4,096 bytes.
-    pub locate: Option<fn(&[u8]) -> Option<&'static str>>,
+    pub locate: Option<Locate>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

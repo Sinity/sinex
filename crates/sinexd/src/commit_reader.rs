@@ -99,7 +99,7 @@ impl Reader {
             report_timings: measure,
         } = self;
         if models.is_empty() {
-            let _ = stop.wait_for(|s| *s).await;
+            crate::daemon::wait_for_stop(&mut stop).await;
             return Ok(());
         }
         loop {

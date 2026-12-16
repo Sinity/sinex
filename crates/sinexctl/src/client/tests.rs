@@ -73,7 +73,7 @@ async fn dropping_an_unbounded_call_closes_its_http_driver() {
     });
     waiting.await.unwrap();
     call.abort();
-    let _ = call.await;
+    assert!(matches!(call.await, Err(e) if e.is_cancelled()));
     server.await.unwrap();
 }
 

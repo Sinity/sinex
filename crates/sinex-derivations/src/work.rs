@@ -11,7 +11,6 @@ use sinex_model::{Event, Timestamp};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Only structured fields supply objectives; prose and command strings never do.
-
 fn objective(metadata: &Value) -> Option<Objective> {
     let repository = metadata["repo"]
         .as_str()

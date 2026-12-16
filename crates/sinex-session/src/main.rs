@@ -253,7 +253,7 @@ fn report_command(
     let execution: uuid::Uuid = report
         .execution
         .parse()
-        .map_err(|_| "invalid execution UUID")?;
+        .map_err(|e| format!("invalid execution UUID: {e}"))?;
     if execution.get_version_num() != 7 {
         return Err("invalid execution UUID: expected version 7".into());
     }
@@ -384,7 +384,7 @@ fn capture_source(
         live::CaptureMode::Standalone,
         format.capture.expect("live formats capture"),
         &binding,
-        &context,
+        context,
         stop,
     )
 }

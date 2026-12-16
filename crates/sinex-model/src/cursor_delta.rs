@@ -22,7 +22,7 @@ pub const FULL_CURSOR_EVERY: u32 = 256;
 /// Whether the part at `part_index`, following a part whose cursor is known,
 /// records its cursor as a change.
 pub fn records_change(part_index: u32) -> bool {
-    part_index % FULL_CURSOR_EVERY != 0
+    !part_index.is_multiple_of(FULL_CURSOR_EVERY)
 }
 
 pub fn diff(old: &Value, new: &Value) -> Value {

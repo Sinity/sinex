@@ -293,3 +293,30 @@ fn fixture_selection_never_guesses_from_filters_or_unknown_arguments() {
         assert_eq!(packages(&args), None, "{args:?}");
     }
 }
+
+#[test]
+fn development_commands_have_the_shared_surface() {
+    use clap::CommandFactory;
+    let cli = crate::arguments::Cli::command();
+    for verb in devkit::cli::tools::VERBS {
+        assert!(cli.find_subcommand(verb).is_some(), "missing {verb}");
+    }
+    cli.debug_assert();
+}
+
+#[devkit::test]
+fn build_parses_the_profile_and_cargo_message_format() {
+    let args = [
+        "-p",
+        "sinexd",
+        "--bin",
+        "sinexd",
+        "--profile",
+        "profiling",
+        "--message-format=json-render-diagnostics",
+    ];
+    let Cli::Build(build) = command(&with_command("build", &args)) else {
+        panic!("expected build")
+    };
+    assert_eq!(build.arguments(), args);
+}

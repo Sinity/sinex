@@ -202,7 +202,7 @@ impl Blobs {
         self.0
             .state
             .lock()
-            .map_err(|_| crate::Error::Invalid("blob writer lock poisoned".into()))
+            .map_err(|error| crate::Error::Invalid(format!("blob writer lock poisoned: {error}")))
     }
     /// Whether a commit's owner record could not be synced. A writer that
     /// sees this must stop answering: the commit is in the database but not
@@ -304,11 +304,8 @@ impl Blobs {
         }
         // Publish the pending claim under the same lock that protects a punch.
         // A producer holding an older descriptor must still be able to read it.
-        let _claims = self
-            .0
-            .pending_claims
-            .read()
-            .map_err(|_| claim_lock_error())?;
+        let _claims: std::sync::RwLockReadGuard<'_, ()> =
+            self.0.pending_claims.read().map_err(claim_lock_error)?;
         self.state()?.require_known_punch()?;
         let mut whole = blake3::Hasher::new();
         let mut total = 0u64;
@@ -652,7 +649,7 @@ impl Blobs {
         self.0
             .owner
             .lock()
-            .map_err(|_| crate::Error::Invalid("owner record lock poisoned".into()))
+            .map_err(|error| crate::Error::Invalid(format!("owner record lock poisoned: {error}")))
     }
 
     /// Overwrite the record's end after a database commit and sync it before
@@ -768,19 +765,22 @@ impl State {
     }
 }
 
-fn claim_lock_error() -> crate::Error {
-    crate::Error::Invalid("pending chunk claim lock poisoned".into())
+fn claim_lock_error<T>(error: std::sync::PoisonError<T>) -> crate::Error {
+    crate::Error::Invalid(format!("pending chunk claim lock: {error}"))
 }
 
 pub(crate) fn parse(name: &str) -> Result<Hash> {
-    let invalid = || crate::Error::Invalid(format!("invalid blob name {name}"));
+    let invalid =
+        || crate::Error::Invalid("invalid blob name, expected blake3: and 64 hex digits".into());
     let hex = name.strip_prefix("blake3:").ok_or_else(invalid)?;
     if hex.len() != 64 || !hex.is_ascii() {
         return Err(invalid());
     }
     let mut raw = [0; 32];
     for (i, byte) in raw.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|_| invalid())?;
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).map_err(|error| {
+            crate::Error::Invalid(format!("invalid blob name at byte {i}: {error}"))
+        })?;
     }
     Ok(Hash(raw))
 }

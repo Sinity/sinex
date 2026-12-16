@@ -193,7 +193,12 @@ impl Reader for Media {
                 });
                 if stem <= last && !keep {
                     std::fs::remove_file(&path)?;
-                    let _ = std::fs::remove_file(self.spool.join(format!("{stem}.json")));
+                    // A segment may have no sidecar. Other cleanup errors belong to the caller.
+                    if let Err(e) = std::fs::remove_file(self.spool.join(format!("{stem}.json")))
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err(e);
+                    }
                     n += 1;
                 }
             }

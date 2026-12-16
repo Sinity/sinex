@@ -148,6 +148,10 @@ fn respond(reply: Reply) -> Response {
     (status, Json(reply)).into_response()
 }
 
+#[expect(
+    clippy::result_large_err,
+    reason = "return the HTTP response directly to the handler"
+)]
 fn authorize(state: &AppState, headers: &HeaderMap, needs: Access) -> Result<Access, Response> {
     credential(state, headers, needs)
         .map_err(|(status, failure)| (status, Json(Reply::failed(failure))).into_response())
@@ -191,11 +195,11 @@ fn credential(
 
 pub(crate) fn router(
     api: Api,
+    operations: Arc<command_surface::OperationTable>,
     tokens: Tokens,
     commits: watch::Receiver<u64>,
     read_models: watch::Receiver<()>,
 ) -> Router {
-    let operations = Arc::new(methods::surface::table(api.clone()));
     let mut router = Router::new().route("/v1", post(call));
     for route in declared_routes() {
         router = router.route(route, post(surface_call));
@@ -383,6 +387,16 @@ struct FollowParams {
     until_idle: bool,
     query: String,
     deadline: Option<String>,
+}
+
+async fn terminal_error(
+    tx: &mpsc::Sender<Result<Event, std::convert::Infallible>>,
+    message: String,
+) {
+    // A disconnected SSE client has no other destination for the last event.
+    tx.send(Ok(Event::default().event("error").data(message)))
+        .await
+        .ok();
 }
 
 /// New events matching a query, as they are committed: each row once, in
@@ -661,7 +675,7 @@ async fn backup_prepare(
         let caller = api.caller(granted).await;
         let stop = api.stop.clone();
         let stopped = |mut stop: watch::Receiver<bool>| async move {
-            let _ = stop.wait_for(|stopped| *stopped).await;
+            crate::daemon::wait_for_stop(&mut stop).await;
         };
         // The guard is the active-copy owner and a shutdown completion barrier.
         let _copy = tokio::select! {
@@ -674,9 +688,7 @@ async fn backup_prepare(
             Ok(writer) => writer.clone(),
             Err(error) => {
                 let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-                let _ = tx
-                    .send(Ok(Event::default().event("error").data(failure)))
-                    .await;
+                terminal_error(&tx, failure).await;
                 return;
             }
         };
@@ -689,11 +701,11 @@ async fn backup_prepare(
             let started = tokio::select! {
                 biased;
                 _ = stopped(stop.clone()) => {
-                    let _ = cancel.send(true);
+                    cancel.send_replace(true);
                     preparing.await
                 }
                 () = tx.closed() => {
-                    let _ = cancel.send(true);
+                    cancel.send_replace(true);
                     preparing.await
                 }
                 started = &mut preparing => started,
@@ -731,9 +743,7 @@ async fn backup_prepare(
         if let Err(error) = result {
             eprintln!("sinexd backup {operation}: {error}");
             let failure = serde_json::to_string(&error.failure()).expect("failure serializes");
-            let _ = tx
-                .send(Ok(Event::default().event("error").data(failure)))
-                .await;
+            terminal_error(&tx, failure).await;
         }
     });
     Sse::new(ReceiverStream::new(rx))
@@ -765,8 +775,9 @@ fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with(&prefix)
                 && entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && let Err(error) = std::fs::remove_dir_all(entry.path())
             {
-                let _ = std::fs::remove_dir_all(entry.path());
+                eprintln!("sinexd: could not remove a stale socket directory: {error}");
             }
         }
     }
@@ -800,6 +811,7 @@ fn bind_private(socket: &Path) -> Result<tokio::net::UnixListener> {
 pub(crate) async fn serve(
     config: Config,
     api: Api,
+    operations: Arc<command_surface::OperationTable>,
     commits: watch::Receiver<u64>,
     read_models: watch::Receiver<()>,
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
@@ -810,7 +822,7 @@ pub(crate) async fn serve(
         stop: stopped.clone(),
         ..api
     };
-    let app = router(api, config.tokens, commits, read_models);
+    let app = router(api, operations, config.tokens, commits, read_models);
     if let Some(parent) = config.socket.parent() {
         std::fs::create_dir_all(parent).map_err(|e| Error::file(parent, e))?;
     }
@@ -829,7 +841,7 @@ pub(crate) async fn serve(
     let unix_task = tokio::spawn(
         axum::serve(unix, app.clone())
             .with_graceful_shutdown(async move {
-                let _ = unix_stop.wait_for(|s| *s).await;
+                crate::daemon::wait_for_stop(&mut unix_stop).await;
             })
             .into_future(),
     );
@@ -847,7 +859,7 @@ pub(crate) async fn serve(
             Some(tokio::spawn(
                 axum::serve(tcp, app)
                     .with_graceful_shutdown(async move {
-                        let _ = tcp_stop.wait_for(|s| *s).await;
+                        crate::daemon::wait_for_stop(&mut tcp_stop).await;
                     })
                     .into_future(),
             ))
@@ -856,14 +868,18 @@ pub(crate) async fn serve(
     };
     crate::notify::ready(config.notify.as_ref());
     shutdown.await;
-    let _ = stop.send(true);
+    stop.send_replace(true);
     // No detached copy can keep policy or snapshot ownership past API shutdown.
     drop(backup_copy.lock().await);
     unix_task.await??;
     if let Some(t) = tcp_task {
         t.await??;
     }
-    let _ = std::fs::remove_file(&config.socket);
+    if let Err(error) = std::fs::remove_file(&config.socket)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        return Err(Error::file(&config.socket, error));
+    }
     Ok(())
 }
 

@@ -6,7 +6,19 @@ use serde_json::Value;
 
 /// Where in a material the record an event came from starts. Stable when the
 /// material is read again, so it is the identity of a keyless record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    schemars::JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
 pub struct RecordLocation {
     pub material: MaterialId,
     /// Byte offset of the record's first byte within the material.
@@ -116,7 +128,7 @@ impl Event {
         class: Class,
     ) -> Result<Self, BuildError> {
         let value = serde_json::to_value(payload)
-            .map_err(|_| BuildError::NotAnObject(P::EVENT_TYPE.into()))?;
+            .map_err(|e| BuildError::Payload(P::EVENT_TYPE.into(), e.to_string()))?;
         if !value.is_object() {
             return Err(BuildError::NotAnObject(P::EVENT_TYPE.into()));
         }

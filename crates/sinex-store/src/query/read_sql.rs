@@ -60,8 +60,9 @@ pub async fn begin(conn: &mut PgConnection, statement: &str) -> Result<()> {
         Ok::<_, Error>(())
     }
     .await;
+    // A failed rollback means the connection cannot safely serve another read.
     if opened.is_err() {
-        let _ = end(conn).await;
+        end(conn).await?;
     }
     opened
 }

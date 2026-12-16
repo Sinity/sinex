@@ -1270,15 +1270,15 @@ fn render_page(compiled: &Compiled, read: &ReadPage) -> Result<SqlFragment> {
                 .checked_add(1)
                 .ok_or_else(|| Error::Invalid("page size overflow".into()))?,
         )
-        .map_err(|_| Error::Invalid("page size overflow".into()))?,
+        .map_err(|error| Error::Invalid(format!("page size overflow: {error}")))?,
     );
     Ok(rows)
 }
 fn expression_error(error: sqlx::Error) -> Error {
-    if let sqlx::Error::Database(database) = &error {
-        if database.code().as_deref() == Some("22023") {
-            return Error::Invalid(database.message().into());
-        }
+    if let sqlx::Error::Database(database) = &error
+        && database.code().as_deref() == Some("22023")
+    {
+        return Error::Invalid(database.message().into());
     }
     Error::from(error)
 }

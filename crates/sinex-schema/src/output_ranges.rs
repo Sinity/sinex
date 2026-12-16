@@ -69,12 +69,21 @@ pub(crate) const INDEXES: &[&str] = &[
     "CREATE INDEX output_ranges_event ON derivation.output_ranges (event_id)",
 ];
 
+type UpgradeRange = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Option<&'static str>,
+);
+
 /// The output ranges declared when this step landed, as `(derivation,
 /// output type, start field, end field, open field, fence field)`. Admission
 /// writes a row when an output is admitted, so a range declared later for
 /// stored outputs is filled by its own step, or by the switch that
 /// recomputes its derivation's history.
-const RANGES_AT_UPGRADE: &[(&str, &str, &str, &str, Option<&str>, Option<&str>)] = &[
+const RANGES_AT_UPGRADE: &[UpgradeRange] = &[
     (
         "activity.days",
         "activity.day",

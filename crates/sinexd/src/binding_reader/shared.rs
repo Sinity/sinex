@@ -176,7 +176,7 @@ pub(super) async fn read_shared(
     // Drop the watch Ref from select before awaiting the owned file worker.
     let Some((blob, length, captured)) = prepared else {
         cancel.0.store(true, Ordering::Relaxed);
-        let _ = preparing.await;
+        preparing.await??;
         return Err(Error::new(
             command_surface::FailureKind::Cancelled,
             "capture cancelled",
@@ -220,13 +220,20 @@ pub(super) async fn read_shared(
             &worker_material.sink(check.clone()),
             &mut |index, acquired| {
                 let (ack, answer) = std::sync::mpsc::sync_channel(0);
-                send.blocking_send(PollDelivery {
-                    index,
-                    acquired,
-                    ack,
-                })
-                .map_err(|_| drivers::DriverError::Cancelled)?;
-                answer.recv().map_err(|_| drivers::DriverError::Cancelled)
+                // Dropping either half of the rendezvous cancels this pass.
+                if send
+                    .blocking_send(PollDelivery {
+                        index,
+                        acquired,
+                        ack,
+                    })
+                    .is_err()
+                {
+                    return Err(drivers::DriverError::Cancelled);
+                }
+                answer
+                    .recv()
+                    .map_err(|std::sync::mpsc::RecvError| drivers::DriverError::Cancelled)
             },
         )
         .map(|work| (work, captured))
@@ -303,7 +310,10 @@ pub(super) async fn read_shared(
         if let Err(e) = result {
             totals[slot] = Err(e.failure());
         }
-        let _ = delivery.ack.send(keep);
+        if delivery.ack.send(keep).is_err() {
+            // The worker exited. Its join below carries the pass failure.
+            break;
+        }
     }
     drop(receive);
     let result = worker.await?;

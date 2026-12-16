@@ -8,9 +8,9 @@
 //! |---|---|---|
 //! | `<root>.ingress.<producer>` | the producer | an [`Ingress`] frame, into the ingress stream |
 //! | `<root>.ack.<producer>` | `sinexd` | the [`Acknowledgment`] of each frame |
+//! | `<root>.request.<producer>` | the producer | a shared operation request under the authenticated producer grants |
 //! | `<root>.recorded.<producer>` | the producer, as a request | [`RecordedQuery`]: what Sinex recorded for these frames |
 //! | `<root>.materials.<producer>` | the producer, as a request | [`Materials`]: a page of the materials it registered |
-//! | `<root>.lifecycle.<producer>` | the producer, as a request | [`Lifecycle`]: archive, restore, undo or tombstone, with the producer as actor |
 //! | `<root>.confirmed.event.<class>.<event type>` | `sinexd` | a [`Confirmed::Event`] reference; consumers fetch the events in pages ([`FetchEvents`]) |
 //! | `<root>.confirmed.lifecycle.<class>.<event type>` | `sinexd` | a [`Confirmed::Archived`], [`Confirmed::Restored`] or [`Confirmed::Tombstoned`] message |
 //!
@@ -141,15 +141,7 @@ impl Subjects {
         format!("{}.replay_scope.*", self.root)
     }
 
-    pub fn lifecycle(&self, producer: &str) -> String {
-        format!("{}.lifecycle.{producer}", self.root)
-    }
-
-    pub fn lifecycle_all(&self) -> String {
-        format!("{}.lifecycle.*", self.root)
-    }
-
-    /// The producer an ingress, have, materials or lifecycle subject names, if
+    /// The producer an ingress or request subject names, if
     /// it is one of ours and a valid producer name.
     pub fn producer_of<'a>(&self, subject: &'a str) -> Option<&'a str> {
         let rest = subject
@@ -160,27 +152,18 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("connect."))
             .or_else(|| rest.strip_prefix("recorded."))
             .or_else(|| rest.strip_prefix("materials."))
-            .or_else(|| rest.strip_prefix("lifecycle."))
             .or_else(|| rest.strip_prefix("replay_scope."))
-            .or_else(|| rest.strip_prefix("public_context."))
-            .or_else(|| rest.strip_prefix("fetch_events."))
+            .or_else(|| rest.strip_prefix("request."))
             .or_else(|| rest.strip_prefix("fetch_material."))
             .or_else(|| rest.strip_prefix("confirmed_consumer."))?;
         valid_producer(producer).then_some(producer)
     }
 
-    pub fn public_context(&self, producer: &str) -> String {
-        format!("{}.public_context.{producer}", self.root)
+    pub fn request(&self, producer: &str) -> String {
+        format!("{}.request.{producer}", self.root)
     }
-    pub fn public_context_all(&self) -> String {
-        format!("{}.public_context.*", self.root)
-    }
-
-    pub fn fetch_events(&self, producer: &str) -> String {
-        format!("{}.fetch_events.{producer}", self.root)
-    }
-    pub fn fetch_events_all(&self) -> String {
-        format!("{}.fetch_events.*", self.root)
+    pub fn request_all(&self) -> String {
+        format!("{}.request.*", self.root)
     }
 
     pub fn fetch_material(&self, producer: &str) -> String {
@@ -198,7 +181,7 @@ impl Subjects {
     }
 
     /// Each NATS user is confined to its own subjects and reply inboxes.
-    /// Publishing ingress or requesting lifecycle changes requires a write grant.
+    /// Publishing ingress requires a write grant. The operation table separately checks requests.
     pub fn producer_permissions(
         &self,
         producer: &str,
@@ -211,14 +194,13 @@ impl Subjects {
             self.recorded(producer),
             self.materials(producer),
             self.replay_scope(producer),
-            self.public_context(producer),
-            self.fetch_events(producer),
+            self.request(producer),
             self.fetch_material(producer),
             self.confirmed_consumer(producer),
             format!("{}.>", self.inbox_prefix(producer)),
         ];
         if may_write {
-            publish.extend([self.ingress(producer), self.lifecycle(producer)]);
+            publish.push(self.ingress(producer));
         }
         if let Some(scope) = scope {
             let stream = self.confirmed_stream();
@@ -647,22 +629,13 @@ impl Acknowledgment {
 /// A page of events to read by ID, such as the references of one batch of
 /// confirmed-stream messages. Payload reads use the authenticated subject
 /// identity, never an identity from the body.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FetchEvents {
     pub events: Vec<EventId>,
 }
 
-/// The authenticated event-read subject accepts an admitted-ID page or one
-/// exact execution UUID. The existing admitted-ID wire shape is unchanged.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum EventRead {
-    ById(FetchEvents),
-    Execution(ExecutionLookup),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct ExecutionLookup {
     pub execution: uuid::Uuid,
@@ -671,13 +644,7 @@ pub struct ExecutionLookup {
     pub include_contents: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum ExecutionLookupReply {
-    Execution { context: Value },
-    Refused(FetchRefusal),
-}
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FetchRefusalKind {
     Denied,
@@ -687,7 +654,7 @@ pub enum FetchRefusalKind {
     Unavailable,
 }
 /// A payload erased by Sinex. Only the confirmed stream completes its original slot.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ErasedEvent {
     pub event: EventId,
     pub commit_seq: i64,
@@ -695,25 +662,14 @@ pub struct ErasedEvent {
 }
 
 /// Why a payload read was refused.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FetchRefusal {
     pub kind: FetchRefusalKind,
     pub reason: String,
 }
 
-/// The answer to [`FetchEvents`]: one item per requested ID, in request
-/// order, read at one database snapshot under the caller's grants, or a
-/// refusal of the whole request (no read grant, a malformed request, an
-/// outage).
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(tag = "reply", rename_all = "snake_case")]
-pub enum FetchEventsReply {
-    Events { events: Vec<FetchedEvent> },
-    Refused(FetchRefusal),
-}
-
 /// One requested event as the caller's grants allow it to be read.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "form", rename_all = "snake_case")]
 pub enum FetchedEvent {
     Event(Box<ConfirmedEvent>),
@@ -725,7 +681,7 @@ pub enum FetchedEvent {
         refusal: FetchRefusal,
     },
 }
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, schemars::JsonSchema, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct FetchMaterial {
     pub material: MaterialId,
@@ -765,7 +721,7 @@ pub struct AckHint {
     pub frame_hash: String,
 }
 
-pub const PRODUCER_VERSION: u32 = 10;
+pub const PRODUCER_VERSION: u32 = 11;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -857,12 +813,9 @@ pub struct ProducerMaterial {
     pub material: MaterialFrame,
 }
 
-/// A request on `<root>.lifecycle.<producer>`: the same archive, restore,
-/// tombstone or undo a CLI or MCP caller makes, with the producer as the
-/// actor. Outside producers only add; this is how they take something out
-/// of the live set. The reply is a [`crate::Reply`]: ok with the cascade,
-/// refused naming what cannot move, or stopped early naming what moved.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// A lifecycle operation over a named scope. The authenticated identity
+/// supplies the actor and the grants for the initial call and every retry.
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Lifecycle {
     pub act: sinex_model::lifecycle::Act,
@@ -915,7 +868,7 @@ pub struct EventReference {
 }
 
 /// A committed event, as a snapshot or a fetch carries it.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ConfirmedEvent {
     /// Absent for older readings whose registered source is unknown.
     pub source_ref: Option<SourceRef>,

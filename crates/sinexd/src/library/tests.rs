@@ -545,7 +545,7 @@ async fn the_library_end_to_end(db: devkit::pg::TestDatabase) {
         format!("blake3:{}", blake3::hash(&bytes).to_hex()),
         open["content"].as_str().unwrap()
     );
-    let _ = std::fs::remove_file(path);
+    std::fs::remove_file(path).unwrap();
 
     // Indexing by reference stores no bytes.
     let other = w.root.parent().unwrap().join("by-reference");

@@ -25,7 +25,8 @@ async fn selections_keep_their_versions_without_the_build(db: devkit::pg::TestDa
         }
     ));
     assert_eq!(catalog(&mut conn).await.unwrap(), fresh);
-    let rows: Vec<(String, i64, String, Vec<String>, Vec<String>)> = sqlx::query_as(
+    type Declaration = (String, i64, String, Vec<String>, Vec<String>);
+    let rows: Vec<Declaration> = sqlx::query_as(
         "SELECT name,version,kind,inputs,outputs FROM registry.derivations ORDER BY name",
     )
     .fetch_all(&mut conn)

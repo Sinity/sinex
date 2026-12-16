@@ -81,7 +81,7 @@ async fn backup_captures_producer_while_saved_binding_metadata_is_blocked(
         sinex_transport::backup::Publication::default(),
         Arc::new(move |_| {
             if let Some(captured) = captured.lock().unwrap().take() {
-                let _ = captured.send(());
+                captured.send(()).unwrap();
             }
             Err("synthetic producer capture refusal".into())
         }),
@@ -526,7 +526,7 @@ async fn active_copy_owns_policy_until_shutdown_client_cleanup(db: devkit::pg::T
     );
     drop(body);
     wait_for_compression(&w, true).await;
-    let hold = sinex_store::backup::get(&mut *w.reads.acquire().await.unwrap(), job.boundary.id)
+    let hold = sinex_store::backup::get(&mut w.reads.acquire().await.unwrap(), job.boundary.id)
         .await
         .unwrap()
         .unwrap();

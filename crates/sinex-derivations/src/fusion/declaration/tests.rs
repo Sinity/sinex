@@ -6,9 +6,7 @@ fn shipped() -> Value {
 }
 
 fn refused(text: &Value) -> Refused {
-    parse(&text.to_string())
-        .err()
-        .expect("the declaration is refused")
+    parse(&text.to_string()).expect_err("the declaration is refused")
 }
 
 #[devkit::test]
@@ -55,7 +53,8 @@ fn a_family_without_a_written_definition_refuses_to_start() {
 
 #[devkit::test]
 fn an_invalid_rule_is_refused_naming_the_rule_and_the_reason() {
-    let cases: Vec<(Box<dyn Fn(&mut Value)>, &str)> = vec![
+    type Mutation = Box<dyn Fn(&mut Value)>;
+    let cases: Vec<(Mutation, &str)> = vec![
         (
             Box::new(|t| t["families"][0]["members"][0]["event_type"] = json!("no.such.kind")),
             "not a registered kind",

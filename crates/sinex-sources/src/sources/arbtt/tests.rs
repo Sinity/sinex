@@ -131,6 +131,8 @@ fn an_undecodable_sample_fails_with_the_rest_of_the_bytes() {
     assert!(error.to_string().contains("sample tag 9"), "{error}");
 }
 
+type Reading = (usize, Result<Option<String>, String>);
+
 /// What one poll of the file read: the stored bytes, and each record's file
 /// offset with its sample's active title or its failure.
 fn poll(
@@ -138,7 +140,7 @@ fn poll(
     cursor: &mut serde_json::Value,
     state: &mut sinex_source_core::drivers::append_file::AppendState,
     carry: &mut serde_json::Value,
-) -> (Vec<u8>, Vec<(usize, Result<Option<String>, String>)>) {
+) -> (Vec<u8>, Vec<Reading>) {
     use sinex_model::{ReadingOrder, RecordOutcome};
     use sinex_source_core::drivers::StoredBytes;
     let read = driver(path.to_owned(), "h".into())

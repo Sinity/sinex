@@ -127,6 +127,7 @@ pub(crate) async fn events_before_live_intervals(conn: &mut PgConnection) {
 
 /// Layout before player reports were interval kinds: no index of intervals
 /// by start and no report rows.
+#[cfg(test)]
 pub(crate) async fn before_player_report_intervals(conn: &mut PgConnection) {
     conn.execute(
         "DROP INDEX core.live_intervals_started;
@@ -137,6 +138,7 @@ pub(crate) async fn before_player_report_intervals(conn: &mut PgConnection) {
 }
 
 /// The version a named step upgrades from.
+#[cfg(test)]
 pub(crate) fn version_before(step: impl Fn(&crate::upgrades::Step) -> bool) -> i32 {
     crate::upgrades::LANDED_VERSION
         + i32::try_from(crate::upgrades::STEPS.iter().position(step).unwrap()).unwrap()

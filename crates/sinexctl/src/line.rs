@@ -10,6 +10,7 @@ use command_surface::{
 use serde_json::Value;
 use sinex_protocol::rows::{Rows, Step};
 use std::convert::Infallible;
+mod raw;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadFormat {
@@ -165,7 +166,7 @@ fn listing(
         "--page-size" => {
             let size = argument()?
                 .parse::<u64>()
-                .map_err(|_| bad("page-size needs a positive integer"))?;
+                .map_err(|e| bad(format!("page-size needs a positive integer: {e}")))?;
             if size == 0 {
                 return Err(bad("page-size needs a positive integer"));
             }
@@ -409,6 +410,7 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
     }
     let mut follow = false;
     let mut stream = super::client::FollowOptions::default();
+    let mut raw = false;
     while index < args.len() {
         if option(args, &mut index, &mut request, options)? {
             index += 1;
@@ -420,6 +422,20 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
         }
         let split = sinex_commands::steps()
             .split_step(args, index, |verb, args, index| {
+                if verb == "read"
+                    && (args[*index] == "--view=raw"
+                        || (args[*index] == "--view"
+                            && args.get(*index + 1).is_some_and(|v| v == "raw")))
+                {
+                    if raw {
+                        return Err(bad("choose one read view"));
+                    }
+                    raw = true;
+                    if args[*index] == "--view" {
+                        *index += 1;
+                    }
+                    return Ok(true);
+                }
                 // Destinations and live connections belong to this process.
                 // Neither can be supplied by a remote request.
                 if verb == "read" && (args[*index] == "--to" || args[*index].starts_with("--to=")) {
@@ -510,7 +526,16 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             "read --follow streams one query's new rows: sinexctl 'QUERY' read --follow",
         ));
     }
-    request.arguments = serde_json::to_value(rows).expect("rows serialize");
+    if raw && (options.directory.is_some() || options.read_format.is_some() || rows.explain) {
+        return Err(bad(
+            "raw bytes cannot be combined with --to, --format or --explain",
+        ));
+    }
+    if raw {
+        raw::select(&mut request, &rows, follow)?;
+    } else {
+        request.arguments = serde_json::to_value(rows).expect("rows serialize");
+    }
     Ok(Some(Line {
         request,
         options: std::mem::take(options),
@@ -600,6 +625,12 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         Ok(client) => client,
         Err(error) => return failure(&error, line.options.json),
     };
+    if line.request.operation == "material_bytes" {
+        return match raw::write(&client, line.request).await {
+            Ok(()) => std::process::ExitCode::SUCCESS,
+            Err(error) => failure(&error, false),
+        };
+    }
     if let Some(stream) = line.follow {
         let selection = line.request.arguments["selection"]
             .as_str()
@@ -706,7 +737,7 @@ fn print_answer<T: serde::Serialize>(
             super::output::emit(&format!("{note}\n"));
         }
     } else {
-        let value = serde_json::to_value(&answer).expect("answer serializes");
+        let value = serde_json::to_value(answer).expect("answer serializes");
         super::print_json(&value);
     }
     if !line.options.json {
