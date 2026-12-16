@@ -11,7 +11,6 @@
 //! | `<root>.request.<producer>` | the producer | a shared operation request under the authenticated producer grants |
 //! | `<root>.recorded.<producer>` | the producer, as a request | [`RecordedQuery`]: what Sinex recorded for these frames |
 //! | `<root>.materials.<producer>` | the producer, as a request | [`Materials`]: a page of the materials it registered |
-//! | `<root>.lifecycle.<producer>` | the producer, as a request | [`Lifecycle`]: archive, restore, undo or tombstone, with the producer as actor |
 //! | `<root>.confirmed.event.<class>.<event type>` | `sinexd` | a [`Confirmed::Event`] reference; consumers fetch the events in pages ([`FetchEvents`]) |
 //! | `<root>.confirmed.lifecycle.<class>.<event type>` | `sinexd` | a [`Confirmed::Archived`], [`Confirmed::Restored`] or [`Confirmed::Tombstoned`] message |
 //!
@@ -142,15 +141,7 @@ impl Subjects {
         format!("{}.replay_scope.*", self.root)
     }
 
-    pub fn lifecycle(&self, producer: &str) -> String {
-        format!("{}.lifecycle.{producer}", self.root)
-    }
-
-    pub fn lifecycle_all(&self) -> String {
-        format!("{}.lifecycle.*", self.root)
-    }
-
-    /// The producer an ingress, have, materials or lifecycle subject names, if
+    /// The producer an ingress or request subject names, if
     /// it is one of ours and a valid producer name.
     pub fn producer_of<'a>(&self, subject: &'a str) -> Option<&'a str> {
         let rest = subject
@@ -161,7 +152,6 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("connect."))
             .or_else(|| rest.strip_prefix("recorded."))
             .or_else(|| rest.strip_prefix("materials."))
-            .or_else(|| rest.strip_prefix("lifecycle."))
             .or_else(|| rest.strip_prefix("replay_scope."))
             .or_else(|| rest.strip_prefix("request."))
             .or_else(|| rest.strip_prefix("fetch_material."))
@@ -191,7 +181,7 @@ impl Subjects {
     }
 
     /// Each NATS user is confined to its own subjects and reply inboxes.
-    /// Publishing ingress or requesting lifecycle changes requires a write grant.
+    /// Publishing ingress requires a write grant. The operation table separately checks requests.
     pub fn producer_permissions(
         &self,
         producer: &str,
@@ -210,7 +200,7 @@ impl Subjects {
             format!("{}.>", self.inbox_prefix(producer)),
         ];
         if may_write {
-            publish.extend([self.ingress(producer), self.lifecycle(producer)]);
+            publish.push(self.ingress(producer));
         }
         if let Some(scope) = scope {
             let stream = self.confirmed_stream();
@@ -806,12 +796,9 @@ pub struct ProducerMaterial {
     pub material: MaterialFrame,
 }
 
-/// A request on `<root>.lifecycle.<producer>`: the same archive, restore,
-/// tombstone or undo a CLI or MCP caller makes, with the producer as the
-/// actor. Outside producers only add; this is how they take something out
-/// of the live set. The reply is a [`crate::Reply`]: ok with the cascade,
-/// refused naming what cannot move, or stopped early naming what moved.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// A lifecycle operation over a named scope. The authenticated identity
+/// supplies the actor and the grants for the initial call and every retry.
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Lifecycle {
     pub act: sinex_model::lifecycle::Act,

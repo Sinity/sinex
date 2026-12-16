@@ -16,7 +16,7 @@ async fn producer_requests_bind_identity_before_dispatch(db: devkit::pg::TestDat
         .await;
     assert_eq!(allowed.value().unwrap()["state"], "unavailable");
     let socket_answer = harness
-        .socket::<Value>("/v1/public-context", "public_context", json!({}))
+        .socket::<Value>("reader", "/v1/public-context", "public_context", json!({}))
         .await;
     assert_eq!(socket_answer.value(), allowed.value());
     let denied = harness

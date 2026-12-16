@@ -14,7 +14,7 @@ fn subjects_and_streams_follow_the_root() {
     assert_eq!(t.producer_of("t123x9f.ingress.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.recorded.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.materials.kitty"), Some("kitty"));
-    assert_eq!(t.producer_of("t123x9f.lifecycle.kitty"), Some("kitty"));
+    assert_eq!(t.producer_of("t123x9f.request.kitty"), Some("kitty"));
     assert_eq!(t.producer_of("t123x9f.ingress.Kitty"), None);
     assert_eq!(t.producer_of("other.ingress.kitty"), None);
     assert_eq!(t.producer_of("t123x9f.ack.kitty"), None);
@@ -37,7 +37,6 @@ fn producer_permissions_name_only_its_own_subjects() {
             "sinex.confirmed_consumer.phone",
             "_INBOX.phone.>",
             "sinex.ingress.phone",
-            "sinex.lifecycle.phone",
         ]
     );
     assert_eq!(

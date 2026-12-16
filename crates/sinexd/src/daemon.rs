@@ -579,7 +579,6 @@ async fn serve(
         consumer_admin: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         read_grants: producer_grants.clone(),
         subjects: subjects.clone(),
-        writer: handle.clone(),
         reads,
         blobs: blobs.clone(),
     };

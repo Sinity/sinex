@@ -327,7 +327,7 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     assert_eq!(ack.refusal(), None);
     let request = one(ack.admitted()[0]);
     let before = h
-        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
         .await;
     let received = fetched_event(before);
     assert_eq!(received.payload, expected);
@@ -335,14 +335,14 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     assert_eq!(Some(received.commit_seq), ack.commit_seq());
     h.tombstone_materials(&[material]).await;
     let after = h
-        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
         .await;
     let erased = fetched_erasure(after);
     assert_eq!(erased.event, received.id);
     assert_eq!(erased.original_commit_seq, received.commit_seq);
     assert!(erased.commit_seq > erased.original_commit_seq);
     let denied = h
-        .operation::<Vec<FetchedEvent>>("narrow", "event_page", request)
+        .operation::<Vec<FetchedEvent>>("narrow", "event_page", &request)
         .await;
     assert_eq!(event_refusal(denied).kind, FetchRefusalKind::Denied);
     let mut conn = PgConnection::connect(&h.url).await.unwrap();
@@ -360,7 +360,7 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .await
     .unwrap();
     let unknown = h
-        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
         .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
@@ -374,7 +374,7 @@ async fn tombstoned_event_fetch_returns_erasure_under_grants(db: devkit::pg::Tes
     .await
     .unwrap();
     let unknown = h
-        .operation::<Vec<FetchedEvent>>("replica", "event_page", request)
+        .operation::<Vec<FetchedEvent>>("replica", "event_page", &request)
         .await;
     let unknown = event_refusal(unknown);
     assert_eq!(unknown.kind, FetchRefusalKind::Unavailable);
@@ -729,7 +729,7 @@ async fn a_page_fetch_answers_each_event_under_the_callers_grant(db: devkit::pg:
         .operation::<Vec<FetchedEvent>>("replica", "event_page", &page)
         .await;
     let socket = h
-        .socket::<Vec<FetchedEvent>>("/v1/event-page", "event_page", &page)
+        .socket::<Vec<FetchedEvent>>("reader", "/v1/event-page", "event_page", &page)
         .await;
     assert_eq!(reply.value(), socket.value());
     let events = reply.value().unwrap();

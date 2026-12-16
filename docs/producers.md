@@ -23,6 +23,11 @@ quiet hours and remaining interrupt budget at one committed policy revision.
 An authorized reader can distinguish a pending revision from unavailable
 settings. A caller without the grant receives a refusal before the read.
 
+The `event_page` operation reads a list of IDs in order at one snapshot.
+Each answer is a visible event, an erasure or a refusal. The `execution`
+operation joins shell observations by exact execution ID. It requires
+guarded access to both command and terminal observations.
+
 ### Frames
 
 A producer sends typed frames on its own ingress subject and receives typed replies.
@@ -207,7 +212,7 @@ Every outside producer declares a [recall class](recall.md#recall-classes) for e
 
 **Outside producers only add; deletion is the lifecycle.** A producer with a configured write grant sends materials, events and progress. It can take readings out of the live set through a lifecycle request like a CLI or MCP caller. Credentials limited to reading have no ingress or lifecycle publish permission.
 
-- **Requests**: archive, restore, undo and tombstone over a scope (references, a query, a material, a run), with the producer as actor, on `<root>.lifecycle.<producer>`. Tombstoning is reserved to the operator ([one command set](interfaces.md#one-command-set)), so a producer's tombstone request is answered only as a comparison.
+- **Requests.** The `lifecycle` operation takes a named scope, an action and a comparison flag. It uses the same handler as `/v1/lifecycle`. Archive, restore and undo preserve the original accepted scope on a retry with the same request ID. A producer can only preview a tombstone. Permanent deletion remains the operator's command.
 - **Only its own subjects, under its credential's classes.** A producer may name readings it produced, materials that arrived in its frames, runs and sources whose readings it produced, and operations it started; anything else is refused before an operation is recorded. The selection and its cascade are checked against the classes its credential reads or writes, never `sealed`, as a CLI caller's grants are.
 - **The operation outlives the reply.** It runs to its end or its first refusal even when the requester stops waiting; a driver that stops between batches releases the dirty keys those batches held.
 - **Same answers and refusals as the CLI.** The semantics, the whole-chain cascade and the refusal rules are [the lifecycle's](lifecycle.md#archive); the wire carries the same operation.

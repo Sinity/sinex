@@ -127,6 +127,7 @@ struct Harness {
 impl Harness {
     async fn socket<T: serde::de::DeserializeOwned>(
         &self,
+        token: &str,
         path: &str,
         operation: &str,
         arguments: impl serde::Serialize,
@@ -136,7 +137,7 @@ impl Harness {
         let socket = crate::api::router(
             self.api.clone(),
             self.requests.operations.clone(),
-            crate::api::Tokens::new(Some("reader".into()), None, None),
+            crate::api::Tokens::new(Some("reader".into()), Some("agent".into()), None),
             watch::channel(0).1,
             watch::channel(()).1,
         );
@@ -148,7 +149,7 @@ impl Harness {
         let reply = socket
             .oneshot(
                 axum::http::Request::post(path)
-                    .header("authorization", "Bearer reader")
+                    .header("authorization", format!("Bearer {token}"))
                     .header("content-type", "application/json")
                     .body(axum::body::Body::from(
                         serde_json::to_vec(&request).unwrap(),
@@ -323,7 +324,6 @@ impl Harness {
             consumer_admin: std::sync::Arc::new(tokio::sync::Mutex::new(())),
             read_grants: grants.clone(),
             subjects: subjects.clone(),
-            writer: handle.clone(),
             reads: reads.clone(),
             blobs: blobs.clone(),
         };
@@ -1020,11 +1020,7 @@ async fn producers_are_limited_to_their_own_subjects() {
     let mut reader_requests = daemon.subscribe("sx.*.phone").await.unwrap();
     acl_diagnostics::ready(&daemon).await.unwrap();
     let reader = connect("phone", "ppw").await.unwrap();
-    for subject in [
-        subjects.ingress("phone"),
-        subjects.lifecycle("phone"),
-        subjects.request("phone"),
-    ] {
+    for subject in [subjects.ingress("phone"), subjects.request("phone")] {
         reader.publish(subject, "{}".into()).await.unwrap();
     }
     reader.flush().await.unwrap();
@@ -1333,15 +1329,12 @@ async fn an_indirect_frame_is_handled_as_the_frame_it_names(db: devkit::pg::Test
 }
 
 impl Harness {
-    async fn lifecycle(&self, producer: &str, request: &Lifecycle) -> sinex_protocol::Reply {
-        let reply = rpc(
-            &self.client,
-            self.subjects.lifecycle(producer),
-            serde_json::to_vec(request).unwrap(),
-        )
-        .await
-        .unwrap();
-        serde_json::from_slice(&reply.payload).unwrap()
+    async fn lifecycle(
+        &self,
+        producer: &str,
+        request: &sinex_protocol::Lifecycle,
+    ) -> command_surface::Answer<Value> {
+        self.operation(producer, "lifecycle", request).await
     }
 
     /// Archive and then tombstone whole materials as the operator does.
@@ -1384,7 +1377,7 @@ impl Harness {
 #[devkit::test]
 async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDatabase) {
     use sinex_model::lifecycle::{Act, Scope};
-    use sinex_protocol::Reply;
+    use sinex_protocol::Lifecycle;
     let h = Harness::start_with_material_reader(db).await;
     let (mine, mine_frame) = h.material_frame("m1", b": 1760788800:0;ls\n");
     assert_eq!(h.send("kitty", &mine_frame).await.refusal(), None);
@@ -1423,7 +1416,9 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
             )
             .await;
         assert!(
-            matches!(&refused, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("no configured write family")),
+            refused
+                .failure()
+                .is_some_and(|failure| failure.kind == command_surface::FailureKind::Refused),
             "{refused:?}"
         );
     }
@@ -1441,7 +1436,9 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
         )
         .await;
     assert!(
-        matches!(&tombstone, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("reserved to the operator")),
+        tombstone.failure().is_some_and(|failure| failure.kind
+            == command_surface::FailureKind::Refused
+            && failure.message.contains("reserved to the operator")),
         "{tombstone:?}"
     );
 
@@ -1460,7 +1457,9 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
             )
             .await;
         assert!(
-            matches!(&foreign, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("produced")),
+            foreign.failure().is_some_and(|failure| failure.kind
+                == command_surface::FailureKind::Refused
+                && failure.message.contains("produced")),
             "{foreign:?}"
         );
     }
@@ -1497,7 +1496,9 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
         )
         .await;
     assert!(
-        matches!(&sealed, Reply::Failed { failure } if failure.kind == command_surface::FailureKind::Refused && failure.message.contains("grants")),
+        sealed.failure().is_some_and(|failure| failure.kind
+            == command_surface::FailureKind::Refused
+            && failure.message.contains("grants")),
         "{sealed:?}"
     );
     assert_eq!(h.count(&live("kitty")).await, 1);
@@ -1507,19 +1508,54 @@ async fn a_producer_archives_through_a_lifecycle_request(db: devkit::pg::TestDat
         .await
         .unwrap();
 
-    let archived = h
-        .lifecycle(
-            "kitty",
-            &Lifecycle {
-                act: Act::Archive,
-                scope: materials,
-                compare: false,
-            },
-        )
-        .await;
-    let Reply::Ok { result } = archived else {
-        panic!("{archived:?}");
+    assert_eq!(h.count(operations).await, before);
+    let archive = Lifecycle {
+        act: Act::Archive,
+        scope: materials,
+        compare: false,
     };
+    let request = command_surface::RunnableRequest::new(
+        "lifecycle",
+        serde_json::to_value(&archive).unwrap(),
+        sinex_model::OperationId::new().to_string(),
+    );
+    let send = async || {
+        sinex_transport::replies::request_json::<command_surface::Answer<Value>>(
+            &h.client,
+            h.subjects.request("kitty"),
+            "kitty",
+            &request,
+            Duration::from_secs(20),
+        )
+        .await
+        .unwrap()
+    };
+    let first = send().await;
+    let result = first.value().unwrap_or_else(|| panic!("{first:?}"));
+    let after_first = h.count(operations).await;
+    let retry = send().await;
+    assert_eq!(retry.value(), Some(result));
+    assert_eq!(h.count(operations).await, after_first);
+    let other_archive = Lifecycle {
+        scope: Scope::Materials {
+            materials: vec![other],
+        },
+        ..archive
+    };
+    let public = h
+        .socket::<Value>("agent", "/v1/lifecycle", "lifecycle", &other_archive)
+        .await;
+    let public_result = public.value().unwrap_or_else(|| panic!("{public:?}"));
+    assert_eq!(public_result["actor"], "agent");
+    assert_eq!(public_result["cascade"], result["cascade"]);
+    let restore = Lifecycle {
+        act: Act::Restore,
+        ..other_archive
+    };
+    let restored = h
+        .socket::<Value>("agent", "/v1/lifecycle", "lifecycle", restore)
+        .await;
+    assert!(restored.value().is_some(), "{restored:?}");
     assert_eq!(result["actor"], "producer:kitty", "{result}");
     assert_eq!(result["cascade"]["materials"], 1, "{result}");
     assert_eq!(h.count(&live("kitty")).await, 0);

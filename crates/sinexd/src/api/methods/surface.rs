@@ -14,6 +14,9 @@ pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
         command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
     table
+        .bind("lifecycle", lifecycle::Named(api.clone()))
+        .expect("lifecycle binds a named selection");
+    table
         .bind("event_page", events::EventPage(api.clone()))
         .expect("event page binds a list of IDs");
     table
