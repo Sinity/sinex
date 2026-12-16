@@ -27,6 +27,13 @@ A producer sends typed frames on its own ingress subject and receives typed repl
 
 **Materials are named by content, not by place.** A material is identified by its ID, decoded digest and decoded length; receipts, inventory and replay plans never carry a storage location, and a server request never names a path the client chose. Material bytes travel in the shared framed encoding, and Sinex checks the decoded identity before storing them. A material may instead be listed as its content-defined chunks (`chunks`, each a name and length), with only the chunks Sinex does not hold sent; Sinex verifies the whole decoded material before acknowledging its ID ([materials](materials.md#bytes-before-rows)). A producer on the same host passes its frozen encoded files locally; only a configured remote upload root transfers chunk messages.
 
+Upload chunks and reply data frames carry the original bytes as the NATS payload.
+One `Sinex-Chunk` header holds the JSON frame fields, including the offset.
+The broker limit includes all headers, including the producer's message ID.
+Control messages use JSON payloads. An upload acknowledgement identifies both
+the chunk metadata and its bytes. A reply is complete only after its final
+length and digest agree with the received bytes.
+
 **Local refusals are typed.** The producer client distinguishes a refused frame file (an invalid name, bytes that do not match, a group or mode outside configuration) from a transient filesystem error, which keeps its original I/O kind and OS code, so a producer can decide between fixing and retrying without reading error text.
 
 **Material byte pages.** An authenticated `FetchMaterial` names the material, an inclusive decoded-byte `offset`, an optional exclusive `end` and a positive `byte_budget`. The reply carries the material metadata, page offset, decoded bytes and `next_offset` when the range continues. An omitted end means the material's length; an empty range returns an empty final page. Each page checks current family, kind, class, privacy and sealed-byte access, so continuing at a returned offset needs permission for the next page. Page budgets bound each transfer, never the material's size. The scope checked is the one recorded with the material's original receipt, which must match the authenticated producer, family, source name and version.
