@@ -530,6 +530,10 @@ in
         watch = cfg.session.watch;
       }) // {
         signals = cfg.signals;
+        storage_paths = {
+          database = cfg.database.dataDir;
+          broker = "${cfg.stateDir}/nats";
+        };
         derivations = mapAttrs (_: d: d.enable) cfg.derivations;
         staging_roots = cfg.stagingRoots;
         inherit (cfg) tags activity project_attribution rhythm screen_text;

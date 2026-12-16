@@ -906,3 +906,45 @@ fn capped_derivation_backlog_is_a_lower_bound() {
         "{status}"
     );
 }
+
+#[devkit::test]
+async fn storage_status_reports_the_last_measurement_without_committed_samples(
+    db: devkit::pg::TestDatabase,
+) {
+    let world = world_with_api(
+        db,
+        Default::default(),
+        PgPoolOptions::new().max_connections(READ_CONNECTIONS),
+        |api| {
+            api.sampler.update(|state| {
+                let now = Timestamp::now().unix_ns();
+                for seconds in [120, 60, 0] {
+                    let at =
+                        Timestamp::from_unix_ns(now - i128::from(seconds) * 1_000_000_000).unwrap();
+                    let free = 86400 + seconds as u64;
+                    state.observe_storage(
+                        at,
+                        [
+                            ("database".into(), Ok((7, free))),
+                            ("broker".into(), Ok((7, free))),
+                            ("store".into(), Err("unreadable".into())),
+                        ],
+                    );
+                }
+            });
+        },
+    )
+    .await;
+    let result = status(&world).await;
+    let disks = result["storage"]["filesystems"].as_array().unwrap();
+    assert_eq!(disks.len(), 2);
+    let shared = disks.iter().find(|d| d["filesystem"] == 7).unwrap();
+    assert_eq!(shared["available_bytes"], 86400);
+    assert_eq!(shared["seconds_left"], 86400);
+    assert_eq!(shared["warning"], "interrupt");
+    assert!(
+        disks
+            .iter()
+            .any(|d| d["reason"] == "unreadable" && d["available_bytes"].is_null())
+    );
+}
