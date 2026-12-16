@@ -372,6 +372,7 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
     let w = Bounds::window(at(995), at(1200)).unwrap();
     let n = Neighbour {
         kinds: vec![
+            Kind::only("work.act", &[("act", "act inside the window")]),
             Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
             Kind::only("state.interval", &[("state_kind", "desktop.focus")]),
             Kind::only("state.interval", &[("state_kind", "systemd.unit")]),
@@ -412,13 +413,45 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
             ],
         ),
     ] {
-        let found: Vec<_> = nearest(&mut tx, w, &n, after, &[], &mut Vec::new())
+        let rows = nearest(&mut tx, w, &n, after, &[], &mut Vec::new())
             .await
-            .unwrap()
-            .into_iter()
-            .map(|row| row.event.id)
-            .collect();
+            .unwrap();
+        let found: Vec<_> = rows.iter().map(|row| row.event.id).collect();
         assert_eq!(found, expected.map(named));
+
+        // Duplicate filters must not consume a second slot. Each value gets
+        // its own limit even when another value has a closer neighbour.
+        let mut grouped = n.clone();
+        grouped.per = Some("state_kind");
+        grouped.count = 2;
+        let mut reads = Vec::new();
+        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut reads)
+            .await
+            .unwrap();
+        let ids_for = |state: &str| {
+            by_state
+                .iter()
+                .filter(|row| row.event.payload["state_kind"] == state)
+                .map(|row| row.event.id)
+                .collect::<Vec<_>>()
+        };
+        let focus = if after {
+            ["focus inside the window", "focus opening inside the window"]
+        } else {
+            [
+                "focus spanning the window",
+                "focus ends a microsecond before the window",
+            ]
+        };
+        assert_eq!(ids_for("desktop.focus"), focus.map(named));
+        let units: Vec<_> = after
+            .then(|| named("unit inside the window"))
+            .into_iter()
+            .collect();
+        assert_eq!(ids_for("systemd.unit"), units);
+        assert_eq!(by_state.len(), focus.len() + units.len());
+        let groups = if after { 2 } else { 1 };
+        assert_eq!(reads.len(), groups * n.kinds.len());
     }
     tx.commit().await.unwrap();
 }
@@ -460,7 +493,8 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
         named("focus reaching but archived"),
         named("focus open but archived"),
     ];
-    crate::lifecycle::move_events(&mut conn, Act::Archive, archived.clone(), &NoDerivations).await;
+    crate::lifecycle::tests::move_events(&mut conn, Act::Archive, archived.clone(), &NoDerivations)
+        .await;
 
     // The independently known answer for the first window, by name.
     let (_, first) = &windows()[0];
@@ -501,8 +535,8 @@ async fn window_reads_cover_reaching_intervals_and_nearest_events(db: devkit::pg
 
     // Liveness moves both ways: a restored interval is read again, a newly
     // archived one is not.
-    crate::lifecycle::move_events(&mut conn, Act::Restore, archived, &NoDerivations).await;
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(&mut conn, Act::Restore, archived, &NoDerivations).await;
+    crate::lifecycle::tests::move_events(
         &mut conn,
         Act::Archive,
         vec![
@@ -572,10 +606,16 @@ async fn a_fenced_interval_reaches_no_window_after_its_fence(db: devkit::pg::Tes
     for restored in [false, true] {
         if restored {
             let ids = vec![fenced_id];
-            crate::lifecycle::move_events(&mut conn, Act::Archive, ids.clone(), &NoDerivations)
-                .await;
+            crate::lifecycle::tests::move_events(
+                &mut conn,
+                Act::Archive,
+                ids.clone(),
+                &NoDerivations,
+            )
+            .await;
             assert_eq!(runs_read(&mut conn, whole(), 300).await, [open_id]);
-            crate::lifecycle::move_events(&mut conn, Act::Restore, ids, &NoDerivations).await;
+            crate::lifecycle::tests::move_events(&mut conn, Act::Restore, ids, &NoDerivations)
+                .await;
         }
         for asked in [narrowed, whole] {
             let both = runs_read(&mut conn, asked(), 300).await;

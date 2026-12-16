@@ -20,6 +20,7 @@ use sinex_model::derivation::{InputQuery, InputRange, Kind, Neighbour};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{Event, EventId, Timestamp};
 
+pub mod accessibility;
 pub mod activity;
 pub mod activitywatch;
 pub mod attribution;
@@ -73,6 +74,9 @@ pub enum KeyState {
 /// Configuration and clocks a derivation may read, so `compute` stays pure.
 #[derive(Clone, Debug)]
 pub struct Env {
+    /// The outside input versions visible in the same snapshot as the readings.
+    pub outside_classes:
+        std::collections::BTreeMap<sinex_model::KindRef, sinex_model::event_types::RecallClass>,
     pub now: Timestamp,
     /// The operator's zone and logical-day start, one setting.
     pub time_settings: TimeSettings,
@@ -82,6 +86,7 @@ pub struct Env {
 impl Env {
     pub fn at(now: Timestamp, time_settings: TimeSettings) -> Self {
         Self {
+            outside_classes: Default::default(),
             now,
             time_settings,
             settings: Value::Null,
@@ -138,11 +143,6 @@ pub trait Keyed: Send + Sync {
 
     fn inputs(&self, key: &Self::Key, env: &Env) -> Option<InputQuery>;
 
-    /// The live readings this key needs, named by event ID, including readings with unknown time.
-
-    fn exact_inputs(&self, _: &Self::Key, _: &Env) -> Option<Vec<EventId>> {
-        None
-    }
     /// Whether this key's inputs are exactly the events `keys_for` names it
     /// for. The store then keeps that list as the events are admitted, and
     /// the key is read by event ID; `inputs` adds what no event names the
@@ -278,9 +278,6 @@ pub trait AnyKeyed: Send + Sync {
     }
     fn keys_for(&self, input: &KeyView<'_>, env: &Env) -> Vec<Value>;
     fn inputs(&self, key: &Value, env: &Env) -> Option<InputQuery>;
-    fn exact_inputs(&self, _: &Value, _: &Env) -> Option<Vec<EventId>> {
-        None
-    }
     fn stores_inputs(&self, _: &Value) -> bool {
         false
     }
@@ -324,13 +321,6 @@ impl<K: Keyed> AnyKeyed for K {
     }
     fn inputs(&self, key: &Value, env: &Env) -> Option<InputQuery> {
         Keyed::inputs(
-            self,
-            &serde_json::from_value::<K::Key>(key.clone()).ok()?,
-            env,
-        )
-    }
-    fn exact_inputs(&self, key: &Value, env: &Env) -> Option<Vec<EventId>> {
-        Keyed::exact_inputs(
             self,
             &serde_json::from_value::<K::Key>(key.clone()).ok()?,
             env,
@@ -510,8 +500,11 @@ pub fn per_event() -> Vec<Box<dyn AnyPerEvent>> {
 
 /// Pure per-event derivations using the declared rules.
 pub fn per_event_with(configuration: &Configuration) -> Result<Vec<Box<dyn AnyPerEvent>>, String> {
-    let mut all: Vec<Box<dyn AnyPerEvent>> =
-        vec![Box::new(embedding::Embeddings), Box::new(library::Hints)];
+    let mut all: Vec<Box<dyn AnyPerEvent>> = vec![
+        Box::new(accessibility::Accessibility),
+        Box::new(embedding::Embeddings),
+        Box::new(library::Hints),
+    ];
     if !configuration.tags.is_empty() {
         all.push(Box::new(tags::TagApplier::new(configuration.tags.clone())?));
     }

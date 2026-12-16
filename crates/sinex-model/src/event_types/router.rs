@@ -87,6 +87,7 @@ impl crate::EventPayload for DeviceTrafficSampled {
         static DECLARATION: std::sync::OnceLock<crate::KindDeclaration> =
             std::sync::OnceLock::new();
         DECLARATION.get_or_init(|| crate::KindDeclaration {
+            recall_class: None,
             kind: crate::KindRef {
                 name: Self::EVENT_TYPE.into(),
                 version: Self::VERSION,

@@ -238,7 +238,7 @@ async fn admission_runs_do_not_prove_gaps_and_drift_keeps_recorded_changes(
     )
     .await;
     let before = current_seq(&mut conn).await.unwrap();
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![drift_id],
@@ -574,7 +574,7 @@ async fn recorded_gaps_follow_the_cut_and_current_grants_on_a_mixed_source(
         .execute(&mut conn)
         .await
         .unwrap();
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![first_id],

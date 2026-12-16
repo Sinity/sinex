@@ -265,3 +265,17 @@ Budgets are p95, warm, at ten years of daily and two years of hourly data per me
 | track record, 10,000 resolved | ≤ 30 ms | a forecasts read model with score columns written at resolution |
 | backtest, daily forecaster over 2 years | ≤ 2 s | one sort-merge sweep over a figure-history index against the origins' positions |
 | `place.visit` over a day of 1 Hz location | ≤ 200 ms | one pass with a running centroid |
+
+## A selected draft
+
+The analysis library can reconstruct text from confirmed edits for one explicitly selected
+editor and half-open time range. It requires an ordinary field and a known
+starting text. It ignores other editors. A sensitive or unidentified field in the selected editor ends the known span without exposing the field contents.
+The selected byte range must have valid UTF-8 boundaries. A paste requires evidence of
+the inserted text. A clipboard offer by itself cannot establish a paste.
+
+The result is one text span with the ordered citations that establish it.
+A gap, unresolved movement or uncertain composition ends the known portion
+at the last established version. A contradictory snapshot ends the span too. Start a separate reconstruction at a later known snapshot. Without a snapshot there is no established text. The caller must supply
+the focus, coverage and committed edit evidence. Physical key names alone
+cannot establish those facts.

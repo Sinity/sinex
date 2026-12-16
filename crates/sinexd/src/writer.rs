@@ -739,15 +739,6 @@ impl WriterHandle {
         .await
     }
 
-    #[cfg(test)]
-    pub(crate) async fn lifecycle_step(
-        &self,
-        operation: &lifecycle::Operation,
-        roots: lifecycle::Roots,
-    ) -> Result<LifecycleStep, WriteError> {
-        self.lifecycle_batch(operation, roots, None).await
-    }
-
     pub(crate) async fn lifecycle_batch(
         &self,
         operation: &lifecycle::Operation,

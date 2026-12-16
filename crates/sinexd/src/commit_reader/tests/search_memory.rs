@@ -7,6 +7,7 @@ async fn search_page(conn: &mut sinex_store::AdmissionContext) -> commit_log::Pa
             version: 1,
         },
         "synthetic".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.search = sinex_model::kinds::Search::WordsAndTrigram;
     sinex_schema::kinds::register(conn, "synthetic", std::slice::from_ref(&declaration))

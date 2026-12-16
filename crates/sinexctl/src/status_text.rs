@@ -22,6 +22,36 @@ pub(crate) fn render(status: &Value) -> String {
             }
         }
     }
+    if let Some(reason) = status["storage"]["reason"].as_str() {
+        out.push_str(&format!("storage: unknown ({reason})\n"));
+    }
+    for disk in status["storage"]["filesystems"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        let components = disk["components"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect::<Vec<_>>()
+            .join(", ");
+        let free = disk["available_bytes"].as_u64().map_or_else(
+            || "space unknown".into(),
+            |bytes| format!("{bytes} bytes available"),
+        );
+        let estimate = disk["seconds_left"].as_u64().map_or_else(
+            || {
+                format!(
+                    "time to full unknown ({})",
+                    disk["reason"].as_str().unwrap_or("no measurement")
+                )
+            },
+            |seconds| format!("{:.2} days to full", seconds as f64 / 86400.),
+        );
+        out.push_str(&format!("storage ({components}): {free}, {estimate}\n"));
+    }
     let reasons: Vec<_> = status["reasons"]
         .as_array()
         .into_iter()

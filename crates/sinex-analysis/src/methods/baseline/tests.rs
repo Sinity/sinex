@@ -1,4 +1,4 @@
-use super::super::observed;
+use super::super::tests::observed;
 use super::*;
 use crate::cell::{Cell, Missing};
 

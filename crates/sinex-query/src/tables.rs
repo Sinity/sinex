@@ -91,6 +91,7 @@ macro_rules! event_fields {
     ($then:ident!($($args:tt)*)) => {
         $then!($($args)* {
             Id = ("id", FieldType::Id, "event ID"),
+            RecallClass = ("recall_class", FieldType::Text, "role in recall"),
             EventType = ("event_type", FieldType::Text, "event type"),
             KindVersion = ("kind_version", FieldType::Integer, "kind version"),
             Validation = ("validation", FieldType::Enum(sinex_model::Validation::VALUES), "validation"),
