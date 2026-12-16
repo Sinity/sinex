@@ -49,6 +49,8 @@
         inherit pkgs toolchain;
         packages = [
           pkgs.nix
+          pkgs.dbus
+          pkgs.util-linux
           postgres
           pkgs.nats-server
           pkgs.python3
