@@ -1340,3 +1340,108 @@ async fn keyed_writes_preserve_historical_live_memberships(db: devkit::pg::TestD
     tx.rollback().await.unwrap();
     assert_eq!(h.send("host-a", &timed).await, receipt);
 }
+
+#[devkit::test]
+async fn a_planned_write_curates_once_and_refuses_a_competing_tag(db: devkit::pg::TestDatabase) {
+    use sinex_library::{
+        curation::Snapshot,
+        plan::{self, Caller, Outcome},
+    };
+    use sinex_model::{
+        EventPayload, Timestamp,
+        event_types::library::{Act, Curation, CurationKind, LibraryRecord},
+    };
+    use sinex_sources::sources::library::{self, RequestWriter};
+    let mut writer = grant("curator", false);
+    writer.kind_prefixes = vec!["library".into()];
+    writer.write = Some(test_write("curator", vec![Curation::declaration().clone()]));
+    let h = Harness::start_with_grants(
+        db,
+        std::collections::BTreeMap::from([("curator".into(), writer)]),
+    )
+    .await;
+    let mut conn = PgConnection::connect(&h.url).await.unwrap();
+    let caller = Caller {
+        author: "curator".into(),
+        via: "client".into(),
+    };
+    let mut writes = Vec::new();
+    for id in ["first", "competing"] {
+        let act = Act::DefineTag {
+            tag: "synthetic".into(),
+            namespace: None,
+            description: Some(id.into()),
+        };
+        let Outcome::Written(planned) = plan::plan(
+            &mut conn,
+            Some(id.into()),
+            &[act],
+            &caller,
+            Timestamp::from_unix_secs(1700000000).unwrap(),
+        )
+        .await
+        .unwrap() else {
+            panic!("new request")
+        };
+        let [record] = planned.records.as_slice() else {
+            panic!("one tag definition")
+        };
+        let acquired = library::request_material(
+            &[LibraryRecord::Curation(record.clone())],
+            RequestWriter {
+                author: &record.author,
+                via: &record.via,
+            },
+            "test-host",
+            "curate",
+            record.at,
+        );
+        let captured = acquired.material.unwrap();
+        let (material_id, mut frame) =
+            h.material_for("curator", &format!("material-{id}"), &captured.bytes);
+        let Ingress::Material { material, .. } = &mut frame else {
+            unreachable!()
+        };
+        material.input = acquired.input;
+        material.manifest = captured.manifest;
+        material.parser = library::REQUEST.parser.into();
+        material.parser_version = library::REQUEST.parser_version;
+        assert_eq!(h.send("curator", &frame).await.refusal(), None);
+        writes.push(Ingress::Write {
+            frame: id.into(),
+            source: Some(test_source("curator")),
+            planned_read: planned.planned_read.unwrap(),
+            events: vec![ProducerEvent {
+                kind: Curation::declaration().kind.clone(),
+                payload: json!(record),
+                location: Some(RecordLocation {
+                    material: material_id,
+                    record_offset: 0,
+                }),
+                output_index: 0,
+                parents: vec![],
+                reading_order: None,
+                class: Class::Open,
+            }],
+            failures: vec![],
+            replace: None,
+        });
+    }
+    let first = h.send("curator", &writes[0]).await;
+    assert_eq!(first.refusal(), None);
+    assert_eq!(h.send("curator", &writes[0]).await, first);
+    let stale = h.send("curator", &writes[1]).await;
+    assert_eq!(
+        stale.refusal().map(|r| r.0),
+        Some(FrameRefusal::Conflict),
+        "{stale:?}"
+    );
+    let mut snapshot = Snapshot::new();
+    snapshot
+        .load_kind(&mut conn, CurationKind::TagDefinition)
+        .await
+        .unwrap();
+    let current = snapshot.current().unwrap();
+    assert_eq!(current.len(), 1);
+    assert_eq!(current[0].request, "first");
+}
