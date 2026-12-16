@@ -412,13 +412,32 @@ async fn assert_nearest_reads(conn: &mut PgConnection, named: &impl Fn(&str) -> 
             ],
         ),
     ] {
-        let found: Vec<_> = nearest(&mut tx, w, &n, after, &[], &mut Vec::new())
+        let rows = nearest(&mut tx, w, &n, after, &[], &mut Vec::new())
             .await
-            .unwrap()
-            .into_iter()
-            .map(|row| row.event.id)
-            .collect();
+            .unwrap();
+        let found: Vec<_> = rows.iter().map(|row| row.event.id).collect();
         assert_eq!(found, expected.map(named));
+
+        // Duplicate filters must not consume a second slot. Each value gets
+        // its own limit even when another value has a closer neighbour.
+        let mut grouped = n.clone();
+        grouped.per = Some("state_kind");
+        grouped.count = 1;
+        let mut reads = Vec::new();
+        let by_state = nearest(&mut tx, w, &grouped, after, &rows, &mut reads)
+            .await
+            .unwrap();
+        let mut expected = vec![named(if after {
+            "focus inside the window"
+        } else {
+            "focus spanning the window"
+        })];
+        if after {
+            expected.push(named("unit inside the window"));
+        }
+        assert_eq!(by_state.len(), expected.len());
+        assert!(by_state.iter().all(|row| expected.contains(&row.event.id)));
+        assert_eq!(reads.len(), expected.len() * n.kinds.len());
     }
     tx.commit().await.unwrap();
 }
