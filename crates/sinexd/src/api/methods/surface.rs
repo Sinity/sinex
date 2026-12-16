@@ -201,11 +201,6 @@ impl Api {
             ReadView, Rows, RowsReply, Step, StepOutcome, StepReply, StepReport,
         };
         request.validate()?;
-        if let [Step::Recall(recall)] = request.steps.as_slice() {
-            return self.recall_line(&request, recall, caller, metadata).await;
-        }
-        let mut context = self.context();
-        let mut conn = self.acquire(caller).await?;
         let writes = request.steps.iter().any(|step| match step {
             Step::Read(_) | Step::Recall(_) => false,
             Step::Archive(options) | Step::Restore(options) | Step::Undo(options) => {
@@ -213,6 +208,42 @@ impl Api {
             }
             Step::Save(_) | Step::Note(_) => true,
         });
+        // Stay ahead of request acceptance, population selection and recall rendering.
+        if request.explain {
+            if metadata.cursor().is_some() {
+                return Err(Error::bad_request("explain starts a new question"));
+            }
+            let recall = matches!(request.steps.as_slice(), [Step::Recall(_)]);
+            let text = match request.steps.as_slice() {
+                [Step::Recall(options)] => {
+                    self.recall_question(request.selection.as_deref(), options.cwd.as_deref())?
+                }
+                _ => request.selection.expect("validated query"),
+            };
+            let mut conn = self.acquire(caller).await?;
+            let plan = sinex_store::query::explain(&mut conn, &text, &self.context(), recall)
+                .await
+                .map_err(|error| Error::from(error).in_query(&text))?;
+            return Ok(SurfaceAnswer::ok(RowsReply {
+                population: None,
+                references: Vec::new(),
+                steps: vec![StepReport {
+                    verb: "explain".into(),
+                    outcome: StepOutcome::Done {
+                        reply: StepReply::Explain {
+                            plan: Box::new(plan),
+                            would_write: writes,
+                            steps: request.steps,
+                        },
+                    },
+                }],
+            }));
+        }
+        if let [Step::Recall(recall)] = request.steps.as_slice() {
+            return self.recall_line(&request, recall, caller, metadata).await;
+        }
+        let mut context = self.context();
+        let mut conn = self.acquire(caller).await?;
         let lifecycle = request
             .steps
             .iter()
@@ -695,7 +726,9 @@ impl Api {
                 if let StepOutcome::Done { reply } = &mut report.outcome {
                     match reply {
                         StepReply::Records(records) => values.extend(records.iter_mut()),
-                        StepReply::Written(_) | StepReply::Recall(_) => {}
+                        StepReply::Written(_)
+                        | StepReply::Recall(_)
+                        | StepReply::Explain { .. } => {}
                         StepReply::Trace(pages) => {
                             for page in pages {
                                 values.extend(page.rows.iter_mut());

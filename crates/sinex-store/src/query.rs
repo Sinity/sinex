@@ -215,6 +215,144 @@ async fn current_catalog(
     }
 }
 
+fn check_recall(query: &Plan, text: &str, recall_only: bool) -> Result<()> {
+    if recall_only
+        && !matches!(
+            query.source,
+            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
+        )
+    {
+        return Err(Error::Invalid(format!(
+            "{text} is not a recall question; read it with sinexctl '{text}'"
+        )));
+    }
+    Ok(())
+}
+
+fn recall_events(query: &Plan, selection: &recall::Selection) -> Plan {
+    Plan {
+        source: Source::Table {
+            table: Table::Events,
+            alias: None,
+        },
+        filter: Some(Expr::And(
+            vec![selection.filter(), recall::input_filter()]
+                .into_iter()
+                .chain(query.filter.clone())
+                .collect(),
+        )),
+        stages: query.stages.clone(),
+        ranked: query.ranked,
+    }
+}
+
+/// Continuations retain their resolved position. Only execution may
+/// translate a timestamp by consulting persisted events.
+fn read_position(query: &Plan, initial: i64, head: i64, continuing: bool) -> Result<AsOf> {
+    let requested = if continuing {
+        None
+    } else {
+        query.stages.iter().rev().find_map(|stage| match stage {
+            Stage::AsOf(position) => Some(*position),
+            _ => None,
+        })
+    };
+    match requested.unwrap_or(AsOf::Seq(initial)) {
+        AsOf::Seq(seq) if !(0..=head).contains(&seq) => Err(Error::Invalid(
+            "as-of position is outside the known archive".into(),
+        )),
+        position => Ok(position),
+    }
+}
+
+/// The SQL is the parameterized relation, before ordering and paging. Do
+/// not evaluate event-dependent selectors or initialize calendar inputs.
+pub async fn explain(
+    conn: &mut PgConnection,
+    text: &str,
+    context: &Context,
+    recall_only: bool,
+) -> Result<sinex_model::query_reply::Explanation> {
+    let mut tx = conn.begin().await?;
+    read_one_snapshot(&mut tx).await?;
+    let mut ctx = context.clone();
+    ctx.catalog = Some(current_catalog(&mut tx, &ctx).await?);
+    let (input, _) = continuation::query_input(text, &ctx)?;
+    let saved = matches!(
+        input.relation.source,
+        query_language::ast::Source::Saved { .. }
+    );
+    let query = saved::resolve(&mut tx, input).await?.bind(&ctx)?;
+    check_recall(&query, text, recall_only)?;
+    let head = current_seq(&mut tx).await?;
+    tx.commit().await?;
+    use sinex_model::query_reply::SelectionKind;
+    let classification = match &query.source {
+        _ if saved => SelectionKind::Saved,
+        Source::Walk { .. } => SelectionKind::Walk,
+        Source::Table { .. } if query.ranked => SelectionKind::Search,
+        Source::Table { .. } => SelectionKind::Query,
+        _ => SelectionKind::Recall,
+    };
+    let position = read_position(&query, head, head, false)?;
+    let mut lookup = None;
+    let mut bounds = query.coverage_scope().map(|scope| (scope.from, scope.to));
+    let events;
+    let mut executable = &query;
+    let relation = match &query.source {
+        Source::Table { table, alias } => alias.map_or_else(|| table.name(), |a| a.name),
+        Source::Recall { from, to } => {
+            bounds = Some((*from, *to));
+            events = recall_events(
+                &query,
+                &recall::Selection::Window {
+                    from: *from,
+                    to: *to,
+                    inclusive: false,
+                    session: None,
+                },
+            );
+            executable = &events;
+            "events"
+        }
+        Source::RecallLast { .. } => {
+            lookup = Some("select the latest visible session");
+            "events"
+        }
+        Source::RecallMark { .. } => {
+            lookup = Some("locate the visible mark");
+            "events"
+        }
+        Source::Walk { .. } => {
+            lookup = Some("resolve the starting reference and traverse provenance");
+            "events"
+        }
+    };
+    if matches!(position, AsOf::Time(_)) {
+        lookup = Some("resolve the historical position");
+    }
+    let (fields, statement) = if let (None, AsOf::Seq(seq)) = (lookup, position) {
+        let compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
+        (compiled.columns, Some(compiled.answer.render().0))
+    } else {
+        (Vec::new(), None)
+    };
+    Ok(sinex_model::query_reply::Explanation {
+        zone: ctx.zone_name(),
+        day_start: ctx.day_start.to_string(),
+        now: ctx.now.to_string(),
+        from: bounds.map(|(from, _)| from.to_string()),
+        until: bounds.map(|(_, until)| until.to_string()),
+        relation: relation.to_owned(),
+        units: executable.units(&fields),
+        fields,
+        read_as: read_as(&query, &ctx.zone),
+        statement,
+        lookup: lookup.map(str::to_owned),
+        classification,
+    })
+}
+
 /// Bind the authored or structured question against this transaction's declarations.
 pub async fn run(
     conn: &mut PgConnection,
@@ -540,16 +678,7 @@ async fn run_in_snapshot(
         range.apply(&mut bound)?;
     }
     let query = &bound;
-    if recall_only
-        && !matches!(
-            query.source,
-            Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
-        )
-    {
-        return Err(Error::Invalid(format!(
-            "{text} is not a recall question; read it with sinexctl '{text}'"
-        )));
-    }
+    check_recall(query, text, recall_only)?;
     let capture_selection = recall_only
         && query
             .stages
@@ -590,23 +719,13 @@ async fn run_in_snapshot(
             "read cursor belongs to another position".into(),
         ));
     }
-    if page.cursor.is_none() {
-        for stage in &query.stages {
-            match stage {
-                Stage::AsOf(AsOf::Seq(s)) => seq = *s,
-                Stage::AsOf(AsOf::Time(t)) => seq = seq_at(tx, *t).await?,
-                _ => {}
-            }
-        }
-    }
+    seq = match read_position(query, seq, current, page.cursor.is_some())? {
+        AsOf::Seq(seq) => seq,
+        AsOf::Time(t) => seq_at(tx, t).await?,
+    };
     if position.is_some_and(|position| position != seq) {
         return Err(Error::Invalid(
             "query context differs from the accepted read position".into(),
-        ));
-    }
-    if seq < 0 || seq > current {
-        return Err(Error::Invalid(
-            "as-of position is outside the known archive".into(),
         ));
     }
     if matches!(query.source, Source::Walk { .. })
@@ -726,6 +845,9 @@ async fn run_in_snapshot(
                     read_as: reading,
                     resolved: read.resolved(),
                     columns,
+                    // Walks project identities, links, depth and reading data.
+                    // They expose no duration expressions.
+                    units: Default::default(),
                     total,
                     total_exact: true,
                     page: read.info(
@@ -760,20 +882,7 @@ async fn run_in_snapshot(
         }
         Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. } => {
             let selection = recall::select(tx, &query.source, &read.ctx, read.seq, None).await?;
-            let as_events = Plan {
-                source: Source::Table {
-                    table: Table::Events,
-                    alias: None,
-                },
-                filter: Some(Expr::And(
-                    vec![selection.filter(), recall::input_filter()]
-                        .into_iter()
-                        .chain(query.filter.clone())
-                        .collect(),
-                )),
-                stages: query.stages.clone(),
-                ranked: query.ranked,
-            };
+            let as_events = recall_events(query, &selection);
             let compiled = compile_query(tx, &read.ctx, read.seq, &as_events).await?;
             // A bare window also counts presentation products, without
             // admitting them as activity or provenance of the preview.
@@ -1287,6 +1396,7 @@ async fn page_of(
             query: text.into(),
             read_as: read_as(query, &read.ctx.zone),
             resolved: read.resolved(),
+            units: query.units(&compiled.columns),
             columns: compiled.columns,
             rows: selected
                 .into_iter()

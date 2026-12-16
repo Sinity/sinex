@@ -37,7 +37,7 @@ pub(super) fn vocabulary<'a>(names: impl Iterator<Item = &'a String> + Clone) ->
                 } else if f.name == "text" {
                     FieldKind::Words
                 } else {
-                    field_kind(f.ty)
+                    f.kind()
                 },
                 values: if let FieldType::Enum(v) = f.ty {
                     v.iter().map(|v| (*v).into()).collect()

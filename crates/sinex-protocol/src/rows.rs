@@ -21,6 +21,9 @@ pub struct Rows {
     /// answer reports a lower bound rather than scanning the answer again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub total: bool,
+    /// Resolve the question and describe all steps without executing any of them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub explain: bool,
     /// Continue a read from an accepted write request's original question.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted: Option<sinex_model::OperationId>,
@@ -29,6 +32,16 @@ pub struct Rows {
 impl Rows {
     /// Population constraints are independent of transport and verb spelling.
     pub fn validate(&self) -> Result<(), Failure> {
+        if self.explain
+            && (self.accepted.is_some()
+                || self.references.is_some()
+                || self.selection.is_none() && !matches!(self.steps.as_slice(), [Step::Recall(_)]))
+        {
+            return Err(Failure::new(
+                FailureKind::BadRequest,
+                "explain needs a new query or recall selection",
+            ));
+        }
         if self.selection.is_some() && self.references.is_some() {
             return Err(Failure::new(
                 FailureKind::BadRequest,
@@ -272,6 +285,11 @@ pub enum StepOutcome {
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", content = "reply", rename_all = "snake_case")]
 pub enum StepReply {
+    Explain {
+        plan: Box<sinex_model::query_reply::Explanation>,
+        would_write: bool,
+        steps: Vec<Step>,
+    },
     Records(Vec<serde_json::Value>),
     Trace(Vec<sinex_model::query_reply::QueryPage>),
     /// The rendered pack of the population page: its text, presentation,
