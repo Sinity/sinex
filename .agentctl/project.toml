@@ -1,4 +1,6 @@
 schema = 1
+# Which pool an operation queues in, its deadline and unit limits are the
+# host's scheduling: Sinnix declares them (sinnix.services.agentctl.operations).
 [project]
 id = "sinex"
 display_name = "Sinex"
@@ -17,27 +19,19 @@ CARGO_INCREMENTAL = "0"
 source = "snapshot"
 description = "Format check, dependency boundaries and clippy against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "check"]
-pool = "compile"
 result = "exit"
-timeout_seconds = 1800
 
 [operations.test]
 source = "snapshot"
 description = "All Rust tests under nextest; each database test clones the schema template"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
-pool = "bulk"
 result = "exit"
-# A contended initial build can take an hour; the complete test phase takes
-# about ten minutes. Individual nextest deadlines remain unchanged.
-timeout_seconds = 4500
 cache = "none"
 
 [operations.catalog]
 description = "Regenerate nix/catalog.json from the source declarations (sinexd admin catalog, compiled against the schema database)"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "db", "exec", "--", "bash", "-c", "cargo run --locked --quiet -p sinexd -- admin catalog > nix/catalog.json.new && mv nix/catalog.json.new nix/catalog.json"]
-pool = "compile"
 result = "exit"
-timeout_seconds = 1800
 cache = "none"
 
 [operations.focused]
@@ -45,74 +39,55 @@ source = "snapshot"
 description = "Selected nextest runs. Optional --incremental before -p PACKAGE and filters. Query/API: -p sinex-schema -p sinex-store -p sinexd --lib --bin sinexd -E 'test(query::tests::) or test(api::tests::queries::)'. --lib alone excludes daemon tests; full suites use bulk test"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "test"]
 arguments = "required"
-pool = "normal"
 environment = { DEVKIT_RUN_RESULT = "json" }
 result = "json"
-# The outer budget includes compilation; individual test deadlines are unchanged.
-timeout_seconds = 3600
 
 [operations.package]
 description = "Build the Nix runtime package. Required checks and tests run separately."
 exec = ["nix", "build", "--no-link", ".#default", "--print-build-logs"]
-pool = "bulk"
 result = "exit"
-timeout_seconds = 2400
 cache = "none"
 
 [operations.fmt]
 environment = { CARGO_TARGET_DIR = "target" }
 description = "Format the workspace"
 exec = ["cargo", "fmt", "--all"]
-pool = "interactive"
 result = "exit"
-timeout_seconds = 300
 cache = "none"
 
 [operations.lock]
 description = "Update selected Cargo.lock entries, e.g. -- -p serde"
 exec = ["cargo", "update"]
 arguments = "required"
-pool = "interactive"
 result = "exit"
-timeout_seconds = 300
 cache = "none"
 
 [operations.exec]
 description = "Run a command in the development shell"
 exec = ["env"]
 arguments = "required"
-pool = "bulk"
 result = "exit"
-timeout_seconds = 1800
 cache = "none"
 
 [operations.bench]
 description = "Run the corpus benchmark through the shared job queue"
 exec = ["cargo", "run", "--locked", "--quiet", "--target-dir", "target/bench", "-p", "xtask", "--", "bench"]
 arguments = "required"
-pool = "measure"
 result = "exit"
-timeout_seconds = 14400
 cache = "none"
 
 [operations.measure_run]
 description = "Run a measurement that compiles nothing (a database restore, a benchmark of prebuilt binaries) in the measure queue"
 exec = ["env"]
 arguments = "required"
-pool = "measure"
 result = "exit"
-timeout_seconds = 28800
 cache = "none"
 
 [operations.land_queue]
 # Two queues would test and land the same pull requests twice.
 description = "The landing queue: test ready pull requests in batches on master's tip and merge green batches (cargo xtask land --queue)"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "land", "--queue"]
-# Long-lived and light (gh and git calls only): the pool for long-running
-# development dependencies, no time limit.
-pool = "service"
 result = "exit"
-timeout_seconds = 0
 cache = "none"
 
 [operations.compile]
@@ -120,42 +95,32 @@ source = "snapshot"
 description = "Selected package or target compilation against the schema database"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "compile"]
 arguments = "required"
-pool = "compile"
 result = "exit"
-timeout_seconds = 1800
 
 [operations.codex]
 description = "Run one Codex worker in this checkout: codex-worker <effort> <prompt-file> <output-schema> <output-dir> [model]"
 exec = ["codex-worker"]
 arguments = "required"
-pool = "codex"
 result = "exit"
-timeout_seconds = 28800
 cache = "none"
 
 [operations.vm]
 description = "Run xtask vm with explicit arguments and recorded results"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "vm"]
 arguments = "required"
-pool = "bulk"
 result = "exit"
-timeout_seconds = 7200
 cache = "none"
 
 [operations.development]
 description = "Run xtask run with explicit arguments and recorded results"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "run"]
 arguments = "required"
-pool = "normal"
 result = "exit"
-timeout_seconds = 28800
 cache = "none"
 
 [operations.coverage]
 description = "Run xtask coverage with explicit arguments and recorded results"
 exec = ["cargo", "run", "--locked", "--quiet", "-p", "xtask", "--", "coverage"]
 arguments = "required"
-pool = "bulk"
 result = "exit"
-timeout_seconds = 3600
 cache = "none"
