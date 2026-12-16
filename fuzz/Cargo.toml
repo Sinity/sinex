@@ -53,6 +53,5 @@ doc = false
 bench = false
 
 [dev-dependencies]
-sinex-transport.workspace = true
 proptest.workspace = true
 devkit.workspace = true
