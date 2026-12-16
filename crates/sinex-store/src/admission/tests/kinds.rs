@@ -9,6 +9,7 @@ fn declared(name: &str, version: u64) -> KindDeclaration {
             version,
         },
         "example".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     d.payload_schema = Some(
         json!({"type":"object","properties":{"id":{"type":"string"},"at":{"type":"string","format":"date-time"},"value":{"type":"integer"}},"required":["id","at","value"]}),
@@ -380,7 +381,7 @@ async fn search_modes_apply_to_live_indexing_and_its_rebuild(db: devkit::pg::Tes
         })
         .collect();
     admit_one(&mut conn, &batch(events)).await;
-    let page = crate::commit_log::after(&mut conn, 0, 10, crate::PAGE_BYTES)
+    let page = crate::commit_log::tests::after(&mut conn, 0, 10, crate::PAGE_BYTES)
         .await
         .unwrap();
     let mut tx = conn.begin().await.unwrap();

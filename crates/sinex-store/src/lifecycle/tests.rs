@@ -820,7 +820,7 @@ async fn tombstone_only_archived(db: devkit::pg::TestDatabase) {
     ));
     assert_eq!(state(&mut conn, &e).await, "live");
 
-    let stale_page = crate::commit_log::after(&mut conn, 0, 2_000, i64::MAX)
+    let stale_page = crate::commit_log::tests::after(&mut conn, 0, 2_000, i64::MAX)
         .await
         .unwrap();
     let mut search = sqlx::Connection::begin(&mut *conn).await.unwrap();
@@ -2244,4 +2244,26 @@ async fn stored_comparisons_show_old_outputs_through_visibility(db: devkit::pg::
         !stored.to_string().contains("cmd-1"),
         "no payload copy is stored: {stored}"
     );
+}
+
+pub(crate) async fn move_events(
+    conn: &mut PgConnection,
+    act: Act,
+    events: Vec<sinex_model::EventId>,
+    keys: &dyn DirtyKeys,
+) -> Ended {
+    let op = begin(
+        conn,
+        act,
+        "test",
+        Scope::Events {
+            events,
+            query: None,
+        },
+    )
+    .await
+    .unwrap();
+    drive_on(conn, &op, Progress::default(), 64, keys)
+        .await
+        .unwrap()
 }

@@ -86,9 +86,13 @@ async fn changes_reader_preserves_event_and_visibility_order_across_tiny_pages(
     let second_id = second.id;
     admit(&mut conn, vec![second]).await;
     for act in [Act::Archive, Act::Restore] {
-        let ended =
-            crate::lifecycle::move_events(&mut conn, act, vec![second_id], &crate::NoDerivations)
-                .await;
+        let ended = crate::lifecycle::tests::move_events(
+            &mut conn,
+            act,
+            vec![second_id],
+            &crate::NoDerivations,
+        )
+        .await;
         assert!(
             matches!(ended, crate::lifecycle::Ended::Ok { .. }),
             "{ended:?}"
@@ -235,7 +239,7 @@ async fn runs_of_empty_positions_longer_than_a_page_reach_the_head(db: devkit::p
 
     let (mut events, mut reached) = (vec![], 0);
     loop {
-        let page = crate::commit_log::after(&mut conn, reached, 3, i64::MAX)
+        let page = crate::commit_log::tests::after(&mut conn, reached, 3, i64::MAX)
             .await
             .unwrap();
         let Some(up_to) = page.up_to else { break };

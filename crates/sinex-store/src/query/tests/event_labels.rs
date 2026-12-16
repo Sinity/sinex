@@ -273,7 +273,7 @@ async fn telemetry_uses_admission_commit_order_and_visibility(db: devkit::pg::Te
         .await
         .unwrap();
     assert!(committed > 0);
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![event_id],

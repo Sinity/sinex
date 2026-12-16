@@ -590,6 +590,10 @@ impl Api {
                                     "trace needs event references, not grouped rows",
                                 ));
                             }
+                            let trace = sinex_model::query_reply::Trace {
+                                direction: read.direction.unwrap_or_default(),
+                                depth: read.depth,
+                            };
                             let mut pages = Vec::new();
                             for id in &event_ids {
                                 let page = Page {
@@ -599,12 +603,14 @@ impl Api {
                                 };
                                 let page = if in_snapshot {
                                     sinex_store::query::trace_resolved(
-                                        conn, *id, &context, &page, at,
+                                        conn, *id, &context, &page, at, trace,
                                     )
                                     .await?
                                 } else {
-                                    sinex_store::query::trace_at(conn, *id, &context, &page, at)
-                                        .await?
+                                    sinex_store::query::trace_at(
+                                        conn, *id, &context, &page, at, trace,
+                                    )
+                                    .await?
                                 };
                                 if let Some(cursor) = &page.page.cursor {
                                     let mut continued = read.clone();

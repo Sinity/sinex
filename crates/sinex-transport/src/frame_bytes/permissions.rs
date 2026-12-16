@@ -1,11 +1,27 @@
-//! The configured local store shares frame bytes through its protected group.
+//! Only the incoming tree shares frame bytes through the producer group.
 //! Other roots keep the temporary-file defaults, including private uploads.
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::path::Path;
 
 pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>, super::Error> {
-    let group = match std::fs::metadata(root) {
-        Ok(meta) if meta.is_dir() && meta.mode() & 0o7777 == 0o2770 => meta.gid(),
+    let (mut at, group) = match std::fs::metadata(root) {
+        Ok(meta) if meta.mode() & 0o2020 == 0o2020 => {
+            return Err(super::Error::Permissions(
+                "producer access requires a store root without group write access".into(),
+            ));
+        }
+        // A daemon-owned store keeps its segments private. Its read-only
+        // incoming parent names the group that owns the writable frame tree.
+        Ok(meta) if meta.is_dir() && meta.mode() & 0o7777 == 0o2750 => {
+            let path = root.join("incoming");
+            let incoming = std::fs::symlink_metadata(&path).map_err(super::Error::Storage)?;
+            if !incoming.is_dir() || incoming.mode() & 0o7777 != 0o2750 {
+                return Err(super::Error::Permissions(
+                    "producer incoming directory requires configured group mode 2750".into(),
+                ));
+            }
+            (path, incoming.gid())
+        }
         Ok(_) => {
             std::fs::create_dir_all(leaf).map_err(super::Error::Storage)?;
             return Ok(None);
@@ -16,9 +32,8 @@ pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>,
         }
         Err(e) => return Err(super::Error::Storage(e)),
     };
-    let mut at = root.to_owned();
     for component in leaf
-        .strip_prefix(root)
+        .strip_prefix(&at)
         .map_err(|e| {
             super::Error::Invalid(format!(
                 "producer frame directory leaves the store root: {e}"
@@ -38,7 +53,7 @@ pub(super) fn prepare_directory(root: &Path, leaf: &Path) -> Result<Option<u32>,
         let meta = std::fs::symlink_metadata(&at).map_err(super::Error::Storage)?;
         if !meta.is_dir() || meta.gid() != group {
             return Err(super::Error::Permissions(
-                "producer frame directory does not belong to the store group".into(),
+                "producer frame directory does not belong to the producer group".into(),
             ));
         }
         if created {
@@ -63,7 +78,7 @@ pub(super) fn share_completed_file(
     if let Some(group) = group {
         if file.metadata().map_err(super::Error::Storage)?.gid() != group {
             return Err(super::Error::Permissions(
-                "producer frame file does not belong to the store group".into(),
+                "producer frame file does not belong to the producer group".into(),
             ));
         }
         // The receiver reads a verified copy and unlinks roles through the

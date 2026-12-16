@@ -52,6 +52,9 @@ pub struct CoverageFacet {
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
 pub struct SourceCoverageFacet {
     pub source: String,
+    /// A recall with no selected rows for this source can explain why.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub absence: Option<Absence>,
     /// The UTC hours the span touches.
     pub hours: u64,
     pub captured_hours: u64,
@@ -64,6 +67,26 @@ pub struct SourceCoverageFacet {
     /// The recorded capture gaps that overlap the span, with the bounds their
     /// streams knew (`None`: unknown) and their reasons.
     pub gaps: Vec<RecordedGap>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
+pub struct Absence {
+    pub state: WindowCoverage,
+    pub reason: String,
+}
+
+/// The answer for one interval. The stored source.coverage state describes
+/// an individual read, which cannot by itself establish a quiet interval.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WindowCoverage {
+    Quiet,
+    Gap,
+    OutsideSpan,
+    Excluded,
+    Unavailable,
+    NotYet,
+    Unknown,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, JsonSchema)]
@@ -92,4 +115,30 @@ pub struct QueryPageInfo {
     pub size: u64,
     /// `None` on the last page.
     pub cursor: Option<String>,
+}
+
+/// Follow ancestors, descendants or both branches from one reading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceDirection {
+    #[default]
+    Up,
+    Down,
+    Both,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trace {
+    pub direction: TraceDirection,
+    pub depth: Option<u64>,
+}
+
+/// A reading's shortest path relative to the trace root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TraceLink {
+    Root,
+    Up,
+    Down,
+    Both,
 }

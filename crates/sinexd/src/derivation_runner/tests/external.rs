@@ -11,6 +11,7 @@ pub(super) async fn register(url: &str) {
             version: 4,
         },
         "polylogue".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.key_rule = Some(sinex_model::kinds::KeyRule::Fields {
         fields: vec!["session".into(), "reducer_version".into()],

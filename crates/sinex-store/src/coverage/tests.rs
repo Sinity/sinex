@@ -272,6 +272,40 @@ async fn a_quiet_hour_of_a_live_source_is_empty(db: devkit::pg::TestDatabase) {
     assert!(facet.lower_bound);
 }
 
+#[devkit::test]
+async fn recall_distinguishes_live_silence_from_unknown_coverage(db: devkit::pg::TestDatabase) {
+    let mut admit = crate::AdmissionContext::connect(&db.url(None))
+        .await
+        .unwrap();
+    let mut conn = PgConnection::connect(&db.url(None)).await.unwrap();
+    admit_commands(&mut admit, &[("ls", "/")]).await;
+    live_atuin(&mut conn).await;
+    catch_up(&mut conn).await;
+    let ctx = sinex_query::Context::utc("2026-09-15T00:00:00Z".parse().unwrap());
+    use sinex_model::query_reply::WindowCoverage;
+    sqlx::query("INSERT INTO registry.sources(name,shapes,version,event_types,purpose,expectation)
+        VALUES ('synthetic.missing',ARRAY['export-archive'],1,ARRAY['synthetic.record'],'fixture','export')")
+        .execute(&mut conn).await.unwrap();
+    let text = "recall sinex:window/2026-09-14T09:00:00Z/2026-09-14T10:00:00Z";
+    let page = crate::query::run(&mut conn, text, None, &ctx, &crate::query::Page::default())
+        .await
+        .unwrap();
+    let coverage = page.coverage.unwrap();
+    for (source, state) in [
+        ("terminal.atuin", WindowCoverage::Quiet),
+        ("synthetic.missing", WindowCoverage::Unavailable),
+        ("derive.shell-fusion", WindowCoverage::OutsideSpan),
+    ] {
+        let rows: Vec<_> = coverage
+            .sources
+            .iter()
+            .filter(|row| row.source == source)
+            .collect();
+        assert_eq!(rows.len(), 1, "{source}");
+        assert_eq!(rows[0].absence.as_ref().unwrap().state, state, "{source}");
+    }
+}
+
 /// A failed read between two deliveries is evidence the source was not
 /// capturing, so neither stretch around it is known live.
 #[devkit::test]

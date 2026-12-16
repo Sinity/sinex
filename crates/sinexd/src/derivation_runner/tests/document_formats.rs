@@ -1,7 +1,7 @@
 use super::*;
 use sinex_derivations::{Input, PerEvent, Reads};
 use sinex_model::EventPayload;
-use sinex_model::event_types::library::{DocumentText, FileCopy};
+use sinex_model::event_types::library::{DocumentNoText, DocumentText, FileCopy, NoTextReason};
 
 fn copy(path: &str, content: &str, size: u64, record_offset: u64) -> Event {
     let item_key = sinex_model::event_types::library::item_key("box", "/library", path);
@@ -154,6 +154,13 @@ async fn structured_inputs_skip_blob_reads_and_replay_replaces_text(db: devkit::
     let outputs = w.live::<DocumentText>().await;
     assert_eq!(outputs.len(), 1);
     assert_eq!(outputs[0].text.as_bytes(), plain);
+    let skipped = w.live::<DocumentNoText>().await;
+    assert_eq!(skipped.len(), 2);
+    assert!(
+        skipped
+            .iter()
+            .all(|row| row.reason == NoTextReason::StructuredData)
+    );
     assert_eq!(current.counts["document.text"].failed, 0);
     assert_eq!(w.live::<FileCopy>().await.len(), 3);
     assert_eq!(

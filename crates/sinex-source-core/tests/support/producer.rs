@@ -122,7 +122,9 @@ pub(crate) async fn refusing(
     tokio::spawn(async move {
         let mut messages = consumer.messages().await.unwrap();
         while let Some(Ok(message)) = messages.next().await {
-            let frame: Ingress = serde_json::from_slice(&message.payload).unwrap();
+            let frame =
+                sinex_transport::chunks::ingress(message.headers.as_ref(), &message.payload)
+                    .unwrap();
             let malformed = format!("malformed/{}", blake3::hash(&message.payload).to_hex());
             let previous = {
                 let answers = recorded.lock().unwrap();

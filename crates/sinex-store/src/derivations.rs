@@ -926,160 +926,145 @@ async fn nearest(
     window_events: &[Committed],
     reads: &mut Vec<Read>,
 ) -> Result<Vec<Committed>> {
-    let (types, contains) = kind_arrays(&n.kinds);
+    let mut filters = BTreeMap::<String, Vec<Value>>::new();
+    for kind in &n.kinds {
+        if let Some(equal) = equal_fields(kind) {
+            filters
+                .entry(kind.event_type.clone())
+                .or_default()
+                .push(equal);
+        }
+    }
+    let (types, contains): (Vec<_>, Vec<_>) = filters
+        .into_iter()
+        .map(|(kind, predicates)| (kind, Value::Array(predicates)))
+        .unzip();
     let Some(edge) = (if after { bounds.end } else { bounds.start }) else {
         return Ok(vec![]);
     };
     let mut out = Vec::new();
-    match n.per {
-        None => {
-            // A generic plan can use the (event_type, ts_orig) order when each
-            // seek has one kind and a fixed direction. Only the limited
-            // results from each kind need sorting together.
-            let rows = sqlx::query_as!(EventRow, r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.kind_version AS "kind_version!", e.validation AS "validation!", e.source AS "source!", e.run_id AS "run_id!", e.material_id, e.record_offset, e.output_index AS "output_index!", CASE WHEN e.material_id IS NULL THEN core.event_parent_ids(e.id) END AS "parents?", e.ts_orig, e.ts_quality AS "ts_quality!", e.ts_coided, e.ts_persisted AS "ts_persisted!", e.payload AS "payload!", e.equivalence_key, e.reading_order AS "reading_order!", e.record_hash AS "record_hash!", e.record_state AS "record_state!", e.class AS "class!", e.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=e.event_type AND k.version=e.kind_version) AS replace_rule
-           FROM (
-             SELECT k.event_type, array_agg(k.contains) AS filters
-             FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-             GROUP BY k.event_type
-           ) wanted
-           CROSS JOIN LATERAL (
-             WITH matching AS NOT MATERIALIZED (
-               SELECT e.* FROM core.events e
-               WHERE e.event_type = wanted.event_type
-                 AND EXISTS (SELECT FROM unnest(wanted.filters) k(contains)
-                             WHERE e.payload @> k.contains
-                               AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                               WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
-                 AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-             )
-             (SELECT * FROM matching WHERE $2 AND ts_orig >= $3 ORDER BY ts_orig ASC LIMIT $5)
-             UNION ALL
-             (SELECT * FROM matching WHERE NOT $2 AND ts_orig < $3 ORDER BY ts_orig DESC LIMIT $5)
-           ) e
-           ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
-           LIMIT $5"#,
-                &types,
-                after,
-                edge,
-                &contains,
-                i64::from(n.count),
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            for r in rows {
-                out.push(Committed::try_from(r)?);
-            }
-            // A change between the edge and the farthest neighbour returned
-            // changes the answer; with fewer than asked, any change beyond.
-            let far = (out.len() >= n.count as usize)
-                .then(|| out.last().and_then(|c| c.event.ts_orig.at.map(|t| t.0)))
-                .flatten();
-            for kind in &n.kinds {
-                reads.push(if after {
-                    between(kind, Some(edge), far, false)
-                } else {
-                    between(kind, far, Some(edge), false)
-                });
-            }
+    let mut reach: HashMap<Option<&Value>, Option<i128>> = HashMap::new();
+    if let Some(per) = n.per {
+        // Each value with how far its read may go: the far bound of the
+        // value's lifetime on this side, or none without a lifetime.
+        for c in window_events
+            .iter()
+            .filter(|c| n.kinds.iter().any(|k| k.event_type == c.event.event_type))
+        {
+            let Some(value) = c.event.payload.get(per).filter(|value| !value.is_null()) else {
+                continue;
+            };
+            let far = match (n.lifetime, value.as_str(), c.event.ts_orig.at) {
+                (Some(lifetime), Some(token), Some(t)) => {
+                    let (lo, hi) = lifetime.bounds(token, t.unix_ns(), &c.event.payload);
+                    Some(if after { hi } else { lo })
+                }
+                _ => None,
+            };
+            let entry = reach.entry(Some(value)).or_insert(far);
+            *entry = match (*entry, far) {
+                (Some(a), Some(b)) => Some(if after { a.max(b) } else { a.min(b) }),
+                _ => None,
+            };
         }
-        Some(per) => {
-            // Each value with how far its read may go: the far bound of the
-            // value's lifetime on this side, or none without a lifetime.
-            let mut reach: HashMap<&Value, Option<i128>> = HashMap::new();
-            for c in window_events
-                .iter()
-                .filter(|c| n.kinds.iter().any(|k| k.event_type == c.event.event_type))
-            {
-                let Some(value) = c.event.payload.get(per).filter(|value| !value.is_null()) else {
-                    continue;
-                };
-                let far = match (n.lifetime, value.as_str(), c.event.ts_orig.at) {
-                    (Some(lifetime), Some(token), Some(t)) => {
-                        let (lo, hi) = lifetime.bounds(token, t.unix_ns(), &c.event.payload);
-                        Some(if after { hi } else { lo })
-                    }
-                    _ => None,
-                };
-                let entry = reach.entry(value).or_insert(far);
-                *entry = match (*entry, far) {
-                    (Some(a), Some(b)) => Some(if after { a.max(b) } else { a.min(b) }),
-                    _ => None,
-                };
+    } else {
+        // One unrestricted range for a request without a grouping field.
+        reach.insert(None, None);
+    }
+    if reach.is_empty() {
+        return Ok(out);
+    }
+    // Each value's read is the range [from, until) on the
+    // `(event_type, ts_orig)` index: from the edge to the lifetime's
+    // end after the window, from the lifetime's start to the edge
+    // before it. Without a lifetime the range runs to the end of
+    // time on that side.
+    let mut values = Vec::with_capacity(reach.len());
+    let mut from = Vec::with_capacity(reach.len());
+    let mut until = Vec::with_capacity(reach.len());
+    for (value, far) in reach {
+        values.push(value.cloned().unwrap_or(Value::Null));
+        let far = far.and_then(|ns| Timestamp::from_unix_ns(ns).ok());
+        if after {
+            from.push(Some(edge));
+            until.push(far.and_then(first_after));
+        } else {
+            from.push(far.and_then(ceiling));
+            until.push(Some(edge));
+        }
+    }
+    // Keep both the direction and the leading index key fixed in each
+    // seek. The final sort sees at most count candidates per distinct kind.
+    let rows = sqlx::query_as!(EventRow, r#"SELECT x.id AS "id!", x.event_type AS "event_type!", x.kind_version AS "kind_version!", x.validation AS "validation!", x.source AS "source!", x.run_id AS "run_id!", x.material_id, x.record_offset, x.output_index AS "output_index!", CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS "parents?", x.ts_orig, x.ts_quality AS "ts_quality!", x.ts_coided, x.ts_persisted AS "ts_persisted!", x.payload AS "payload!", x.equivalence_key, x.reading_order AS "reading_order!", x.record_hash AS "record_hash!", x.record_state AS "record_state!", x.class AS "class!", x.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
+           FROM unnest($4::jsonb[], $7::timestamptz[], $8::timestamptz[]) AS v(val, from_at, until_at)
+           CROSS JOIN unnest($1::text[], $3::jsonb[]) AS wanted(event_type, filters)
+           CROSS JOIN LATERAL (
+               WITH matching AS NOT MATERIALIZED (
+                 SELECT e.* FROM core.events e
+                 WHERE e.event_type = wanted.event_type
+                   AND e.ts_orig >= coalesce(v.from_at, '-infinity')
+                   AND e.ts_orig < coalesce(v.until_at, 'infinity')
+                   AND ($5::text IS NULL OR (e.payload->$5::text)::text = v.val::text)
+                   AND EXISTS (SELECT FROM jsonb_array_elements(wanted.filters) k(contains)
+                               WHERE e.payload @> k.contains
+                                 AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                 WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                   -- Keep this lookup correlated. An anti-join can discard
+                   -- index order and sort the entire history before LIMIT.
+                   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id OFFSET 0)
+               )
+               (SELECT * FROM matching WHERE $2 ORDER BY ts_orig ASC LIMIT $6)
+               UNION ALL
+               (SELECT * FROM matching WHERE NOT $2 ORDER BY ts_orig DESC LIMIT $6)
+           ) x"#,
+        &types,
+        after,
+        &contains,
+        &values,
+        n.per,
+        i64::from(n.count),
+        &from as &[Option<OffsetDateTime>],
+        &until as &[Option<OffsetDateTime>],
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    // The database only orders each single-kind seek. Merge the limited
+    // candidates here without asking a generic plan to sort event history.
+    let mut groups = HashMap::<Value, Vec<Committed>>::new();
+    for row in rows {
+        let row = Committed::try_from(row)?;
+        let value = n
+            .per
+            .map_or(Value::Null, |per| row.event.payload[per].clone());
+        groups.entry(value).or_default().push(row);
+    }
+    for (index, value) in values.iter().enumerate() {
+        let mut group = groups.remove(value).unwrap_or_default();
+        group.sort_unstable_by_key(|row| (row.event.ts_orig.at, row.commit_seq));
+        if !after {
+            group.reverse();
+        }
+        group.truncate(n.count as usize);
+        let far = if group.len() >= n.count as usize {
+            group
+                .last()
+                .and_then(|row| row.event.ts_orig.at.map(|t| t.0))
+        } else if after {
+            until[index]
+        } else {
+            from[index]
+        };
+        out.extend(group);
+        for kind in &n.kinds {
+            let mut kind = kind.clone();
+            if let Some(per) = n.per {
+                kind.equal.push((per.to_owned(), value.clone()));
             }
-            if reach.is_empty() {
-                return Ok(out);
-            }
-            // Each value's read is the range [from, until) on the
-            // `(event_type, ts_orig)` index: from the edge to the lifetime's
-            // end after the window, from the lifetime's start to the edge
-            // before it. Without a lifetime the range runs to the end of
-            // time on that side.
-            let mut values = Vec::with_capacity(reach.len());
-            let mut from = Vec::with_capacity(reach.len());
-            let mut until = Vec::with_capacity(reach.len());
-            for (value, far) in reach {
-                values.push(value.clone());
-                let far = far.and_then(|ns| Timestamp::from_unix_ns(ns).ok());
-                if after {
-                    from.push(Some(edge));
-                    until.push(far.and_then(first_after));
-                } else {
-                    from.push(far.and_then(ceiling));
-                    until.push(Some(edge));
-                }
-            }
-            let rows = sqlx::query_as!(EventRow, r#"SELECT x.id AS "id!", x.event_type AS "event_type!", x.kind_version AS "kind_version!", x.validation AS "validation!", x.source AS "source!", x.run_id AS "run_id!", x.material_id, x.record_offset, x.output_index AS "output_index!", CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS "parents?", x.ts_orig, x.ts_quality AS "ts_quality!", x.ts_coided, x.ts_persisted AS "ts_persisted!", x.payload AS "payload!", x.equivalence_key, x.reading_order AS "reading_order!", x.record_hash AS "record_hash!", x.record_state AS "record_state!", x.class AS "class!", x.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
-           FROM unnest($4::jsonb[], $7::timestamptz[], $8::timestamptz[]) AS v(val, from_at, until_at) CROSS JOIN LATERAL (
-                     SELECT e.* FROM core.events e
-                     WHERE e.event_type = ANY($1)
-                       AND e.ts_orig >= coalesce(v.from_at, '-infinity')
-                       AND e.ts_orig < coalesce(v.until_at, 'infinity')
-                       AND (e.payload->$5::text)::text = v.val::text
-                       AND EXISTS (SELECT 1 FROM unnest($1::text[], $3::jsonb[]) AS k(event_type, contains)
-                                   WHERE k.event_type = e.event_type AND e.payload @> k.contains
-                                     AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                     WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))
-                       AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id)
-                     ORDER BY CASE WHEN $2 THEN e.ts_orig END ASC, CASE WHEN NOT $2 THEN e.ts_orig END DESC
-                     LIMIT $6) x"#,
-                &types,
-                after,
-                &contains,
-                &values,
-                per,
-                i64::from(n.count),
-                &from as &[Option<OffsetDateTime>],
-                &until as &[Option<OffsetDateTime>],
-            )
-            .fetch_all(&mut *conn)
-            .await?;
-            for r in rows {
-                out.push(Committed::try_from(r)?);
-            }
-            // Each value's read reaches its farthest neighbour returned, or
-            // the end of its lifetime when fewer were found.
-            for (index, value) in values.iter().enumerate() {
-                let found: Vec<_> = out
-                    .iter()
-                    .filter(|c| c.event.payload.get(per) == Some(value))
-                    .collect();
-                let far = if found.len() >= n.count as usize {
-                    found.last().and_then(|c| c.event.ts_orig.at.map(|t| t.0))
-                } else if after {
-                    until[index]
-                } else {
-                    from[index]
-                };
-                for kind in &n.kinds {
-                    let mut kind = kind.clone();
-                    kind.equal.push((per.to_owned(), value.clone()));
-                    reads.push(if after {
-                        between(&kind, Some(edge), far, false)
-                    } else {
-                        between(&kind, far, Some(edge), false)
-                    });
-                }
-            }
+            reads.push(if after {
+                between(&kind, Some(edge), far, false)
+            } else {
+                between(&kind, far, Some(edge), false)
+            });
         }
     }
     Ok(out)

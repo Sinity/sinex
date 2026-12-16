@@ -65,7 +65,7 @@ async fn listed_targets_are_paged_live_transformed_and_keep_unknown_times(
     let mut tx = conn.begin().await.unwrap();
     tx.admit_fixture(&batch, &NoDerivations).await.unwrap();
     tx.commit().await.unwrap();
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![ids[0]],

@@ -37,6 +37,10 @@ struct Row {
     payload: Value,
 }
 impl Row {
+    fn candidate(&self, rule: &Transitions) -> Result<Option<Step<Uuid>>> {
+        Ok(rule.step(self.order()?, self.id, &self.event_type, &self.payload))
+    }
+
     fn order(&self) -> Result<Order> {
         let location = match (self.material_id, self.record_offset) {
             (Some(material), Some(offset)) => Some((
@@ -77,18 +81,6 @@ pub(super) struct Selection {
     pub ids: Vec<Uuid>,
     /// The spans the day, its predecessors and its closers were read from.
     pub reads: Vec<Read>,
-    #[cfg(test)]
-    pub visited: usize,
-}
-
-impl Selection {
-    fn candidate(&mut self, rule: &Transitions, row: &Row) -> Result<Option<Step<Uuid>>> {
-        #[cfg(test)]
-        {
-            self.visited += 1;
-        }
-        Ok(rule.step(row.order()?, row.id, &row.event_type, &row.payload))
-    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -147,7 +139,7 @@ pub(super) async fn resolve(
     {
         let mut stream = rows(conn, &selected, &fields, start, Some(end), None, &[], &[]);
         while let Some(row) = stream.try_next().await? {
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 if let Some(name) = step.observed_scope() {
                     prior.entry(name.to_owned()).or_default();
                 }
@@ -189,7 +181,7 @@ pub(super) async fn resolve(
             before = row.at;
             count += 1;
             // Containment can also find a bucket shadowed by another scope.
-            if let Some(step) = result.candidate(rule, &row)?
+            if let Some(step) = row.candidate(rule)?
                 && let Some(slot) = step.observed_scope().and_then(|name| prior.get_mut(name))
                 && slot.as_ref().is_none_or(|old| step.order > old.order)
             {
@@ -257,7 +249,7 @@ pub(super) async fn resolve(
                 }
                 last = Some(row.at);
             }
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 page.push(step);
             }
         }
@@ -297,7 +289,7 @@ pub(super) async fn resolve(
         while let Some(row) = stream.try_next().await? {
             count += 1;
             last = row.at;
-            if let Some(step) = result.candidate(rule, &row)? {
+            if let Some(step) = row.candidate(rule)? {
                 page.push(step);
             }
         }

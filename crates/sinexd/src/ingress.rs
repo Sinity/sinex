@@ -36,7 +36,6 @@ pub(crate) mod write_access;
 
 use crate::writer::{Priority, WriteError, WriterHandle};
 use async_nats::jetstream::{self, AckKind, consumer, stream};
-use base64::Engine;
 use futures::StreamExt;
 use serde_json::Value;
 use sinex_model::{
@@ -147,8 +146,13 @@ impl Ingest {
     /// Handle one frame from `producer` and return its acknowledgment. `Err`
     /// means the frame could not be handled now (the database or writer is
     /// unavailable) and should be delivered again.
-    pub(crate) async fn handle(&mut self, producer: &str, body: &[u8]) -> Result<Acknowledgment> {
-        let decoded = serde_json::from_slice::<Ingress>(body);
+    pub(crate) async fn handle(
+        &mut self,
+        producer: &str,
+        headers: Option<&async_nats::HeaderMap>,
+        body: &[u8],
+    ) -> Result<Acknowledgment> {
+        let decoded = sinex_transport::chunks::ingress(headers, body);
         let name = decoded
             .as_ref()
             .ok()
@@ -845,6 +849,11 @@ impl Ingest {
         let write = write_access::write(&self.grants, producer)
             .map_err(|error| Check::Configuration(error.to_string()))?;
         for declaration in declarations {
+            if declaration.recall_class.is_none() {
+                return Err(Check::Configuration(
+                    "outside kind must declare a recall class".into(),
+                ));
+            }
             if declaration.declaring_producer != write.family
                 || !write_access::matches(&write.kind_prefixes, &declaration.kind.name)
                 || !write
@@ -927,6 +936,11 @@ impl Ingest {
         let write = write_access::write(&self.grants, producer)
             .map_err(|error| Check::Configuration(error.to_string()))?;
         for declaration in declarations.values() {
+            if declaration.declared_recall_class().is_none() {
+                return Err(Check::Configuration(
+                    "outside kind must declare a recall class".into(),
+                ));
+            }
             let allowed = match &registered {
                 Some(registered) => {
                     registered.allows(&declaration.kind, &declaration.definition_hash())
@@ -1312,13 +1326,13 @@ impl Requests {
                 || hello
                     .event_types
                     .iter()
-                    .any(|kind| !write_access::matches(&write.kind_prefixes, kind))
+                    .any(|kind| !write_access::matches(&write.kind_prefixes, &kind.kind.name))
         }) {
             let write = write.expect("capability branch requires a write grant");
             let undelegated = hello
                 .event_types
                 .iter()
-                .filter(|kind| !write_access::matches(&write.kind_prefixes, kind))
+                .filter(|kind| !write_access::matches(&write.kind_prefixes, &kind.kind.name))
                 .collect::<Vec<_>>();
             Some(format!(
                 "producer hello is outside its write kind or class capability: offered_class={:?}, class_authorized={}, undelegated_kinds={undelegated:?}",
@@ -1328,20 +1342,29 @@ impl Requests {
         } else if hello.class == sinex_model::Class::Sealed || sealed(&privacy) {
             Some("producer bytes cannot be stored sealed".into())
         } else {
-            let declarations = sinex_schema::kinds::all(&mut conn).await?;
-            hello
+            let refs = hello
                 .event_types
                 .iter()
-                .find(|name| {
-                    !declarations.values().any(|declaration| {
-                        declaration.kind.name == **name
-                            && (declaration.declaring_producer == "sinex"
-                                || write.is_some_and(|write| {
-                                    declaration.declaring_producer == write.family
-                                }))
-                    })
-                })
-                .map(|name| format!("producer event type {name} is not registered for {producer}"))
+                .map(|entry| entry.kind.clone())
+                .collect::<Vec<_>>();
+            let declarations = sinex_schema::kinds::load(&mut conn, &refs).await?;
+            hello.event_types.iter().find_map(|entry| {
+                let name = &entry.kind.name;
+                match declarations.get(&entry.kind) {
+                    Some(d)
+                        if d.declaring_producer == "sinex" || d.declaring_producer == family =>
+                    {
+                        (d.declared_recall_class() != Some(entry.recall_class)).then(|| {
+                            format!(
+                                "producer event type {name} must match its registered recall class"
+                            )
+                        })
+                    }
+                    _ => Some(format!(
+                        "producer event type {name} is not registered for {producer}"
+                    )),
+                }
+            })
         };
         Ok(match refusal {
             Some(reason) => ProducerWelcome::Refused { reason },
@@ -1724,7 +1747,10 @@ async fn consume(client: async_nats::Client, mut ingest: Ingest) -> Result<()> {
                 .map_err(|error| Error::nats(format!("terminating invalid ingress: {error}")))?;
             continue;
         };
-        match ingest.handle(&producer, &message.payload).await {
+        match ingest
+            .handle(&producer, message.headers.as_ref(), &message.payload)
+            .await
+        {
             Ok(ack) => {
                 let hint = sinex_protocol::AckHint {
                     number: ack.number,

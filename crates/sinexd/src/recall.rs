@@ -118,7 +118,71 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     let zone = answer["resolved"]["zone"]
         .as_str()
         .and_then(|name| jiff::tz::TimeZone::get(name).ok());
-    for row in answer["rows"].as_array().into_iter().flatten() {
+    let entries = answer["recall"]["classes"].as_array();
+    let observations: Vec<_> = match entries {
+        Some(entries) => entries
+            .iter()
+            .enumerate()
+            .flat_map(|(index, entry)| {
+                entry["sample"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(move |row| (Some(index + 1), row))
+            })
+            .collect(),
+        None => answer["rows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|row| (None, row))
+            .collect(),
+    };
+    let mut sections = Vec::new();
+    let mut quality = Vec::new();
+    if let Some(absences) = answer["coverage"]["sources"].as_array() {
+        for row in absences {
+            let source = row["source"].as_str().unwrap_or_default();
+            let Some(reason) = row["absence"]["reason"].as_str() else {
+                continue;
+            };
+            quality.push(Recorded::NotFound {
+                what: format!("records from {source}"),
+                scope: format!("the selected context; {reason}"),
+            });
+        }
+    } else {
+        quality.extend(
+            answer["recall"]["no_data"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|source| Recorded::NotFound {
+                    what: format!("records from {source}"),
+                    scope: "the selected context; coverage is unknown".into(),
+                }),
+        );
+    }
+    sections.push(Section {
+        title: "Data quality".into(),
+        findings: quality,
+        absent: None,
+    });
+    if let Some(entries) = entries {
+        for entry in entries {
+            let class = entry["recall_class"]
+                .as_str()
+                .unwrap_or("unknown recall class");
+            let source = entry["source"].as_str().unwrap_or_default();
+            sections.push(Section {
+                title: format!("{class} · {source} · {} readings", entry["events"]),
+                findings: Vec::new(),
+                absent: None,
+            });
+        }
+    }
+    for (index, row) in observations {
         let event_type = row["event_type"].as_str().unwrap_or("query.result");
         let finding = Recorded::Observation {
             event_type: event_type.into(),
@@ -131,6 +195,9 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
                 }),
             description: description(row),
         };
+        if let Some(index) = index {
+            sections[index].findings.push(finding.clone());
+        }
         if event_type.starts_with("command.")
             || event_type.starts_with("shell.")
             || event_type.starts_with("machine.")
@@ -154,33 +221,19 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
     } else {
         None
     };
-    let quality = answer["recall"]["no_data"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(|source| Recorded::NotFound {
-            what: format!("records from {source}"),
-            scope: "the selected context; coverage is unknown".into(),
-        })
-        .collect();
-    vec![
-        Section {
-            title: "Data quality".into(),
-            findings: quality,
-            absent: None,
-        },
-        Section {
+    if entries.is_none_or(Vec::is_empty) {
+        sections.push(Section {
             title: "Recorded activity".into(),
             findings: records,
             absent,
-        },
-        Section {
-            title: "Machine".into(),
-            findings: machine,
-            absent: None,
-        },
-    ]
+        });
+    }
+    sections.push(Section {
+        title: "Machine".into(),
+        findings: machine,
+        absent: None,
+    });
+    sections
 }
 
 #[cfg(test)]

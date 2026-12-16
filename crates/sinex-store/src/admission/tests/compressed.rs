@@ -60,7 +60,7 @@ async fn operations_on_compressed_history_decompress_nothing(db: devkit::pg::Tes
     let newer = admit_one(&mut conn, &batch(vec![keyed("s", 3, 2, 2)])).await;
     assert_eq!(newer.replaced, 1);
     // Archive k5, then read it again: the new reading is admitted live.
-    let archived = crate::lifecycle::move_events(
+    let archived = crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![history[5].id],

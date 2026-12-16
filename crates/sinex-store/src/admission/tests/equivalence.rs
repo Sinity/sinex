@@ -96,7 +96,7 @@ async fn keyed_and_location_readings_stay_separate_when_the_text_matches(
         .await
         .unwrap();
     assert_eq!(stage, 0);
-    crate::lifecycle::move_events(
+    crate::lifecycle::tests::move_events(
         &mut conn,
         sinex_model::lifecycle::Act::Archive,
         vec![located.id],

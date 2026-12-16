@@ -382,11 +382,10 @@ impl DerivationRunner {
     }
 
     fn env(&self) -> Env {
-        Env {
-            now: self.clock.unwrap_or_else(Timestamp::now),
-            time_settings: self.time_settings.clone(),
-            settings: Value::Null,
-        }
+        Env::at(
+            self.clock.unwrap_or_else(Timestamp::now),
+            self.time_settings.clone(),
+        )
     }
 
     /// Every key the inputs of `name` touch, optionally only for inputs whose
@@ -637,9 +636,8 @@ impl DerivationRunner {
         sinex_store::query::read_one_snapshot(&mut snapshot).await?;
         let name = d.name();
         let t = Instant::now();
-        let inputs = if let Some(ids) = d.exact_inputs(key, env) {
-            Some(exact_inputs(&mut snapshot, ids).await?)
-        } else if d.stores_inputs(key) {
+        let env = &*input_environment(&mut snapshot, d, env).await?;
+        let inputs = if d.stores_inputs(key) {
             stored_inputs(&mut snapshot, d, &[key], env)
                 .await?
                 .pop()
@@ -2025,6 +2023,23 @@ impl From<derivations::Resolved> for KeyInputs {
     }
 }
 
+async fn input_environment<'a>(
+    conn: &mut PgConnection,
+    derivation: &dyn AnyKeyed,
+    env: &'a Env,
+) -> Result<std::borrow::Cow<'a, Env>> {
+    let names = derivation.inputs_types();
+    if names
+        .iter()
+        .all(|name| sinex_model::event_types::find(name).is_some())
+    {
+        return Ok(std::borrow::Cow::Borrowed(env));
+    }
+    let mut resolved = env.clone();
+    resolved.outside_classes = sinex_schema::kinds::outside_classes(conn, names).await?;
+    Ok(std::borrow::Cow::Owned(resolved))
+}
+
 async fn compute_segment(
     conn: &mut PgConnection,
     derivation: &dyn AnyKeyed,
@@ -2033,6 +2048,7 @@ async fn compute_segment(
     remaining: &[usize],
     env: &Env,
 ) -> Result<Segment> {
+    let env = &*input_environment(conn, derivation, env).await?;
     let mut segment = Segment {
         computed: Vec::new(),
         scopes: Vec::new(),
@@ -2050,21 +2066,15 @@ async fn compute_segment(
     let mut stored: Vec<usize> = Vec::new();
     for &index in remaining {
         let key = &work[index].0;
-        let inputs = if let Some(ids) = derivation.exact_inputs(key, env) {
-            Some(KeyInputs {
-                events: exact_inputs(&mut *conn, ids).await?,
-                ..KeyInputs::default()
-            })
-        } else if derivation.stores_inputs(key) {
+        if derivation.stores_inputs(key) {
             stored.push(index);
             continue;
-        } else if let Some(q) = derivation.inputs(key, env) {
+        }
+        if let Some(q) = derivation.inputs(key, env) {
             windows.push(q);
             window_keys.push(index);
             continue;
-        } else {
-            None
-        };
+        }
         compute_one(
             conn,
             derivation,
@@ -2072,7 +2082,7 @@ async fn compute_segment(
             &mut segment,
             work,
             index,
-            inputs,
+            None,
             env,
         )
         .await?;
@@ -2373,20 +2383,6 @@ async fn stored_inputs(
         rows.sort_by_key(|row| (row.event.ts_orig.at, row.commit_seq));
         read.events = rows.into_iter().map(|row| row.event).collect();
         inputs.push(read);
-    }
-    Ok(inputs)
-}
-
-/// Exact targets use the same snapshot as the key's read mark, including
-/// unknown-time records. Transfer budgets never substitute a nearby record.
-async fn exact_inputs(
-    conn: &mut PgConnection,
-    ids: Vec<sinex_model::EventId>,
-) -> Result<Vec<Event>> {
-    let mut reader = derivations::ListedInputs::new(ids, ROWS_PER_PAGE, sinex_store::PAGE_BYTES)?;
-    let mut inputs = Vec::new();
-    while let Some(page) = reader.next(conn).await? {
-        inputs.extend(page.into_iter().map(|row| row.event));
     }
     Ok(inputs)
 }

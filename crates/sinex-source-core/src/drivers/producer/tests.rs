@@ -1,6 +1,5 @@
 use super::*;
 use crate::Reader;
-use base64::Engine;
 use serde_json::json;
 const CHUNK_BYTES: usize = 64 * 1024;
 fn synthetic_bytes(length: usize) -> Vec<u8> {
@@ -248,11 +247,9 @@ fn assert_chunks(frames: &[Ingress], expected: &[u8]) {
             format!("blake3:{}", blake3::hash(expected).to_hex())
         );
         assert_eq!(found.decoded_len, expected.len() as u64);
-        let chunk = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .unwrap();
+        let chunk = data;
         assert!(chunk.len() <= CHUNK_BYTES);
-        bytes.extend(chunk);
+        bytes.extend_from_slice(chunk);
     }
     let descriptor = encoding.expect("even an empty blob has encoded framing");
     assert_eq!(bytes.len() as u64, descriptor.stored_len);
@@ -282,7 +279,7 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
             length,
         } = frame
         {
-            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).cloned().collect();
+            let chunks: Vec<_> = wire.iter().filter(|item| matches!(item, Ingress::Chunk { for_frame, blob: name, .. } if for_frame == frame && name == blob)).collect();
             assert!(
                 !chunks.is_empty(),
                 "large frame must transfer encoded frame bytes"
@@ -300,20 +297,16 @@ fn assert_large_frame_transfers(wire: &[Ingress]) {
                 else {
                     unreachable!()
                 };
-                let found = hashed_blobs::EncodedBlob::decode(&raw).unwrap();
-                assert_eq!(offset, encoded.len() as u64);
-                assert_eq!(total, found.stored_len);
+                let found = hashed_blobs::EncodedBlob::decode(raw).unwrap();
+                assert_eq!(*offset, encoded.len() as u64);
+                assert_eq!(*total, found.stored_len);
                 assert_eq!(found.hash.to_string(), *blob);
                 assert_eq!(found.decoded_len, *length);
                 if let Some(previous) = &descriptor {
                     assert_eq!(previous, &found);
                 }
                 descriptor = Some(found);
-                encoded.extend(
-                    base64::engine::general_purpose::STANDARD
-                        .decode(data)
-                        .unwrap(),
-                );
+                encoded.extend_from_slice(data);
             }
             let mut file = tempfile::tempfile().unwrap();
             std::io::Write::write_all(&mut file, &encoded).unwrap();

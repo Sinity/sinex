@@ -185,6 +185,7 @@ impl crate::EventPayload for NoteDocument {
                 otherwise: Box::new(KeyRule::Location),
             };
             crate::KindDeclaration {
+                recall_class: None,
                 kind: crate::KindRef {
                     name: Self::EVENT_TYPE.into(),
                     version: Self::VERSION,

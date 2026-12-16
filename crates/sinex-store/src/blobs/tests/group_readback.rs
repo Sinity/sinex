@@ -2,13 +2,11 @@ use super::*;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 const BODY: &[u8] = b"a tiny receiver-installed plain blob\n";
 #[devkit::test]
-async fn protected_group_mode_keeps_plain_encoding_and_sealed_key_checks(
-    db: devkit::pg::TestDatabase,
-) {
+async fn private_segments_keep_plain_encoding_and_sealed_key_checks(db: devkit::pg::TestDatabase) {
     let mut conn = sqlx::PgConnection::connect(&db.url(None)).await.unwrap();
-    let shared = tempfile::tempdir().unwrap();
-    std::fs::set_permissions(shared.path(), std::fs::Permissions::from_mode(0o2770)).unwrap();
-    let blobs = Blobs::open(shared.path()).unwrap();
+    let store = tempfile::tempdir().unwrap();
+    std::fs::set_permissions(store.path(), std::fs::Permissions::from_mode(0o2750)).unwrap();
+    let blobs = Blobs::open(store.path()).unwrap();
     let name = blobs.put(BODY).unwrap();
     commit_pending_extents(&mut conn, &blobs, std::slice::from_ref(&name))
         .await
@@ -17,14 +15,14 @@ async fn protected_group_mode_keeps_plain_encoding_and_sealed_key_checks(
         .descriptors(&blobs.locate(&mut conn, &name).await.unwrap())
         .unwrap();
     assert_eq!(
-        std::fs::metadata(shared.path().join(SEGMENT))
+        std::fs::metadata(store.path().join(SEGMENT))
             .unwrap()
             .mode()
             & 0o777,
-        0o640
+        0o600
     );
     assert_eq!(
-        hashed_blobs::Reader::new(shared.path())
+        hashed_blobs::Reader::new(store.path())
             .read(&[Extent::decode(&descriptors[0]).unwrap()], None)
             .unwrap(),
         BODY

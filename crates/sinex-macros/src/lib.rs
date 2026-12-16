@@ -597,6 +597,7 @@ fn expand_event_payload(input: &DeriveInput) -> syn::Result<proc_macro2::TokenSt
                 static DECLARATION: ::std::sync::OnceLock<::sinex_model::KindDeclaration> =
                     ::std::sync::OnceLock::new();
                 DECLARATION.get_or_init(|| ::sinex_model::KindDeclaration {
+                    recall_class:None,
                     kind: ::sinex_model::KindRef { name: Self::EVENT_TYPE.to_string(), version: Self::VERSION },
                     declaring_producer: "sinex".to_string(), payload_schema: Some(Self::payload_schema()),
                     normalization: ::sinex_model::kinds::Normalization::Rust,

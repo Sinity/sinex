@@ -150,6 +150,7 @@ async fn outside_known_version_one_remains_registered_after_schema_apply(
             version: 1,
         },
         "fixture".into(),
+        Some(sinex_model::event_types::RecallClass::Act),
     );
     declaration.payload_schema = Some(
         json!({"type":"object","properties":{"value":{"type":"string"}},"required":["value"],"additionalProperties":false}),

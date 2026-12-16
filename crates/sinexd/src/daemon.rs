@@ -319,6 +319,7 @@ async fn serve(
     if o.sources.is_some() {
         sources.validate_derivations(&built_names)?;
     }
+    sinex_sources::discovery::apply_exclusions(&mut sources.exclude);
     let exclusions = sources
         .exclude
         .iter()
@@ -440,7 +441,9 @@ async fn serve(
         .await
         .map_err(|e| Error::from(e).within("read pool"))?;
     let source_status = crate::binding_runner::SourceStatus::default();
-    let sampler = telemetry::SamplerStatus::default();
+    let mut storage_paths = sources.storage_paths.clone();
+    storage_paths.insert("store".into(), o.store.clone());
+    let sampler = telemetry::SamplerStatus::new(storage_paths);
     let reader_api = Api {
         backup_copy: Default::default(),
         backup_producers: Some((

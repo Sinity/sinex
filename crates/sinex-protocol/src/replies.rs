@@ -11,7 +11,8 @@ pub enum ReplyFrame {
         stream: String,
         sequence: u64,
         offset: u64,
-        data: String,
+        #[serde(skip)]
+        data: Vec<u8>,
     },
     End {
         stream: String,
