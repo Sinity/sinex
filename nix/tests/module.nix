@@ -135,7 +135,13 @@ let
       config.systemd.services.sinex-capture-journald.restartTriggers)
     (sessionPlan.discovery.watch == [ "/watch/session" ])
     (sessionPlan.discovery.spool == "/realm/state/sinex-session/alice/spool")
-    (sessionPlan.discovery.inputs == plan.discovery.inputs)
+    # Only the daemon imports recordings made by the local terminal wrapper.
+    (sessionPlan.discovery.inputs == { spotify = [ "/exports/current" ]; asciinema = [ "/exports/casts" ]; })
+    (systemPlan.discovery.inputs == config.services.sinex.discovery.inputs)
+    (plan.discovery.inputs == {
+      spotify = [ "/exports/current" ];
+      asciinema = [ "/exports/casts" "/var/lib/sinex-terminal-alice" ];
+    })
     (lib.hasInfix "--sources /etc/sinex/session-sources.json" config.systemd.user.services.sinex-session.script)
     (builtins.elem config.environment.etc."sinex/session-sources.json".source
       config.systemd.user.services.sinex-session.restartTriggers)
@@ -151,11 +157,8 @@ let
       capture.systemd.services.sinex-capture.restartTriggers)
     (plan.exclude."desktop.clipboard".reason == "Synthetic operator exclusion")
     (plan.exclude."terminal.atuin-history" == null)
-    (plan.discovery.inputs.spotify == [ "/exports/current" ])
     (hasTerminal config)
     (!(hasTerminal withoutCasts))
-    (plan.discovery.inputs.asciinema == [ "/exports/casts" "/var/lib/sinex-terminal-alice" ])
-    (sessionPlan.discovery.inputs.asciinema == [ "/exports/casts" ])
     (builtins.elem "d /var/lib/sinex-terminal-alice 0700 alice root -" config.systemd.tmpfiles.rules)
     (builtins.elem "a /var/lib/sinex-terminal-alice - - - - u::rwx,u:sinex:r-x,g::---,m::r-x,o::---,d:u::rwx,d:u:sinex:r-x,d:g::---,d:m::r-x,d:o::---" config.systemd.tmpfiles.rules)
     (lib.hasInfix "--recording-root /var/lib/sinex-terminal-alice" config.systemd.user.services.sinex-session.script)
