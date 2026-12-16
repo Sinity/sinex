@@ -18,6 +18,7 @@ pub struct ReadDependencies {
 enum Input<'a> {
     Field(&'a FieldRef),
     Join(&'a Join),
+    Child(&'a Plan),
     Words,
     Similar(uuid::Uuid),
 }
@@ -60,6 +61,7 @@ impl Stage {
     fn visit_inputs(&self, visit: &mut impl FnMut(Input<'_>)) {
         match self {
             Stage::Where(e) => e.visit_inputs(visit),
+            Stage::Attach { child, .. } => visit(Input::Child(child)),
             Stage::Join(join) | Stage::Match(join) => join_inputs(join, visit),
             Stage::GroupFirst { keys, .. } | Stage::Fields(keys) => {
                 for key in keys {
@@ -190,6 +192,7 @@ impl ReadDependencies {
 
     fn input(&mut self, input: Input<'_>, current: bool, ranked: bool) {
         match input {
+            Input::Child(child) => self.relation(child, current, false),
             Input::Words => self.search_text = true,
             Input::Similar(reference) => {
                 self.embeddings.insert(reference);

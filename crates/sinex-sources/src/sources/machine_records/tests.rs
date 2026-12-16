@@ -379,3 +379,18 @@ fn the_machine_root_plans_one_binding_per_file_present() {
         assert!((FORMAT.reader.unwrap())(&b).is_ok());
     }
 }
+
+#[devkit::test]
+fn a_refused_machine_record_is_not_an_absent_lane() {
+    let root = tempfile::tempdir().unwrap();
+    let mut settings = Settings::new("fixture-host");
+    settings.inputs = sinex_source_core::input::InputAccess::within(vec![root.path().to_owned()]);
+    let plan = FORMAT.plan.unwrap();
+    assert!(plan(root.path(), &settings).unwrap().is_empty());
+    std::os::unix::fs::symlink("other", root.path().join("generations.jsonl")).unwrap();
+    assert!(
+        plan(root.path(), &settings)
+            .unwrap_err()
+            .contains("generations.jsonl")
+    );
+}

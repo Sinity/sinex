@@ -39,7 +39,8 @@
 //! grows, that record is looked at again: unchanged, it is passed over;
 //! grown or edited, it is read as a new record and the earlier reading is
 //! removed, the way a rewrite replaces an edited record.
-use super::{Acquired, DriverError, NewMaterial, file_facts};
+use super::{Acquired, DriverError, NewMaterial, file_facts_of};
+use crate::input::InputAccess;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sinex_model::{InputRef, MaterialId, ObservationFacts, RecordLocation, RevisionChange};
@@ -346,9 +347,14 @@ impl AppendFile {
     /// A trailing record the framer cannot yet decide stays after the
     /// boundary and is read when it completes.
     pub fn follow_from(&self) -> Result<Value, DriverError> {
-        let facts = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
-        let mut file =
-            std::fs::File::open(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        self.follow(&InputAccess::Local)
+    }
+
+    pub(crate) fn follow(&self, access: &InputAccess) -> Result<Value, DriverError> {
+        let mut file = access
+            .open(&self.path)
+            .map_err(|e| DriverError::file(&self.path, e))?;
+        let facts = file_facts_of(&file).map_err(|e| DriverError::file(&self.path, e))?;
         let mut prefix = Prefix::empty();
         let mut offset = 0u64;
         let mut pending = Vec::new();
@@ -368,7 +374,10 @@ impl AppendFile {
                 break;
             }
         }
-        let after = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+        let after = access
+            .open(&self.path)
+            .and_then(|f| file_facts_of(&f))
+            .map_err(|e| DriverError::file(&self.path, e))?;
         if after.inode != facts.inode
             || after.size != facts.size
             || after.mtime_ns != facts.mtime_ns
@@ -410,7 +419,16 @@ impl AppendFile {
         state: &mut AppendState,
         part: u64,
     ) -> Result<Acquired, DriverError> {
-        self.read(cursor, state, part, false)
+        self.read(cursor, state, part, false, &InputAccess::Local)
+    }
+
+    pub(crate) fn acquire(
+        &self,
+        cursor: &Value,
+        state: &mut AppendState,
+        access: &InputAccess,
+    ) -> Result<Acquired, DriverError> {
+        self.read(cursor, state, PART, false, access)
     }
 
     /// One look at the file. `rewritten_in_place` reads it as a new revision
@@ -422,6 +440,7 @@ impl AppendFile {
         state: &mut AppendState,
         part: u64,
         rewritten_in_place: bool,
+        access: &InputAccess,
     ) -> Result<Acquired, DriverError> {
         let previous: Cursor = if cursor.is_null() {
             Cursor::default()
@@ -444,7 +463,10 @@ impl AppendFile {
                 "the append cursor has no prefix window".into(),
             ));
         }
-        let facts = match file_facts(&self.path) {
+        let (mut file, facts) = match access
+            .open(&self.path)
+            .and_then(|file| file_facts_of(&file).map(|facts| (file, facts)))
+        {
             Ok(f) => f,
             Err(e) => {
                 return Ok(Acquired {
@@ -487,8 +509,6 @@ impl AppendFile {
                 cursor_without_material: cursor.clone(),
             });
         }
-        let mut file =
-            std::fs::File::open(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
         // A waiting history is checked by content even when the file was
         // replaced: a writer that rewrites the whole file (bash without
         // `histappend`) keeps the waiting bytes as its prefix and adds new
@@ -515,7 +535,7 @@ impl AppendFile {
                 observation: facts,
                 revision: RevisionChange::Same,
                 material: None,
-                cursor_without_material: self.follow_from()?,
+                cursor_without_material: self.follow(access)?,
             });
         }
         let (start, revision) = if cursor.is_null() {
@@ -573,7 +593,10 @@ impl AppendFile {
             want = want.saturating_mul(2).min(available);
         };
         if consumed > 0 {
-            let after = file_facts(&self.path).map_err(|e| DriverError::file(&self.path, e))?;
+            let after = access
+                .open(&self.path)
+                .and_then(|f| file_facts_of(&f))
+                .map_err(|e| DriverError::file(&self.path, e))?;
             let same_file = after.inode == facts.inode;
             let changed = after.size != facts.size
                 || after.mtime_ns != facts.mtime_ns
@@ -654,7 +677,7 @@ impl AppendFile {
                 // Grown or edited: read as a new record below.
                 Some(&(0, _)) => replaced = Some(open.location()),
                 // The record is no longer there to read.
-                _ => return self.read(cursor, state, part, true),
+                _ => return self.read(cursor, state, part, true, access),
             }
         }
         let restarted = start == 0 && !cursor.is_null();

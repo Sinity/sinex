@@ -133,13 +133,13 @@ super::input_format! {
     parser: |b| GoodreadsParser { zone: b.settings.zone()? },
     discovery: DiscoverySpec::system(&[Location::new("input", "goodreads")]),
     plan: |input, settings| {
-        Ok(sinex_source_core::binding::per_file(
+        sinex_source_core::binding::per_file(
             &SPEC,
             input,
             &settings.clone().with_zone()?,
             false,
             sinex_source_core::binding::any,
-        ))
+        )
     },
     reader: shared(driver),
 } }

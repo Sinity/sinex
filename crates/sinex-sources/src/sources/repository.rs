@@ -471,7 +471,10 @@ input_format! {
     specs: [SPEC],
     parser: |_b| Stateless(GitParser),
     discovery: DiscoverySpec::system(&[Location::new("projects", "")]),
-    plan: single,
+    plan: |input, settings| {
+        settings.inputs.require_local()?;
+        Ok(sinex_source_core::binding::single(&SPEC,input,settings))
+    },
     reader: polled(driver),
 } }
 

@@ -126,9 +126,9 @@ input_format! {
     parser: |_b| Stateless(TaskwarriorParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "taskwarrior")]),
     plan: |input, settings| {
-        Ok(binding::per_file(&SPEC, input, settings, false, |path| {
+        binding::per_file(&SPEC, input, settings, false, |path| {
             path.extension().is_some_and(|e| e == "json")
-        }))
+        })
     },
     reader: shared(driver),
 } }

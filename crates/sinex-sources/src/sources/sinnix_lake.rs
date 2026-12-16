@@ -17,6 +17,7 @@ use serde_json::{Map, Value};
 use sinex_model::{Class, Timestamp, json::JsonExt};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::append_file::AppendFile;
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Parser, RecordError, RecordResult, binding};
 use std::path::{Path, PathBuf};
@@ -402,18 +403,23 @@ pub fn lake_source(name: &str) -> Option<&'static LakeSource> {
 
 /// The source's day files (`L-YYYYMMDD.jsonl`) under `root` for `host`, in
 /// name order. The index, sequence, lock and high-water files are not material.
-fn day_files(root: &Path, host: &str, source: &LakeSource) -> Result<Vec<PathBuf>, String> {
+fn day_files(
+    root: &Path,
+    host: &str,
+    source: &LakeSource,
+    inputs: &InputAccess,
+) -> Result<Vec<PathBuf>, String> {
     let mut out = Vec::new();
     for dir in source.dirs {
         let path = root.join(dir.replace("{host}", host));
-        let entries = match std::fs::read_dir(&path) {
+        let entries = match inputs.entries(&path) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{}: {error}", path.display())),
         };
         for entry in entries {
             let entry = entry.map_err(|error| format!("{}: {error}", path.display()))?;
-            let p = entry.path();
+            let p = path.join(entry.file_name());
             let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
@@ -421,7 +427,13 @@ fn day_files(root: &Path, host: &str, source: &LakeSource) -> Result<Vec<PathBuf
                 continue;
             };
             let day = stem.rsplit('-').next().unwrap_or("");
-            if day.len() == 8 && day.bytes().all(|b| b.is_ascii_digit()) && p.is_file() {
+            if day.len() == 8
+                && day.bytes().all(|b| b.is_ascii_digit())
+                && inputs
+                    .metadata(&p)
+                    .map_err(|error| format!("{}: {error}", p.display()))?
+                    .is_file()
+            {
                 out.push(p);
             }
         }
@@ -464,11 +476,11 @@ input_format! {
     discovery: DiscoverySpec::system(&[Location::new("declared", "realm")]),
     plan: |input, settings| {
         material_only(settings)?;
-        std::fs::read_dir(input).map_err(|error| format!("{}: {error}", input.display()))?;
+        settings.inputs.entries(input).map_err(|error| format!("{}: {error}", input.display()))?;
         let mut bindings = Vec::new();
         for source in LAKE_SOURCES {
             bindings.extend(
-                day_files(input, &settings.host, source)?
+                day_files(input, &settings.host, source, &settings.inputs)?
                     .into_iter()
                     .map(|file| binding::Binding::of(&source.spec, &file, settings.clone())),
             );

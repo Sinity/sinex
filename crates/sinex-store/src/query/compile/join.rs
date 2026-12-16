@@ -19,7 +19,7 @@ pub(super) struct Joined {
 }
 
 impl Compiler<'_> {
-    fn inner_compiler(&self, query: &Plan) -> Result<Compiler<'_>> {
+    pub(super) fn inner_compiler(&self, query: &Plan) -> Result<Compiler<'_>> {
         for stage in &query.stages {
             if let Stage::AsOf(context) = stage
                 && !matches!(context, sinex_query::AsOf::Seq(position) if *position == self.seq)

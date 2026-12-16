@@ -1001,3 +1001,32 @@ fn a_commit_changes_the_log_facts_a_private_read_compares() {
         .unwrap();
     assert_ne!(LogFacts::of(&path).unwrap(), before);
 }
+
+#[devkit::test]
+fn staged_wal_preserves_committed_rows_and_leaves_the_writer_untouched() {
+    let path = db().canonicalize().unwrap();
+    let writer = Connection::open(&path).unwrap();
+    writer.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; INSERT INTO t VALUES ('committed',3,NULL); BEGIN IMMEDIATE; UPDATE t SET id='pending';").unwrap();
+    let access = crate::input::InputAccess::within(vec![path.parent().unwrap().to_owned()]);
+    let mut state = RowState {
+        access,
+        ..Default::default()
+    };
+    let acquired = driver(path.clone()).poll(&Value::Null, &mut state).unwrap();
+    let rows = lines(&acquired);
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[2]["id"], "committed");
+    assert!(rows.iter().all(|row| row["id"] != "pending"));
+    writer.execute_batch("ROLLBACK").unwrap();
+    drop(writer);
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
+
+#[devkit::test]
+fn confined_database_never_follows_a_link_to_a_log() {
+    let path = db().canonicalize().unwrap();
+    let access = crate::input::InputAccess::within(vec![path.parent().unwrap().to_owned()]);
+    std::os::unix::fs::symlink(&path, LogFacts::sibling(&path, "-wal")).unwrap();
+    assert!(DatabaseInput::open(&path, &access).is_err());
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

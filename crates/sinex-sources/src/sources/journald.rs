@@ -379,13 +379,13 @@ super::input_format! {
     parser: |_b| Stateless(JournalExportParser),
     discovery: DiscoverySpec::system(&[Location::new("input", "journal-json")]),
     plan: |input, settings| {
-        Ok(sinex_source_core::binding::per_file(
+        sinex_source_core::binding::per_file(
             &EXPORT_SPEC,
             input,
             settings,
             true,
             sinex_source_core::binding::any,
-        ))
+        )
     },
     reader: |binding| {
         Ok(sinex_source_core::binding::shared(

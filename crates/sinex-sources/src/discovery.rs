@@ -311,6 +311,7 @@ pub fn discover_format(format: &InputFormat, context: &DiscoveryContext) -> Vec<
             zone: configured.zone,
             options: configured.options,
             export_date: None,
+            inputs: Default::default(),
         };
         let make = |input, availability, reason, bindings| DiscoveredInput {
             format: format.name.into(),
@@ -626,6 +627,7 @@ fn capture_format_inputs(
             zone: configured.zone.clone(),
             options: options.clone(),
             export_date: None,
+            inputs: Default::default(),
         };
         let missing: Vec<_> = format
             .discovery

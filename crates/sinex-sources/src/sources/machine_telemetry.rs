@@ -26,7 +26,7 @@ use sinex_source_core::RecordError;
 use sinex_source_core::RecordResult;
 use sinex_source_core::binding::{Binding, Settings};
 use sinex_source_core::discovery::{DiscoverySpec, Location};
-use sinex_source_core::drivers::sqlite_rows::{Changes, SqliteRows};
+use sinex_source_core::drivers::sqlite_rows::{Changes, DatabaseInput, SqliteRows};
 use sinex_source_core::registry::{DeclaredSource, Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Stateless, StatelessParser};
 use std::path::{Path, PathBuf};
@@ -213,8 +213,10 @@ pub fn driver(path: PathBuf, host: String, table: &'static str) -> SqliteRows {
 fn plan(input: &Path, settings: &Settings) -> Result<Vec<Binding>, String> {
     let is_database = |path: &Path| path.extension().is_some_and(|e| e == "sqlite");
     let mut bindings = Vec::new();
-    for file in sinex_source_core::binding::files(input, false, is_database) {
-        let present = tables(&file);
+    for file in sinex_source_core::binding::files(input, false, is_database, &settings.inputs)? {
+        let database = DatabaseInput::open(&file, &settings.inputs)
+            .map_err(|error| format!("{}: {error}", file.display()))?;
+        let present = tables(&database.path);
         for spec in &SPECS {
             let table = table_of(spec.parser)?;
             if present

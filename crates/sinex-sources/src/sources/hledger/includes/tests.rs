@@ -359,3 +359,34 @@ fn prefixed_includes_strip_inline_comments_and_preserve_the_declared_format_and_
             .contains("empty")
     );
 }
+
+#[devkit::test]
+fn confined_journal_checks_nested_includes_and_globs() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().join("journals");
+    let parts = root.join("parts");
+    std::fs::create_dir_all(&parts).unwrap();
+    let journal = root.join("main.journal");
+    let child = parts.join("part.journal");
+    let outside = temp.path().join("other.journal");
+    std::fs::write(&journal, "include parts/*.journal\n").unwrap();
+    std::fs::write(&child, "2030-01-01 Sample\n  Assets:Example  1 TEST\n").unwrap();
+    std::fs::write(&outside, "2030-01-01 Sample\n  Assets:Example  1 TEST\n").unwrap();
+    let mut settings = Settings::new("example-host");
+    settings.inputs = InputAccess::within(vec![root]);
+    let bindings = plan(&journal, &settings).unwrap();
+    assert_eq!(bindings.len(), 2);
+    assert_eq!(bindings[0].input, child);
+
+    std::fs::write(&child, format!("include {}\n", outside.display())).unwrap();
+    assert!(plan(&journal, &settings).is_err());
+    std::fs::remove_file(&child).unwrap();
+    std::os::unix::fs::symlink(&outside, &child).unwrap();
+    assert!(plan(&journal, &settings).is_err());
+    assert_eq!(
+        plan(&journal, &Settings::new("example-host"))
+            .unwrap()
+            .len(),
+        2
+    );
+}

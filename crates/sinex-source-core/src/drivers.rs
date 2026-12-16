@@ -176,6 +176,7 @@ pub struct NewMaterial {
 /// A file to store as the blob `blob`: its bytes as the reader hashed them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnedFile {
+    pub inputs: crate::input::InputAccess,
     pub path: std::path::PathBuf,
     pub blob: String,
 }
@@ -301,7 +302,13 @@ pub fn prepare<'s>(
                 ),
             };
             for owned in &m.owned_files {
-                let name = sink.put_file(&owned.path).map_err(DriverError::Store)?;
+                use std::os::fd::AsRawFd;
+                let file = owned
+                    .inputs
+                    .open(&owned.path)
+                    .map_err(|error| DriverError::file(&owned.path, error))?;
+                let path = std::path::PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
+                let name = sink.put_file(&path).map_err(DriverError::Store)?;
                 if name != owned.blob {
                     return Err(DriverError::InvalidMaterial(format!(
                         "{} changed while it was read; read it again",

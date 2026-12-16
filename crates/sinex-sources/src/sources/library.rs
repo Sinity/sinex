@@ -27,9 +27,10 @@ use serde_json::{Value, json};
 use sinex_model::Class;
 use sinex_source_core::discovery::{DiscoverySpec, Location};
 use sinex_source_core::drivers::export_archive::{Framing, frame_lines};
+use sinex_source_core::input::InputAccess;
 use sinex_source_core::registry::{Expectation, Intake, Shape, SourceSpec};
 use sinex_source_core::{Framer, binding};
-use std::path::{Component, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 fn metadata_paths(options: &Value, name: &str) -> Result<Vec<PathBuf>, String> {
     let paths: Vec<PathBuf> = options
@@ -96,11 +97,17 @@ super::input_format! {
     },
     discovery: DiscoverySpec::system(&[Location::new("declared", "library")]),
     plan: |path, settings| {
-        let path = std::fs::canonicalize(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let resolve = |path: &Path| {
+            match &settings.inputs {
+                InputAccess::Local => std::fs::canonicalize(path),
+                InputAccess::Within(_) => settings.inputs.metadata(path).map(|_| path.to_owned()),
+            }.map_err(|e| format!("{}: {e}", path.display()))
+        };
+        let path = resolve(path)?;
         let mut settings = settings.clone();
         let root = if let Some(root) = settings.option("root") {
-            std::fs::canonicalize(root).map_err(|error| format!("{root}: {error}"))?
-        } else if path.is_dir() {
+            resolve(Path::new(root))?
+        } else if settings.inputs.is_dir(&path).map_err(|e| e.to_string())? {
             path.clone()
         } else {
             path.parent()

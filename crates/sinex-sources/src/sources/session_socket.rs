@@ -39,7 +39,7 @@ pub const SPEC: SourceSpec = SourceSpec {
     expect: Expectation::continuous_days(2),
     purpose: "recall: files edited, commands run in the terminal and what they printed",
     parser: "session-socket",
-    parser_version: 7,
+    parser_version: 8,
     event_types: &[
         "editor.reported",
         "terminal.reported",
@@ -109,6 +109,27 @@ pub fn default_path(context: &DiscoveryContext) -> Option<PathBuf> {
     Profile::select(context).path(context)
 }
 
+/// Keep pending reports across reboots when the host supplies private session
+/// state. An explicit socket selects its own queue, isolated from other profiles.
+pub fn pending_path(context: &DiscoveryContext) -> Option<PathBuf> {
+    let profile = Profile::select(context);
+    if !context.environment.contains_key(profile.socket_variable)
+        && let Some(state) = context
+            .environment
+            .get("SINEX_CAPTURE_STATE")
+            .filter(|s| !s.is_empty())
+    {
+        return Some(
+            Path::new(state)
+                .join(profile.socket_name)
+                .with_extension("pending"),
+        );
+    }
+    profile
+        .path(context)
+        .map(|path| path.with_extension("pending"))
+}
+
 struct SessionSocket(Stateless<SessionSocketParser>);
 
 impl Source for SessionSocket {
@@ -135,6 +156,7 @@ impl Source for SessionSocket {
 pub fn capture(socket: &Path, spool: &Path, seconds: Option<Duration>) -> std::io::Result<u64> {
     capture_until(
         socket,
+        &socket.with_extension("pending"),
         spool,
         &sinex_source_core::capture::CaptureStop::new(seconds),
     )
@@ -142,6 +164,7 @@ pub fn capture(socket: &Path, spool: &Path, seconds: Option<Duration>) -> std::i
 
 fn capture_until(
     socket: &Path,
+    pending: &Path,
     spool: &Path,
     stop: &sinex_source_core::capture::CaptureStop,
 ) -> std::io::Result<u64> {
@@ -159,7 +182,14 @@ fn capture_until(
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(socket, std::fs::Permissions::from_mode(0o600))?;
         let writer = Arc::new(Mutex::new(SpoolWriter::open(spool, Rotation::default())?));
-        capture_connections(listener, writer, socket, || stop.stopped())
+        // Consume reports queued before the host configured persistent state.
+        let previous = socket.with_extension("pending");
+        let inherited = if previous != pending {
+            drain_reports(&previous, &writer)?
+        } else {
+            0
+        };
+        capture_connections(listener, writer, pending, || stop.stopped()).map(|n| inherited + n)
     })();
     let cleanup = std::fs::remove_file(socket);
     match result {
@@ -180,7 +210,7 @@ const SYNC_EVERY: Duration = Duration::from_secs(1);
 fn capture_connections(
     listener: UnixListener,
     writer: Arc<Mutex<SpoolWriter>>,
-    socket: &Path,
+    pending: &Path,
     mut stop: impl FnMut() -> bool,
 ) -> std::io::Result<u64> {
     listener.set_nonblocking(true)?;
@@ -189,7 +219,7 @@ fn capture_connections(
     let mut last_sync = Instant::now();
     let mut failure = None;
     loop {
-        match drain_reports(socket, &writer) {
+        match drain_reports(pending, &writer) {
             Ok(lines) => count += lines,
             Err(error) => {
                 failure = Some(error);
@@ -421,6 +451,18 @@ impl StatelessParser for SessionSocketParser {
                 },
                 extra: m,
             }),
+            "asciinema" if event == "recording_gap" => {
+                let session = take_str(&mut m, "session").record("no recording session")?;
+                Produced::Gap(sinex_model::event_types::capture::Gap {
+                    stream: format!("terminal.asciinema:{session}"),
+                    // A report may wait offline. Its arrival is neither the
+                    // instant recording stopped nor evidence that it resumed.
+                    start: None,
+                    end: None,
+                    reason: take_str(&mut m, "reason").record("no recording gap reason")?,
+                    sequence: None,
+                })
+            }
             "shell" if event == "command" => Produced::Command(command(m)?),
             other => return Err(RecordError::new(format!("unknown producer `{other}`"))),
         };
@@ -589,7 +631,7 @@ fn save_roots(path: &Path, roots: &::git_identity::KnownRoots) -> std::io::Resul
 
 /// Queue paired Kitty output through the same durable queue as shell
 /// completions. General terminal events still use the integration socket.
-pub fn queue_output(socket: &Path, line: &Value) -> std::io::Result<()> {
+pub fn queue_output(pending: &Path, line: &Value) -> std::io::Result<()> {
     let execution = line["execution"]
         .as_str()
         .and_then(|value| uuid::Uuid::parse_str(value).ok());
@@ -608,32 +650,74 @@ pub fn queue_output(socket: &Path, line: &Value) -> std::io::Result<()> {
             "invalid paired terminal output report",
         ));
     }
-    queue_report(socket, line)
+    queue_report(pending, line)
 }
 
 /// Place a complete report before the capture claims it. A socket write
 /// could fail after sending a prefix, and is not an acknowledgment that Sinex holds the bytes.
-pub fn queue_report(socket: &Path, line: &Value) -> std::io::Result<()> {
-    let pending = socket.with_extension("pending");
-    std::fs::create_dir_all(&pending)?;
-    std::fs::File::open(pending.parent().expect("pending directory has a parent"))?.sync_all()?;
-    let name = uuid::Uuid::now_v7().to_string();
-    let partial = pending.join(format!(".{name}.partial"));
-    let complete = pending.join(format!("{name}.json"));
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&partial)?;
-    use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
-    file.write_all(&serde_json::to_vec(line)?)?;
-    sinex_transport::durable::place(&partial, &complete)
+pub fn queue_report(pending: &Path, line: &Value) -> std::io::Result<()> {
+    write_report(pending, &format!("{}.json", uuid::Uuid::now_v7()), line)
 }
 
-fn drain_reports(socket: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::Result<u64> {
-    let pending = socket.with_extension("pending");
-    let entries = match std::fs::read_dir(&pending) {
+fn write_report(pending: &Path, name: &str, line: &Value) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(pending)?;
+    std::fs::File::open(pending.parent().expect("pending directory has a parent"))?.sync_all()?;
+    sinex_transport::durable::write_replacing(&pending.join(name), 0o600, |file| {
+        std::io::Write::write_all(file, &serde_json::to_vec(line)?)
+    })
+    .map_err(|(step, error)| {
+        std::io::Error::new(error.kind(), format!("queue report at {step:?}: {error}"))
+    })
+}
+
+/// A complete gap that is invisible to the drainer until the launcher or
+/// recovery publishes it. Renaming consumes the only outstanding report.
+pub struct RecordingReport<'a> {
+    pub pending: &'a Path,
+    pub session: uuid::Uuid,
+}
+
+impl RecordingReport<'_> {
+    fn name(&self) -> String {
+        format!(".{}.recording", self.session)
+    }
+
+    /// Start with interruption, or atomically replace it with the observed failure.
+    pub fn stage(&self, reason: &str) -> std::io::Result<()> {
+        write_report(
+            self.pending,
+            &self.name(),
+            &serde_json::json!({
+                "source": "asciinema", "event": "recording_gap",
+                "session": self.session, "reason": reason,
+            }),
+        )
+    }
+
+    /// Publish the staged file directly, including after an interrupted replacement.
+    pub fn publish(&self) -> std::io::Result<()> {
+        sinex_transport::durable::place(
+            &self.pending.join(self.name()),
+            &self.pending.join(format!("{}.json", self.session)),
+        )
+    }
+
+    /// Verified normal completion leaves no gap for recovery to publish.
+    pub fn cancel(&self) -> std::io::Result<()> {
+        match std::fs::remove_file(self.pending.join(self.name())) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+            Ok(()) => std::fs::File::open(self.pending)?.sync_all(),
+        }
+    }
+}
+
+fn drain_reports(pending: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::Result<u64> {
+    let entries = match std::fs::read_dir(pending) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error),
@@ -659,7 +743,7 @@ fn drain_reports(socket: &Path, writer: &Arc<Mutex<SpoolWriter>>) -> std::io::Re
     for path in &reports {
         std::fs::remove_file(path)?;
     }
-    std::fs::File::open(&pending)?.sync_all()?;
+    std::fs::File::open(pending)?.sync_all()?;
     Ok(reports.len() as u64)
 }
 
@@ -718,13 +802,14 @@ super::input_format! {
     plan: single,
     reader: polled(driver),
     capture: |b, context, stop| {
-        let socket = b
-            .settings
-            .option("socket")
-            .map(PathBuf::from)
-            .or_else(|| default_path(context))
-            .ok_or("no integration socket path (XDG_RUNTIME_DIR unset)")?;
-        capture_until(&socket, &b.input, stop).map_err(|e| e.to_string())
+        let (socket, pending) = match b.settings.option("socket") {
+            Some(path) => (PathBuf::from(path), Path::new(path).with_extension("pending")),
+            None => (
+                default_path(context).ok_or("no integration socket path (XDG_RUNTIME_DIR unset)")?,
+                pending_path(context).ok_or("no integration queue path")?,
+            ),
+        };
+        capture_until(&socket, &pending, &b.input, stop).map_err(|e| e.to_string())
     },
 } }
 

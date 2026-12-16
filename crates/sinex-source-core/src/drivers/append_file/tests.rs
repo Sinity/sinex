@@ -950,7 +950,7 @@ fn measure_live_append_prefix() {
             })
         );
     }
-    let facts = file_facts(std::path::Path::new(&path)).unwrap();
+    let facts = crate::drivers::file_facts(std::path::Path::new(&path)).unwrap();
     let cursor = Cursor {
         offset: size,
         size,
@@ -1070,4 +1070,27 @@ fn a_whole_file_rewrite_that_keeps_the_waiting_history_reads_the_records_added_a
     let after: Cursor =
         serde_json::from_value((m.cursor_at)(crate::test_support::body(m).len()).unwrap()).unwrap();
     assert!(after.history_waits, "the earlier bytes still wait");
+}
+
+#[devkit::test]
+fn a_staged_reader_uses_the_granted_input_at_poll_time() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let path = root.join("log");
+    std::fs::write(&path, b"first\n").unwrap();
+    let driver = AppendFile {
+        path: path.clone(),
+        host: "h".into(),
+        framer: crate::Framer::incremental(lines),
+    };
+    let mut reader = crate::binding::appended(driver).into_polled().unwrap();
+    reader
+        .stage_from(InputAccess::within(vec![root.clone()]))
+        .unwrap();
+    std::fs::rename(&path, root.join("renamed")).unwrap();
+    std::os::unix::fs::symlink(root.join("renamed"), &path).unwrap();
+    assert!(reader.follow_from().is_err());
+    let observation = reader.poll(&Value::Null).unwrap();
+    assert!(observation.material.is_none());
+    assert!(observation.observation.unavailable.is_some());
 }

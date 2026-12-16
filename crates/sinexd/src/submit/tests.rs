@@ -735,6 +735,7 @@ async fn abandoned_submission_cancels_owned_file_preparation() {
         .unwrap()
         .owned_files
         .push(drivers::OwnedFile {
+            inputs: Default::default(),
             path: dir.path().join("unavailable-original"),
             blob: "blake3:synthetic".into(),
         });

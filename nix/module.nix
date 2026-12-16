@@ -35,6 +35,32 @@ let
   natsListen = "${cfg.nats.address}:${toString cfg.nats.port}";
   sessionHome = if cfg.session.user == "" then null else config.users.users.${cfg.session.user}.home;
   shellIntegration = cfg.session.shellIntegration && cfg.exclude."session.integrations" == null;
+  terminalRoot = "/var/lib/sinex-terminal-${cfg.session.user}";
+  terminalRecording = cfg.session.user != "" && cfg.exclude."terminal.asciinema" == null
+    && cfg.exclude."session.integrations" == null;
+  # A terminal emulator launches this instead of its shell. Running an
+  # arbitrary interactive shell in an existing window must not nest PTYs.
+  terminal = pkgs.writeShellScriptBin "sinex-terminal" ''
+    set -eu
+    shell=''${SHELL:?Set SHELL to the interactive shell}
+    if [[ $(${pkgs.coreutils}/bin/id -un) != ${escapeShellArg cfg.session.user} ]]; then
+      echo 'sinex-terminal runs only for the configured session user' >&2
+      exit 1
+    fi
+    if [[ ! -t 0 || ! -t 1 || -n "''${SINEX_TERMINAL_SESSION-}''${ASCIINEMA_SESSION-}''${SINNIX_CAPTURE_SESSION_ID-}" ]]; then
+      exec "$shell" "$@"
+    fi
+    login=()
+    case "$#:''${1-}" in
+      0:) ;;
+      1:--login|1:-l) login=(--login) ;;
+      *) exec "$shell" "$@" ;;
+    esac
+    export SINEX_CAPTURE_STATE=${escapeShellArg cfg.session.stateDir}
+    exec ${cfg.package}/bin/sinex-session record \
+      --recorder ${pkgs.asciinema}/bin/asciinema \
+      --root ${escapeShellArg terminalRoot} --daemon-readable --shell "$shell" "''${login[@]}"
+  '';
   sessionStateInHome = sessionHome != null && (toString cfg.session.stateDir == sessionHome
     || lib.hasPrefix "${sessionHome}/" (toString cfg.session.stateDir));
 
@@ -47,14 +73,14 @@ let
     };
 
   # Capture producers receive discovery inputs, not access to the daemon's staging.
-  sourceConfiguration = { spool, watch }: {
+  sourceConfiguration = { spool, watch, inputs ? cfg.discovery.inputs }: {
     inherit (cfg) exclude;
     sources = cfg.sources // lib.optionalAttrs cfg.enable {
       "machine.journald" = cfg.sources."machine.journald" // {
         options = journalCaptureDefaults // { since = "-1d"; } // cfg.sources."machine.journald".options;
       };
     };
-    discovery = cfg.discovery // { inherit spool watch; };
+    discovery = cfg.discovery // { inherit spool watch inputs; };
   };
 
   # The NATS server and user, and the file the password is read from: a
@@ -506,6 +532,7 @@ in
       } // lib.optionalAttrs (cfg.session.user != "") {
         # The operator also uses the ordinary agent route in a login shell.
         ${cfg.session.user}.extraGroups = [ cfg.producerGroup cfg.agentGroup ];
+        ${cfg.session.user}.packages = optional terminalRecording terminal;
       };
       users.groups = lib.genAttrs [ cfg.group cfg.producerGroup cfg.agentGroup ] (_: { });
       environment.systemPackages = [ cfg.package ];
@@ -541,6 +568,11 @@ in
       environment.etc."sinex/sources.json".text = builtins.toJSON ((sourceConfiguration {
         spool = "${cfg.stateDir}/spool";
         watch = cfg.session.watch;
+        # Local capture keeps original bytes on the host. The daemon owns
+        # the same append cursor and parser as for an imported recording.
+        inputs = cfg.discovery.inputs // lib.optionalAttrs terminalRecording {
+          asciinema = lib.unique ((cfg.discovery.inputs.asciinema or [ ]) ++ [ terminalRoot ]);
+        };
       }) // {
         signals = cfg.signals;
         storage_paths = {
@@ -588,6 +620,11 @@ in
         "d ${cfg.backup.artifactDir} 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.stateDir}/backup-restore-check 0700 ${cfg.user} ${cfg.group} -"
         "d ${cfg.database.dataDir} 0700 postgres postgres -"
+      ] ++ optionals terminalRecording [
+        # The store group includes other producers. Give only the daemon
+        # read access here, inherited by each session directory and cast.
+        "d ${terminalRoot} 0700 ${cfg.session.user} root -"
+        "a ${terminalRoot} - - - - u::rwx,u:${cfg.user}:r-x,g::---,m::r-x,o::---,d:u::rwx,d:u:${cfg.user}:r-x,d:g::---,d:m::r-x,d:o::---"
       ] ++ optionals cfg.noCow [
         "h ${cfg.database.dataDir} - - - - +C"
       ];
@@ -863,6 +900,7 @@ in
         # The session resolves its rendered source plan once at start.
         restartTriggers = [ config.environment.etc."sinex/session-sources.json".source ];
         description = "Sinex session sources";
+        environment.SINEX_CAPTURE_STATE = cfg.session.stateDir;
         wantedBy = cfg.session.wantedBy;
         partOf = cfg.session.wantedBy;
         unitConfig = { ConditionUser = cfg.session.user; StartLimitIntervalSec = 0; };
@@ -885,6 +923,7 @@ in
             --store ${escapeShellArg cfg.storeDir} \
             --state ${escapeShellArg cfg.session.stateDir} \
             --host ${escapeShellArg cfg.host} \
+            ${optionalString terminalRecording "--recording-root ${escapeShellArg terminalRoot}"} \
             --sources /etc/sinex/session-sources.json
         '';
       };

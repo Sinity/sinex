@@ -313,7 +313,7 @@ super::input_format! {
     parser: |_b| InputLogParser,
     discovery: DiscoverySpec::system(&[Location::new("capture", "keylog")]),
     plan: |input, settings| {
-        Ok(sinex_source_core::binding::per_file(&SPEC, input, settings, false, is_day_file))
+        sinex_source_core::binding::per_file(&SPEC, input, settings, false, is_day_file)
     },
     reader: appended(driver),
 } }

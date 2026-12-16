@@ -675,6 +675,49 @@ async fn historical_walk_excludes_a_later_child_and_keeps_prior_archive_state(
 }
 
 #[devkit::test]
+async fn attached_relation_returns_child_fields(db: devkit::pg::TestDatabase) {
+    let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
+    let parent = source(Class::Open);
+    let root = parent.id;
+    insert(&mut conn, parent).await;
+    let mut ids = Vec::new();
+    for name in ["one", "two", "three"] {
+        let child = derived(&[root], name);
+        ids.push(child.id.0);
+        insert(&mut conn, child).await;
+    }
+    ids.sort();
+    for (window, expected) in [("first:2", &ids[..2]), ("last:2", &ids[1..])] {
+        let query = format!(
+            "events where event_type = command.imported with events(id,event_type)[event_type = command.fused,{window}] | fields id"
+        );
+        let rows = all_pages(&mut conn, &query).await;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], serde_json::json!(root.0));
+        assert_eq!(
+            rows[0]["events"],
+            serde_json::json!(
+                expected
+                    .iter()
+                    .map(|id| serde_json::json!({"id":id,"event_type":"command.fused"}))
+                    .collect::<Vec<_>>()
+            )
+        );
+    }
+    let empty = all_pages(
+        &mut conn,
+        "events with events(id)[event_type = command.imported] | fields id",
+    )
+    .await;
+    assert_eq!(empty.len(), 4);
+    assert!(
+        empty
+            .iter()
+            .all(|row| row["events"] == serde_json::json!([]))
+    );
+}
+
+#[devkit::test]
 async fn trace_both_pages_keep_links_depth_and_direction(db: devkit::pg::TestDatabase) {
     use sinex_model::query_reply::{Trace, TraceDirection};
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();

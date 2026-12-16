@@ -181,7 +181,11 @@ fn scoped_execution_capture_ignores_the_general_socket_and_pending_directory() {
         ]),
         ..Default::default()
     };
-    queue_report(&legacy, &json!({"source":"neovim", "event":"private-old"})).unwrap();
+    queue_report(
+        &legacy.with_extension("pending"),
+        &json!({"source":"neovim", "event":"private-old"}),
+    )
+    .unwrap();
     let (format, binding) = crate::live::binding(
         FORMAT.name,
         &dir.path().join("spool"),
@@ -200,7 +204,11 @@ fn scoped_execution_capture_ignores_the_general_socket_and_pending_directory() {
     );
     let socket = default_path(&context).unwrap();
     assert_eq!(socket, dir.path().join("sinex/executions.sock"));
-    queue_report(&socket, &json!({"source":"shell", "event":"command"})).unwrap();
+    queue_report(
+        &pending_path(&context).unwrap(),
+        &json!({"source":"shell", "event":"command"}),
+    )
+    .unwrap();
     assert_eq!(
         (format.capture.unwrap())(
             &binding,
@@ -257,9 +265,9 @@ fn start_capture_with_writer() -> (
     ));
     let (stop, stopped) = std::sync::mpsc::channel();
     let shared = writer.clone();
-    let capture_socket = socket.clone();
+    let capture_pending = socket.with_extension("pending");
     let handle = std::thread::spawn(move || {
-        capture_connections(listener, writer, &capture_socket, || {
+        capture_connections(listener, writer, &capture_pending, || {
             stopped.try_recv().is_ok()
         })
     });
@@ -380,7 +388,7 @@ fn spool_errors_are_returned_after_readers_finish() {
     let mut client = UnixStream::connect(dir.join("s.sock")).unwrap();
     client.write_all(b"record\n").unwrap();
     drop(client);
-    let error = capture_connections(listener, writer, &dir.join("s.sock"), || true).unwrap_err();
+    let error = capture_connections(listener, writer, &dir.join("s.pending"), || true).unwrap_err();
     assert!(error.to_string().contains("spool lock poisoned"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -483,7 +491,7 @@ fn stop_is_checked_between_accept_batches_with_more_clients_pending() {
         })
         .collect();
     assert_eq!(
-        capture_connections(listener, writer, &socket, || true).unwrap(),
+        capture_connections(listener, writer, &socket.with_extension("pending"), || true).unwrap(),
         ACCEPT_BATCH as u64
     );
     let material = driver(dir.join("spool"), "h".into())
@@ -610,13 +618,67 @@ fn repeated_reports_reuse_the_known_roots() {
 }
 
 #[devkit::test]
+fn session_state_keeps_pending_reports_when_runtime_directory_is_lost() {
+    let dir = tempfile::tempdir().unwrap();
+    let runtime = dir.path().join("runtime");
+    let state = dir.path().join("state");
+    let mut context = DiscoveryContext {
+        runtime_dir: Some(runtime.clone()),
+        environment: std::collections::BTreeMap::from([(
+            "SINEX_CAPTURE_STATE".into(),
+            state.display().to_string(),
+        )]),
+        ..Default::default()
+    };
+    let pending = pending_path(&context).unwrap();
+    assert_eq!(pending, state.join("session.pending"));
+    let socket = default_path(&context).unwrap();
+    let line = json!({"source":"asciinema", "event":"recording_gap", "session":"test", "reason":"interrupted"});
+    std::fs::create_dir_all(&runtime).unwrap();
+    queue_report(&pending, &line).unwrap();
+    std::fs::remove_dir_all(&runtime).unwrap();
+    queue_report(&socket.with_extension("pending"), &line).unwrap();
+    let stop = sinex_source_core::capture::CaptureStop::new(Some(Duration::ZERO));
+    let (format, binding) = crate::live::binding(
+        FORMAT.name,
+        &dir.path().join("spool"),
+        "fixture",
+        Value::Null,
+    )
+    .unwrap();
+    assert_eq!(
+        (format.capture.unwrap())(&binding, &context, &stop).unwrap(),
+        2
+    );
+    assert_eq!(
+        (format.capture.unwrap())(&binding, &context, &stop).unwrap(),
+        0
+    );
+    context
+        .environment
+        .insert("SINEX_EXECUTION_CAPTURE".into(), "1".into());
+    assert_eq!(
+        pending_path(&context).unwrap(),
+        state.join("executions.pending")
+    );
+    context.environment.insert(
+        "SINEX_EXECUTION_SOCKET".into(),
+        "/custom/private.sock".into(),
+    );
+    assert_eq!(
+        pending_path(&context).unwrap(),
+        PathBuf::from("/custom/private.pending")
+    );
+}
+
+#[devkit::test]
 fn command_reported_while_listener_down_arrives_after_start() {
     let dir = tempfile::tempdir().unwrap();
     let socket = dir.path().join("session.sock");
     let spool = dir.path().join("spool");
     let line = json!({"source":"shell", "event":"command", "execution":"command-1",
         "shell":"bash", "host":"fixture", "command":"echo recorded", "started_at":"2026-01-01T00:00:00Z"});
-    queue_report(&socket, &line).unwrap();
+    queue_report(&socket.with_extension("pending"), &line).unwrap();
     assert_eq!(capture(&socket, &spool, Some(Duration::ZERO)).unwrap(), 1);
     let material = driver(spool.clone(), "fixture".into())
         .poll(&Value::Null)
@@ -640,18 +702,18 @@ fn command_reported_while_listener_down_arrives_after_start() {
 #[devkit::test]
 fn queue_keeps_a_complete_large_output_report() {
     let dir = tempfile::tempdir().unwrap();
-    let socket = dir.path().join("session.sock");
+    let pending = dir.path().join("session.pending");
     let line = json!({
         "source":"kitty", "event":"cmd_end",
         "execution":"01900000-0000-7000-8000-000000000001",
         "output_coverage":"partial","output":"x".repeat(8 << 20)
     });
-    queue_output(&socket, &line).unwrap();
+    queue_output(&pending, &line).unwrap();
     let spool = dir.path().join("spool");
     let writer = Arc::new(Mutex::new(
         SpoolWriter::open(&spool, Rotation::default()).unwrap(),
     ));
-    assert_eq!(drain_reports(&socket, &writer).unwrap(), 1);
+    assert_eq!(drain_reports(&pending, &writer).unwrap(), 1);
     let material = driver(spool, "fixture".into())
         .poll(&Value::Null)
         .unwrap()
@@ -664,7 +726,7 @@ fn queue_keeps_a_complete_large_output_report() {
         serde_json::from_slice::<Value>(&live_stream::received(&record).unwrap().1).unwrap(),
         line
     );
-    assert_eq!(drain_reports(&socket, &writer).unwrap(), 0);
+    assert_eq!(drain_reports(&pending, &writer).unwrap(), 0);
 }
 
 /// Rows kitty's history dropped before the integration read them are a gap
@@ -698,4 +760,15 @@ fn scrollback_rows_lost_before_a_read_are_a_gap() {
             .parse(&rec(&invalid), &sinex_source_core::RecordContext::none())
             .is_err()
     );
+}
+
+#[devkit::test]
+fn missing_recorder_exit_is_a_gap_in_one_recording() {
+    let Produced::Gap(gap) = parse(r#"{"source":"asciinema","event":"recording_gap","session":"cast-a","reason":"stream interrupted"}"#).unwrap() else {
+        panic!("a stopped recorder did not observe the shell exiting")
+    };
+    assert_eq!(gap.stream, "terminal.asciinema:cast-a");
+    assert_eq!(gap.reason, "stream interrupted");
+    assert_eq!((gap.start, gap.end, gap.sequence), (None, None, None));
+    assert!(parse(r#"{"source":"asciinema","event":"recording_gap","reason":"lost"}"#).is_err());
 }

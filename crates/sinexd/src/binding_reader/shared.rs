@@ -22,6 +22,7 @@ use tokio::sync::{mpsc, watch};
 
 /// Bindings read in one shared pass over the same file.
 pub(super) struct SharedFileRead {
+    pub(super) inputs: sinex_source_core::input::InputAccess,
     pub(super) indices: Vec<usize>,
     /// The stored copy of the file a binding's cursor names, if any.
     pub(super) stored: Option<StoredFile>,
@@ -117,6 +118,7 @@ pub(super) async fn read_shared(
         ),
         None => None,
     };
+    let inputs = pass.inputs.clone();
     let path = shared.path().to_owned();
     let facts = pass.facts.clone();
     let export_order = pass.export_order;
@@ -142,14 +144,14 @@ pub(super) async fn read_shared(
         let (blob, length) = match stored_copy {
             Some(captured) => captured,
             None => {
-                let input = std::fs::File::open(&path)?;
+                let input = inputs.open(&path)?;
                 let input = CheckedReader {
                     input,
                     check: prepare_check.clone(),
                 };
                 let blob = prepare_material.store_validated_reader(input, || {
                     prepare_check()?;
-                    let after = drivers::file_facts(&path)?;
+                    let after = inputs.facts(&path)?;
                     if !drivers::same_file(&prepare_facts, &after) {
                         return Err(Error::conflict(
                             "file changed during capture; retry from an unchanged revision",
