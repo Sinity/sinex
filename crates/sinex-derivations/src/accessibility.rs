@@ -2,7 +2,6 @@
 //! a captured frame merely because both were recorded at about the same time.
 use crate::derived_event::derived;
 use crate::{ComputationError, Env, Input, PerEvent};
-use serde_json::Value;
 use sinex_model::event_types::machine::LakeObservation;
 use sinex_model::event_types::session::AccessibilityText;
 use sinex_model::{Class, Event, EventPayload, RecordState};

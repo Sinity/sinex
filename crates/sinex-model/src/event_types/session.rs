@@ -230,7 +230,7 @@ pub struct FrameCaptured {
 
 /// Text explicitly supplied by nodes of one observed accessibility tree.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, crate::EventPayload)]
-#[event(version = 1, type = "accessibility.text", index_text = words_and_trigram, key = ["observation"], replace = newer, time = observed_at, quality = captured)]
+#[event(version = 1, type = "accessibility.text", index_text = words_and_trigram, text_fields = ["text"], key = ["observation"], replace = newer, time = observed_at, quality = captured)]
 pub struct AccessibilityText {
     pub observation: String,
     pub observed_at: Timestamp,

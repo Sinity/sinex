@@ -1,7 +1,8 @@
 use super::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use sinex_model::time_settings::TimeSettings;
 use sinex_model::{MaterialId, Origin, ReadingOrder, RecordLocation, Timestamp};
+use sinex_model::{kinds::Search, search_text};
 
 fn observation(payload: Value) -> Event {
     Event::build(
@@ -52,6 +53,11 @@ fn stored_window_text_is_searchable_in_tree_order_and_cites_the_observation() {
     assert_eq!(output.event_type, "accessibility.text");
     assert_eq!(output.payload["text"], "  λ\n\nsecond\nthird");
     assert_eq!(output.payload["window"], "Draft");
+    let fields = search_text::fields(&output.event_type, Search::None).unwrap();
+    assert_eq!(
+        search_text::text(&output.payload, fields.fields),
+        "λ second third"
+    );
     assert_eq!(output.payload["truncated"], true);
     assert_eq!(output.class, Class::Guarded);
     assert_eq!(
