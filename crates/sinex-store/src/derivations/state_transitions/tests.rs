@@ -90,6 +90,38 @@ fn rule(kinds: Vec<Kind>) -> Transitions {
     }
 }
 
+// Measure the actual event tuples the database visits, independently of
+// the selected IDs and the dependency spans reported to the writer.
+async fn measured_day(conn: &mut PgConnection, day: i64) -> (Selection, i64) {
+    use sqlx::Connection;
+
+    sqlx::query("ANALYZE core.events")
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+    let mut tx = conn.begin().await.unwrap();
+    let visits = "SELECT sum(seq_tup_read + idx_tup_fetch)::bigint
+                  FROM pg_stat_xact_user_tables WHERE relid IN (SELECT show_chunks('core.events'))";
+    let before: i64 = sqlx::query_scalar(visits)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    let selection = resolve(
+        &mut tx,
+        &rule(kinds(None)),
+        at(day * DAY),
+        at((day + 1) * DAY),
+    )
+    .await
+    .unwrap();
+    let after: i64 = sqlx::query_scalar(visits)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    (selection, after - before)
+}
+
 // A read past the boundary makes unrelated changes dirty this day.
 fn depends_on(selection: &Selection, seconds: i64, scope: &str) -> bool {
     let event = focus(seconds, Some(scope), Some("changed"), None);
@@ -278,9 +310,12 @@ async fn many_refresh_only_scopes_need_no_future_read(db: devkit::pg::TestDataba
         }
         events.push(focus(2, None, Some("unknown-scope"), None));
     }
+    // Supply enough unrelated history for a range probe to be selective.
+    events.extend((1..=4096).map(|n| focus(4 * DAY + n, Some("remote"), Some("c"), None)));
     admit(&mut conn, events).await;
     let rule = rule(kinds(None));
-    let only_refreshes = resolve(&mut conn, &rule, at(0), at(DAY)).await.unwrap();
+    let (only_refreshes, visits) = measured_day(&mut conn, 0).await;
+    assert_eq!(visits, 128 * 3, "day and predecessor rows only");
     assert!(only_refreshes.ids.is_empty());
     for n in 0..128 {
         let scope = format!("scope-{n}");
@@ -361,9 +396,11 @@ async fn boundary_reads_skip_old_history_and_the_closed_tail(db: devkit::pg::Tes
     events.push(focus(DAY + 1, Some("hot"), Some("b"), None));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
-        .await
-        .unwrap();
+    let (actual, visits) = measured_day(&mut conn, 0).await;
+    assert_eq!(
+        visits, 4,
+        "day, predecessor, one row to check for ties, closer"
+    );
     assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     assert!(depends_on(&actual, -1, "hot"));
@@ -389,17 +426,15 @@ async fn records_that_name_no_scope_do_not_extend_the_read_past_the_closers(
     events.extend((1..=10).map(|n| focus(-3 * DAY + n, None, Some("unnamed"), None)));
     events.extend((1..=4096).map(|n| focus(2 * DAY + n, Some("hot"), Some("c"), None)));
     admit(&mut conn, events).await;
-    let actual = resolve(&mut conn, &rule(kinds(None)), at(0), at(DAY))
-        .await
-        .unwrap();
+    let (actual, visits) = measured_day(&mut conn, 0).await;
+    assert_eq!(visits, 303, "one day pass, predecessor and closer");
     assert_eq!(actual.ids.len(), 2);
     assert_eq!(times(&mut conn, rule(kinds(None)), 0).await, [1, DAY + 1]);
     assert!(depends_on(&actual, DAY + 1, "hot"));
     assert!(!depends_on(&actual, 2 * DAY + 1, "hot"));
     // A day holding only such records selects no scope and reads no further.
-    let unnamed_day = resolve(&mut conn, &rule(kinds(None)), at(-3 * DAY), at(-2 * DAY))
-        .await
-        .unwrap();
+    let (unnamed_day, visits) = measured_day(&mut conn, -3).await;
+    assert_eq!(visits, 10, "only the unnamed day's rows");
     assert!(depends_on(&unnamed_day, -3 * DAY + 1, "hot"));
     assert!(!depends_on(&unnamed_day, -3 * DAY - 1, "hot"));
     assert!(!depends_on(&unnamed_day, -2 * DAY + 1, "hot"));

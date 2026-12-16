@@ -45,8 +45,10 @@ population while keeping the expected answer fixed. The compressed copy case
 uses `pg_stat_xact_user_tables` to count candidate tuples before decompression,
 including a false hash match. Status spans transactions. Its test isolates
 one reader on private chunks, flushes that backend's heap and index counters
-and checks a known full scan against each population. This keeps both checks independent
-of statement spelling, plan shape, cache warmth and other sessions.
+and checks a known full scan against each population. State transitions
+check the event tuples read by a day query separately from the dependency
+spans it reports. When resolving a predecessor, PostgreSQL reads the first
+row of the previous timestamp to establish where a tie ends.
 
 ## The test database
 

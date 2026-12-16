@@ -114,7 +114,7 @@ async fn status_runs_no_count_over_events(db: devkit::pg::TestDatabase) {
         PgPoolOptions::new().max_connections(1),
     )
     .await;
-    // Join the commit reader before adding history so it cannot contribute
+    // Join the commit-log reader before adding history so it cannot contribute
     // a background scan or a delayed flush to either measurement.
     world._stop.send_replace(true);
     world
