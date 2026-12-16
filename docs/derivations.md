@@ -397,6 +397,12 @@ change.
 
 **Reads have no lookback cutoff.** Proving that a scope has no predecessor can require checking every earlier payload of the selected kinds. Every refresh through the first real closer stays in reach, including stored evidence whose clock is later than the runner's. Start records, changed attributes and closing records are interval parents, so replay and the lifecycle use the same records and no separate state archive is needed.
 
+## Terminal screen text
+
+A cast can repaint the same row many times. Search should find the visible text once for each change, including text that scrolls off the top or disappears with an alternate screen. Read events in recording sequence, even when the clock is unknown or two instants compare equal. Stop at a missing event until the sequence is complete. A recording followed from the middle starts with the accepted suffix.
+
+Each changed row cites the readings that painted its surviving characters, the change that made it visible and the header when present. Preserve the distinction between a terminal reporting text and a user typing it. Graphics and control strings contribute no searchable words, even when a string crosses event boundaries.
+
 ## Documents and tags
 
 ### Documents and citable chunks

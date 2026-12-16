@@ -155,3 +155,16 @@ fn structured_queries_refuse_empty_conditions_and_zero_row_limits() {
             .contains("positive integer")
     );
 }
+
+#[devkit::test]
+fn window_endpoints_use_the_same_logical_clock() {
+    let ctx = context();
+    let span = parse("recall yesterday..today", &ctx).unwrap();
+    let Source::Recall { from, to } = bind(&span, &ctx).unwrap().source else {
+        panic!("window")
+    };
+    assert_eq!(from.to_string(), "2026-09-13T04:00:00Z");
+    assert_eq!(to.to_string(), "2026-09-14T04:00:00Z");
+    let reversed = parse("recall today..yesterday", &ctx).unwrap();
+    assert!(bind(&reversed, &ctx).is_err());
+}

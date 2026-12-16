@@ -59,6 +59,18 @@
     {
       "history": "recompute",
       "inputs": [
+        "terminal.session",
+        "terminal.output"
+      ],
+      "kind": "keyed",
+      "name": "terminal.screen",
+      "outputs": [
+        "terminal.screen"
+      ]
+    },
+    {
+      "history": "recompute",
+      "inputs": [
         "window.row"
       ],
       "kind": "keyed",
@@ -592,6 +604,7 @@
         "task.revised",
         "terminal.output",
         "terminal.reported",
+        "terminal.screen",
         "terminal.session",
         "text.embedding",
         "transaction.posted",

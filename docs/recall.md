@@ -2,6 +2,10 @@
 
 Answers to "what was happening": selections, the one `recall` verb, recipes and the packs compiled from them, recall classes, lanes, notes, and how an agent's session receives Sinex's context when it starts. What the products contain and how they are computed (presence, agency, episodes, the resume card) is in [higher layer](higher-layer.md); the query rules every answer follows (read context, budgets, citations) are in [query](query.md); coverage is in [sources](sources.md#completeness); the views that render recall are in [web](web.md).
 
+Use `sinex yesterday recall --explain` to inspect the resolved window and
+[query plan](query.md#explaining-a-selection) without reading events or
+building a pack. Session and mark selections name the lookup they need.
+
 A window opens with coverage and one entry per `recall_class` and source.
 Each entry reports its complete count and time bounds. States, acts and
 incidents include up to nine observations spread across the interval.

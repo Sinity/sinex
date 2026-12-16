@@ -277,6 +277,7 @@ pub const ALL: &[RegisteredEventType] = &[
     info::<machine::FileChanged>(RecallClass::Act),
     info::<machine::TerminalSession>(RecallClass::State),
     info::<machine::TerminalOutput>(RecallClass::Ambient),
+    info::<machine::TerminalScreen>(RecallClass::Ambient),
     info::<machine::ScrollbackCaptured>(RecallClass::Ambient),
     info::<machine::ScrollbackWindow>(RecallClass::Ambient),
     info::<desktop::DomainUsage>(RecallClass::Measure),
