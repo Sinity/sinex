@@ -87,19 +87,25 @@ fn producer_seeds_decode_as_current_frames_in_every_class() {
     let seeds = seeds("producer_roundtrip");
     let names: Vec<&str> = seeds.iter().map(|(name, _)| name.as_str()).collect();
     assert_eq!(names, ["chunk.json", "events.json"]);
+    let mut chunk = valid_frame("chunk.json", &seeds[0].1);
+    let Ingress::Chunk { data, .. } = &mut chunk else {
+        panic!("expected chunk metadata")
+    };
+    data.extend_from_slice(b"abc");
+    let (headers, body) = sinex_transport::producer::encode("fixture", &chunk).unwrap();
     let Ingress::Chunk {
         descriptor,
         offset,
         total,
         data,
         ..
-    } = valid_frame("chunk.json", &seeds[0].1)
+    } = sinex_transport::chunks::ingress(Some(&headers), &body).unwrap()
     else {
         panic!("chunk.json is not a chunk frame");
     };
     assert_eq!(
-        (descriptor, offset, total, data.as_str()),
-        (vec![1, 0, 3], 0, 3, "YWJj")
+        (descriptor, offset, total, data),
+        (vec![1, 0, 3], 0, 3, b"abc".to_vec())
     );
     for class in sinex_model::Class::VALUES {
         let mut frame: serde_json::Value = serde_json::from_slice(&seeds[1].1).unwrap();

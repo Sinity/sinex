@@ -2169,14 +2169,16 @@ async fn producer_configuration_is_refused_at_connect_before_any_frame(
 ) {
     let h = Harness::start(db).await;
     let mut hello = ProducerHello::default();
-    hello.version += 1;
+    hello.version -= 1;
+    let previous_version = hello.clone();
+    hello.version += 2;
     let unknown_version = hello.clone();
     hello = ProducerHello::default();
     hello.class = sinex_model::Class::Sealed;
     let sealed = hello.clone();
     hello = ProducerHello::default();
     hello.event_types = vec!["not.declared".into()];
-    for declaration in [unknown_version, sealed, hello] {
+    for declaration in [previous_version, unknown_version, sealed, hello] {
         let connected = sinex_source_core::drivers::producer::Producer::connect(
             h.nats.url(),
             None,
@@ -2193,6 +2195,24 @@ async fn producer_configuration_is_refused_at_connect_before_any_frame(
         ));
     }
     assert_eq!(h.count("SELECT count(*) FROM core.ingress_frames").await, 0);
+    assert_eq!(h.count("SELECT count(*) FROM raw.materials").await, 0);
+}
+
+#[devkit::test]
+async fn a_headerless_upload_cannot_acknowledge_the_named_chunk(db: devkit::pg::TestDatabase) {
+    let h = Harness::start(db).await;
+    // A message may already have been in the stream when the server upgraded.
+    let old = br#"{"kind":"chunk","descriptor":[1,0,3],"frame":"part","for_frame":"example","blob":"digest","offset":0,"total":3,"data":"YWJj"}"#;
+    let ack = h.send_raw("session", old.to_vec()).await;
+    assert_eq!(
+        ack.refusal().map(|(kind, _)| kind),
+        Some(FrameRefusal::Malformed)
+    );
+    assert_eq!(
+        ack.frame,
+        format!("malformed/{}", blake3::hash(old).to_hex())
+    );
+    assert!(h.recorded("session", &["part", "example"]).await.is_empty());
     assert_eq!(h.count("SELECT count(*) FROM raw.materials").await, 0);
 }
 

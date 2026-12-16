@@ -765,7 +765,7 @@ pub struct AckHint {
     pub frame_hash: String,
 }
 
-pub const PRODUCER_VERSION: u32 = 8;
+pub const PRODUCER_VERSION: u32 = 10;
 
 /// Checked before any material or events are sent. Event declarations can
 /// be registered here before checking the names the producer will emit.

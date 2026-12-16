@@ -4377,6 +4377,7 @@ dependencies = [
  "sinex-protocol",
  "sinex-query",
  "sinex-store",
+ "sinex-transport",
  "sqlx",
  "tokio",
 ]
