@@ -9,10 +9,17 @@ use std::sync::Arc;
 mod events;
 mod lifecycle;
 mod reads;
+mod replay;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
         command_surface::OperationTable::new(Arc::clone(sinex_commands::declarations()));
+    table
+        .bind("replay_scope", replay::ReplayScope)
+        .expect("replay scope binds a material selection");
+    table
+        .bind("snapshot", replay::Snapshot)
+        .expect("snapshot binds a consumer cursor");
     table
         .bind("material_bytes", reads::MaterialBytes(api.clone()))
         .expect("material bytes bind the range reader");

@@ -1276,7 +1276,6 @@ enum ResponseBody {
     Material(sinex_protocol::FetchMaterialReply),
     Recorded(sinex_protocol::RecordedPage),
     Materials(sinex_protocol::MaterialsPage),
-    Replay(sinex_protocol::ReplayReply),
     Error { refusal: String },
 }
 
@@ -1286,17 +1285,8 @@ pub(crate) struct Producer {
 }
 
 impl Requests {
-    async fn dispatch(&self, producer: String, payload: &[u8]) -> command_surface::Answer<Value> {
-        use command_surface::{Access, Answer, Caller, CancellationToken, RunnableRequest, Via};
-        let request: RunnableRequest = match serde_json::from_slice(payload) {
-            Ok(request) => request,
-            Err(error) => return Answer::error(Error::bad_request(error.to_string()).failure()),
-        };
-        // Subject permissions authenticate the producer. A host operation must
-        // opt in before dispatch, even when it requires only read access.
-        if !sinex_commands::accepts_producer(&request.operation) {
-            return Answer::error(Error::refused("operation unavailable to producers").failure());
-        }
+    fn producer_caller(&self, producer: String) -> command_surface::Caller {
+        use command_surface::{Access, Caller};
         let access = if self
             .read_grants
             .get(&producer)
@@ -1310,8 +1300,21 @@ impl Requests {
             name: producer.clone(),
             requests: self.clone(),
         };
-        let caller =
-            Caller::authenticated(format!("producer:{producer}"), identity).with_access(access);
+        Caller::authenticated(format!("producer:{producer}"), identity).with_access(access)
+    }
+
+    async fn dispatch(&self, producer: String, payload: &[u8]) -> command_surface::Answer<Value> {
+        use command_surface::{Answer, CancellationToken, RunnableRequest, Via};
+        let request: RunnableRequest = match serde_json::from_slice(payload) {
+            Ok(request) => request,
+            Err(error) => return Answer::error(Error::bad_request(error.to_string()).failure()),
+        };
+        // Subject permissions authenticate the producer. A host operation must
+        // opt in before dispatch, even when it requires only read access.
+        if !sinex_commands::accepts_producer(&request.operation) {
+            return Answer::error(Error::refused("operation unavailable to producers").failure());
+        }
+        let caller = self.producer_caller(producer);
         crate::request_deadline::with_cleanup(self.operations.call_as(
             request,
             Via::Daemon,
@@ -1553,43 +1556,6 @@ impl Requests {
                     refusal: error.to_string(),
                 },
             }
-        } else if subject == self.subjects.replay_scope(&producer) {
-            match serde_json::from_slice::<sinex_protocol::ReplayQuery>(payload) {
-                Ok(sinex_protocol::ReplayQuery::Snapshot { cursor }) => {
-                    ResponseBody::Replay(sinex_protocol::ReplayReply::Snapshot {
-                        reply: self.snapshot(&producer, cursor).await,
-                    })
-                }
-                Ok(sinex_protocol::ReplayQuery::Materials { query }) => {
-                    let family = match write_access::write(&self.read_grants, &producer) {
-                        Ok(write) => write.family.clone(),
-                        Err(error) => {
-                            return Some(ResponseBody::Error {
-                                refusal: error.to_string(),
-                            });
-                        }
-                    };
-                    let mut conn = match self.reads.acquire().await {
-                        Ok(conn) => conn,
-                        Err(error) => {
-                            return Some(ResponseBody::Error {
-                                refusal: error.to_string(),
-                            });
-                        }
-                    };
-                    match replay::select_page(&mut conn, &producer, &family, &query).await {
-                        Ok(page) => {
-                            ResponseBody::Replay(sinex_protocol::ReplayReply::Materials { page })
-                        }
-                        Err(error) => ResponseBody::Error {
-                            refusal: error.to_string(),
-                        },
-                    }
-                }
-                Err(error) => ResponseBody::Error {
-                    refusal: error.to_string(),
-                },
-            }
         } else {
             return None;
         };
@@ -1732,7 +1698,6 @@ async fn serve(
         subscribe(requests.subjects.confirmed_consumer_all()).await?,
         subscribe(requests.subjects.recorded_all()).await?,
         subscribe(requests.subjects.materials_all()).await?,
-        subscribe(requests.subjects.replay_scope_all()).await?,
         subscribe(requests.subjects.fetch_material_all()).await?,
     ]);
     broker_processed(&client).await?;

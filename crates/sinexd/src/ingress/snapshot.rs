@@ -73,7 +73,7 @@ impl<E: std::fmt::Display> From<E> for Failure {
 }
 
 impl Requests {
-    pub(super) async fn snapshot(
+    pub(crate) async fn snapshot(
         &self,
         producer: &str,
         cursor: Option<SnapshotCursor>,

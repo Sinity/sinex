@@ -235,6 +235,32 @@ fn operations() -> &'static Operations {
                 render_value,
             )
             .expect("execution binds the exact execution lookup");
+        table
+            .declare::<sinex_protocol::ReplayScopeQuery, sinex_protocol::ReplayScopePage>(
+                shared_request(
+                    "replay_scope",
+                    "Read a page of replayable materials",
+                    "Resolve the producer's ordered parts and current reading identities together",
+                ),
+                |page, _| format!("{} material sequences", page.sequences.len()),
+            )
+            .expect("replay scope binds the producer selection");
+        table
+            .declare::<sinex_protocol::SnapshotQuery, sinex_protocol::SnapshotReply>(
+                shared_request(
+                    "snapshot",
+                    "Read the consumer snapshot at its starting position",
+                    "Pin the installed catalog and stream before following changes",
+                ),
+                |page, _| match page {
+                    sinex_protocol::SnapshotReply::Page { events, .. } => {
+                        format!("{} snapshot events", events.len())
+                    }
+                    sinex_protocol::SnapshotReply::Restart { reason }
+                    | sinex_protocol::SnapshotReply::Unavailable { reason } => reason.clone(),
+                },
+            )
+            .expect("snapshot binds a consumer cursor");
         let mut lifecycle = shared_request(
             "lifecycle",
             "Move or preview a named lifecycle scope",

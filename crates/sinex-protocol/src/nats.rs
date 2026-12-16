@@ -133,14 +133,6 @@ impl Subjects {
         format!("{}.materials.*", self.root)
     }
 
-    pub fn replay_scope(&self, producer: &str) -> String {
-        format!("{}.replay_scope.{producer}", self.root)
-    }
-
-    pub fn replay_scope_all(&self) -> String {
-        format!("{}.replay_scope.*", self.root)
-    }
-
     /// The producer an ingress or request subject names, if
     /// it is one of ours and a valid producer name.
     pub fn producer_of<'a>(&self, subject: &'a str) -> Option<&'a str> {
@@ -152,7 +144,6 @@ impl Subjects {
             .or_else(|| rest.strip_prefix("connect."))
             .or_else(|| rest.strip_prefix("recorded."))
             .or_else(|| rest.strip_prefix("materials."))
-            .or_else(|| rest.strip_prefix("replay_scope."))
             .or_else(|| rest.strip_prefix("request."))
             .or_else(|| rest.strip_prefix("fetch_material."))
             .or_else(|| rest.strip_prefix("confirmed_consumer."))?;
@@ -193,7 +184,6 @@ impl Subjects {
             self.connect(producer),
             self.recorded(producer),
             self.materials(producer),
-            self.replay_scope(producer),
             self.request(producer),
             self.fetch_material(producer),
             self.confirmed_consumer(producer),
@@ -424,7 +414,8 @@ pub struct DeclarationHash {
     pub hash: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
 pub struct ReplayScopeQuery {
     #[serde(default)]
     pub after: Option<MaterialId>,
@@ -434,7 +425,7 @@ pub struct ReplayScopeQuery {
     pub until: Option<Timestamp>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct ReplaySelection {
     pub root: MaterialId,
     pub materials: Vec<ReplayMaterial>,
@@ -442,7 +433,7 @@ pub struct ReplaySelection {
     pub expected_live_hash: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReplayMaterial {
     pub id: MaterialId,
     pub blob: String,
@@ -858,7 +849,7 @@ pub enum Confirmed {
 
 /// A committed event without its body: only what its tombstone skeleton
 /// keeps forever, so nothing holding a reference ever needs erasing.
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct EventReference {
     pub commit_seq: i64,
@@ -948,7 +939,7 @@ pub struct ConfirmedConsumer {
 #[serde(tag = "reply", rename_all = "snake_case")]
 pub enum ConfirmedConsumerReply {
     /// This stream instance starts at a current-state origin. Install a
-    /// complete snapshot ([`crate::ReplayQuery::Snapshot`]) before following it.
+    /// complete snapshot ([`crate::SnapshotQuery`]) before following it.
     SnapshotRequired {
         origin: i64,
         position: i64,
@@ -974,7 +965,7 @@ pub enum ConfirmedConsumerReply {
     Refused(FetchRefusal),
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 pub struct ReplayScopePage {
     pub sequences: Vec<ReplaySelection>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -982,7 +973,7 @@ pub struct ReplayScopePage {
     pub next: Option<MaterialId>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(schemars::JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ReplayScopeRefusal {
     /// The group's root, or the requested ID when it has no registration.
     pub target: MaterialId,

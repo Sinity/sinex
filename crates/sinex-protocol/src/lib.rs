@@ -18,8 +18,8 @@ pub use payload_identity::PayloadIdentity;
 pub mod replay;
 mod request;
 pub use replay::{
-    LastStreamMessage, ReplayQuery, ReplayReply, SnapshotComplete, SnapshotCursor, SnapshotEvent,
-    SnapshotNext, SnapshotReading, SnapshotReply, SnapshotStart,
+    LastStreamMessage, SnapshotComplete, SnapshotCursor, SnapshotEvent, SnapshotNext,
+    SnapshotQuery, SnapshotReading, SnapshotReply, SnapshotStart,
 };
 pub mod reads;
 pub mod rows;

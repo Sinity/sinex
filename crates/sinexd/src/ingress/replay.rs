@@ -60,7 +60,7 @@ fn resolve(
         .collect()
 }
 
-pub(super) async fn select_page(
+pub(crate) async fn select_page(
     conn: &mut PgConnection,
     producer: &str,
     family: &str,
