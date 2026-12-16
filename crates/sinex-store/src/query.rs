@@ -273,6 +273,7 @@ pub async fn explain(
     text: &str,
     context: &Context,
     recall_only: bool,
+    windows: Option<&[sinex_model::query_reply::QueryWindow]>,
 ) -> Result<sinex_model::query_reply::Explanation> {
     let mut tx = conn.begin().await?;
     read_one_snapshot(&mut tx).await?;
@@ -333,7 +334,10 @@ pub async fn explain(
         lookup = Some("resolve the historical position");
     }
     let (fields, statement) = if let (None, AsOf::Seq(seq)) = (lookup, position) {
-        let compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
+        let mut compiled = compile::Compiler::describe(&ctx, seq, head, executable)?;
+        if let Some(windows) = windows {
+            compiled.join_windows(windows)?;
+        }
         (compiled.columns, Some(compiled.answer.render().0))
     } else {
         (Vec::new(), None)
@@ -483,10 +487,14 @@ pub async fn read_page(
     text: &str,
     ctx: &Context,
     page: &Page,
+    windows: Option<&[sinex_model::query_reply::QueryWindow]>,
 ) -> Result<QueryRead> {
     let selected = run_inner(
         conn,
-        ReadInput::Text(text),
+        match windows {
+            Some(windows) => ReadInput::Windows(text, windows),
+            None => ReadInput::Text(text),
+        },
         None,
         ctx,
         page,
@@ -521,6 +529,7 @@ enum ReadInput<'a> {
         resolved: bool,
         options: Trace,
     },
+    Windows(&'a str, &'a [sinex_model::query_reply::QueryWindow]),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -592,6 +601,14 @@ async fn run_in_snapshot(
     ctx.catalog = Some(snapshot);
     let grants = current_grants(tx).await?;
     let (input, question_form, text) = match read_input {
+        ReadInput::Windows(text, windows) => {
+            let (input, identity) = continuation::query_input(text, &ctx)?;
+            (
+                Some(input),
+                serde_json::json!([identity, windows]),
+                std::borrow::Cow::Borrowed(text),
+            )
+        }
         ReadInput::Text(text) => {
             let (input, identity) = continuation::query_input(text, &ctx)?;
             (Some(input), identity, std::borrow::Cow::Borrowed(text))
@@ -668,7 +685,7 @@ async fn run_in_snapshot(
             stages: Vec::new(),
             ranked: false,
         },
-        ReadInput::Text(_) => match &resolved {
+        ReadInput::Text(_) | ReadInput::Windows(..) => match &resolved {
             Some(resolved) => resolved.bind(&ctx)?,
             None => {
                 sinex_query::template::bind(execution.expect("retained question template"), &ctx)?
@@ -680,6 +697,17 @@ async fn run_in_snapshot(
     }
     let query = &bound;
     check_recall(query, text, recall_only)?;
+    if matches!(read_input, ReadInput::Windows(..))
+        && (!matches!(query.source, Source::Table { .. })
+            || query
+                .stages
+                .iter()
+                .any(|stage| matches!(stage, Stage::Group(_))))
+    {
+        return Err(Error::Invalid(
+            "windows needs an ungrouped table query".into(),
+        ));
+    }
     let capture_selection = recall_only
         && query
             .stages
@@ -773,7 +801,7 @@ async fn run_in_snapshot(
                 ReadInput::Trace {
                     options, resolved, ..
                 } => Some((options, resolved)),
-                ReadInput::Text(_) => None,
+                ReadInput::Text(_) | ReadInput::Windows(..) => None,
             };
             let rows = walk::nodes(tx, *walk, reference, read.seq, current, options).await?;
             read.availability.graph = Some(cursor::digest(&serde_json::json!(rows))?);
@@ -872,6 +900,9 @@ async fn run_in_snapshot(
             let mut compiled = compile_query(tx, &read.ctx, read.seq, executed).await?;
             if let Some(range) = follow {
                 range.restrict(&mut compiled);
+            }
+            if let ReadInput::Windows(_, windows) = read_input {
+                compiled.join_windows(windows)?;
             }
             if let Some((operation, _)) = population {
                 compiled = compiled.accepted_population(operation, executed);
