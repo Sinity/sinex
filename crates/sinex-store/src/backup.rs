@@ -30,6 +30,86 @@ impl Restore {
         Ok(Self(conn))
     }
 
+    /// Check the dump against its original hold before changing restored state.
+    pub async fn verify(&mut self, manifest: &sinex_model::backup::Manifest) -> Result<()> {
+        let conn = &mut self.0;
+        let boundary = &manifest.boundary;
+        let version = sqlx::query_scalar!("SELECT max(version) FROM sinex_schema.applied")
+            .fetch_one(&mut *conn)
+            .await?;
+        if boundary.released_at.is_some()
+            || get(conn, boundary.id).await?.as_ref() != Some(boundary)
+            || crate::commit_log::latest(conn).await? != boundary.commit_position
+            || version != Some(boundary.schema_version)
+        {
+            return Err(Error::Invalid(
+                "restored database differs from the open backup boundary".into(),
+            ));
+        }
+        let held = segments(conn, boundary.id).await?;
+        let current =
+            sqlx::query!("SELECT segment, committed_end FROM core.blob_segments ORDER BY segment")
+                .fetch_all(&mut *conn)
+                .await?;
+        if current.len() != held.len()
+            || current.iter().zip(&held).any(|(row, segment)| {
+                row.segment != segment.name
+                    || u64::try_from(row.committed_end).ok() != Some(segment.committed_end)
+            })
+        {
+            return Err(Error::Invalid(
+                "restored segments differ from the held prefixes".into(),
+            ));
+        }
+        let mut files = std::collections::BTreeMap::new();
+        for file in &manifest.files {
+            if files.insert(file.path.as_str(), file).is_some() {
+                return Err(Error::Invalid("duplicate backup file".into()));
+            }
+        }
+        for segment in held {
+            if files
+                .remove(format!("main/{}", segment.name).as_str())
+                .is_none_or(|f| f.bytes != segment.committed_end)
+            {
+                return Err(Error::Invalid(
+                    "backup file differs from the held segment prefix".into(),
+                ));
+            }
+        }
+        if !manifest.producers_complete
+            || !producers_complete(&manifest.producer_snapshots, &manifest.required_producers)
+        {
+            return Err(Error::Invalid(
+                "incomplete backup producer inventory".into(),
+            ));
+        }
+        for snapshot in &manifest.producer_snapshots {
+            let prefix = if snapshot.producer == "@daemon" {
+                "main/local-sources/".to_owned()
+            } else {
+                format!("main/producers/{}/", snapshot.producer)
+            };
+            for file in &snapshot.files {
+                if !file.path.starts_with(&prefix) || files.remove(file.path.as_str()) != Some(file)
+                {
+                    return Err(Error::Invalid(
+                        "backup producer files differ from the manifest".into(),
+                    ));
+                }
+            }
+        }
+        if files.remove("main/sinex.dump").is_none()
+            || files.remove("keys/data-keys.dump").is_none()
+            || !files.is_empty()
+        {
+            return Err(Error::Invalid(
+                "backup file inventory differs from the restored database".into(),
+            ));
+        }
+        Ok(())
+    }
+
     pub async fn finish(mut self) -> Result<()> {
         // Old dumps include a key. New ones include only the table. In both
         // cases the restored history must authenticate its own cursors.
@@ -41,6 +121,22 @@ impl Restore {
         self.0.close().await?;
         Ok(())
     }
+}
+
+/// Every required producer answered exactly once.
+pub fn producers_complete(
+    snapshots: &[sinex_model::backup::ProducerSnapshot],
+    required: &Option<Vec<String>>,
+) -> bool {
+    let Some(required) = required else {
+        return false;
+    };
+    let mut missing: std::collections::BTreeSet<_> = required.iter().collect();
+    missing.len() == required.len()
+        && snapshots
+            .iter()
+            .all(|s| s.unavailable.is_none() && missing.remove(&s.producer))
+        && missing.is_empty()
 }
 
 fn timestamp(value: time::OffsetDateTime) -> Result<Timestamp> {

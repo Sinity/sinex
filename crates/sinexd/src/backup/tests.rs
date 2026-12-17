@@ -521,7 +521,7 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
     .unwrap();
 
     // Reproduce the previous artifact with its cursor key row still present.
-    let main = artifact.join("main/sinex.dump");
+    let main = output.path().join("legacy.dump");
     let status = pg_command("pg_dump", &url)
         .unwrap()
         .args([
@@ -538,11 +538,32 @@ async fn legacy_restore_refuses_a_cursor_from_a_divergent_history(db: devkit::pg
         .unwrap();
     assert!(status.success());
     let (_sender, stop) = watch::channel(false);
-    dump(&snapshot, &artifact, true, stop).await.unwrap();
-    snapshot.close().await.unwrap();
+    // Use the real backup pair and its held segment prefixes, substituting
+    // the historical main dump from exactly the same exported snapshot.
+    let mut manifest = prepare(
+        snapshot,
+        source.path(),
+        &artifact,
+        stop.clone(),
+        "legacy-query-key".into(),
+        Vec::new(),
+        Some(Vec::new()),
+    )
+    .await
+    .unwrap();
+    std::fs::rename(main, artifact.join("main/sinex.dump")).unwrap();
+    *manifest
+        .files
+        .iter_mut()
+        .find(|f| f.path == "main/sinex.dump")
+        .unwrap() = digest(&artifact, "main/sinex.dump", &stop).unwrap();
+    let encoded = serde_json::to_vec(&manifest).unwrap();
+    for name in ["main/manifest.json", "keys/manifest.json", "manifest.json"] {
+        std::fs::write(artifact.join(name), &encoded).unwrap();
+    }
     let copied_store = tempfile::tempdir().unwrap();
     sinex_transport::backup::capture_tree(
-        &source.path().join("segments"),
+        &artifact.join("main/segments"),
         &copied_store.path().join("segments"),
         &std::sync::atomic::AtomicBool::new(false),
     )
@@ -1215,6 +1236,29 @@ async fn restore_without_search_tables_rebuilds_search(db: devkit::pg::TestDatab
 
     assert!(!listing.contains("TABLE DATA core query_cursor_key"));
     recreate_restore_target(&db).await;
+    // Reject mixed snapshots and same-size corruption before starting
+    // PostgreSQL recovery. The intact pair must still restore into this target.
+    let pair = artifact.join("keys/manifest.json");
+    let original = std::fs::read(&pair).unwrap();
+    let mut other: Manifest = serde_json::from_slice(&original).unwrap();
+    other.boundary.id = OperationId::new();
+    std::fs::write(&pair, serde_json::to_vec_pretty(&other).unwrap()).unwrap();
+    let error = restore_database(&url, &artifact).await.unwrap_err();
+    assert!(error.to_string().contains("manifests differ"), "{error}");
+    std::fs::write(&pair, original).unwrap();
+    for archive in ["main/sinex.dump", "keys/data-keys.dump"] {
+        let path = artifact.join(archive);
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&path, &bytes).unwrap();
+        let error = restore_database(&url, &artifact).await.unwrap_err();
+        assert!(
+            error.to_string().contains(&format!("{archive} differs")),
+            "{error}"
+        );
+        bytes[0] ^= 1;
+        std::fs::write(&path, bytes).unwrap();
+    }
     restore_database(&url, &artifact).await.unwrap();
     let mut restored = PgConnection::connect(&url).await.unwrap();
     assert!(

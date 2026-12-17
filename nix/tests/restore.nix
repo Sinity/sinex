@@ -160,6 +160,8 @@ self: {
         assert check["result"] == "ok" and check["hold"] == pair["hold"], check
         assert check["main"] == pair["main"]["id"] and check["keys"] == pair["keys"]["id"], check
         assert check["files"] == len(manifest["files"]), check
+        assert check["commit_position"] == manifest["boundary"]["commit_position"], check
+        assert check["producer_count"] == len(manifest["producer_snapshots"]), check
         machine.succeed("test -z \"$(ls -A /var/lib/sinex/backup-restore-check)\"")
 
     with subtest("lose the database, source files and content store"):
@@ -178,7 +180,7 @@ self: {
         machine.succeed("cp -a /restore/main/segments /var/lib/sinex/store/")
         machine.succeed("sudo -u postgres createdb -O sinex sinex")
         machine.succeed("systemctl restart sinex-db-setup.service")
-        machine.succeed("chown postgres /restore /restore/main /restore/keys /restore/main/sinex.dump /restore/keys/data-keys.dump")
+        machine.succeed("chown postgres /restore /restore/main /restore/keys /restore/main/manifest.json /restore/keys/manifest.json /restore/main/sinex.dump /restore/keys/data-keys.dump")
         machine.succeed("sudo -u postgres sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgresql' --from /restore")
         # Read before the daemon starts: the restored core stands exactly at
         # the commit position the backup recorded for its boundary.

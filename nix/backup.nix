@@ -149,12 +149,25 @@ in {
   restoreCheck = {
     description = "Restore the newest Sinex backup pair to scratch and verify it against its manifest";
     unitConfig.RequiresMountsFor = [ cfg.backup.repository cfg.backup.keysRepository ];
-    path = [ pkgs.coreutils pkgs.gnugrep pkgs.diffutils pkgs.jq pkgs.b3sum restic ];
-    inherit serviceConfig;
+    path = [ pkgs.coreutils pkgs.gnugrep pkgs.diffutils pkgs.jq pkgs.b3sum restic cfg.database.package ];
+    serviceConfig = serviceConfig // {
+      PrivateTmp = true;
+      RuntimeDirectory = "sinex-restore-check";
+      RuntimeDirectoryMode = "0700";
+    };
     script = ''
       set -euo pipefail
       check=${escapeShellArg scratch}/$(date -u +%Y%m%dT%H%M%SZ)
-      trap 'rm -rf -- "$check" "$check.work"' EXIT
+      # Never point a restore client at the running deployment, even on
+      # failure to initialize or start the private cluster.
+      export PGDATA="$check.work/data" PGHOST="$RUNTIME_DIRECTORY" PGUSER=postgres
+      cleanup() {
+        if test -f "$PGDATA/postmaster.pid"; then
+          pg_ctl -w -m fast stop || return 1
+        fi
+        rm -rf -- "$check" "$check.work"
+      }
+      trap cleanup EXIT
       mkdir -p -- "$check" "$check.work"
       ${open}
       # The newest pair: the main snapshot of the newest hold that also has
@@ -187,12 +200,37 @@ in {
       jq -r '.files[] | "\(.bytes) \(.path)"' "$check/main/manifest.json" | while read -r bytes path; do
         test "$(stat -c %s -- "$check/$path")" = "$bytes"
       done
+      # The checksums above prove file recovery. Exercise the dump through
+      # the actual database restore path before publishing a successful check.
+      initdb --no-sync --encoding=UTF8 --locale=C --username=postgres --auth-host=reject --auth-local=trust
+      cat >> "$PGDATA/postgresql.conf" <<EOF
+      listen_addresses = '''
+      unix_socket_directories = '$PGHOST'
+      shared_preload_libraries = 'timescaledb'
+      timescaledb.telemetry_level = 'off'
+      timescaledb.enable_chunk_skipping = on
+      EOF
+      pg_ctl -w start
+      owner=${escapeShellArg cfg.user}
+      createuser -- "$owner"
+      createdb -O "$owner" sinex
+      database="postgresql:///sinex?host=$PGHOST&user=postgres"
+      ${cfg.package}/bin/sinexd admin prepare-database --database "$database" --owner "$owner"
+      ${cfg.package}/bin/sinexd admin restore-database --database "$database" --from "$check"
+      position=$(psql -X -v ON_ERROR_STOP=1 -d sinex -Atc "SELECT value FROM core.counters WHERE name='commit_seq'")
+      test "$position" = "$(jq -er .boundary.commit_position "$check/main/manifest.json")"
+      producers=$(jq -er '.producer_snapshots | length' "$check/main/manifest.json")
+      pg_ctl -w -m fast stop
       files=$(jq '.files | length' "$check/main/manifest.json")
       bytes=$(jq '[.files[].bytes] | add' "$check/main/manifest.json")
       jq -n --arg hold "$hold" --arg main "$mainId" --arg keys "$keysId" \
         --arg checked "$(date -u +%FT%TZ)" --argjson files "$files" --argjson bytes "$bytes" \
-        '{checked_at:$checked,hold:$hold,main:$main,keys:$keys,files:$files,bytes:$bytes,result:"ok"}' \
-        | tee ${escapeShellArg "${root}/latest-restore-check.json"}
+        --argjson position "$position" --argjson producers "$producers" \
+        '{checked_at:$checked,hold:$hold,main:$main,keys:$keys,files:$files,bytes:$bytes,commit_position:$position,producer_count:$producers,result:"ok"}' \
+        > "$check.work/result.json"
+      install -m 0600 "$check.work/result.json" ${escapeShellArg "${root}/.restore-check.new"}
+      mv -T ${escapeShellArg "${root}/.restore-check.new"} ${escapeShellArg "${root}/latest-restore-check.json"}
+      cat "$check.work/result.json"
     '';
   };
 }
