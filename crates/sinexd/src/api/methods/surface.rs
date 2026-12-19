@@ -827,6 +827,7 @@ impl Api {
                         StepReply::Written(_)
                         | StepReply::Timeline(_)
                         | StepReply::Recall(_)
+                        | StepReply::Wait(_)
                         | StepReply::Explain { .. } => {}
                         StepReply::Trace(pages) => {
                             for page in pages {
