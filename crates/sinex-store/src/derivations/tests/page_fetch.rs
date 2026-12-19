@@ -5,12 +5,23 @@ use sinex_model::{
 };
 
 async fn fixture(conn: &mut AdmissionContext) -> Vec<EventId> {
+    fixture_with_time(conn, None).await
+}
+
+async fn fixture_with_time(
+    conn: &mut AdmissionContext,
+    override_ts: Option<(u64, Timestamp)>,
+) -> Vec<EventId> {
     let mut ids = Vec::new();
     for index in 0..6_u64 {
+        let written_at = match override_ts {
+            Some((target, ts)) if index == target => Some(ts),
+            _ => (index != 5)
+                .then(|| Timestamp::from_unix_secs(1_800_000_000 + index as i64).unwrap()),
+        };
         let mut event = Event::build(
             &LogEntry {
-                written_at: (index != 5)
-                    .then(|| Timestamp::from_unix_secs(1_800_000_000 + index as i64).unwrap()),
+                written_at,
                 label: Some(if index % 2 == 0 { "selected" } else { "other" }.into()),
                 text: format!("payload-{index}"),
             },
@@ -379,7 +390,16 @@ async fn generic_window_plans_skip_distant_same_kind_history(db: devkit::pg::Tes
 async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::pg::TestDatabase) {
     use sqlx::{Connection, Executor};
     let mut conn = AdmissionContext::connect(&db.url(None)).await.unwrap();
-    let ids = fixture(&mut conn).await;
+    // Place the third day's timed reading just after the first day's first
+    // reading. Both sides of this boundary have a different correct answer.
+    let ids = fixture_with_time(
+        &mut conn,
+        Some((
+            4,
+            Timestamp::from_unix_ns(1_800_000_000_500_000_000).unwrap(),
+        )),
+    )
+    .await;
     let chunks: Vec<String> = sqlx::query_scalar(
         "SELECT tableoid::regclass::text FROM core.events GROUP BY tableoid ORDER BY min(ts_orig)",
     )
@@ -387,22 +407,12 @@ async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::p
     .await
     .unwrap();
     assert_eq!(chunks.len(), 3);
-    // Place the third day's timed reading just after the first day's first
-    // reading. Both sides of this boundary have a different correct answer.
-    sqlx::query("UPDATE core.events SET ts_orig = to_timestamp(1800000000.5) WHERE id = $1")
-        .bind(ids[4].0)
-        .execute(&mut *conn)
-        .await
-        .unwrap();
     conn.execute("SELECT compress_chunk(c) FROM show_chunks('core.events') c")
         .await
         .unwrap();
     let names: Vec<String> = sqlx::query_scalar(
-        "SELECT compressed.relid::regclass::text
+        "SELECT (source.name || '_compressed')::regclass::text
          FROM unnest($1::text[]) WITH ORDINALITY source(name, ordinal)
-         JOIN _timescaledb_catalog.chunk original ON original.relid = source.name::regclass
-         JOIN _timescaledb_catalog.compression_chunk_size sizes ON sizes.chunk_id = original.id
-         JOIN _timescaledb_catalog.chunk compressed ON compressed.id = sizes.compressed_chunk_id
          ORDER BY source.ordinal",
     )
     .bind(&chunks)
