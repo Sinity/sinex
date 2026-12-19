@@ -7,9 +7,9 @@ WITH RECURSIVE matching AS NOT MATERIALIZED (
     WHERE e.event_type = ANY($1)
       AND EXISTS (
           SELECT FROM unnest($1::text[], $2::jsonb[]) k(event_type, contains)
-          WHERE e.event_type = k.event_type AND e.payload @> k.contains
+          WHERE e.event_type = k.event_type AND (k.contains = '{}'::jsonb OR (e.payload @> k.contains
             AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                            WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text)
+                            WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text)))
       )
 ), seed AS (
     SELECT $3::timestamptz AS lo, coalesce((
