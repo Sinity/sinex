@@ -798,6 +798,15 @@ in
         };
         environment.TMPDIR = "${cfg.stateDir}/tmp";
         preStart = ''
+          # systemd counts nats-server as started (Type=exec) before it
+          # listens: JetStream recovery after a boot takes tens of seconds,
+          # and sinexd would exit "not configured" and restart with failure
+          # notices. Wait for the port, bounded; a server that never listens
+          # still fails the start by name in `sinexd run`.
+          for _ in $(seq 1 120); do
+            (exec 3<>/dev/tcp/${cfg.nats.address}/${toString cfg.nats.port}) 2>/dev/null && break
+            sleep 1
+          done
           # Reapply account grants to existing tokens without rotating them.
           for level in read agent operator; do
             f=${cfg.stateDir}/tokens/$level.token
