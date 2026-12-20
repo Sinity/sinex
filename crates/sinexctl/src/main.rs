@@ -80,7 +80,7 @@ fn cli() -> Command {
             .about("Query and operate Sinex")
             .version(version())
             .after_help(format!(
-                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\n`sinexctl REF read` shows one event; `sinexctl 'QUERY' read --follow [--after POSITION] [--until-idle]` streams matching changes. `sinexctl yesterday recall`, `sinexctl last recall --cwd DIR` and `sinexctl 'last 2h' recall` build recall packs.\nDeclared reads:\n{}Use --request JSON|- to execute an exact typed read continuation.\nSelection replies retain the complete typed JSON answer, including committed results and next requests.",
+                "Selection form: sinexctl 'SELECTION' [OPTIONS] [VERBS...]\nUnits include events, commands, shell-sessions, materials, runs, sources, archive and failures; `sinexctl help query` explains the query language with examples.\nCurrent selection verbs: {}.\n`sinexctl REF read` shows one event; `sinexctl 'QUERY' read --follow [--after POSITION] [--until-idle]` streams matching changes. `sinexctl yesterday recall`, `sinexctl latest recall --cwd DIR` and `sinexctl 'last 2h' recall` build recall packs.\nDeclared reads:\n{}Use --request JSON|- to execute an exact typed read continuation.\nUse --json for the complete typed answer, including committed results and next requests.",
                 sinex_commands::verbs_help(),
                 sinex_commands::declarations().help().replace("sinex ", "  sinexctl "),
             ))

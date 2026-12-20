@@ -10,6 +10,7 @@ pub(crate) mod events;
 mod lifecycle;
 mod reads;
 mod replay;
+mod wait;
 
 pub(crate) fn table(api: Api) -> command_surface::OperationTable {
     let mut table =
@@ -293,6 +294,25 @@ impl Api {
                             would_write: writes,
                             steps: request.steps,
                         },
+                    },
+                }],
+            }));
+        }
+        if let [Step::Read(read)] = request.steps.as_slice()
+            && let Some(timeout) = read.wait.as_deref()
+        {
+            let query = request
+                .selection
+                .as_deref()
+                .ok_or_else(|| Error::bad_request("wait needs a query"))?;
+            let end = self.wait_for_query(caller, query, timeout, read).await?;
+            return Ok(SurfaceAnswer::ok(RowsReply {
+                population: None,
+                references: vec![],
+                steps: vec![StepReport {
+                    verb: "read".into(),
+                    outcome: StepOutcome::Done {
+                        reply: StepReply::Wait(Box::new(end)),
                     },
                 }],
             }));
@@ -807,6 +827,7 @@ impl Api {
                         StepReply::Written(_)
                         | StepReply::Timeline(_)
                         | StepReply::Recall(_)
+                        | StepReply::Wait(_)
                         | StepReply::Explain { .. } => {}
                         StepReply::Trace(pages) => {
                             for page in pages {

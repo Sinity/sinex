@@ -526,6 +526,18 @@ fn parse_input(args: &[String], options: &mut Options) -> Result<Option<Line>, F
             "read --follow streams one query's new rows: sinexctl 'QUERY' read --follow",
         ));
     }
+    if let [Step::Read(read)] = rows.steps.as_slice()
+        && read.wait.is_some()
+    {
+        if options.directory.is_some() || request.cursor.is_some() || raw {
+            return Err(bad(
+                "wait needs a query without a cursor, raw bytes or output directory",
+            ));
+        }
+        if matches!(request.deadline, command_surface::Deadline::Default) {
+            request.deadline = command_surface::Deadline::None;
+        }
+    }
     if raw && (options.directory.is_some() || options.read_format.is_some() || rows.explain) {
         return Err(bad(
             "raw bytes cannot be combined with --to, --format or --explain",
@@ -666,10 +678,13 @@ pub(crate) async fn run(mut line: Line) -> std::process::ExitCode {
         Ok(answer) => answer,
         Err(error) => command_surface::Answer::error(error.failure("rows")),
     };
-    let exit = answer
-        .value()
-        .and_then(|rows| rows.failure())
-        .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code());
+    let exit = match answer.value() {
+        Some(rows) if rows.wait_timed_out() => 7,
+        Some(rows) => rows
+            .failure()
+            .map_or_else(|| answer.exit_code(), |error| error.kind.exit_code()),
+        None => answer.exit_code(),
+    };
     if line.options.read_format == Some(ReadFormat::Citation) {
         if let Some(error) = answer
             .outcome

@@ -182,6 +182,10 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
             });
         }
     }
+    let topic = answer["table"] == "events";
+    let mut read = Vec::new();
+    let mut did = Vec::new();
+    let mut noted = Vec::new();
     for (index, row) in observations {
         let event_type = row["event_type"].as_str().unwrap_or("query.result");
         let finding = Recorded::Observation {
@@ -196,6 +200,24 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
                 }),
             description: description(row),
         };
+        if topic {
+            use sinex_model::EventPayload;
+            use sinex_model::event_types::{
+                account::NoteObserved, browser::BrowserVisit, media::NoteDocument, query::Mark,
+                session::PageFetched,
+            };
+            match event_type {
+                Mark::EVENT_TYPE | NoteDocument::EVENT_TYPE | NoteObserved::EVENT_TYPE => {
+                    noted.push(finding)
+                }
+                BrowserVisit::EVENT_TYPE => read.push(finding),
+                // A background crawl is neither an observed visit nor a user action.
+                PageFetched::EVENT_TYPE => records.push(finding),
+                _ if row["recall_class"] == "act" => did.push(finding),
+                _ => records.push(finding),
+            }
+            continue;
+        }
         if let Some(index) = index {
             sections[index].findings.push(finding.clone());
         }
@@ -211,6 +233,25 @@ pub(crate) fn sections(answer: &Value) -> Vec<Section<Recorded>> {
         } else {
             records.push(finding);
         }
+    }
+    if topic {
+        sections.extend(
+            [("Read", read), ("Did", did), ("Noted", noted)]
+                .into_iter()
+                .map(|(title, findings)| Section {
+                    title: title.into(),
+                    findings,
+                    absent: None,
+                }),
+        );
+        if !records.is_empty() {
+            sections.push(Section {
+                title: "Other matches".into(),
+                findings: records,
+                absent: None,
+            });
+        }
+        return sections;
     }
     let absent = if records.is_empty() && machine.is_empty() {
         Some(

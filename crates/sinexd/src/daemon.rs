@@ -445,6 +445,7 @@ async fn serve(
     storage_paths.insert("store".into(), o.store.clone());
     let sampler = telemetry::SamplerStatus::new(storage_paths);
     let reader_api = Api {
+        changes: Some((commits.clone(), read_models.clone())),
         backup_copy: Default::default(),
         backup_producers: Some((
             client.clone(),

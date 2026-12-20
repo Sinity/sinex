@@ -151,7 +151,7 @@ impl Selection {
             Self::NoKnownSession => Ok((
                 serde_json::json!({
                     "session": null, "status": "no_known_timed_shell_session",
-                    "reason": "No matching recorded shell session; untimed observations or pending derivations may still exist."
+                    "reason": "No matching timed shell session; untimed observations or pending derivations may still exist."
                 }),
                 Default::default(),
             )),

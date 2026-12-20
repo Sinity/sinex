@@ -83,3 +83,35 @@ fn recall_budget_cuts_whole_lines_with_handles() {
         }
     }
 }
+
+#[devkit::test]
+fn topic_recall_groups_read_did_noted() {
+    let answer = json!({"table":"events","rows":[
+        {"event_type":"command.executed","recall_class":"act","payload":{"command":"did first"}},
+        {"event_type":"operator.mark","recall_class":"act","payload":{"text":"noted this"}},
+        {"event_type":"browser.visit","recall_class":"act","payload":{"text":"read this"}},
+        {"event_type":"outside.observation","recall_class":"ambient","payload":{"text":"observed"}},
+        {"event_type":"page.fetched","recall_class":"act","payload":{"text":"crawl"}},
+        {"event_type":"outside.action","recall_class":"act","payload":{"text":"did second"}}
+    ]});
+    let groups = sections(&answer);
+    let descriptions = |title: &str| {
+        groups
+            .iter()
+            .find(|s| s.title == title)
+            .unwrap()
+            .findings
+            .iter()
+            .map(|item| {
+                let Recorded::Observation { description, .. } = item else {
+                    panic!("expected a ranked event")
+                };
+                description.clone()
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(descriptions("Did"), ["did first", "did second"]);
+    assert_eq!(descriptions("Read"), ["read this"]);
+    assert_eq!(descriptions("Other matches"), ["observed", "crawl"]);
+    assert_eq!(descriptions("Noted"), ["noted this"]);
+}

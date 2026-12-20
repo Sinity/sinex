@@ -207,24 +207,40 @@ pub(crate) async fn preceding_reports(
     if types.is_empty() {
         return Ok(Vec::new());
     }
-    Ok(sqlx::query!(
-        r#"SELECT DISTINCT e.id AS "id!", e.event_type AS "event_type!", e.ts_orig, e.payload AS "payload!"
+    // Split the lookup so Postgres can apply TimescaleDB chunk exclusion and
+    // compressed-batch min/max metadata on id and ts_orig. Joining core.events
+    // directly to the lateral subquery caused a full scan of every chunk and
+    // batch of that event_type.
+    let targets = sqlx::query!(
+        r#"SELECT DISTINCT p.event_id AS "event_id!", q.event_type AS "event_type!", p.started_at AS "started_at!"
            FROM unnest($1::text[], $2::text[], $3::timestamptz[]) AS q(event_type, narrowing, at)
            CROSS JOIN LATERAL (
              SELECT o.event_id, o.started_at FROM core.live_intervals o
              WHERE o.event_type = q.event_type AND o.narrowing = q.narrowing AND o.started_at < q.at
-             ORDER BY o.started_at DESC LIMIT 1) p
-           JOIN core.events e ON e.id = p.event_id AND e.event_type = q.event_type
-             AND e.ts_orig = p.started_at"#,
+             ORDER BY o.started_at DESC LIMIT 1) p"#,
         &types,
         &narrowings,
         &starts,
     )
     .fetch_all(&mut *conn)
-    .await?
-    .into_iter()
-    .map(|row| (row.id, row.event_type, row.ts_orig, row.payload))
-    .collect())
+    .await?;
+    let mut rows = Vec::with_capacity(targets.len());
+    for target in targets {
+        if let Some(row) = sqlx::query!(
+            r#"SELECT e.id AS "id!", e.event_type AS "event_type!", e.ts_orig, e.payload AS "payload!"
+               FROM core.events e
+               WHERE e.id = $1 AND e.event_type = $2 AND e.ts_orig = $3"#,
+            target.event_id,
+            target.event_type,
+            target.started_at,
+        )
+        .fetch_optional(&mut *conn)
+        .await?
+        {
+            rows.push((row.id, row.event_type, row.ts_orig, row.payload));
+        }
+    }
+    Ok(rows)
 }
 
 /// Forget the intervals among events that just left the live set. A report

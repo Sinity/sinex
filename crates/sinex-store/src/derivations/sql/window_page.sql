@@ -10,9 +10,11 @@ SELECT p.id, p.commit_seq, p.event_type, p.ts_orig, p.matched FROM (
                    AND s.ts_orig >= coalesce($2::timestamptz, '-infinity')
                    AND s.ts_orig < coalesce($3::timestamptz, 'infinity')
                    AND EXISTS (SELECT 1 FROM unnest($1::text[], $4::jsonb[]) AS k(event_type, contains)
-                               WHERE k.event_type = s.event_type AND s.payload @> k.contains
-                                 AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                 WHERE (s.payload->f.key)::text IS DISTINCT FROM f.value::text))
+                               WHERE k.event_type = s.event_type
+                                 AND (k.contains = '{}'::jsonb
+                                      OR (s.payload @> k.contains
+                                          AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                          WHERE (s.payload->f.key)::text IS DISTINCT FROM f.value::text))))
                    AND ($5::timestamptz IS NULL OR (s.ts_orig, s.commit_seq) > ($5, $6::bigint))
                    AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = s.id)
                  ORDER BY s.ts_orig, s.commit_seq

@@ -671,3 +671,31 @@ async fn recall_budget_changes_only_the_presentation() {
     assert_eq!(pack(&limited), "");
     assert!(pack(&full).contains("[e:"), "{full}");
 }
+
+#[devkit::test]
+async fn topic_recall_keeps_search_order_and_grants() {
+    let world = World::start().await;
+    for token in [READ, OPERATOR] {
+        let search = world.line(token, &["synthetic", "read"]);
+        let topic = world.line(token, &["synthetic", "recall"]);
+        let ids = |answer: &Value| {
+            rows(answer)
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["id"].clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(&search), ids(&topic), "{topic}");
+        let text = topic["value"]["steps"][0]["outcome"]["reply"]["reply"]["text"]
+            .as_str()
+            .unwrap();
+        if token == OPERATOR {
+            assert!(!ids(&topic).is_empty(), "{topic}");
+            assert!(text.contains("## Did"), "{text}");
+            assert!(text.contains("synthetic one"), "{text}");
+        } else {
+            assert!(!text.contains("synthetic one"), "{text}");
+        }
+    }
+}

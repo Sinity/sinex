@@ -95,7 +95,7 @@ fn saved_query_records_parse_without_reading_referenced_definitions() {
 #[devkit::test]
 fn saved_query_records_carry_their_parsed_template() {
     let at = Timestamp::from_unix_secs(100).unwrap();
-    let query = "recall last where cwds ^ /src/tide";
+    let query = "recall latest where cwds ^ /src/tide";
     let record = QueryRecord::Saved(Saved {
         name: "remember".into(),
         query: query.into(),

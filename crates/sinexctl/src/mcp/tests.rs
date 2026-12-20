@@ -60,7 +60,7 @@ fn tool_examples_follow_the_table() {
     let request = sinex_commands::declarations()
         .parse_mcp_call(
             "sinex_read",
-            json!({"arguments":{"selection":"last","steps":[{"verb":"recall","cwd":"/src/tide (notes)"}]}}),
+            json!({"arguments":{"selection":"latest","steps":[{"verb":"recall","cwd":"/src/tide (notes)"}]}}),
         )
         .unwrap();
     assert_eq!(request.operation, "rows");

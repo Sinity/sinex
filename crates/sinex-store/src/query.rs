@@ -216,8 +216,18 @@ async fn current_catalog(
     }
 }
 
-fn check_recall(query: &Plan, text: &str, recall_only: bool) -> Result<()> {
+fn check_recall(query: &Plan, text: &str, recall_only: bool, saved: bool) -> Result<()> {
     if recall_only
+        && !(!saved
+            && query.ranked
+            && matches!(
+                query.source,
+                Source::Table {
+                    table: Table::Events,
+                    alias: None
+                }
+            )
+            && !query.has_as_of())
         && !matches!(
             query.source,
             Source::Recall { .. } | Source::RecallLast { .. } | Source::RecallMark { .. }
@@ -285,7 +295,7 @@ pub async fn explain(
         query_language::ast::Source::Saved { .. }
     );
     let query = saved::resolve(&mut tx, input).await?.bind(&ctx)?;
-    check_recall(&query, text, recall_only)?;
+    check_recall(&query, text, recall_only, saved)?;
     let head = current_seq(&mut tx).await?;
     tx.commit().await?;
     use sinex_model::query_reply::SelectionKind;
@@ -696,7 +706,7 @@ async fn run_in_snapshot(
         range.apply(&mut bound)?;
     }
     let query = &bound;
-    check_recall(query, text, recall_only)?;
+    check_recall(query, text, recall_only, saved_context.is_some())?;
     if matches!(read_input, ReadInput::Windows(..))
         && (!matches!(query.source, Source::Table { .. })
             || query

@@ -409,6 +409,7 @@ async fn admin_table(
         )
         .await?;
     let local = api::Api {
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         source_config: Default::default(),

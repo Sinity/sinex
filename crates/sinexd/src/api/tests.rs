@@ -220,7 +220,10 @@ async fn world_with_api(
         .await
         .unwrap();
     let (stop, stopped) = watch::channel(false);
+    let (commits, rx) = watch::channel(0u64);
+    let (read_models_tx, read_models) = watch::channel(());
     let mut api = Api {
+        changes: Some((rx.clone(), read_models.clone())),
         backup_copy: Default::default(),
         backup_producers: None,
         source_config: Arc::new(source_config),
@@ -242,8 +245,6 @@ async fn world_with_api(
         library_cache: store.join("library-cache"),
     };
     configure(&mut api);
-    let (commits, rx) = watch::channel(0u64);
-    let (read_models_tx, read_models) = watch::channel(());
     let read_model_task =
         start_read_models(&url, rx.clone(), read_models_tx.clone(), stopped).await;
     let tokens = Tokens::new(Some(READ.into()), Some(AGENT.into()), Some(OPERATOR.into()));

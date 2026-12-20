@@ -55,7 +55,7 @@ fn recall_needs_no_selection_and_stands_alone_on_its_line() {
     for line in [
         json!({"steps":[{"verb":"recall"}]}),
         json!({"selection":"yesterday","steps":[{"verb":"recall"}]}),
-        json!({"selection":"last","steps":[{"verb":"recall","cwd":"/src/tide"}]}),
+        json!({"selection":"latest","steps":[{"verb":"recall","cwd":"/src/tide"}]}),
     ] {
         serde_json::from_value::<Rows>(line.clone())
             .unwrap()

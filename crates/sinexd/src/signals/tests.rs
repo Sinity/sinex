@@ -196,6 +196,7 @@ async fn source_health_watch_fires_again_after_recovery_without_a_commit_at_eith
     let api = Api {
         reads: sqlx::PgPool::connect(&url).await.unwrap(),
         writer: Some(context.writer.clone()),
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         blobs: context.blobs.clone(),
@@ -1073,6 +1074,7 @@ async fn slow_outlet_does_not_hold_the_writer_and_unknown_attempt_is_not_resent_
     let api = Api {
         reads: sqlx::PgPool::connect(&url).await.unwrap(),
         writer: Some(context.writer.clone()),
+        changes: None,
         backup_copy: Default::default(),
         backup_producers: None,
         blobs: context.blobs.clone(),
@@ -1228,9 +1230,7 @@ async fn restart_with_changed_away_command(api: &Api, conn: &mut sqlx::PgConnect
             settings_identity: "synthetic",
             run: sinex_model::RunId::new(),
         };
-        let now = Timestamp::now()
-            .checked_add(std::time::Duration::from_secs(offset))
-            .unwrap();
+        let now = Timestamp(Timestamp::now().0 + time::Duration::seconds(offset));
         assert!(matches!(
             step(&host, false, false, &mut BTreeMap::new(), || now)
                 .await

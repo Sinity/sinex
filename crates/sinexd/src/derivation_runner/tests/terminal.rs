@@ -9,6 +9,7 @@ use sinex_store::{commit_log, query, read_models};
 fn cast() -> Vec<Event> {
     let manifest = Manifest::from_json(json!({"path":"/fixtures/shell/session.cast"}));
     let context = RecordContext {
+        location: None,
         manifest: &manifest,
         member: None,
     };
