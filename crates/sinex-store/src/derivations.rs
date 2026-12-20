@@ -1046,10 +1046,8 @@ async fn nearest(
             group
                 .last()
                 .and_then(|row| row.event.ts_orig.at.map(|t| t.0))
-        } else if after {
-            until[index]
         } else {
-            from[index]
+            limits[index]
         };
         out.extend(group);
         for kind in &n.kinds {
