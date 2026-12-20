@@ -31,6 +31,9 @@ fn ctx() -> Context {
     }
 }
 
+// The byte limit includes the context, headings, citations and omission notices.
+const HEADER: &str = "# Brief\n\nAs of commit 1 (now), days 04:00.\n";
+
 #[devkit::test]
 fn the_budget_drops_whole_findings_and_says_so() {
     let sections = vec![Section {
@@ -38,7 +41,14 @@ fn the_budget_drops_whole_findings_and_says_so() {
         findings: vec![finding(1.0, true), finding(2.0, false)],
         absent: None,
     }];
-    let p = compile(ctx(), sections, 40);
+    let expected = format!(
+        "{HEADER}\n## S\n\n- Thing (m) on d: 2\n(1 more finding(s) left out to fit the budget.)\n"
+    );
+    let short = compile(ctx(), sections.clone(), expected.len() - 1);
+    assert!(short.markdown.len() < expected.len());
+    assert_eq!(short.sections[0].dropped, 2);
+    let p = compile(ctx(), sections, expected.len());
+    assert_eq!(p.markdown, expected);
     // The observed finding ranks first; the lower bound does not fit
     // and is dropped whole, caveat included.
     assert_eq!(p.sections[0].lines, ["- Thing (m) on d: 2"]);
@@ -74,12 +84,10 @@ fn presentations_disclose_mixed_producer_versions_from_the_stored_context() {
         {"producer":"synthetic.source","version":"1","build":"a","events":2},
         {"producer":"synthetic.source","version":"2","build":"b","events":1}
     ]));
-    let presentation = compile::<Finding>(context, vec![], 100);
-    assert!(
-        presentation
-            .markdown
-            .contains("Includes several producer versions: synthetic.source: 1 (a), 2 (b).")
-    );
+    let expected =
+        format!("{HEADER}\nIncludes several producer versions: synthetic.source: 1 (a), 2 (b).\n");
+    let presentation = compile::<Finding>(context, vec![], expected.len());
+    assert_eq!(presentation.markdown, expected);
 }
 
 #[devkit::test]
@@ -96,10 +104,16 @@ fn a_large_quality_section_does_not_consume_the_whole_presentation() {
     };
     let mut context = ctx();
     context.citation = Some("sinex:ev/synthetic-pack".into());
-    let presentation = compile(context, vec![quality, activity], 100);
+    let expected = format!(
+        "{HEADER}\n## Data quality\n\n- Thing (m) on d: 1 (sinex:ev/synthetic-pack)\n\
+         (19 more finding(s) left out to fit the budget.)\n\
+         \n## The day\n\n- Thing (m) on d: 2 (sinex:ev/synthetic-pack)\n"
+    );
+    let presentation = compile(context, vec![quality, activity], expected.len());
+    assert_eq!(presentation.markdown, expected);
     assert_eq!(presentation.sections[1].shown, 1);
     assert!(presentation.sections[1].lines[0].contains("sinex:ev/synthetic-pack"));
-    assert!(presentation.sections[0].dropped > 0);
+    assert_eq!(presentation.sections[0].dropped, 19);
 }
 
 #[devkit::test]
@@ -109,10 +123,7 @@ fn mixed_material_parser_versions_are_disclosed_when_run_metadata_is_missing() {
         {"producer":"synthetic","version":null,"build":null,"parser":"synthetic-parser","parser_version":1},
         {"producer":"synthetic","version":null,"build":null,"parser":"synthetic-parser","parser_version":2}
     ]));
-    let presentation = compile::<Finding>(context, vec![], 100);
-    assert!(
-        presentation
-            .markdown
-            .contains("Includes several parser versions: synthetic-parser: 1, 2.")
-    );
+    let expected = format!("{HEADER}\nIncludes several parser versions: synthetic-parser: 1, 2.\n");
+    let presentation = compile::<Finding>(context, vec![], expected.len());
+    assert_eq!(presentation.markdown, expected);
 }

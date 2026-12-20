@@ -173,7 +173,7 @@ pub(crate) fn within_roots<'a>(
 fn outside(path: &Path, roots: &[PathBuf], cause: std::io::Error) -> Error {
     let listed: Vec<_> = roots.iter().map(|r| r.display().to_string()).collect();
     Error::bad_request(format!(
-        "{} is outside the places an agent may stage from, or reaches them through a symbolic link ({cause}). An agent may stage under: {}",
+        "{} is outside the places an agent may stage from, or reaches them through a symbolic link ({cause}). Staging it needs the operator. An agent may stage under: {}",
         path.display(),
         if listed.is_empty() {
             "nothing on this host".to_owned()

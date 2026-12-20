@@ -82,7 +82,7 @@ fn startup_counts_existing_bytes_without_opening_the_spool_and_rejects_corrupt_p
     let dir = tempfile::tempdir().unwrap();
     let spool = dir.path().join("spool");
     let positions = dir.path().join("positions");
-    let (_, binding) = super::super::binding("players", &spool, "synthetic", Value::Null).unwrap();
+    let (_, binding) = super::super::binding("hyprland", &spool, "synthetic", Value::Null).unwrap();
     std::fs::create_dir(&spool).unwrap();
     let segment = spool.join("000000000000.ndjson");
     let bytes = 8 * 1024 * 1024 * 1024;

@@ -34,7 +34,7 @@ fn arithmetic_and_row_dependent_comparisons_keep_typed_operands() {
 #[devkit::test]
 fn expression_group_aliases_are_available_to_later_stages() {
     let query = q(
-        "commands | group by cwd as directory | agg sum(duration + 1) as elapsed | where elapsed > 2 | fields directory, elapsed",
+        "commands | group by cwd as directory | agg sum(duration + 1s) as elapsed | where elapsed > 2m | fields directory, elapsed",
     );
     let Stage::Group(group) = &query.stages[0] else {
         panic!("group relation")
@@ -46,8 +46,8 @@ fn expression_group_aliases_are_available_to_later_stages() {
         Some(Operand::Arithmetic { .. })
     ));
     assert!(matches!(&query.stages[1], Stage::Where(Expr::Compare {
-        lhs: Operand::Field(FieldRef::Output(column)), ..
-    }) if column.name() == "elapsed" && column.field_type() == FieldType::Number));
+        lhs: Operand::Field(FieldRef::Output(column)), rhs: Value::Text(seconds), ..
+    }) if column.name() == "elapsed" && column.field_type() == FieldType::Number && seconds == "120"));
     assert!(
         err("commands | group by cwd as directory | fields cwd")
             .message

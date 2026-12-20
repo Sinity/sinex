@@ -181,8 +181,16 @@ fn search_policy_indexes_only_declared_text() {
             "note.document",
             "ocr.text",
             "screen.text",
+            "terminal.screen",
         ]
         .into()
+    );
+    assert_eq!(
+        find("terminal.screen").unwrap().search_fields,
+        Some(SearchFields {
+            mode: Search::Words,
+            fields: &["text"],
+        })
     );
     assert_eq!(
         find("journal.entry").unwrap().search_fields,
@@ -194,10 +202,23 @@ fn search_policy_indexes_only_declared_text() {
 }
 
 #[devkit::test]
-fn current_declarations_reserve_version_one_for_historical_readings() {
+fn only_kinds_introduced_after_versioning_can_start_at_one() {
     for kind in ALL {
         let declaration = (kind.declaration)();
-        assert!(declaration.kind.version >= 2, "{}", declaration.kind.name);
+        // Earlier kinds reserve version one for unversioned readings.
+        // These first shipped with explicit schema, key and time rules.
+        let name = declaration.kind.name.as_str();
+        if matches!(
+            name,
+            "bus.bootstrap" | "bus.message" | "notification.reply" | "terminal.screen"
+        ) {
+            assert_eq!(declaration.kind.version, 1, "{name}");
+            assert!(declaration.payload_schema.is_some(), "{name}");
+            assert!(declaration.key_rule.is_some(), "{name}");
+            assert!(declaration.time_rule.is_some(), "{name}");
+        } else {
+            assert!(declaration.kind.version >= 2, "{name}");
+        }
     }
 }
 
