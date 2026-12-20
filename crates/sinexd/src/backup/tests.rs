@@ -67,7 +67,9 @@ fn producer_inventory_requires_distinct_answers_and_run_identities() {
         unavailable: None,
     };
     let required = Some(vec![snapshot.producer.clone()]);
-    let complete = |s| producers_complete(std::slice::from_ref(s), &required);
+    let complete = |s: &sinex_model::backup::ProducerSnapshot| {
+        producers_complete(std::slice::from_ref(s), &required)
+    };
     assert!(complete(&snapshot));
     assert!(!producers_complete(
         &[snapshot.clone(), snapshot.clone()],
