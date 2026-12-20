@@ -986,45 +986,18 @@ async fn nearest(
         let far = far.and_then(|ns| Timestamp::from_unix_ns(ns).ok());
         limits.push(far.and_then(if after { first_after } else { ceiling }));
     }
-    // Expose the common edge as a scalar parameter. Timescale can exclude
-    // chunks at startup, before the per-value lifetime is available.
-    // Keep both the direction and the leading index key fixed in each
-    // seek. The final sort sees at most count candidates per distinct kind.
-    let rows = sqlx::query_as!(EventRow, r#"SELECT x.id AS "id!", x.event_type AS "event_type!", x.kind_version AS "kind_version!", x.validation AS "validation!", x.source AS "source!", x.run_id AS "run_id!", x.material_id, x.record_offset, x.output_index AS "output_index!", CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS "parents?", x.ts_orig, x.ts_quality AS "ts_quality!", x.ts_coided, x.ts_persisted AS "ts_persisted!", x.payload AS "payload!", x.equivalence_key, x.reading_order AS "reading_order!", x.record_hash AS "record_hash!", x.record_state AS "record_state!", x.class AS "class!", x.commit_seq AS "commit_seq!", (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
-           FROM unnest($4::jsonb[], $7::timestamptz[]) AS v(val, far_at)
-           CROSS JOIN unnest($1::text[], $3::jsonb[]) AS wanted(event_type, filters)
-           CROSS JOIN LATERAL (
-               WITH matching AS NOT MATERIALIZED (
-                 SELECT e.* FROM core.events e
-                 WHERE e.event_type = wanted.event_type
-                   AND e.ts_orig >= coalesce($8::timestamptz, '-infinity')
-                   AND e.ts_orig < coalesce($9::timestamptz, 'infinity')
-                   AND (v.far_at IS NULL OR CASE WHEN $2 THEN e.ts_orig < v.far_at ELSE e.ts_orig >= v.far_at END)
-                   AND ($5::text IS NULL OR (e.payload->$5::text)::text = v.val::text)
-                   AND EXISTS (SELECT FROM jsonb_array_elements(wanted.filters) k(contains)
-                               WHERE (k.contains = '{}'::jsonb OR (e.payload @> k.contains
-                                 AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
-                                                 WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
-                   -- Keep this lookup correlated. An anti-join can discard
-                   -- index order and sort the entire history before LIMIT.
-                   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id OFFSET 0)
-               )
-               (SELECT * FROM matching WHERE $2 ORDER BY ts_orig ASC LIMIT $6)
-               UNION ALL
-               (SELECT * FROM matching WHERE NOT $2 ORDER BY ts_orig DESC LIMIT $6)
-           ) x"#,
-        &types,
-        after,
-        &contains,
-        &values,
-        n.per,
-        i64::from(n.count),
-        &limits as &[Option<OffsetDateTime>],
-        after.then_some(edge),
-        (!after).then_some(edge),
-    )
-    .fetch_all(&mut *conn)
-    .await?;
+    let sql = neighbour_sql(edge);
+    let rows = sqlx::query_as::<_, EventRow>(&sql)
+        .bind(&types)
+        .bind(after)
+        .bind(&contains)
+        .bind(&values)
+        .bind(n.per)
+        .bind(i64::from(n.count))
+        .bind(&limits)
+        .persistent(false)
+        .fetch_all(&mut *conn)
+        .await?;
     // The database only orders each single-kind seek. Merge the limited
     // candidates here without asking a generic plan to sort event history.
     let mut groups = HashMap::<Value, Vec<Committed>>::new();
@@ -1063,6 +1036,37 @@ async fn nearest(
         }
     }
     Ok(out)
+}
+
+/// Timescale excludes compressed chunks when planning a Merge Append only
+/// if it can see the time boundary. Specialize just that typed value and
+/// leave all selectors as parameters. Do not cache a statement per instant.
+fn neighbour_sql(edge: OffsetDateTime) -> String {
+    let micros = edge.unix_timestamp_nanos() / 1000;
+    let edge =
+        format!("((TIMESTAMP 'epoch' + INTERVAL '{micros} microseconds') AT TIME ZONE 'UTC')");
+    format!(
+        r#"SELECT x.*, CASE WHEN x.material_id IS NULL THEN core.event_parent_ids(x.id) END AS parents, (SELECT replace_rule FROM registry.event_types k WHERE k.name=x.event_type AND k.version=x.kind_version) AS replace_rule
+           FROM unnest($4::jsonb[], $7::timestamptz[]) AS v(val, far_at)
+           CROSS JOIN unnest($1::text[], $3::jsonb[]) AS wanted(event_type, filters)
+           CROSS JOIN LATERAL (
+               WITH matching AS NOT MATERIALIZED (
+                 SELECT e.* FROM core.events e
+                 WHERE e.event_type = wanted.event_type
+                   AND ($5::text IS NULL OR (e.payload->$5::text)::text = v.val::text)
+                   AND EXISTS (SELECT FROM jsonb_array_elements(wanted.filters) k(contains)
+                               WHERE (k.contains = '{{}}'::jsonb OR (e.payload @> k.contains
+                                 AND NOT EXISTS (SELECT FROM jsonb_each(k.contains) f
+                                                 WHERE (e.payload->f.key)::text IS DISTINCT FROM f.value::text))))
+                   -- Keep this lookup correlated. An anti-join can discard
+                   -- index order and sort the entire history before LIMIT.
+                   AND NOT EXISTS (SELECT 1 FROM audit.archived a WHERE a.event_id = e.id OFFSET 0)
+               )
+               (SELECT * FROM matching WHERE $2 AND ts_orig >= {edge} AND ts_orig < coalesce(v.far_at, 'infinity') ORDER BY ts_orig ASC LIMIT $6)
+               UNION ALL
+               (SELECT * FROM matching WHERE NOT $2 AND ts_orig < {edge} AND ts_orig >= coalesce(v.far_at, '-infinity') ORDER BY ts_orig DESC LIMIT $6)
+           ) x"#
+    )
 }
 
 /// Where a per-event pass has reached: a commit position and the last input

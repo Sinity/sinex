@@ -8,7 +8,7 @@ use sinex_model::{
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, sqlx::FromRow)]
 pub struct EventRow {
     pub commit_seq: i64,
     pub id: Uuid,

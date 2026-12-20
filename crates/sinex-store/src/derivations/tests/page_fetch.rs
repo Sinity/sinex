@@ -442,21 +442,16 @@ async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::p
             rows.iter().map(|row| row.event.id).collect::<Vec<_>>(),
             [expected]
         );
-        let statement: String = sqlx::query_scalar(
-            "SELECT quote_ident(name) FROM pg_prepared_statements
-             WHERE statement LIKE 'SELECT %' AND parameter_types = ARRAY[
-               'text[]'::regtype,'boolean','jsonb[]','jsonb[]','text','bigint','timestamptz[]','timestamptz','timestamptz']",
-        ).fetch_one(&mut *tx).await.unwrap();
-        let explain = format!(
-            r#"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE {statement}(
-               ARRAY['operator_log.entry'], false, ARRAY['[{{}}]'::jsonb],
-               ARRAY['null'::jsonb], NULL, 1, ARRAY[NULL::timestamptz],
-               NULL, to_timestamp(1800000000 + {millis}/1000.0))"#
-        );
-        let plan: Value = sqlx::query_scalar(&explain)
+        let sql = neighbour_sql(bounds.start.unwrap());
+        tx.execute(format!("PREPARE neighbour(text[], boolean, jsonb[], jsonb[], text, bigint, timestamptz[]) AS {sql}").as_str()).await.unwrap();
+        let explain = r#"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE neighbour(
+               ARRAY['operator_log.entry'], false, ARRAY['[{}]'::jsonb],
+               ARRAY['null'::jsonb], NULL, 1, ARRAY[NULL::timestamptz])"#;
+        let plan: Value = sqlx::query_scalar(explain)
             .fetch_one(&mut *tx)
             .await
             .unwrap();
+        tx.execute("DEALLOCATE neighbour").await.unwrap();
         let mut scans = Vec::new();
         let mut pending = vec![&plan[0]["Plan"]];
         while let Some(node) = pending.pop() {
