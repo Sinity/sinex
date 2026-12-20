@@ -1,12 +1,12 @@
 name: fuzz
 
-# A long run of the generated-input properties on master each night, through
+# A long run of the generated-input properties on master twice a day, through
 # the same `cargo xtask test` as the ordinary suite, which prepares the schema
 # database the store's checked queries compile against. Pull requests run the
 # same properties with the default number of cases.
 on:
   schedule:
-    - cron: "17 3 * * *"
+    - cron: "17 3,15 * * *"
   workflow_dispatch:
     inputs:
       cases:

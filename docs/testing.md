@@ -312,9 +312,10 @@ Run `cargo xtask vm --output DIR`, optionally repeating `--scenario NAME`, on co
 The Rust suite tests GNU tar restoration of sparse files, file names,
 extended attributes and access ACLs. Nextest runs the peak-RSS test in a
 separate process. The Nix runtime package builds the binaries with package
-tests disabled. The [landing queue](development.md#landing) runs the Rust
-suite through `cargo xtask check` on the host. Run the VM checks separately
-to exercise the packaged binaries.
+tests disabled. The [landing queue](development.md#landing) runs the tests a
+change can affect through `cargo xtask check` on the host; the scheduled
+`check` workflow runs the whole suite on master. Run the VM checks
+separately to exercise the packaged binaries.
 
 ## Fuzzing
 
@@ -323,7 +324,7 @@ producer frames and the query parser. Bounded replay of each target's corpus
 runs inside the regular test run, and so do property tests that generate new
 query inputs on every run: queries assembled from the language's words, seed
 queries with bytes changed, inserted or removed, and arbitrary text. The
-nightly `fuzz` workflow runs those properties on master through `cargo
+scheduled `fuzz` workflow runs those properties on master twice a day through `cargo
 xtask test --profile fuzz -p sinex-fuzz` with `PROPTEST_CASES=200000`. The
 `fuzz` nextest profile selects the generated-input properties and lets them
 run without the usual per-test deadline; a longer run is the same command
