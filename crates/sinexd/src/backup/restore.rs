@@ -9,14 +9,15 @@ const MAIN: &str = "main/sinex.dump";
 const KEYS: &str = "keys/data-keys.dump";
 
 /// The archive owner checks the entire pair. PostgreSQL needs read access
-/// only to the two manifests and the two archives it imports.
+/// to the manifests, segment prefixes and both database archives.
 pub(crate) async fn restore_database(database: &str, from: &Path) -> Result<()> {
+    let segments_root = from.join("main");
     let from = from.to_owned();
     let (manifest, main, keys) = tokio::task::spawn_blocking(move || archives(&from)).await??;
     let mut restore = Restore::begin(database).await?;
     restore_archive(database, main, MAIN, false).await?;
     restore_archive(database, keys, KEYS, true).await?;
-    restore.verify(&manifest).await?;
+    restore.verify(&manifest, &segments_root).await?;
     restore.finish().await?;
     Ok(())
 }

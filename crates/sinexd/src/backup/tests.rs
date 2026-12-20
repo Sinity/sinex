@@ -58,6 +58,32 @@ async fn key(conn: &mut PgConnection, name: &str, bytes: &[u8]) {
         .bind(uuid::Uuid::now_v7()).bind(name).bind(bytes).execute(conn).await.unwrap();
 }
 
+#[test]
+fn producer_inventory_requires_distinct_answers_and_run_identities() {
+    let mut snapshot = sinex_model::backup::ProducerSnapshot {
+        producer: "reader".into(),
+        run_id: Some(uuid::Uuid::now_v7().to_string()),
+        files: vec![],
+        unavailable: None,
+    };
+    let required = Some(vec![snapshot.producer.clone()]);
+    let complete = |s| producers_complete(std::slice::from_ref(s), &required);
+    assert!(complete(&snapshot));
+    assert!(!producers_complete(
+        &[snapshot.clone(), snapshot.clone()],
+        &required
+    ));
+    snapshot.run_id = Some("invalid".into());
+    assert!(!complete(&snapshot));
+    snapshot.run_id = None;
+    assert!(!complete(&snapshot));
+    snapshot.producer = "@daemon".into();
+    assert!(producers_complete(
+        &[snapshot],
+        &Some(vec!["@daemon".into()])
+    ));
+}
+
 #[devkit::test]
 async fn unavailable_producers_stop_before_dumps_or_segment_copy(db: devkit::pg::TestDatabase) {
     let url = db.url(None);

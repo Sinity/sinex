@@ -181,6 +181,7 @@ self: {
         machine.succeed("sudo -u postgres createdb -O sinex sinex")
         machine.succeed("systemctl restart sinex-db-setup.service")
         machine.succeed("chown postgres /restore /restore/main /restore/keys /restore/main/manifest.json /restore/keys/manifest.json /restore/main/sinex.dump /restore/keys/data-keys.dump")
+        machine.succeed("chown -R postgres /restore/main/segments")
         machine.succeed("sudo -u postgres sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgresql' --from /restore")
         # Read before the daemon starts: the restored core stands exactly at
         # the commit position the backup recorded for its boundary.

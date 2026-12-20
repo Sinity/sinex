@@ -259,7 +259,7 @@ compare their manifests and verify the manifest files before restoring. With
 Sinex stopped, create a fresh database and prepare its extensions and roles
 with `sinexd admin prepare-database` or the NixOS `sinex-db-setup` unit. As the
 PostgreSQL superuser, with `pg_restore` available and private read access to
-the verified pair, restore both database archives together:
+the verified manifests, dumps and segment prefixes, restore both database archives together:
 
 ```sh
 sinexd admin restore-database --database 'postgresql:///sinex?host=/run/postgresql' --from /private/restore
@@ -290,7 +290,7 @@ copy and releases it. It never expires on restart.
 
 A missing extent, key or spool is a named failure, never an empty start.
 
-`sinex-backup-restore-check` checks that the newest pair restores, without touching the running deployment. It restores the main snapshot of the newest hold that also has exactly one keys snapshot (holds are UUIDv7, so the newest sorts last), and that keys snapshot, into scratch under the state directory, requires the two manifests to be identical and to name that hold, and checks every file the manifest lists, in either part, by length and BLAKE3. It reads the repositories directly, with no cache a backup run could have filled. It writes its result to `latest-restore-check.json` in `backup.artifactDir` and removes the scratch copy. It checks the copy, not the restored core's answers; the restore drill does that.
+`sinex-backup-restore-check` checks that the newest pair restores, without touching the running deployment. It restores the main snapshot of the newest hold that also has exactly one keys snapshot (holds are UUIDv7, so the newest sorts last), and that keys snapshot, into scratch under the state directory, requires the two manifests to be identical and to name that hold, and checks every file the manifest lists, in either part, by length and BLAKE3. It reads the repositories directly, with no cache a backup run could have filled. It writes its result to `latest-restore-check.json` in `backup.artifactDir` and removes the scratch copy. Before publishing the result it restores both dumps into a private socket-only PostgreSQL cluster. It verifies the open hold, schema version, commit position, segment prefixes, individual blob extents and producer inventory. Allow space for both archives and the expanded database. The restore drill additionally checks client answers and producer replay.
 
 ### The restore drill
 

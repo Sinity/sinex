@@ -31,7 +31,11 @@ impl Restore {
     }
 
     /// Check the dump against its original hold before changing restored state.
-    pub async fn verify(&mut self, manifest: &sinex_model::backup::Manifest) -> Result<()> {
+    pub async fn verify(
+        &mut self,
+        manifest: &sinex_model::backup::Manifest,
+        main: &std::path::Path,
+    ) -> Result<()> {
         let conn = &mut self.0;
         let boundary = &manifest.boundary;
         let version = sqlx::query_scalar!("SELECT max(version) FROM sinex_schema.applied")
@@ -77,13 +81,6 @@ impl Restore {
                 ));
             }
         }
-        if !manifest.producers_complete
-            || !producers_complete(&manifest.producer_snapshots, &manifest.required_producers)
-        {
-            return Err(Error::Invalid(
-                "incomplete backup producer inventory".into(),
-            ));
-        }
         for snapshot in &manifest.producer_snapshots {
             let prefix = if snapshot.producer == "@daemon" {
                 "main/local-sources/".to_owned()
@@ -91,7 +88,12 @@ impl Restore {
                 format!("main/producers/{}/", snapshot.producer)
             };
             for file in &snapshot.files {
-                if !file.path.starts_with(&prefix) || files.remove(file.path.as_str()) != Some(file)
+                if !file.path.starts_with(&prefix)
+                    || file
+                        .path
+                        .split('/')
+                        .any(|part| matches!(part, "" | "." | ".."))
+                    || files.remove(file.path.as_str()) != Some(file)
                 {
                     return Err(Error::Invalid(
                         "backup producer files differ from the manifest".into(),
@@ -107,7 +109,7 @@ impl Restore {
                 "backup file inventory differs from the restored database".into(),
             ));
         }
-        Ok(())
+        validate_copy(conn, boundary.id, main).await
     }
 
     pub async fn finish(mut self) -> Result<()> {
@@ -121,22 +123,6 @@ impl Restore {
         self.0.close().await?;
         Ok(())
     }
-}
-
-/// Every required producer answered exactly once.
-pub fn producers_complete(
-    snapshots: &[sinex_model::backup::ProducerSnapshot],
-    required: &Option<Vec<String>>,
-) -> bool {
-    let Some(required) = required else {
-        return false;
-    };
-    let mut missing: std::collections::BTreeSet<_> = required.iter().collect();
-    missing.len() == required.len()
-        && snapshots
-            .iter()
-            .all(|s| s.unavailable.is_none() && missing.remove(&s.producer))
-        && missing.is_empty()
 }
 
 fn timestamp(value: time::OffsetDateTime) -> Result<Timestamp> {

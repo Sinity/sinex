@@ -204,7 +204,7 @@ in {
       # the actual database restore path before publishing a successful check.
       initdb --no-sync --encoding=UTF8 --locale=C --username=postgres --auth-host=reject --auth-local=trust
       cat >> "$PGDATA/postgresql.conf" <<EOF
-      listen_addresses = '''
+      listen_addresses = ${"''"}
       unix_socket_directories = '$PGHOST'
       shared_preload_libraries = 'timescaledb'
       timescaledb.telemetry_level = 'off'

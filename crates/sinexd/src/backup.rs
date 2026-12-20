@@ -348,7 +348,29 @@ pub(crate) async fn local_sources(
     }
 }
 
-pub(crate) use sinex_store::backup::producers_complete;
+/// Every required producer answered exactly once.
+pub(crate) fn producers_complete(
+    snapshots: &[sinex_model::backup::ProducerSnapshot],
+    required: &Option<Vec<String>>,
+) -> bool {
+    let Some(required) = required else {
+        return false;
+    };
+    let mut missing: std::collections::BTreeSet<_> = required.iter().collect();
+    missing.len() == required.len()
+        && snapshots.iter().all(|s| {
+            let identity = if s.producer == "@daemon" {
+                s.run_id.is_none()
+            } else {
+                sinex_protocol::nats::valid_producer(&s.producer)
+                    && s.run_id.as_deref().is_some_and(|id| {
+                        uuid::Uuid::parse_str(id).is_ok_and(|u| u.get_version_num() == 7)
+                    })
+            };
+            identity && s.unavailable.is_none() && missing.remove(&s.producer)
+        })
+        && missing.is_empty()
+}
 
 /// Record the boundary in `output`, and refuse a backup whose producer set
 /// is incomplete before either dump or any segment copying, keeping the
