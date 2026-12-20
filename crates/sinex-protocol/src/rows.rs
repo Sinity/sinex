@@ -135,8 +135,8 @@ impl Rows {
         }
         for step in &self.steps {
             let Step::Read(read) = step else { continue };
-            if read.wait.is_some() || read.hold.is_some() || read.until_empty {
-                if read.wait.is_none()
+            if (read.wait.is_some() || read.hold.is_some() || read.until_empty)
+                && (read.wait.is_none()
                     || self.steps.len() != 1
                     || self.selection.is_none()
                     || self.accepted.is_some()
@@ -145,13 +145,12 @@ impl Rows {
                     || self.windows.is_some()
                     || read.at.is_some()
                     || read.view != ReadView::Full
-                    || (read.hold.is_some() && read.until_empty)
-                {
-                    return Err(Failure::new(
-                        FailureKind::BadRequest,
-                        "wait needs a single query read, with either hold or until_empty",
-                    ));
-                }
+                    || (read.hold.is_some() && read.until_empty))
+            {
+                return Err(Failure::new(
+                    FailureKind::BadRequest,
+                    "wait needs a single query read, with either hold or until_empty",
+                ));
             }
             if read.view != ReadView::Trace
                 && (read.page_size.is_some()
