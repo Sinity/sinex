@@ -408,17 +408,16 @@ fn selecting(selections: &[(String, MemberFilter)], member: &str) -> Vec<String>
     out
 }
 
+type Listing = (Option<Container>, Vec<ListedMember>, Option<u64>);
+
 /// The archive container and members of `path`; a directory, a file that is
 /// not an archive, or an input a plan names that does not exist yet is its
 /// own one member.
-fn listing(
-    path: &Path,
-    access: &InputAccess,
-) -> Result<(Option<Container>, Vec<ListedMember>, Option<u64>), String> {
+fn listing(path: &Path, access: &InputAccess) -> Result<Listing, String> {
     let meta = access
         .metadata(path)
         .map_err(|error| format!("{}: {error}", path.display()))?;
-    let size = meta.is_file().then(|| meta.len());
+    let size = meta.is_file().then_some(meta.len());
     let whole = || ListedMember {
         name: path
             .file_name()
