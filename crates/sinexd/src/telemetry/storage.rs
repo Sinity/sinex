@@ -126,14 +126,15 @@ impl History {
                 volume.consumed_bytes = u64::try_from(used).ok();
                 if free == 0 {
                     volume.seconds_left = Some(0);
-                } else if used == 0 {
-                    volume.reason = Some("no observed growth".into());
-                } else {
-                    let seconds = u128::from(free) * elapsed(first) as u128 / used / 1_000_000_000;
-                    volume.seconds_left = u64::try_from(seconds).ok();
+                } else if let Some(nanos) =
+                    (u128::from(free) * elapsed(first) as u128).checked_div(used)
+                {
+                    volume.seconds_left = u64::try_from(nanos / 1_000_000_000).ok();
                     if volume.seconds_left.is_none() {
                         volume.reason = Some("estimate exceeds time range".into());
                     }
+                } else {
+                    volume.reason = Some("no observed growth".into());
                 }
             }
             result.push(volume);

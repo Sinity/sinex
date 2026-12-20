@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 type ReadResult<T> = Result<T, sinex_protocol::FetchRefusal>;
 
 pub(crate) enum Scope {
-    Producer(Grants),
+    Producer(Box<Grants>),
     Client(Caller),
 }
 
@@ -24,6 +24,7 @@ impl Scope {
                 .requests
                 .grants(&producer.name)
                 .cloned()
+                .map(Box::new)
                 .map(Self::Producer)
                 .map_err(|refusal| Error::refused(refusal.reason));
         }

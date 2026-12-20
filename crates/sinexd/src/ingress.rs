@@ -1270,7 +1270,7 @@ pub(crate) struct Requests {
 #[derive(serde::Serialize)]
 #[serde(untagged)]
 enum ResponseBody {
-    Operation(command_surface::Answer<Value>),
+    Operation(Box<command_surface::Answer<Value>>),
     Welcome(ProducerWelcome),
     Consumer(sinex_protocol::ConfirmedConsumerReply),
     Recorded(sinex_protocol::RecordedPage),
@@ -1488,7 +1488,7 @@ impl Requests {
     async fn answer(&self, subject: &str, payload: &[u8]) -> Option<ResponseBody> {
         let producer = self.subjects.producer_of(subject)?.to_owned();
         let response = if subject == self.subjects.request(&producer) {
-            ResponseBody::Operation(self.dispatch(producer, payload).await)
+            ResponseBody::Operation(Box::new(self.dispatch(producer, payload).await))
         } else if subject == self.subjects.connect(&producer) {
             match serde_json::from_slice::<ProducerHello>(payload) {
                 Ok(hello) => {
