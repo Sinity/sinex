@@ -74,8 +74,10 @@ async fn wait_scalar(conn: &mut PgConnection, sql: &str, minimum: i64) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
 }
-/// Rules the host deliverer has adopted, from its committed checkpoint.
-const ADOPTED: &str = "SELECT coalesce(max((SELECT count(*) FROM jsonb_object_keys(state->'rules'))),0) FROM core.signal_checkpoints";
+/// Automatic storage watches can already be present before the fixture
+/// adds its rules. Only API watches establish the baseline for these inputs.
+const ADOPTED: &str = "SELECT count(*) FROM core.signal_checkpoints,
+    jsonb_each(state->'rules') AS rule WHERE rule.value #>> '{active,via}' = 'api'";
 /// Outlet attempts with a result, for deliveries on one channel.
 fn attempts(channel: &str, result: &str) -> String {
     format!(
