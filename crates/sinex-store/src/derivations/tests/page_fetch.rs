@@ -401,7 +401,7 @@ async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::p
     )
     .await;
     let chunks: Vec<String> = sqlx::query_scalar(
-        "SELECT tableoid::regclass::text FROM core.events GROUP BY tableoid ORDER BY min(ts_orig)",
+        "SELECT tableoid::regclass::text FROM core.events GROUP BY tableoid ORDER BY min(id::text)",
     )
     .fetch_all(&mut *conn)
     .await
@@ -445,13 +445,13 @@ async fn backward_neighbour_skips_only_disjoint_compressed_history(db: devkit::p
         let statement: String = sqlx::query_scalar(
             "SELECT quote_ident(name) FROM pg_prepared_statements
              WHERE statement LIKE 'SELECT %' AND parameter_types = ARRAY[
-               'text[]'::regtype,'boolean','jsonb[]','jsonb[]','text','bigint','timestamptz[]','timestamptz[]']",
+               'text[]'::regtype,'boolean','jsonb[]','jsonb[]','text','bigint','timestamptz[]','timestamptz','timestamptz']",
         ).fetch_one(&mut *tx).await.unwrap();
         let explain = format!(
             r#"EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) EXECUTE {statement}(
                ARRAY['operator_log.entry'], false, ARRAY['[{{}}]'::jsonb],
                ARRAY['null'::jsonb], NULL, 1, ARRAY[NULL::timestamptz],
-               ARRAY[to_timestamp(1800000000 + {millis}/1000.0)])"#
+               NULL, to_timestamp(1800000000 + {millis}/1000.0))"#
         );
         let plan: Value = sqlx::query_scalar(&explain)
             .fetch_one(&mut *tx)
